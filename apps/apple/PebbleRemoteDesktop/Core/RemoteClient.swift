@@ -2,6 +2,9 @@ import Combine
 import CoreGraphics
 import Foundation
 import ImageIO
+#if os(iOS)
+import UIKit
+#endif
 
 enum RemoteClientError: LocalizedError {
     case invalidURL(String)
@@ -24,6 +27,8 @@ enum RemoteClientError: LocalizedError {
 @MainActor
 final class RemoteClient: ObservableObject {
     private static let hostURLDefaultsKey = "pebble.remoteDesktop.hostURL"
+    private static let meshSessionTokenDefaultsKey = "pebble.remoteDesktop.meshSessionToken"
+    private static let localPeerIDDefaultsKey = "pebble.remoteDesktop.localPeerID"
 
     private static var defaultHostURL: String {
         #if os(iOS)
@@ -44,6 +49,9 @@ final class RemoteClient: ObservableObject {
     @Published var currentFPS: Double = 0
     @Published var vaultItems: [VaultItem] = []
     @Published var auditEvents: [AuditEvent] = []
+    @Published var activeInvite: MeshInvite?
+    @Published var pairedPeers: [MeshPeer] = []
+    @Published var pairingStatusMessage: String?
 
     private let session: URLSession
     private var webSocketTask: URLSessionWebSocketTask?
@@ -385,6 +393,135 @@ final class RemoteClient: ObservableObject {
         } catch {
             connectionError = error.localizedDescription
         }
+    }
+
+    // MARK: - Mesh QR Pairing API
+
+    func createMeshInvite() async throws -> MeshInvite {
+        struct InviteWrapper: Decodable {
+            var invite: MeshInvite
+        }
+        let wrapper: InviteWrapper = try await requestJSON(method: "POST", path: "/api/mesh/invites")
+        activeInvite = wrapper.invite
+        return wrapper.invite
+    }
+
+    func joinViaPairingURI(_ uri: String) async throws -> MeshJoinBootstrap {
+        guard let parsed = ParsedPairingURI.parse(uri) else {
+            throw RemoteClientError.invalidURL(uri)
+        }
+
+        let targetBase = Self.normalizeBaseURL(parsed.hostUrl)
+        guard let joinURL = URL(string: targetBase + "/api/mesh/join") else {
+            throw RemoteClientError.invalidURL(parsed.hostUrl)
+        }
+
+        struct JoinRequest: Encodable {
+            var inviteId: String
+            var token: String
+            var deviceName: String
+            var os: String
+            var arch: String
+            var peerId: String
+        }
+        struct BootstrapWrapper: Decodable {
+            var bootstrap: MeshJoinBootstrap
+        }
+
+        let payload = JoinRequest(
+            inviteId: parsed.inviteId,
+            token: parsed.token,
+            deviceName: Self.localDeviceName(),
+            os: Self.localOSName(),
+            arch: Self.localArchName(),
+            peerId: Self.localPeerID()
+        )
+
+        var req = URLRequest(url: joinURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONEncoder().encode(payload)
+
+        let wrapper: BootstrapWrapper = try await executeRequest(req)
+        let bootstrap = wrapper.bootstrap
+
+        let resolvedHost = Self.normalizeBaseURL(bootstrap.hostUrl.isEmpty ? parsed.hostUrl : bootstrap.hostUrl)
+        hostURLString = resolvedHost
+        UserDefaults.standard.set(resolvedHost, forKey: Self.hostURLDefaultsKey)
+        if !bootstrap.sessionToken.isEmpty {
+            UserDefaults.standard.set(bootstrap.sessionToken, forKey: Self.meshSessionTokenDefaultsKey)
+        }
+        if !bootstrap.peers.isEmpty {
+            pairedPeers = bootstrap.peers
+        }
+
+        let inviterLabel = !bootstrap.inviterName.isEmpty
+            ? bootstrap.inviterName
+            : (!parsed.hostname.isEmpty ? parsed.hostname : resolvedHost)
+        pairingStatusMessage = "Paired with \(inviterLabel)"
+
+        connect()
+        await refreshInfo()
+        await refreshVault()
+        await refreshMeshPeers()
+        return bootstrap
+    }
+
+    func refreshMeshPeers() async {
+        struct PeersListResponse: Decodable {
+            var peers: [MeshPeer]?
+        }
+        do {
+            let resp: PeersListResponse = try await requestJSON(method: "GET", path: "/api/mesh/peers")
+            pairedPeers = resp.peers ?? []
+        } catch {
+            // Keep existing peers list without clobbering primary desktop connection error.
+        }
+    }
+
+    func revokeMeshPeer(id: String) async throws {
+        struct RevokeResponse: Decodable {
+            var ok: Bool?
+        }
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: RevokeResponse = try await requestJSON(method: "DELETE", path: "/api/mesh/peers/\(escaped)")
+        pairedPeers.removeAll { $0.id == id }
+    }
+
+    private static func localPeerID() -> String {
+        if let existing = UserDefaults.standard.string(forKey: localPeerIDDefaultsKey), !existing.isEmpty {
+            return existing
+        }
+        let generated = "peer-\(UUID().uuidString.prefix(12).lowercased())"
+        UserDefaults.standard.set(generated, forKey: localPeerIDDefaultsKey)
+        return generated
+    }
+
+    private static func localDeviceName() -> String {
+        #if os(iOS)
+        return UIDevice.current.name
+        #else
+        return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        #endif
+    }
+
+    private static func localOSName() -> String {
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        #else
+        return "macos"
+        #endif
+    }
+
+    private static func localArchName() -> String {
+        #if arch(arm64)
+        return "arm64"
+        #elseif arch(x86_64)
+        return "x86_64"
+        #else
+        return "unknown"
+        #endif
     }
 
     // MARK: - HID WebSocket Input

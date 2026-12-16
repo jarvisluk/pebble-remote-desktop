@@ -2,6 +2,7 @@ package com.jarvislu.pebbleremotedesktop.data
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.os.Build
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class RemoteApiException(message: String, val statusCode: Int = 0) : IOException(message)
@@ -30,6 +32,9 @@ class RemoteClient(context: Context) {
         const val DEFAULT_HOST_URL = "http://192.168.31.86:7890"
         private const val PREFS_NAME = "pebble_remote_desktop_prefs"
         private const val KEY_HOST_URL = "host_url"
+        private const val KEY_MESH_PEER_ID = "mesh_peer_id"
+        private const val KEY_MESH_SESSION_TOKEN = "mesh_session_token"
+        private const val KEY_MESH_ID = "mesh_id"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 
@@ -59,6 +64,48 @@ class RemoteClient(context: Context) {
         val normalized = normalizeBaseUrl(raw)
         prefs.edit().putString(KEY_HOST_URL, normalized).apply()
         return normalized
+    }
+
+    fun getOrCreateLocalPeerId(): String {
+        val existing = prefs.getString(KEY_MESH_PEER_ID, null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = "android-${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        prefs.edit().putString(KEY_MESH_PEER_ID, created).apply()
+        return created
+    }
+
+    fun getSavedSessionToken(): String =
+        prefs.getString(KEY_MESH_SESSION_TOKEN, "").orEmpty()
+
+    fun getSavedMeshId(): String =
+        prefs.getString(KEY_MESH_ID, "").orEmpty()
+
+    private fun saveMeshSession(meshId: String, sessionToken: String) {
+        prefs.edit()
+            .putString(KEY_MESH_ID, meshId)
+            .putString(KEY_MESH_SESSION_TOKEN, sessionToken)
+            .apply()
+    }
+
+    private fun getLocalDeviceName(): String {
+        val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
+        val model = Build.MODEL?.trim().orEmpty()
+        return when {
+            model.isBlank() -> "Android Device"
+            manufacturer.isBlank() || model.startsWith(manufacturer, ignoreCase = true) -> model
+            else -> "$manufacturer $model"
+        }
+    }
+
+    private fun getLocalArch(): String {
+        val abi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().lowercase()
+        return when {
+            abi.contains("arm64") || abi.contains("aarch64") -> "arm64"
+            abi.contains("armeabi") || abi.contains("arm") -> "arm"
+            abi.contains("x86_64") || abi.contains("amd64") -> "amd64"
+            abi.contains("x86") -> "386"
+            else -> System.getProperty("os.arch").orEmpty().ifBlank { "arm64" }
+        }
     }
 
     fun normalizeBaseUrl(raw: String): String {
@@ -163,6 +210,40 @@ class RemoteClient(context: Context) {
 
     suspend fun listAutofillAudit(baseUrl: String): List<AuditEvent> =
         requestJson<AuditListResponse>(baseUrl, "GET", "/api/autofill/audit").events
+
+    // -------------------------------------------------------------------------
+    // Mesh QR Pairing API
+    // -------------------------------------------------------------------------
+    suspend fun createMeshInvite(baseUrl: String = getSavedHostUrl()): MeshInvite =
+        requestJson<MeshInviteResponse>(baseUrl, "POST", "/api/mesh/invites", "{}").invite
+
+    suspend fun joinViaPairingUri(uri: String): MeshJoinBootstrap {
+        val parsed = ParsedPairingUri.parse(uri).getOrThrow()
+        val req = MeshJoinRequest(
+            inviteId = parsed.inviteId,
+            token = parsed.token,
+            deviceName = getLocalDeviceName(),
+            os = "android",
+            arch = getLocalArch(),
+            peerId = getOrCreateLocalPeerId(),
+        )
+        val body = json.encodeToString(req)
+        val bootstrap = requestJson<MeshJoinResponse>(parsed.hostUrl, "POST", "/api/mesh/join", body).bootstrap
+        val targetHost = bootstrap.hostUrl.ifBlank { parsed.hostUrl }
+        saveHostUrl(targetHost)
+        if (bootstrap.sessionToken.isNotBlank() || bootstrap.meshId.isNotBlank()) {
+            saveMeshSession(bootstrap.meshId, bootstrap.sessionToken)
+        }
+        return bootstrap
+    }
+
+    suspend fun refreshMeshPeers(baseUrl: String = getSavedHostUrl()): List<MeshPeer> =
+        requestJson<MeshPeersResponse>(baseUrl, "GET", "/api/mesh/peers").peers
+
+    suspend fun revokeMeshPeer(id: String, baseUrl: String = getSavedHostUrl()): Boolean {
+        val enc = URLEncoder.encode(id, "UTF-8")
+        return requestJson<MeshRevokeResponse>(baseUrl, "DELETE", "/api/mesh/peers/$enc").ok
+    }
 
     fun connectDesktopStream(
         baseUrl: String,

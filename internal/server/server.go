@@ -41,15 +41,17 @@ type DisplayInfo struct {
 
 // Config configures the pebble-remote-desktop HTTP/WebSocket server.
 type Config struct {
-	Version  string
-	NodeID   string
-	Hostname string
-	Desktop  *desktop.Engine
-	Vault    *vault.Service
-	Autofill *autofill.Engine
-	Prober   autofill.ContextProber
-	Audit    *bridge.RingAuditSink
-	UI       fs.FS
+	Version    string
+	NodeID     string
+	Hostname   string
+	DataDir    string
+	ListenAddr string
+	Desktop    *desktop.Engine
+	Vault      *vault.Service
+	Autofill   *autofill.Engine
+	Prober     autofill.ContextProber
+	Audit      *bridge.RingAuditSink
+	UI         fs.FS
 
 	// Optional overrides for deterministic testing.
 	PermissionsFn func(ctx context.Context) PermissionsSummary
@@ -61,12 +63,14 @@ type Server struct {
 	version       string
 	nodeID        string
 	hostname      string
+	listenAddr    string
 	desktop       *desktop.Engine
 	vault         *vault.Service
 	autofill      *autofill.Engine
 	prober        autofill.ContextProber
 	audit         *bridge.RingAuditSink
 	uiFS          fs.FS
+	meshPairing   *meshPairingStore
 	permissionsFn func(ctx context.Context) PermissionsSummary
 	displaysFn    func(ctx context.Context) []DisplayInfo
 	frameFn       func(ctx context.Context, windowID string, maxWidth, quality int) (string, error)
@@ -97,12 +101,14 @@ func New(cfg Config) *Server {
 		version:       version,
 		nodeID:        nodeID,
 		hostname:      hostname,
+		listenAddr:    strings.TrimSpace(cfg.ListenAddr),
 		desktop:       cfg.Desktop,
 		vault:         cfg.Vault,
 		autofill:      cfg.Autofill,
 		prober:        cfg.Prober,
 		audit:         cfg.Audit,
 		uiFS:          cfg.UI,
+		meshPairing:   newMeshPairingStore(cfg.DataDir),
 		permissionsFn: cfg.PermissionsFn,
 		displaysFn:    cfg.DisplaysFn,
 		mux:           http.NewServeMux(),
@@ -138,6 +144,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/autofill/challenge", s.handleAutofillChallenge)
 	s.mux.HandleFunc("POST /api/autofill/execute", s.handleAutofillExecute)
 	s.mux.HandleFunc("GET /api/autofill/audit", s.handleAutofillAudit)
+
+	// Mesh QR Pairing & Onboarding
+	s.mux.HandleFunc("POST /api/mesh/invites", s.handleMeshInvitesCreate)
+	s.mux.HandleFunc("GET /api/mesh/invites", s.handleMeshInvitesList)
+	s.mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
+	s.mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
+	s.mux.HandleFunc("DELETE /api/mesh/peers/{id}", s.handleMeshPeerDelete)
 
 	// Embedded Web UI
 	if s.uiFS != nil {

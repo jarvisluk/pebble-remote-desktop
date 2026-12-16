@@ -1,0 +1,575 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/vault"
+)
+
+const (
+	// DefaultSharedArchiveName is the standard filename for an encrypted
+	// cross-process Pebble vault archive stored under ~/.pebble/.
+	DefaultSharedArchiveName = "shared-vault.pebble-vault"
+
+	// DefaultArchiveSyncInterval is the default polling interval for
+	// StartPeriodicArchiveSync when no interval is specified.
+	DefaultArchiveSyncInterval = 30 * time.Second
+)
+
+// LocalPebbleInfo describes same-device Pebble-Bot directories and files
+// discovered by DiscoverLocalPebble. It never contains secret values or tokens.
+type LocalPebbleInfo struct {
+	HomeDir           string
+	PebbleDir         string
+	HasPebbleDir      bool
+	AgentTokenPath    string
+	HasAgentToken     bool
+	BotHubVaultDir    string
+	HasBotHubVaultDir bool
+	MeshIdentityPath  string
+	HasMeshIdentity   bool
+	SharedArchivePath string
+	HasSharedArchive  bool
+	PreferredStateDir string
+	Detected          bool
+}
+
+// VaultSyncStats summarizes the outcome of a Vault synchronization pass.
+// It contains counts and status flags only — never plaintext credentials.
+type VaultSyncStats struct {
+	LocalKeysImported  int
+	RemoteKeysImported int
+	LocalItemsMerged   int
+	RemoteItemsMerged  int
+	PulledItems        int
+	PushedItems        int
+	ArchiveUpdated     bool
+}
+
+// ArchiveSyncOptions configures StartPeriodicArchiveSync.
+type ArchiveSyncOptions struct {
+	Vault       *vault.Service
+	ArchivePath string
+	Passphrase  string
+	Interval    time.Duration
+	OnSync      func(stats VaultSyncStats, err error)
+}
+
+// DiscoverLocalPebble probes standard same-device Pebble-Bot local paths
+// (~/.pebble/, ~/.pebble/agent-vault.token, ~/codespace/bot-hub/state/vault/)
+// without failing if any path is absent.
+func DiscoverLocalPebble(homeDir string) LocalPebbleInfo {
+	home := strings.TrimSpace(homeDir)
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = strings.TrimSpace(h)
+		}
+	}
+
+	info := LocalPebbleInfo{HomeDir: home}
+	if home == "" {
+		return info
+	}
+
+	pebbleDir := filepath.Join(home, ".pebble")
+	agentToken := filepath.Join(pebbleDir, "agent-vault.token")
+	sharedArchive := filepath.Join(pebbleDir, DefaultSharedArchiveName)
+	botHubStateDir := filepath.Join(home, "codespace", "bot-hub", "state")
+	botHubVaultDir := filepath.Join(botHubStateDir, "vault")
+
+	info.PebbleDir = pebbleDir
+	info.HasPebbleDir = dirExists(pebbleDir)
+
+	info.AgentTokenPath = agentToken
+	info.HasAgentToken = fileExists(agentToken)
+
+	info.BotHubVaultDir = botHubVaultDir
+	info.HasBotHubVaultDir = dirExists(botHubVaultDir)
+
+	info.SharedArchivePath = sharedArchive
+	info.HasSharedArchive = fileExists(sharedArchive)
+
+	// Probe standard locations for an existing Pebble-Bot Mesh identity.
+	identityCandidates := []string{
+		mesh.IdentityPath(pebbleDir),
+		mesh.IdentityPath(botHubStateDir),
+		mesh.IdentityPath(botHubVaultDir),
+	}
+	for _, cand := range identityCandidates {
+		if fileExists(cand) {
+			info.MeshIdentityPath = cand
+			info.HasMeshIdentity = true
+			break
+		}
+	}
+
+	switch {
+	case info.HasMeshIdentity:
+		info.PreferredStateDir = filepath.Dir(info.MeshIdentityPath)
+	case info.HasPebbleDir:
+		info.PreferredStateDir = pebbleDir
+	case info.HasBotHubVaultDir:
+		info.PreferredStateDir = botHubVaultDir
+	}
+
+	info.Detected = info.HasPebbleDir || info.HasAgentToken || info.HasBotHubVaultDir || info.HasMeshIdentity || info.HasSharedArchive
+	return info
+}
+
+// SharedIdentityPath resolves the Mesh identity file path. When sharedPebbleDir
+// is non-empty, it resolves inside sharedPebbleDir so Pebble-Bot and Pebble
+// Remote Desktop can share one cryptographic Mesh identity; otherwise it falls
+// back to dataDir so they operate as distinct paired peers.
+func SharedIdentityPath(dataDir, sharedPebbleDir string) string {
+	dir := strings.TrimSpace(sharedPebbleDir)
+	if dir == "" {
+		dir = strings.TrimSpace(dataDir)
+	}
+	if dir == "" {
+		return mesh.DefaultIdentityFile
+	}
+	cleaned := filepath.Clean(dir)
+	if filepath.Base(cleaned) == mesh.DefaultIdentityFile {
+		return cleaned
+	}
+	return mesh.IdentityPath(cleaned)
+}
+
+// LoadOrCreateIdentityAt loads or creates a post-quantum Mesh identity at the
+// exact file path returned by SharedIdentityPath.
+func LoadOrCreateIdentityAt(identityPath string) (*mesh.Identity, error) {
+	p := strings.TrimSpace(identityPath)
+	if p == "" {
+		return nil, errors.New("bridge: identity path is required")
+	}
+	cleaned := filepath.Clean(p)
+	if filepath.Base(cleaned) == mesh.DefaultIdentityFile {
+		return mesh.LoadOrCreateIdentity(filepath.Dir(cleaned))
+	}
+	id, err := mesh.LoadIdentity(cleaned)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	id, err = mesh.GenerateIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if err := mesh.SaveIdentity(cleaned, id); err != nil {
+		return nil, err
+	}
+	return id, nil
+}
+
+// SyncVaults performs a bidirectional post-quantum Vault sync between two
+// vault.Service instances using pebble-kit/vault's BuildSyncBundle and
+// ApplySyncBundle APIs (X25519 + ML-KEM-1024 key grants and LWW record merge).
+// Plaintext secrets are never inspected or logged during synchronization.
+func SyncVaults(ctx context.Context, local *vault.Service, remote *vault.Service) (VaultSyncStats, error) {
+	var stats VaultSyncStats
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+	if local == nil || remote == nil {
+		return stats, errors.New("bridge: both local and remote vault services are required")
+	}
+	if local == remote {
+		return stats, nil
+	}
+
+	// Step 1: Discover local peer metadata & KEM public key via BuildSyncBundle.
+	localMeta, err := local.BuildSyncBundle("", nil, "", nil)
+	if err != nil {
+		return stats, fmt.Errorf("bridge: build local sync metadata: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+
+	// Step 2: Pull remote records + PQC key grants encrypted to local's KEM key.
+	localKEM := localMeta.KEMPublic.KEMPublic
+	remoteBundle, err := remote.BuildSyncBundle("", &localKEM, localMeta.PeerID, localMeta.KeyIDs)
+	if err != nil {
+		return stats, fmt.Errorf("bridge: build remote sync bundle: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+
+	localKeys, localMerged, err := local.ApplySyncBundle(remoteBundle)
+	if err != nil {
+		return stats, fmt.Errorf("bridge: apply remote sync bundle to local: %w", err)
+	}
+	stats.LocalKeysImported = localKeys
+	stats.LocalItemsMerged = localMerged
+	stats.PulledItems = localMerged
+
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+
+	// Step 3: Push local records + PQC key grants encrypted to remote's KEM key.
+	remoteKEM := remoteBundle.KEMPublic.KEMPublic
+	localBundle, err := local.BuildSyncBundle("", &remoteKEM, remoteBundle.PeerID, remoteBundle.KeyIDs)
+	if err != nil {
+		return stats, fmt.Errorf("bridge: build local sync bundle: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+
+	remoteKeys, remoteMerged, err := remote.ApplySyncBundle(localBundle)
+	if err != nil {
+		return stats, fmt.Errorf("bridge: apply local sync bundle to remote: %w", err)
+	}
+	stats.RemoteKeysImported = remoteKeys
+	stats.RemoteItemsMerged = remoteMerged
+	stats.PushedItems = remoteMerged
+
+	return stats, nil
+}
+
+// SyncWithPebbleArchive bidirectionally synchronizes local with an encrypted
+// .pebble-vault archive at archivePath using LWW timestamp comparison.
+// If passphrase is non-empty, passphrase mode (Argon2id + XChaCha20-Poly1305)
+// is used; otherwise cluster_kem mode (X25519 + ML-KEM-1024) is used.
+func SyncWithPebbleArchive(ctx context.Context, local *vault.Service, archivePath string, passphrase string) (VaultSyncStats, error) {
+	var stats VaultSyncStats
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+	if local == nil {
+		return stats, errors.New("bridge: local vault service is required")
+	}
+	targetPath := strings.TrimSpace(archivePath)
+	if targetPath == "" {
+		return stats, errors.New("bridge: archive path is required")
+	}
+
+	var archiveEntries []vault.ArchiveEntry
+	archiveExists := false
+
+	raw, err := os.ReadFile(targetPath)
+	if err == nil {
+		if len(bytes.TrimSpace(raw)) > 0 {
+			payload, openErr := vault.OpenArchive(raw, passphrase, local.Keyring())
+			if openErr != nil {
+				return stats, fmt.Errorf("bridge: open pebble archive: %w", openErr)
+			}
+			archiveEntries = payload.Items
+			archiveExists = true
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return stats, fmt.Errorf("bridge: read pebble archive: %w", err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+
+	localItems, err := local.ListItems("", "", "")
+	if err != nil {
+		return stats, fmt.Errorf("bridge: list local vault items: %w", err)
+	}
+
+	localByID := make(map[string]vault.ItemSummary, len(localItems))
+	localByDedup := make(map[string]vault.ItemSummary, len(localItems))
+	for _, it := range localItems {
+		localByID[it.ID] = it
+		dk := vault.NaturalDedupKey(it.Kind, it.Subkind, it.Hosts, it.Username, it.EnvKeys, it.SSHFingerprint, it.TargetNodeID, it.Title)
+		localByDedup[dk] = it
+	}
+
+	archiveByID := make(map[string]vault.ArchiveEntry, len(archiveEntries))
+	archiveByDedup := make(map[string]vault.ArchiveEntry, len(archiveEntries))
+	for _, entry := range archiveEntries {
+		if entry.ID != "" {
+			archiveByID[entry.ID] = entry
+		}
+		dk := archiveEntryDedupKey(entry)
+		archiveByDedup[dk] = entry
+	}
+
+	// Step 1: Pull entries from archive that are missing locally or newer (LWW).
+	for _, entry := range archiveEntries {
+		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
+		dk := archiveEntryDedupKey(entry)
+		existing, found := localByID[entry.ID]
+		if !found {
+			existing, found = localByDedup[dk]
+		}
+
+		if found && !isTimestampNewer(entry.UpdatedAt, existing.UpdatedAt) {
+			continue
+		}
+
+		targetID := strings.TrimSpace(entry.ID)
+		if found {
+			targetID = existing.ID
+		}
+		upIn := archiveEntryToUpsertInput(targetID, entry)
+		updated, uErr := local.UpsertItem(upIn)
+		if uErr != nil {
+			return stats, fmt.Errorf("bridge: merge archive item %q: %w", entry.Title, uErr)
+		}
+		localByID[updated.ID] = updated
+		localByDedup[vault.NaturalDedupKey(updated.Kind, updated.Subkind, updated.Hosts, updated.Username, updated.EnvKeys, updated.SSHFingerprint, updated.TargetNodeID, updated.Title)] = updated
+		stats.PulledItems++
+		stats.LocalItemsMerged++
+	}
+
+	// Step 2: Check whether local has items missing from or newer than the archive.
+	for _, it := range localItems {
+		dk := vault.NaturalDedupKey(it.Kind, it.Subkind, it.Hosts, it.Username, it.EnvKeys, it.SSHFingerprint, it.TargetNodeID, it.Title)
+		archEntry, found := archiveByID[it.ID]
+		if !found {
+			archEntry, found = archiveByDedup[dk]
+		}
+		if !found || isTimestampNewer(it.UpdatedAt, archEntry.UpdatedAt) {
+			stats.PushedItems++
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return stats, err
+	}
+
+	// Step 3: Write updated encrypted archive if it did not exist or local has newer data.
+	if !archiveExists || stats.PushedItems > 0 {
+		mode := vault.ExportModeClusterKEM
+		if strings.TrimSpace(passphrase) != "" {
+			mode = vault.ExportModePassphrase
+		}
+		expRes, expErr := local.Export(vault.ExportRequest{
+			Format:     vault.ExportFormatVault,
+			Mode:       mode,
+			Passphrase: passphrase,
+		})
+		if expErr != nil {
+			return stats, fmt.Errorf("bridge: export pebble archive: %w", expErr)
+		}
+		if err := writeFileAtomic(targetPath, []byte(expRes.Content), 0o600); err != nil {
+			return stats, fmt.Errorf("bridge: write pebble archive: %w", err)
+		}
+		stats.ArchiveUpdated = true
+	}
+
+	return stats, nil
+}
+
+// StartPeriodicArchiveSync starts a lightweight background syncer that keeps
+// opts.Vault synchronized with opts.ArchivePath until ctx is canceled.
+// It returns a done channel that closes when the background goroutine exits.
+func StartPeriodicArchiveSync(ctx context.Context, opts ArchiveSyncOptions) (<-chan struct{}, error) {
+	if opts.Vault == nil {
+		return nil, errors.New("bridge: vault service is required for periodic archive sync")
+	}
+	archivePath := strings.TrimSpace(opts.ArchivePath)
+	if archivePath == "" {
+		return nil, errors.New("bridge: archive path is required for periodic archive sync")
+	}
+	interval := opts.Interval
+	if interval <= 0 {
+		interval = DefaultArchiveSyncInterval
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+
+		var (
+			hasSynced     bool
+			lastArchMod   time.Time
+			lastArchSize  int64
+			lastLocalHash string
+		)
+
+		runOnce := func() {
+			archMod, archSize, archOK := fileStamp(archivePath)
+			localHash := localVaultStamp(opts.Vault)
+
+			// Skip expensive Argon2id / KEM archive sync when neither side changed.
+			if hasSynced && archOK && archMod.Equal(lastArchMod) && archSize == lastArchSize && localHash == lastLocalHash {
+				return
+			}
+
+			stats, err := SyncWithPebbleArchive(ctx, opts.Vault, archivePath, opts.Passphrase)
+			if err == nil {
+				hasSynced = true
+				lastArchMod, lastArchSize, _ = fileStamp(archivePath)
+				lastLocalHash = localVaultStamp(opts.Vault)
+			}
+			if opts.OnSync != nil {
+				opts.OnSync(stats, err)
+			}
+		}
+
+		if ctx.Err() == nil {
+			runOnce()
+		}
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runOnce()
+			}
+		}
+	}()
+
+	return done, nil
+}
+
+func archiveEntryDedupKey(e vault.ArchiveEntry) string {
+	var envKeys []string
+	for k := range e.Secret.Env {
+		envKeys = append(envKeys, k)
+	}
+	sort.Strings(envKeys)
+	hosts := vault.NormalizeHosts(e.URL, e.Hosts)
+	return vault.NaturalDedupKey(e.Kind, e.Subkind, hosts, e.Username, envKeys, e.SSHFingerprint, e.TargetNodeID, e.Title)
+}
+
+func archiveEntryToUpsertInput(targetID string, e vault.ArchiveEntry) vault.UpsertInput {
+	pw := e.Secret.Password
+	priv := e.Secret.PrivateKey
+	pp := e.Secret.Passphrase
+	totp := e.Secret.TOTPSecret
+	note := e.Secret.Note
+	aa := e.AutoApprove
+
+	in := vault.UpsertInput{
+		ID:           targetID,
+		Kind:         e.Kind,
+		Subkind:      e.Subkind,
+		Title:        e.Title,
+		URL:          e.URL,
+		Hosts:        e.Hosts,
+		Username:     e.Username,
+		Env:          e.Secret.Env,
+		SSHHost:      e.SSHHost,
+		SSHPort:      e.SSHPort,
+		CustomFields: e.Secret.CustomFields,
+		Note:         &note,
+		TargetNodeID: e.TargetNodeID,
+		Tags:         e.Tags,
+		AutoApprove:  &aa,
+		AllowedBots:  e.AllowedBots,
+	}
+	switch e.Kind {
+	case vault.KindWebsiteLogin:
+		in.Password = &pw
+		in.TOTPSecret = &totp
+	case vault.KindSSHKey:
+		in.PrivateKey = &priv
+		in.Passphrase = &pp
+	case vault.KindSystemKey:
+		if e.Subkind == vault.SubkindOSPassword || len(e.Secret.Env) == 0 {
+			in.Password = &pw
+		}
+	default:
+		in.Password = &pw
+	}
+	return in
+}
+
+func isTimestampNewer(candidate, current string) bool {
+	ct, cErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(candidate))
+	if cErr != nil {
+		return false
+	}
+	lt, lErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(current))
+	if lErr != nil {
+		return true
+	}
+	return ct.After(lt)
+}
+
+func localVaultStamp(svc *vault.Service) string {
+	if svc == nil {
+		return ""
+	}
+	items, err := svc.ListItems("", "", "")
+	if err != nil {
+		return ""
+	}
+	latest := ""
+	for _, it := range items {
+		if it.UpdatedAt > latest {
+			latest = it.UpdatedAt
+		}
+	}
+	return fmt.Sprintf("%d|%s", len(items), latest)
+}
+
+func fileStamp(path string) (time.Time, int64, bool) {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return time.Time{}, 0, false
+	}
+	return st.ModTime(), st.Size(), true
+}
+
+func dirExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".pebble-vault-sync-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}

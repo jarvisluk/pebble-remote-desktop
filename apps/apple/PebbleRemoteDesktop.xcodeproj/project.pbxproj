@@ -18,6 +18,8 @@
 		A10000092C00000100000001 /* RemoteDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000092C00000100000001 /* RemoteDesktopView.swift */; };
 		A100000A2C00000100000001 /* AutofillSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000A2C00000100000001 /* AutofillSheetView.swift */; };
 		A100000B2C00000100000001 /* VaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000B2C00000100000001 /* VaultView.swift */; };
+		A100000F2C00000100000001 /* MeshPairingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000F2C00000100000001 /* MeshPairingModels.swift */; };
+		A10000102C00000100000001 /* QRPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000102C00000100000001 /* QRPairingView.swift */; };
 		A100000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 
 		A20000012C00000100000001 /* PebbleRemoteDesktopApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000012C00000100000001 /* PebbleRemoteDesktopApp.swift */; };
@@ -31,6 +33,8 @@
 		A20000092C00000100000001 /* RemoteDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000092C00000100000001 /* RemoteDesktopView.swift */; };
 		A200000A2C00000100000001 /* AutofillSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000A2C00000100000001 /* AutofillSheetView.swift */; };
 		A200000B2C00000100000001 /* VaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000B2C00000100000001 /* VaultView.swift */; };
+		A200000F2C00000100000001 /* MeshPairingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000F2C00000100000001 /* MeshPairingModels.swift */; };
+		A20000102C00000100000001 /* QRPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000102C00000100000001 /* QRPairingView.swift */; };
 		A200000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -46,6 +50,8 @@
 		B10000092C00000100000001 /* RemoteDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopView.swift; sourceTree = "<group>"; };
 		B100000A2C00000100000001 /* AutofillSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutofillSheetView.swift; sourceTree = "<group>"; };
 		B100000B2C00000100000001 /* VaultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultView.swift; sourceTree = "<group>"; };
+		B100000F2C00000100000001 /* MeshPairingModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshPairingModels.swift; sourceTree = "<group>"; };
+		B10000102C00000100000001 /* QRPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRPairingView.swift; sourceTree = "<group>"; };
 		B100000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B100000D2C00000100000001 /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
 		B100000E2C00000100000001 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
@@ -107,6 +113,7 @@
 			isa = PBXGroup;
 			children = (
 				B10000052C00000100000001 /* RemoteModels.swift */,
+				B100000F2C00000100000001 /* MeshPairingModels.swift */,
 				B10000062C00000100000001 /* RemoteClient.swift */,
 			);
 			path = Core;
@@ -117,6 +124,7 @@
 			children = (
 				B10000072C00000100000001 /* RootView.swift */,
 				B10000082C00000100000001 /* HostConnectView.swift */,
+				B10000102C00000100000001 /* QRPairingView.swift */,
 				B10000092C00000100000001 /* RemoteDesktopView.swift */,
 				B100000A2C00000100000001 /* AutofillSheetView.swift */,
 				B100000B2C00000100000001 /* VaultView.swift */,
@@ -236,9 +244,11 @@
 				A10000032C00000100000001 /* PebbleMascotView.swift in Sources */,
 				A10000042C00000100000001 /* PebblePrimitives.swift in Sources */,
 				A10000052C00000100000001 /* RemoteModels.swift in Sources */,
+				A100000F2C00000100000001 /* MeshPairingModels.swift in Sources */,
 				A10000062C00000100000001 /* RemoteClient.swift in Sources */,
 				A10000072C00000100000001 /* RootView.swift in Sources */,
 				A10000082C00000100000001 /* HostConnectView.swift in Sources */,
+				A10000102C00000100000001 /* QRPairingView.swift in Sources */,
 				A10000092C00000100000001 /* RemoteDesktopView.swift in Sources */,
 				A100000A2C00000100000001 /* AutofillSheetView.swift in Sources */,
 				A100000B2C00000100000001 /* VaultView.swift in Sources */,
@@ -254,9 +264,11 @@
 				A20000032C00000100000001 /* PebbleMascotView.swift in Sources */,
 				A20000042C00000100000001 /* PebblePrimitives.swift in Sources */,
 				A20000052C00000100000001 /* RemoteModels.swift in Sources */,
+				A200000F2C00000100000001 /* MeshPairingModels.swift in Sources */,
 				A20000062C00000100000001 /* RemoteClient.swift in Sources */,
 				A20000072C00000100000001 /* RootView.swift in Sources */,
 				A20000082C00000100000001 /* HostConnectView.swift in Sources */,
+				A20000102C00000100000001 /* QRPairingView.swift in Sources */,
 				A20000092C00000100000001 /* RemoteDesktopView.swift in Sources */,
 				A200000A2C00000100000001 /* AutofillSheetView.swift in Sources */,
 				A200000B2C00000100000001 /* VaultView.swift in Sources */,

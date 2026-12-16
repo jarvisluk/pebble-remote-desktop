@@ -34,6 +34,8 @@
 		<string>_http._tcp</string>
 		<string>_pebble._tcp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Pebble Remote Desktop uses the camera to scan Pebble Mesh pairing QR codes.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Pebble Remote Desktop connects to your local Mac over LAN for low-latency screen streaming and zero-clipboard autofill.</string>
 	<key>UIApplicationSceneManifest</key>

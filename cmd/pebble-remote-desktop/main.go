@@ -66,6 +66,8 @@ func openBrowser(rawURL string) {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7890", "HTTP listen address")
 	dataDir := flag.String("data-dir", defaultDataDir(), "Directory for encrypted vault and mesh identity")
+	pebbleDir := flag.String("pebble-dir", "", "Optional path to local Pebble-Bot state directory for shared Mesh identity and Vault sync")
+	linkPebble := flag.Bool("link-pebble", false, "Auto-detect local ~/.pebble or Pebble-Bot state for shared Mesh identity and Vault sync")
 	openUI := flag.Bool("open", false, "Open the Pebble Remote Desktop web UI in the default browser")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
@@ -85,14 +87,36 @@ func main() {
 		hostname = "localhost"
 	}
 
+	// Discover and optionally link same-device Pebble-Bot Mesh identity & Vault archive.
+	sharedPebbleDir := expandHome(*pebbleDir)
+	var discoveredPebble bridge.LocalPebbleInfo
+	if *linkPebble || sharedPebbleDir != "" {
+		discoveredPebble = bridge.DiscoverLocalPebble("")
+		if sharedPebbleDir == "" && *linkPebble {
+			sharedPebbleDir = discoveredPebble.PreferredStateDir
+		}
+		log.Printf(
+			"pebble-link: detected=%v sharedDir=%q hasPebbleDir=%v hasAgentToken=%v hasBotHubVault=%v hasSharedArchive=%v",
+			discoveredPebble.Detected || sharedPebbleDir != "",
+			sharedPebbleDir,
+			discoveredPebble.HasPebbleDir,
+			discoveredPebble.HasAgentToken,
+			discoveredPebble.HasBotHubVaultDir,
+			discoveredPebble.HasSharedArchive,
+		)
+	}
+
 	// Load or create post-quantum mesh identity for vault record signing & node ID.
 	nodeID := hostname
-	idPath := filepath.Join(stateDir, mesh.DefaultIdentityFile)
-	meshID, idErr := mesh.LoadOrCreateIdentity(idPath)
+	idPath := bridge.SharedIdentityPath(stateDir, sharedPebbleDir)
+	meshID, idErr := bridge.LoadOrCreateIdentityAt(idPath)
 	if idErr != nil {
 		log.Printf("warning: mesh identity unavailable (%v); continuing with hostname nodeId", idErr)
 	} else if meshID != nil && !meshID.PeerID.IsZero() {
 		nodeID = meshID.PeerID.ShortString()
+		if sharedPebbleDir != "" {
+			log.Printf("pebble-link: using shared mesh identity at %s (node=%s)", idPath, nodeID)
+		}
 	}
 
 	// Initialize encrypted Vault service backed by local JSON store.
@@ -129,22 +153,24 @@ func main() {
 		Audit:    auditSink,
 	})
 
-	srv := server.New(server.Config{
-		Version:  version,
-		NodeID:   nodeID,
-		Hostname: hostname,
-		Desktop:  desktopEngine,
-		Vault:    vaultSvc,
-		Autofill: autofillEngine,
-		Prober:   prober,
-		Audit:    auditSink,
-		UI:       ui.Assets,
-	})
-
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", *addr, err)
 	}
+
+	srv := server.New(server.Config{
+		Version:    version,
+		NodeID:     nodeID,
+		Hostname:   hostname,
+		DataDir:    stateDir,
+		ListenAddr: ln.Addr().String(),
+		Desktop:    desktopEngine,
+		Vault:      vaultSvc,
+		Autofill:   autofillEngine,
+		Prober:     prober,
+		Audit:      auditSink,
+		UI:         ui.Assets,
+	})
 
 	httpServer := &http.Server{
 		Handler:           srv.Handler(),
@@ -164,6 +190,44 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Start lightweight periodic archive sync when linked to a local Pebble-Bot shared archive.
+	var archiveSyncDone <-chan struct{}
+	if *linkPebble || sharedPebbleDir != "" {
+		archivePath := ""
+		if sharedPebbleDir != "" {
+			cand := filepath.Join(sharedPebbleDir, bridge.DefaultSharedArchiveName)
+			if st, statErr := os.Stat(cand); statErr == nil && !st.IsDir() {
+				archivePath = cand
+			}
+		}
+		if archivePath == "" && discoveredPebble.HasSharedArchive {
+			archivePath = discoveredPebble.SharedArchivePath
+		}
+		if archivePath != "" {
+			done, syncErr := bridge.StartPeriodicArchiveSync(ctx, bridge.ArchiveSyncOptions{
+				Vault:       vaultSvc,
+				ArchivePath: archivePath,
+				Passphrase:  os.Getenv("PEBBLE_VAULT_SYNC_PASSPHRASE"),
+				Interval:    bridge.DefaultArchiveSyncInterval,
+				OnSync: func(stats bridge.VaultSyncStats, err error) {
+					if err != nil {
+						log.Printf("pebble-link: archive sync warning (%s): %v", archivePath, err)
+						return
+					}
+					if stats.PulledItems > 0 || stats.PushedItems > 0 || stats.ArchiveUpdated {
+						log.Printf("pebble-link: archive sync ok (pulled=%d pushed=%d archiveUpdated=%v)", stats.PulledItems, stats.PushedItems, stats.ArchiveUpdated)
+					}
+				},
+			})
+			if syncErr != nil {
+				log.Printf("pebble-link: periodic archive sync disabled: %v", syncErr)
+			} else {
+				archiveSyncDone = done
+				log.Printf("pebble-link: periodic archive sync enabled (%s)", archivePath)
+			}
+		}
+	}
+
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -173,5 +237,8 @@ func main() {
 
 	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("http serve: %v", err)
+	}
+	if archiveSyncDone != nil {
+		<-archiveSyncDone
 	}
 }

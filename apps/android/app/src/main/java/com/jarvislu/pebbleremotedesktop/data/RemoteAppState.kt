@@ -123,6 +123,25 @@ class RemoteAppState(
     var isLoadingAudit by mutableStateOf(false)
         private set
 
+    // Mesh QR Pairing & Paired Peers
+    var showPairingModal by mutableStateOf(false)
+    var pendingPairingUri by mutableStateOf<String?>(null)
+        private set
+    var isJoiningMesh by mutableStateOf(false)
+        private set
+    var meshJoinError by mutableStateOf<String?>(null)
+        private set
+    var lastBootstrap by mutableStateOf<MeshJoinBootstrap?>(null)
+        private set
+    var meshPeers by mutableStateOf<List<MeshPeer>>(emptyList())
+        private set
+    var isLoadingMeshPeers by mutableStateOf(false)
+        private set
+    var meshPeersError by mutableStateOf<String?>(null)
+        private set
+    var revokingPeerIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
     // Snackbar / Receipt feedback
     var snackbarMessage by mutableStateOf<String?>(null)
         private set
@@ -168,6 +187,7 @@ class RemoteAppState(
             connectStream()
             loadVaultItems()
             loadAuditEvents()
+            refreshMeshPeers()
         }
     }
 
@@ -500,6 +520,100 @@ class RemoteAppState(
                 // Keep existing audit events
             } finally {
                 isLoadingAudit = false
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Mesh QR Pairing & Paired Peers
+    // -------------------------------------------------------------------------
+    fun openPairingModal(prefillUri: String? = null) {
+        meshJoinError = null
+        if (!prefillUri.isNullOrBlank()) {
+            pendingPairingUri = prefillUri.trim()
+        }
+        showPairingModal = true
+    }
+
+    fun closePairingModal() {
+        showPairingModal = false
+        meshJoinError = null
+        pendingPairingUri = null
+    }
+
+    fun consumePendingPairingUri(): String? {
+        val current = pendingPairingUri
+        pendingPairingUri = null
+        return current
+    }
+
+    fun joinViaPairingUri(
+        uri: String,
+        onSuccess: (MeshJoinBootstrap) -> Unit = {},
+    ) {
+        if (isJoiningMesh) return
+        val parsed = ParsedPairingUri.parse(uri).getOrElse { err ->
+            meshJoinError = err.message ?: "组网链接格式无效"
+            return
+        }
+        scope.launch {
+            isJoiningMesh = true
+            meshJoinError = null
+            try {
+                val bootstrap = client.joinViaPairingUri(parsed.rawUri)
+                lastBootstrap = bootstrap
+                val targetHost = bootstrap.hostUrl.ifBlank { parsed.hostUrl }
+                hostUrl = client.saveHostUrl(targetHost)
+                if (bootstrap.peers.isNotEmpty()) {
+                    meshPeers = bootstrap.peers
+                }
+                val inviterLabel = bootstrap.inviterName.ifBlank { parsed.hostname.ifBlank { hostUrl } }
+                showToast("已加入组网 · $inviterLabel")
+                showPairingModal = false
+                pendingPairingUri = null
+                refreshAllAndConnect()
+                onSuccess(bootstrap)
+            } catch (e: Exception) {
+                meshJoinError = e.message ?: "扫码组网失败，请检查网络或邀请有效期"
+                showToast("组网失败: ${meshJoinError}")
+            } finally {
+                isJoiningMesh = false
+            }
+        }
+    }
+
+    fun refreshMeshPeers() {
+        scope.launch {
+            isLoadingMeshPeers = true
+            meshPeersError = null
+            try {
+                meshPeers = client.refreshMeshPeers(hostUrl)
+            } catch (e: Exception) {
+                meshPeersError = e.message ?: "无法获取已配对设备"
+            } finally {
+                isLoadingMeshPeers = false
+            }
+        }
+    }
+
+    fun revokeMeshPeer(id: String) {
+        if (id.isBlank() || id in revokingPeerIds) return
+        scope.launch {
+            revokingPeerIds = revokingPeerIds + id
+            try {
+                val ok = client.revokeMeshPeer(id, hostUrl)
+                if (ok) {
+                    val removed = meshPeers.firstOrNull { it.id == id }
+                    meshPeers = meshPeers.filterNot { it.id == id }
+                    showToast("已移除设备 · ${removed?.deviceName?.ifBlank { id } ?: id}")
+                    refreshMeshPeers()
+                } else {
+                    showToast("移除设备失败")
+                }
+            } catch (e: Exception) {
+                showToast("移除失败: ${e.message}")
+            } finally {
+                revokingPeerIds = revokingPeerIds - id
             }
         }
     }

@@ -55,6 +55,12 @@ fun MainScreen(state: RemoteAppState) {
     var activeTab by rememberSaveable { mutableStateOf(MainTab.Desktop) }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    LaunchedEffect(state.showPairingModal) {
+        if (state.showPairingModal && activeTab != MainTab.Hosts) {
+            activeTab = MainTab.Hosts
+        }
+    }
+
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(
@@ -84,6 +90,8 @@ fun MainScreen(state: RemoteAppState) {
                     if (tab == MainTab.Vault) {
                         state.loadVaultItems()
                         state.loadAuditEvents()
+                    } else if (tab == MainTab.Hosts) {
+                        state.refreshMeshPeers()
                     }
                 },
             )

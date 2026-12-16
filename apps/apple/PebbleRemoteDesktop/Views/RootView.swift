@@ -59,7 +59,7 @@ struct RootView: View {
     @State private var isDesktopFullscreen = false
 
     #if os(iOS)
-    @State private var selectedTab: IOSRootTab = .desktop
+    @State private var selectedTab: IOSRootTab = ProcessInfo.processInfo.arguments.contains("--tab-hosts") ? .hosts : .desktop
     #endif
 
     #if os(macOS)
@@ -177,7 +177,7 @@ struct RootView: View {
             }
             .tint(PebbleTheme.accent)
 
-            if !(selectedTab == .desktop && isDesktopFullscreen) && selectedTab != .desktop {
+            if selectedTab == .vault {
                 floatingAutofillButton
                     .padding(.trailing, 18)
                     .padding(.bottom, 74)
