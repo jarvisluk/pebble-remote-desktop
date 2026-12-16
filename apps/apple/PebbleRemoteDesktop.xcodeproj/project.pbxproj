@@ -25,6 +25,7 @@
 		A10000152C00000100000001 /* SecureClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000152C00000100000001 /* SecureClipboard.swift */; };
 		A10000162C00000100000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000162C00000100000001 /* SettingsView.swift */; };
 		A10000172C00000100000001 /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000172C00000100000001 /* DiagnosticsView.swift */; };
+		A10000182C00000100000001 /* PairingOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* PairingOnboardingView.swift */; };
 		A100000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000012C00000100000001 /* PebbleDesktopKit */; };
@@ -49,6 +50,7 @@
 		B10000152C00000100000001 /* SecureClipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureClipboard.swift; sourceTree = "<group>"; };
 		B10000162C00000100000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		B10000172C00000100000001 /* DiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsView.swift; sourceTree = "<group>"; };
+		B10000182C00000100000001 /* PairingOnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingOnboardingView.swift; sourceTree = "<group>"; };
 		B100000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B100000D2C00000100000001 /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
 		B10000112C00000100000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -118,6 +120,7 @@
 				B10000072C00000100000001 /* RootView.swift */,
 				B10000082C00000100000001 /* HostConnectView.swift */,
 				B10000102C00000100000001 /* QRPairingView.swift */,
+				B10000182C00000100000001 /* PairingOnboardingView.swift */,
 				B10000092C00000100000001 /* RemoteDesktopView.swift */,
 				B100000A2C00000100000001 /* AutofillSheetView.swift */,
 				B100000B2C00000100000001 /* VaultView.swift */,
@@ -229,6 +232,7 @@
 				A100000B2C00000100000001 /* VaultView.swift in Sources */,
 				A10000162C00000100000001 /* SettingsView.swift in Sources */,
 				A10000172C00000100000001 /* DiagnosticsView.swift in Sources */,
+				A10000182C00000100000001 /* PairingOnboardingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

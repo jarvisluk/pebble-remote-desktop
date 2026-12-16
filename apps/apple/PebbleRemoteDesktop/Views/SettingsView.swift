@@ -69,7 +69,7 @@ struct SettingsView: View {
             await refreshAll()
         }
         .sheet(isPresented: $showAddHostSheet) {
-            AddDeviceSheetView()
+            PairingOnboardingView(isGate: false)
                 .environmentObject(client)
         }
         .task {
@@ -383,8 +383,8 @@ struct SettingsView: View {
     private var securityAndPrivacySection: some View {
         Section {
             let biometry = BiometricGuard.availableBiometry
-            Toggle(isOn: settingBinding(\.requireBiometricAutofill)) {
-                Label("\(biometry.displayName) Protection", systemImage: biometry.systemImage)
+            Toggle(isOn: $client.biometricLockEnabled) {
+                Label("Lock Vault Secrets with \(biometry.displayName)", systemImage: biometry.systemImage)
             }
 
             Picker("Auto-Clear Clipboard", selection: settingBinding(\.clipboardClearSeconds)) {
@@ -395,7 +395,7 @@ struct SettingsView: View {
         } header: {
             Text("Security & Privacy")
         } footer: {
-            Text("Sensitive secrets copied from Vault stay local-only (excluded from Universal Clipboard) and expire automatically.")
+            Text("Applies to this device only. Once unlocked, access remains valid for 5 minutes until you leave the app. Copied secrets stay local-only and expire automatically.")
         }
     }
 

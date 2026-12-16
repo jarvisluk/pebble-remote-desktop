@@ -686,7 +686,7 @@ struct RemoteSettings: Codable, Equatable, Sendable {
         curtainEnabled: Bool = false,
         allowPeerView: Bool = true,
         allowPeerControl: Bool = true,
-        requireBiometricAutofill: Bool = true,
+        requireBiometricAutofill: Bool = false,
         clipboardClearSeconds: Int = 60
     ) {
         self.defaultPreset = defaultPreset
@@ -707,7 +707,7 @@ struct RemoteSettings: Codable, Equatable, Sendable {
         curtainEnabled = try c.decodeIfPresent(Bool.self, forKey: .curtainEnabled) ?? false
         allowPeerView = try c.decodeIfPresent(Bool.self, forKey: .allowPeerView) ?? true
         allowPeerControl = try c.decodeIfPresent(Bool.self, forKey: .allowPeerControl) ?? true
-        requireBiometricAutofill = try c.decodeIfPresent(Bool.self, forKey: .requireBiometricAutofill) ?? true
+        requireBiometricAutofill = try c.decodeIfPresent(Bool.self, forKey: .requireBiometricAutofill) ?? false
         clipboardClearSeconds = try c.decodeIfPresent(Int.self, forKey: .clipboardClearSeconds) ?? 60
     }
 }

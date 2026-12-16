@@ -614,9 +614,139 @@ struct PebbleQRScannerSheet: View {
     }
 }
 
+// MARK: - Inline Embeddable QR Scanner Box (Pebble ConnectView Style)
+
+struct PebbleInlineQRScannerBox: View {
+    @Environment(\.scenePhase) private var scenePhase
+
+    var onCode: (String) -> Void
+    var onMessage: (String) -> Void
+
+    @State private var authStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
+    @State private var hasCameraHardware: Bool = selectPebbleScannerCamera() != nil
+    @State private var hasTorch: Bool = false
+    @State private var torchOn: Bool = false
+    @State private var didRequestPermission: Bool = false
+    @State private var handledCode: Bool = false
+
+    var body: some View {
+        ZStack {
+            Color.black
+
+            if hasCameraHardware && authStatus == .authorized {
+                PebbleQRCameraPreview(
+                    torchOn: torchOn,
+                    onHasTorch: { hasTorch = $0 },
+                    onCode: { code in
+                        guard !handledCode else { return }
+                        handledCode = true
+                        torchOn = false
+                        onCode(code)
+                    },
+                    onInvalidCode: { msg in
+                        onMessage(msg)
+                    }
+                )
+
+                PebbleReticleOverlay()
+                    .allowsHitTesting(false)
+
+                if hasTorch {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Button {
+                                torchOn.toggle()
+                            } label: {
+                                Image(systemName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(torchOn ? PebbleTheme.onAccent : .white)
+                                    .frame(width: 36, height: 36)
+                                    .background(
+                                        torchOn ? PebbleTheme.accent : Color.black.opacity(0.6),
+                                        in: Circle()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(torchOn ? "Turn Torch Off" : "Turn Torch On")
+                        }
+                        .padding(12)
+                        Spacer()
+                    }
+                }
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: hasCameraHardware ? "camera.fill" : "qrcode.viewfinder")
+                        .font(.system(size: 30, weight: .medium))
+                        .foregroundStyle(PebbleTheme.accent)
+
+                    Text(hasCameraHardware ? "Camera Access Required" : "Camera Unavailable")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+
+                    Text(
+                        hasCameraHardware
+                            ? "Allow camera access to scan your computer's Pebble Mesh QR code, or use Manual Setup below."
+                            : "This device has no camera available. Use Manual Setup below to paste a pairing link or enter a host address."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.75))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+
+                    if hasCameraHardware {
+                        Button(authStatus == .notDetermined ? "Enable Camera" : "Open Settings") {
+                            if authStatus == .notDetermined {
+                                requestCameraPermission()
+                            } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(PebbleTheme.accent)
+                    }
+                }
+                .padding(20)
+            }
+        }
+        .onAppear {
+            refreshCameraState()
+            if hasCameraHardware && authStatus == .notDetermined && !didRequestPermission {
+                didRequestPermission = true
+                requestCameraPermission()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                refreshCameraState()
+            }
+        }
+        .onDisappear {
+            torchOn = false
+        }
+    }
+
+    private func refreshCameraState() {
+        hasCameraHardware = selectPebbleScannerCamera() != nil
+        authStatus = AVCaptureDevice.authorizationStatus(for: .video)
+    }
+
+    private func requestCameraPermission() {
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+            DispatchQueue.main.async {
+                authStatus = AVCaptureDevice.authorizationStatus(for: .video)
+                if !granted {
+                    onMessage("Camera permission is required to scan QR codes.")
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Sage Corner Reticle Overlay
 
-private struct PebbleReticleOverlay: View {
+struct PebbleReticleOverlay: View {
     var body: some View {
         Canvas { ctx, size in
             let side = min(max(min(size.width * 0.72, size.height * 0.44), 180), 270)
@@ -682,7 +812,7 @@ private struct PebbleReticleOverlay: View {
 
 // MARK: - AVFoundation Camera Preview
 
-private func selectPebbleScannerCamera() -> AVCaptureDevice? {
+func selectPebbleScannerCamera() -> AVCaptureDevice? {
     let discovery = AVCaptureDevice.DiscoverySession(
         deviceTypes: [
             .builtInTripleCamera,
@@ -696,7 +826,7 @@ private func selectPebbleScannerCamera() -> AVCaptureDevice? {
     return discovery.devices.first ?? AVCaptureDevice.default(for: .video)
 }
 
-private struct PebbleQRCameraPreview: UIViewRepresentable {
+struct PebbleQRCameraPreview: UIViewRepresentable {
     var torchOn: Bool
     var onHasTorch: (Bool) -> Void
     var onCode: (String) -> Void

@@ -43,6 +43,7 @@ final class RemoteClient: ObservableObject {
     private static let pointerModeDefaultsKey = "pebble.remoteDesktop.pointerMode"
     private static let trackpadSensitivityDefaultsKey = "pebble.remoteDesktop.trackpadSensitivity"
     private static let keyRemapModeDefaultsKey = "pebble.remoteDesktop.keyRemapMode"
+    private static let biometricLockEnabledDefaultsKey = "pebble.remoteDesktop.biometricLockEnabled"
 
     /// High-performance hardware-decoded V2 remote desktop session (HEVC/H.264 + Control WS).
     let desktopSession = PebbleDesktopSession()
@@ -61,6 +62,7 @@ final class RemoteClient: ObservableObject {
     @Published var isConnected: Bool = false
     @Published var connectionState: RemoteConnectionState = .disconnected
     @Published var connectionError: String?
+    @Published var isUnauthorized: Bool = false
     @Published var currentFPS: Double = 0
     @Published var vaultItems: [VaultItem] = []
     @Published var auditEvents: [AuditEvent] = []
@@ -97,6 +99,16 @@ final class RemoteClient: ObservableObject {
         didSet {
             UserDefaults.standard.set(defaultKeyRemapMode.rawValue, forKey: Self.keyRemapModeDefaultsKey)
             desktopSession.keyRemapMode = defaultKeyRemapMode
+        }
+    }
+    /// Pure device-local Face ID / Touch ID preference for Vault secret reveals & autofill.
+    /// Defaults to `false` and is never synced to the remote Mac's `/api/settings`.
+    @Published var biometricLockEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(biometricLockEnabled, forKey: Self.biometricLockEnabledDefaultsKey)
+            if !biometricLockEnabled {
+                BiometricGuard.invalidateSession()
+            }
         }
     }
 
@@ -158,6 +170,8 @@ final class RemoteClient: ObservableObject {
 
         let rawRemap = UserDefaults.standard.string(forKey: Self.keyRemapModeDefaultsKey) ?? DesktopKeyRemapMode.auto.rawValue
         self.defaultKeyRemapMode = DesktopKeyRemapMode(rawValue: rawRemap) ?? .auto
+
+        self.biometricLockEnabled = UserDefaults.standard.bool(forKey: Self.biometricLockEnabledDefaultsKey)
 
         if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
            let cached = try? JSONDecoder().decode([MeshPeer].self, from: data) {
@@ -224,7 +238,7 @@ final class RemoteClient: ObservableObject {
 
     // MARK: - Multi-Host Management
 
-    func setHostURL(_ raw: String, displayName: String? = nil) {
+    func setHostURL(_ raw: String, displayName: String? = nil, token: String? = nil) {
         let normalized = Self.normalizeBaseURL(raw)
         guard !normalized.isEmpty else { return }
 
@@ -234,7 +248,12 @@ final class RemoteClient: ObservableObject {
         hostInfo = nil
         hostDiagnostics = nil
         settingsSyncNotice = nil
+        isUnauthorized = false
         UserDefaults.standard.set(normalized, forKey: Self.hostURLDefaultsKey)
+
+        if let cleanToken = token?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanToken.isEmpty {
+            keychain.saveSessionToken(cleanToken, for: normalized)
+        }
 
         upsertSavedHost(url: normalized, name: displayName)
 
@@ -738,6 +757,7 @@ final class RemoteClient: ObservableObject {
         hostURLString = resolvedHost
         activeDesktopTarget = nil
         activeComputerName = nil
+        isUnauthorized = false
         UserDefaults.standard.set(resolvedHost, forKey: Self.hostURLDefaultsKey)
         upsertSavedHost(url: resolvedHost, name: inviterLabel)
 
@@ -1069,7 +1089,14 @@ final class RemoteClient: ObservableObject {
         }
         guard (200..<300).contains(http.statusCode) else {
             let msg = Self.extractErrorMessage(from: data)
+            if http.statusCode == 401 {
+                isUnauthorized = true
+                connectionError = "Session expired or unauthorized. Scan your computer's QR code to re-pair."
+            }
             throw RemoteClientError.serverError(statusCode: http.statusCode, message: msg)
+        }
+        if isUnauthorized {
+            isUnauthorized = false
         }
         return try JSONDecoder().decode(Response.self, from: data)
     }
