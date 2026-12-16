@@ -65,15 +65,21 @@ class SecureStorageTest {
     }
 
     @Test
-    fun encryptsSessionTokenAndNeverStoresPlaintext() {
+    fun encryptsSessionTokenScopedPerHostAndNeverStoresPlaintext() {
         val securePrefs = InMemorySharedPreferences()
         val storage = SecureStorage(securePrefs, legacyPrefs = null, cipher = FakeAeadCipher())
 
-        storage.saveSessionToken("tok_secret_987654")
-        assertEquals("tok_secret_987654", storage.getSessionToken())
+        storage.saveActiveHostUrl("http://192.168.1.10:7890")
+        storage.saveSessionToken("tok_secret_host_a", "http://192.168.1.10:7890/")
+        storage.saveSessionToken("tok_secret_host_b", "192.168.1.20:7890")
+
+        assertEquals("tok_secret_host_a", storage.getSessionToken("http://192.168.1.10:7890"))
+        assertEquals("tok_secret_host_b", storage.getSessionToken("http://192.168.1.20:7890"))
+        // Unpaired host must NEVER receive another host's token (no global fallback).
+        assertEquals("", storage.getSessionToken("http://192.168.1.99:7890"))
 
         val rawStored = securePrefs.all.values.filterIsInstance<String>()
-        assertFalse(rawStored.any { it.contains("tok_secret_987654") })
+        assertFalse(rawStored.any { it.contains("tok_secret_host_a") || it.contains("tok_secret_host_b") })
         assertTrue(rawStored.any { it.startsWith("enc:") })
     }
 

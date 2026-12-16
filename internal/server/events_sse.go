@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -98,7 +99,11 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	ctx := r.Context()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	unreg := s.peerSessions.register(requestPeerID(r), cancel)
+	defer unreg()
+
 	for {
 		select {
 		case <-ctx.Done():

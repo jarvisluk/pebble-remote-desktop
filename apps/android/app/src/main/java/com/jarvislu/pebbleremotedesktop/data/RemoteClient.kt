@@ -3,6 +3,7 @@ package com.jarvislu.pebbleremotedesktop.data
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -105,16 +106,16 @@ class RemoteClient(
 
     fun getOrCreateLocalPeerId(): String = storage.getOrCreateLocalPeerId()
 
-    fun getSavedSessionToken(): String = storage.getSessionToken()
+    fun getSavedSessionToken(hostUrl: String = getSavedHostUrl()): String = storage.getSessionToken(hostUrl)
 
     fun getSavedMeshId(): String = storage.getMeshId()
 
-    private fun saveMeshSession(meshId: String, sessionToken: String) {
-        storage.saveMeshSession(meshId, sessionToken)
+    private fun saveMeshSession(meshId: String, sessionToken: String, hostUrl: String) {
+        storage.saveMeshSession(meshId, sessionToken, hostUrl)
     }
 
-    private fun Request.Builder.withBearerAuth(): Request.Builder {
-        val token = getSavedSessionToken().trim()
+    private fun Request.Builder.withBearerAuth(hostUrl: String): Request.Builder {
+        val token = storage.getSessionToken(hostUrl).trim()
         if (token.isNotEmpty()) {
             header("Authorization", "Bearer $token")
         }
@@ -202,15 +203,22 @@ class RemoteClient(
         method: String,
         path: String,
         bodyJson: String? = null,
+        includeAuth: Boolean = true,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): T = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) {
             throw RemoteApiException("No host configured", 0)
         }
         val url = "$normalized$path"
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .withBearerAuth()
+        val isUnauthenticatedPath = path == "/api/mesh/join" ||
+            path == "/api/health" ||
+            path.startsWith("/api/mesh/join-requests/")
+        val reqBuilder = Request.Builder().url(url)
+        if (includeAuth && !isUnauthenticatedPath) {
+            reqBuilder.withBearerAuth(normalized)
+        }
+        extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
         when (method) {
             "GET" -> reqBuilder.get()
             "DELETE" -> reqBuilder.delete()
@@ -313,7 +321,7 @@ class RemoteClient(
         val url = buildDesktopFrameUrl(normalized, target = target, quality = quality)
         val req = Request.Builder()
             .url(url)
-            .withBearerAuth()
+            .withBearerAuth(normalized)
             .header("Accept", "image/jpeg, image/*")
             .get()
             .build()
@@ -395,8 +403,12 @@ class RemoteClient(
         }
     }
 
-    suspend fun joinViaPairingUri(uri: String): MeshJoinBootstrap {
+    suspend fun joinViaPairingUri(
+        uri: String,
+        onPendingApproval: ((sasCode: String, requestId: String) -> Unit)? = null,
+    ): MeshJoinBootstrap {
         val parsed = ParsedPairingUri.parse(uri).getOrThrow()
+        val expectedHost = normalizeBaseUrl(parsed.hostUrl)
         val req = MeshJoinRequest(
             inviteId = parsed.inviteId,
             token = parsed.token,
@@ -406,13 +418,63 @@ class RemoteClient(
             peerId = getOrCreateLocalPeerId(),
         )
         val body = json.encodeToString(req)
-        val bootstrap = requestJson<MeshJoinResponse>(parsed.hostUrl, "POST", "/api/mesh/join", body).bootstrap
-        val targetHost = bootstrap.hostUrl.ifBlank { parsed.hostUrl }
-        saveHostUrl(targetHost, name = bootstrap.inviterName.ifBlank { parsed.hostname })
+        val joinResp = requestJson<MeshJoinResponse>(
+            baseUrl = expectedHost,
+            method = "POST",
+            path = "/api/mesh/join",
+            bodyJson = body,
+            includeAuth = false,
+        )
+
+        val bootstrap = if (joinResp.status.equals("pending", ignoreCase = true) && joinResp.requestId.isNotBlank()) {
+            if (joinResp.pollNonce.isBlank()) {
+                throw RemoteApiException("Missing poll nonce for pending pairing request", 502)
+            }
+            onPendingApproval?.invoke(joinResp.sasCode, joinResp.requestId)
+            pollJoinRequestApproval(expectedHost, joinResp.requestId, joinResp.pollNonce)
+        } else {
+            joinResp.bootstrap ?: throw RemoteApiException("Pairing response missing bootstrap", 502)
+        }
+
+        // CRIT-2 / MED-2: Validate bootstrap.hostUrl matches the scanned QR hostUrl.
+        if (bootstrap.hostUrl.isNotBlank()) {
+            val returnedHost = normalizeBaseUrl(bootstrap.hostUrl)
+            if (!returnedHost.equals(expectedHost, ignoreCase = true)) {
+                throw RemoteApiException("Host URL mismatch in pairing bootstrap", 400)
+            }
+        }
+
+        saveHostUrl(expectedHost, name = bootstrap.inviterName.ifBlank { parsed.hostname })
         if (bootstrap.sessionToken.isNotBlank() || bootstrap.meshId.isNotBlank()) {
-            saveMeshSession(bootstrap.meshId, bootstrap.sessionToken)
+            saveMeshSession(bootstrap.meshId, bootstrap.sessionToken, expectedHost)
         }
         return bootstrap
+    }
+
+    private suspend fun pollJoinRequestApproval(
+        hostUrl: String,
+        requestId: String,
+        pollNonce: String,
+    ): MeshJoinBootstrap {
+        val encId = URLEncoder.encode(requestId, "UTF-8")
+        val deadlineMs = System.currentTimeMillis() + 95_000L
+        while (System.currentTimeMillis() < deadlineMs) {
+            val poll = requestJson<MeshJoinResponse>(
+                baseUrl = hostUrl,
+                method = "GET",
+                path = "/api/mesh/join-requests/$encId",
+                includeAuth = false,
+                extraHeaders = mapOf("X-Pebble-Join-Nonce" to pollNonce),
+            )
+            when (poll.status.lowercase()) {
+                "approved" -> return poll.bootstrap
+                    ?: throw RemoteApiException("Approved pairing response missing bootstrap", 502)
+                "rejected" -> throw RemoteApiException("Pairing request rejected by host", 403)
+                "expired" -> throw RemoteApiException("Pairing request expired", 408)
+                else -> delay(1_000L)
+            }
+        }
+        throw RemoteApiException("Pairing confirmation timed out", 408)
     }
 
     suspend fun refreshMeshPeers(baseUrl: String = getSavedHostUrl()): List<MeshPeer> =
@@ -445,11 +507,11 @@ class RemoteClient(
 
         val videoReq = Request.Builder()
             .url(buildV2VideoWsUrl(normalized, displayId, codec, quality, fps, target))
-            .withBearerAuth()
+            .withBearerAuth(normalized)
             .build()
         val controlReq = Request.Builder()
             .url(buildV2ControlWsUrl(normalized, displayId, target))
-            .withBearerAuth()
+            .withBearerAuth(normalized)
             .build()
 
         // Open Video WS and Control WS in parallel with zero serial HTTP blocking
@@ -552,7 +614,7 @@ class RemoteClient(
 
         val audioReq = Request.Builder()
             .url(buildV2AudioWsUrl(normalized, displayId, target))
-            .withBearerAuth()
+            .withBearerAuth(normalized)
             .build()
 
         audioWebSocket = httpClient.newWebSocket(

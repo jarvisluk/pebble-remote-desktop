@@ -1,12 +1,68 @@
 package server
 
 import (
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 )
+
+const (
+	localSessionCookieName = "pebble_local_session"
+	localTokenHeaderName   = "X-Pebble-Local-Token"
+)
+
+type authPrincipal struct {
+	IsHost bool
+	PeerID string
+}
+
+type authPrincipalContextKey struct{}
+
+func withAuthPrincipal(ctx context.Context, p authPrincipal) context.Context {
+	return context.WithValue(ctx, authPrincipalContextKey{}, p)
+}
+
+func authPrincipalFromContext(ctx context.Context) (authPrincipal, bool) {
+	if ctx == nil {
+		return authPrincipal{}, false
+	}
+	p, ok := ctx.Value(authPrincipalContextKey{}).(authPrincipal)
+	return p, ok
+}
+
+func isHostRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	p, ok := authPrincipalFromContext(r.Context())
+	return ok && p.IsHost
+}
+
+func requestPeerID(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	p, ok := authPrincipalFromContext(r.Context())
+	if !ok || p.IsHost {
+		return ""
+	}
+	return p.PeerID
+}
+
+func generateLocalSessionToken() string {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		panic("failed to generate local session token: " + err.Error())
+	}
+	return hex.EncodeToString(buf)
+}
 
 func hashSessionToken(token string) string {
 	token = strings.TrimSpace(token)
@@ -30,6 +86,98 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func remoteIPString(remoteAddr string) string {
+	addr := strings.TrimSpace(remoteAddr)
+	if addr == "" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = strings.Trim(addr, "[]")
+	}
+	if ip := net.ParseIP(strings.TrimSpace(host)); ip != nil {
+		return ip.String()
+	}
+	return strings.TrimSpace(host)
+}
+
+func normalizeOriginHostPort(scheme, rawHost string) string {
+	host := strings.ToLower(strings.TrimSpace(rawHost))
+	if host == "" {
+		return ""
+	}
+	h, port, err := net.SplitHostPort(host)
+	if err != nil {
+		h = strings.Trim(host, "[]")
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(strings.ToLower(strings.TrimSpace(h)), strings.TrimSpace(port))
+}
+
+func requestScheme(r *http.Request) string {
+	if r != nil && r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+// isSameOrigin checks whether rawOrigin strictly matches the scheme and host:port of r.
+func isSameOrigin(rawOrigin string, r *http.Request) bool {
+	rawOrigin = strings.TrimSpace(rawOrigin)
+	if rawOrigin == "" || r == nil {
+		return false
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if reqHost == "" {
+		return false
+	}
+	u, err := url.Parse(rawOrigin)
+	if err != nil {
+		return false
+	}
+	originScheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if originScheme != "http" && originScheme != "https" {
+		return false
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return false
+	}
+	reqScheme := requestScheme(r)
+	if originScheme != reqScheme {
+		return false
+	}
+	return normalizeOriginHostPort(originScheme, u.Host) == normalizeOriginHostPort(reqScheme, reqHost)
+}
+
+// isSameOriginRequest allows native clients without an Origin header, and strictly
+// enforces exact same-origin host matching whenever an Origin header is present.
+func isSameOriginRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	return isSameOrigin(origin, r)
+}
+
+func isJoinRequestPollPath(method, path string) bool {
+	if method != http.MethodGet {
+		return false
+	}
+	const prefix = "/api/mesh/join-requests/"
+	if !strings.HasPrefix(path, prefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(path, prefix)
+	return rest != "" && !strings.Contains(rest, "/")
+}
+
 func isAuthWhitelistedRequest(r *http.Request) bool {
 	path := r.URL.Path
 	// Health probe is always public.
@@ -38,6 +186,10 @@ func isAuthWhitelistedRequest(r *http.Request) bool {
 	}
 	// Mesh pairing join endpoint authenticates via invite enrollToken.
 	if r.Method == http.MethodPost && path == "/api/mesh/join" {
+		return true
+	}
+	// Mesh join-request poll endpoint authenticates via X-Pebble-Join-Nonce.
+	if isJoinRequestPollPath(r.Method, path) {
 		return true
 	}
 	// Static web UI assets (non-/api/ and non-/ws/ paths) are allowed.
@@ -50,9 +202,6 @@ func isAuthWhitelistedRequest(r *http.Request) bool {
 func allowsQueryToken(r *http.Request) bool {
 	path := r.URL.Path
 	if strings.HasPrefix(path, "/ws/") || path == "/api/events" {
-		return true
-	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
 		return true
 	}
 	switch path {
@@ -77,21 +226,124 @@ func extractRequestToken(r *http.Request) string {
 	return ""
 }
 
+func (s *Server) matchesLocalSessionToken(candidate string) bool {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" || s.localSessionToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(s.localSessionToken)) == 1
+}
+
+func (s *Server) authenticateLocalSession(r *http.Request) bool {
+	if !isLoopbackRemoteAddr(r.RemoteAddr) {
+		return false
+	}
+	if cookie, err := r.Cookie(localSessionCookieName); err == nil && s.matchesLocalSessionToken(cookie.Value) {
+		return true
+	}
+	if s.matchesLocalSessionToken(r.Header.Get(localTokenHeaderName)) {
+		return true
+	}
+	if s.matchesLocalSessionToken(extractRequestToken(r)) {
+		return true
+	}
+	return false
+}
+
+func (s *Server) maybeSetLocalSessionCookie(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		return
+	}
+	if r.URL.Path != "/" && r.URL.Path != "/index.html" {
+		return
+	}
+	if !isLoopbackRemoteAddr(r.RemoteAddr) || !isSameOriginRequest(r) {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     localSessionCookieName,
+		Value:    s.localSessionToken,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isLoopbackRemoteAddr(r.RemoteAddr) {
+		if isAuthWhitelistedRequest(r) {
+			s.maybeSetLocalSessionCookie(w, r)
 			next.ServeHTTP(w, r)
 			return
 		}
-		if isAuthWhitelistedRequest(r) {
-			next.ServeHTTP(w, r)
+		if s.authenticateLocalSession(r) {
+			next.ServeHTTP(w, r.WithContext(withAuthPrincipal(r.Context(), authPrincipal{IsHost: true})))
 			return
 		}
 		token := extractRequestToken(r)
-		if !s.meshPairing.validateSessionToken(token) {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
+		if peerID, ok := s.meshPairing.validateSessionTokenPeer(token); ok {
+			next.ServeHTTP(w, r.WithContext(withAuthPrincipal(r.Context(), authPrincipal{IsHost: false, PeerID: peerID})))
 			return
 		}
-		next.ServeHTTP(w, r)
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error": "unauthorized",
+			"code":  "unauthorized",
+		})
 	})
+}
+
+// peerSessionTracker tracks active long-lived peer connections (WebSocket & SSE)
+// keyed by peer ID so revoking a peer immediately terminates all live sessions.
+type peerSessionTracker struct {
+	mu     sync.Mutex
+	nextID uint64
+	conns  map[string]map[uint64]context.CancelFunc
+}
+
+func newPeerSessionTracker() *peerSessionTracker {
+	return &peerSessionTracker{
+		conns: make(map[string]map[uint64]context.CancelFunc),
+	}
+}
+
+func (t *peerSessionTracker) register(peerID string, cancel context.CancelFunc) func() {
+	peerID = strings.TrimSpace(peerID)
+	if t == nil || peerID == "" || cancel == nil {
+		return func() {}
+	}
+	t.mu.Lock()
+	t.nextID++
+	id := t.nextID
+	if t.conns[peerID] == nil {
+		t.conns[peerID] = make(map[uint64]context.CancelFunc)
+	}
+	t.conns[peerID][id] = cancel
+	t.mu.Unlock()
+
+	return func() {
+		t.mu.Lock()
+		if m := t.conns[peerID]; m != nil {
+			delete(m, id)
+			if len(m) == 0 {
+				delete(t.conns, peerID)
+			}
+		}
+		t.mu.Unlock()
+	}
+}
+
+func (t *peerSessionTracker) revoke(peerID string) int {
+	peerID = strings.TrimSpace(peerID)
+	if t == nil || peerID == "" {
+		return 0
+	}
+	t.mu.Lock()
+	m := t.conns[peerID]
+	delete(t.conns, peerID)
+	t.mu.Unlock()
+
+	for _, cancel := range m {
+		cancel()
+	}
+	return len(m)
 }

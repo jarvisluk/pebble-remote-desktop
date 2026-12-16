@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,23 +21,75 @@ import (
 func newMeshTestServer(t *testing.T, dataDir string, now *time.Time, lanIPs []net.IP) *Server {
 	t.Helper()
 	srv := New(Config{
-		Version:    "0.1.0",
-		NodeID:     "node_macmini_01",
-		Hostname:   "Zippy Mac Mini",
-		DataDir:    dataDir,
-		ListenAddr: "0.0.0.0:7890",
+		Version:     "0.1.0",
+		NodeID:      "node_macmini_01",
+		Hostname:    "Zippy Mac Mini",
+		DataDir:     dataDir,
+		ListenAddr:  "0.0.0.0:7890",
+		OwnerAuthFn: allowTestOwnerAuth,
 	})
 	srv.meshPairing.nowFn = func() time.Time { return *now }
 	srv.meshPairing.lanIPsFn = func() []net.IP { return lanIPs }
 	return srv
 }
 
+type pendingJoinPayload struct {
+	Status    string `json:"status"`
+	RequestID string `json:"requestId"`
+	SASCode   string `json:"sasCode"`
+	PollNonce string `json:"pollNonce"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+func completeApprovedJoin(t *testing.T, srv *Server, remoteAddr string, joinBody map[string]any) MeshBootstrap {
+	t.Helper()
+	h := srv.Handler()
+	hostH := hostTestHandler(srv)
+
+	joinRec := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/join", remoteAddr, "", joinBody)
+	if joinRec.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/mesh/join status = %d, want 202, body = %s", joinRec.Code, joinRec.Body.String())
+	}
+	var pending pendingJoinPayload
+	if err := json.Unmarshal(joinRec.Body.Bytes(), &pending); err != nil {
+		t.Fatalf("unmarshal pending join: %v", err)
+	}
+	if pending.Status != "pending" || pending.RequestID == "" || len(pending.SASCode) != 6 || pending.PollNonce == "" {
+		t.Fatalf("unexpected pending join payload: %+v", pending)
+	}
+
+	approveRec := doJSON(t, hostH, http.MethodPost, "/api/mesh/join-requests/"+pending.RequestID+"/approve", nil)
+	if approveRec.Code != http.StatusOK {
+		t.Fatalf("POST approve status = %d, body = %s", approveRec.Code, approveRec.Body.String())
+	}
+
+	pollReq := httptest.NewRequest(http.MethodGet, "/api/mesh/join-requests/"+pending.RequestID, nil)
+	pollReq.RemoteAddr = remoteAddr
+	pollReq.Header.Set(joinPollNonceHeader, pending.PollNonce)
+	pollRec := httptest.NewRecorder()
+	h.ServeHTTP(pollRec, pollReq)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("GET poll status = %d, body = %s", pollRec.Code, pollRec.Body.String())
+	}
+	var pollResp struct {
+		Status    string        `json:"status"`
+		Bootstrap MeshBootstrap `json:"bootstrap"`
+	}
+	if err := json.Unmarshal(pollRec.Body.Bytes(), &pollResp); err != nil {
+		t.Fatalf("unmarshal poll: %v", err)
+	}
+	if pollResp.Status != "approved" {
+		t.Fatalf("poll status = %q, want approved", pollResp.Status)
+	}
+	return pollResp.Bootstrap
+}
+
 func TestMeshInviteCreateAndQRURIParsing(t *testing.T) {
 	now := time.Date(2026, 12, 17, 1, 30, 0, 0, time.UTC)
 	srv := newMeshTestServer(t, t.TempDir(), &now, []net.IP{net.ParseIP("192.168.1.42")})
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
-	// POST /api/mesh/invites with empty body uses defaults (ttlSeconds=600, maxUses=5).
+	// POST /api/mesh/invites with empty body uses hardened defaults (ttlSeconds=120, maxUses=1).
 	rec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/mesh/invites status = %d, body = %s", rec.Code, rec.Body.String())
@@ -67,10 +120,10 @@ func TestMeshInviteCreateAndQRURIParsing(t *testing.T) {
 	if inv.PeerID != "node_macmini_01" || inv.Hostname != "Zippy Mac Mini" {
 		t.Fatalf("unexpected peer/hostname: %+v", inv)
 	}
-	if inv.TTLSeconds != 600 || inv.MaxUses != 5 || inv.UsedCount != 0 {
+	if inv.TTLSeconds != 120 || inv.MaxUses != 1 || inv.UsedCount != 0 {
 		t.Fatalf("unexpected invite limits: %+v", inv)
 	}
-	if inv.CreatedAt != "2026-12-17T01:30:00Z" || inv.ExpiresAt != "2026-12-17T01:40:00Z" {
+	if inv.CreatedAt != "2026-12-17T01:30:00Z" || inv.ExpiresAt != "2026-12-17T01:32:00Z" {
 		t.Fatalf("unexpected timestamps: created=%s expires=%s", inv.CreatedAt, inv.ExpiresAt)
 	}
 
@@ -106,15 +159,16 @@ func TestMeshInviteCreateAndQRURIParsing(t *testing.T) {
 func TestMeshInviteHostURLFallbackToHostname(t *testing.T) {
 	now := time.Date(2026, 12, 17, 1, 30, 0, 0, time.UTC)
 	srv := New(Config{
-		Version:    "0.1.0",
-		NodeID:     "node_fallback",
-		Hostname:   "mac-mini.local",
-		ListenAddr: "127.0.0.1:7890",
+		Version:     "0.1.0",
+		NodeID:      "node_fallback",
+		Hostname:    "mac-mini.local",
+		ListenAddr:  "127.0.0.1:7890",
+		OwnerAuthFn: allowTestOwnerAuth,
 	})
 	srv.meshPairing.nowFn = func() time.Time { return now }
 	srv.meshPairing.lanIPsFn = func() []net.IP { return nil }
 
-	rec := doJSON(t, srv.Handler(), http.MethodPost, "/api/mesh/invites", map[string]any{
+	rec := doJSON(t, hostTestHandler(srv), http.MethodPost, "/api/mesh/invites", map[string]any{
 		"ttlSeconds": 120,
 		"maxUses":    2,
 	})
@@ -135,14 +189,15 @@ func TestMeshInviteHostURLFallbackToHostname(t *testing.T) {
 	}
 }
 
-func TestMeshJoinValidWrongTokenAndPersistence(t *testing.T) {
+func TestMeshJoinValidWrongTokenConflictAndPersistence(t *testing.T) {
 	dataDir := t.TempDir()
 	now := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC)
 	srv := newMeshTestServer(t, dataDir, &now, []net.IP{net.ParseIP("10.0.0.15")})
 	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
 	// Create invite
-	rec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", map[string]any{
+	rec := doJSON(t, hostH, http.MethodPost, "/api/mesh/invites", map[string]any{
 		"ttlSeconds": 300,
 		"maxUses":    3,
 	})
@@ -157,7 +212,7 @@ func TestMeshJoinValidWrongTokenAndPersistence(t *testing.T) {
 	token := u.Query().Get("token")
 
 	// Wrong token must be rejected with 401 and must not consume a use.
-	badRec := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+	badRec := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/join", "10.0.0.50:4444", "", map[string]any{
 		"inviteId":   invResp.Invite.ID,
 		"token":      strings.Repeat("0", 64),
 		"deviceName": "Rogue Phone",
@@ -169,8 +224,8 @@ func TestMeshJoinValidWrongTokenAndPersistence(t *testing.T) {
 		t.Fatalf("wrong token status = %d, want 401, body = %s", badRec.Code, badRec.Body.String())
 	}
 
-	// Valid join
-	joinRec := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+	// Valid join + host approval
+	bs := completeApprovedJoin(t, srv, "10.0.0.51:4444", map[string]any{
 		"inviteId":   invResp.Invite.ID,
 		"token":      token,
 		"deviceName": "Jarvis iPhone 16 Pro",
@@ -178,16 +233,6 @@ func TestMeshJoinValidWrongTokenAndPersistence(t *testing.T) {
 		"arch":       "arm64",
 		"peerId":     "ios_peer_abc",
 	})
-	if joinRec.Code != http.StatusOK {
-		t.Fatalf("valid join status = %d, body = %s", joinRec.Code, joinRec.Body.String())
-	}
-	var joinResp struct {
-		Bootstrap MeshBootstrap `json:"bootstrap"`
-	}
-	if err := json.Unmarshal(joinRec.Body.Bytes(), &joinResp); err != nil {
-		t.Fatalf("unmarshal join: %v", err)
-	}
-	bs := joinResp.Bootstrap
 	wantMeshID := mesh.MeshIDFromSeed("node_macmini_01")
 	if bs.MeshID != wantMeshID {
 		t.Fatalf("meshId = %q, want %q", bs.MeshID, wantMeshID)
@@ -211,23 +256,23 @@ func TestMeshJoinValidWrongTokenAndPersistence(t *testing.T) {
 		t.Fatalf("expected persisted peers file at %s: %v", peersPath, err)
 	}
 
-	// Re-joining with same peerId updates existing peer instead of duplicating.
+	// HIGH-1: Re-joining with already-paired peerId MUST be rejected with 409 Conflict (no silent overwrite).
 	now = now.Add(30 * time.Second)
-	joinRec2 := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+	dupRec := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/join", "10.0.0.52:4444", "", map[string]any{
 		"inviteId":   invResp.Invite.ID,
 		"token":      token,
-		"deviceName": "Jarvis iPhone 16 Pro (Renamed)",
+		"deviceName": "Hijacked Phone",
 		"os":         "ios",
 		"arch":       "arm64",
 		"peerId":     "ios_peer_abc",
 	})
-	if joinRec2.Code != http.StatusOK {
-		t.Fatalf("second join status = %d, body = %s", joinRec2.Code, joinRec2.Body.String())
+	if dupRec.Code != http.StatusConflict {
+		t.Fatalf("duplicate peerId join status = %d, want 409, body = %s", dupRec.Code, dupRec.Body.String())
 	}
 
-	// Verify a fresh Server initialized with the same dataDir loads the persisted peer.
+	// Verify a fresh Server initialized with the same dataDir loads the original persisted peer unchanged.
 	srvReloaded := newMeshTestServer(t, dataDir, &now, []net.IP{net.ParseIP("10.0.0.15")})
-	peersRec := doJSON(t, srvReloaded.Handler(), http.MethodGet, "/api/mesh/peers", nil)
+	peersRec := doJSON(t, hostTestHandler(srvReloaded), http.MethodGet, "/api/mesh/peers", nil)
 	if peersRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/mesh/peers status = %d", peersRec.Code)
 	}
@@ -237,11 +282,8 @@ func TestMeshJoinValidWrongTokenAndPersistence(t *testing.T) {
 	if err := json.Unmarshal(peersRec.Body.Bytes(), &peersResp); err != nil {
 		t.Fatalf("unmarshal peers: %v", err)
 	}
-	if len(peersResp.Peers) != 1 || peersResp.Peers[0].DeviceName != "Jarvis iPhone 16 Pro (Renamed)" {
+	if len(peersResp.Peers) != 1 || peersResp.Peers[0].DeviceName != "Jarvis iPhone 16 Pro" {
 		t.Fatalf("unexpected reloaded peers: %+v", peersResp.Peers)
-	}
-	if peersResp.Peers[0].JoinedAt != "2026-12-17T02:00:00Z" || peersResp.Peers[0].LastSeenAt != "2026-12-17T02:00:30Z" {
-		t.Fatalf("expected joinedAt preserved and lastSeenAt updated: %+v", peersResp.Peers[0])
 	}
 }
 
@@ -249,9 +291,10 @@ func TestMeshInviteTTLExpiryAndMaxUsesExhaustion(t *testing.T) {
 	now := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
 	srv := newMeshTestServer(t, t.TempDir(), &now, []net.IP{net.ParseIP("192.168.50.10")})
 	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
 	// 1. Test TTL expiry
-	rec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", map[string]any{
+	rec := doJSON(t, hostH, http.MethodPost, "/api/mesh/invites", map[string]any{
 		"ttlSeconds": 60,
 		"maxUses":    5,
 	})
@@ -264,7 +307,7 @@ func TestMeshInviteTTLExpiryAndMaxUsesExhaustion(t *testing.T) {
 
 	// Advance clock past TTL
 	now = now.Add(61 * time.Second)
-	joinExp := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+	joinExp := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/join", "192.168.50.20:5555", "", map[string]any{
 		"inviteId":   expInv.Invite.ID,
 		"token":      expToken,
 		"deviceName": "Late Pixel",
@@ -277,7 +320,7 @@ func TestMeshInviteTTLExpiryAndMaxUsesExhaustion(t *testing.T) {
 	}
 
 	// GET /api/mesh/invites should return empty non-null slices after pruning.
-	listRec := doJSON(t, h, http.MethodGet, "/api/mesh/invites", nil)
+	listRec := doJSON(t, hostH, http.MethodGet, "/api/mesh/invites", nil)
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/mesh/invites status = %d", listRec.Code)
 	}
@@ -293,7 +336,7 @@ func TestMeshInviteTTLExpiryAndMaxUsesExhaustion(t *testing.T) {
 	}
 
 	// 2. Test maxUses exhaustion
-	rec2 := doJSON(t, h, http.MethodPost, "/api/mesh/invites", map[string]any{
+	rec2 := doJSON(t, hostH, http.MethodPost, "/api/mesh/invites", map[string]any{
 		"ttlSeconds": 300,
 		"maxUses":    2,
 	})
@@ -305,7 +348,7 @@ func TestMeshInviteTTLExpiryAndMaxUsesExhaustion(t *testing.T) {
 	maxToken := maxURI.Query().Get("token")
 
 	for i, name := range []string{"Device 1", "Device 2"} {
-		jr := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+		_ = completeApprovedJoin(t, srv, "192.168.50."+strconv.Itoa(30+i)+":5555", map[string]any{
 			"inviteId":   maxInv.Invite.ID,
 			"token":      maxToken,
 			"deviceName": name,
@@ -313,13 +356,10 @@ func TestMeshInviteTTLExpiryAndMaxUsesExhaustion(t *testing.T) {
 			"arch":       "arm64",
 			"peerId":     name,
 		})
-		if jr.Code != http.StatusOK {
-			t.Fatalf("join #%d status = %d, body = %s", i+1, jr.Code, jr.Body.String())
-		}
 	}
 
-	// 3rd join must fail because maxUses=2 is exhausted.
-	jr3 := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+	// 3rd join must fail because maxUses=2 is exhausted (burned immediately on join).
+	jr3 := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/join", "192.168.50.33:5555", "", map[string]any{
 		"inviteId":   maxInv.Invite.ID,
 		"token":      maxToken,
 		"deviceName": "Device 3",
@@ -332,7 +372,7 @@ func TestMeshInviteTTLExpiryAndMaxUsesExhaustion(t *testing.T) {
 	}
 
 	// GET /api/mesh/invites should prune exhausted invite and still list the 2 paired peers.
-	listRec2 := doJSON(t, h, http.MethodGet, "/api/mesh/invites", nil)
+	listRec2 := doJSON(t, hostH, http.MethodGet, "/api/mesh/invites", nil)
 	_ = json.Unmarshal(listRec2.Body.Bytes(), &listResp)
 	if len(listResp.Invites) != 0 {
 		t.Fatalf("expected exhausted invite pruned, got %d", len(listResp.Invites))
@@ -346,9 +386,9 @@ func TestMeshPeerListAndRevocation(t *testing.T) {
 	dataDir := t.TempDir()
 	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
 	srv := newMeshTestServer(t, dataDir, &now, []net.IP{net.ParseIP("192.168.1.99")})
-	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
-	rec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", nil)
+	rec := doJSON(t, hostH, http.MethodPost, "/api/mesh/invites", nil)
 	var invResp struct {
 		Invite MeshInvite `json:"invite"`
 	}
@@ -356,7 +396,7 @@ func TestMeshPeerListAndRevocation(t *testing.T) {
 	u, _ := url.Parse(invResp.Invite.URI)
 	token := u.Query().Get("token")
 
-	joinRec := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+	bs := completeApprovedJoin(t, srv, "192.168.1.80:4000", map[string]any{
 		"inviteId":   invResp.Invite.ID,
 		"token":      token,
 		"deviceName": "iPad Pro",
@@ -364,17 +404,10 @@ func TestMeshPeerListAndRevocation(t *testing.T) {
 		"arch":       "arm64",
 		"peerId":     "ipad_peer_01",
 	})
-	if joinRec.Code != http.StatusOK {
-		t.Fatalf("join status = %d, body = %s", joinRec.Code, joinRec.Body.String())
-	}
-	var joinResp struct {
-		Bootstrap MeshBootstrap `json:"bootstrap"`
-	}
-	_ = json.Unmarshal(joinRec.Body.Bytes(), &joinResp)
-	peerRecordID := joinResp.Bootstrap.Peers[0].ID
+	peerRecordID := bs.Peers[0].ID
 
 	// DELETE /api/mesh/peers/{id}
-	delRec := doJSON(t, h, http.MethodDelete, "/api/mesh/peers/"+peerRecordID, nil)
+	delRec := doJSON(t, hostH, http.MethodDelete, "/api/mesh/peers/"+peerRecordID, nil)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("DELETE peer status = %d, body = %s", delRec.Code, delRec.Body.String())
 	}
@@ -385,13 +418,13 @@ func TestMeshPeerListAndRevocation(t *testing.T) {
 	}
 
 	// Deleting again returns 404.
-	delAgain := doJSON(t, h, http.MethodDelete, "/api/mesh/peers/"+peerRecordID, nil)
+	delAgain := doJSON(t, hostH, http.MethodDelete, "/api/mesh/peers/"+peerRecordID, nil)
 	if delAgain.Code != http.StatusNotFound {
 		t.Fatalf("DELETE missing peer status = %d, want 404", delAgain.Code)
 	}
 
 	// Verify peer list is empty both in memory and after reload.
-	listRec := doJSON(t, h, http.MethodGet, "/api/mesh/peers", nil)
+	listRec := doJSON(t, hostH, http.MethodGet, "/api/mesh/peers", nil)
 	var peersResp struct {
 		Peers []MeshPeer `json:"peers"`
 	}
@@ -401,7 +434,7 @@ func TestMeshPeerListAndRevocation(t *testing.T) {
 	}
 
 	srvReloaded := newMeshTestServer(t, dataDir, &now, []net.IP{net.ParseIP("192.168.1.99")})
-	listReloaded := doJSON(t, srvReloaded.Handler(), http.MethodGet, "/api/mesh/peers", nil)
+	listReloaded := doJSON(t, hostTestHandler(srvReloaded), http.MethodGet, "/api/mesh/peers", nil)
 	_ = json.Unmarshal(listReloaded.Body.Bytes(), &peersResp)
 	if len(peersResp.Peers) != 0 {
 		t.Fatalf("expected 0 persisted peers after revoke, got %d", len(peersResp.Peers))
@@ -412,8 +445,9 @@ func TestMeshPairingConcurrentAccess(t *testing.T) {
 	now := time.Date(2026, 12, 17, 5, 0, 0, 0, time.UTC)
 	srv := newMeshTestServer(t, t.TempDir(), &now, []net.IP{net.ParseIP("192.168.1.10")})
 	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
-	rec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", map[string]any{
+	rec := doJSON(t, hostH, http.MethodPost, "/api/mesh/invites", map[string]any{
 		"ttlSeconds": 600,
 		"maxUses":    5,
 	})
@@ -426,28 +460,28 @@ func TestMeshPairingConcurrentAccess(t *testing.T) {
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	okCount := 0
+	acceptedCount := 0
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			jr := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+			jr := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/join", "192.168.1."+strconv.Itoa(100+idx)+":5000", "", map[string]any{
 				"inviteId":   invResp.Invite.ID,
 				"token":      token,
 				"deviceName": "Concurrent Device",
 				"os":         "ios",
 				"arch":       "arm64",
 			})
-			if jr.Code == http.StatusOK {
+			if jr.Code == http.StatusAccepted {
 				mu.Lock()
-				okCount++
+				acceptedCount++
 				mu.Unlock()
 			}
 		}(i)
 	}
 	wg.Wait()
-	if okCount != 5 {
-		t.Fatalf("expected exactly 5 concurrent joins to succeed for maxUses=5, got %d", okCount)
+	if acceptedCount != 5 {
+		t.Fatalf("expected exactly 5 concurrent joins to be accepted for maxUses=5, got %d", acceptedCount)
 	}
 }
 
@@ -524,13 +558,14 @@ func TestMeshPeersMergedWithPebbleDaemon(t *testing.T) {
 		DataDir:      t.TempDir(),
 		ListenAddr:   "0.0.0.0:7890",
 		PebbleClient: pebbleClient,
+		OwnerAuthFn:  allowTestOwnerAuth,
 	})
 	srv.meshPairing.nowFn = func() time.Time { return now }
 	srv.meshPairing.lanIPsFn = func() []net.IP { return []net.IP{net.ParseIP("192.168.31.86")} }
-	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
 	// GET /api/info should report pebbleLinked: true
-	infoRec := doJSON(t, h, http.MethodGet, "/api/info", nil)
+	infoRec := doJSON(t, hostH, http.MethodGet, "/api/info", nil)
 	if infoRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/info status = %d", infoRec.Code)
 	}
@@ -540,8 +575,8 @@ func TestMeshPeersMergedWithPebbleDaemon(t *testing.T) {
 		t.Fatalf("expected pebbleLinked=true in /api/info, got %+v", infoMap)
 	}
 
-	// Create invite and join a local iOS client peer.
-	invRec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", nil)
+	// Create invite and join a local iOS client peer via mandatory approval.
+	invRec := doJSON(t, hostH, http.MethodPost, "/api/mesh/invites", nil)
 	var invResp struct {
 		Invite MeshInvite `json:"invite"`
 	}
@@ -549,7 +584,7 @@ func TestMeshPeersMergedWithPebbleDaemon(t *testing.T) {
 	u, _ := url.Parse(invResp.Invite.URI)
 	token := u.Query().Get("token")
 
-	joinRec := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+	bs := completeApprovedJoin(t, srv, "192.168.31.90:5000", map[string]any{
 		"inviteId":   invResp.Invite.ID,
 		"token":      token,
 		"deviceName": "Jarvis iPhone",
@@ -557,21 +592,12 @@ func TestMeshPeersMergedWithPebbleDaemon(t *testing.T) {
 		"arch":       "arm64",
 		"peerId":     "ios_client_01",
 	})
-	if joinRec.Code != http.StatusOK {
-		t.Fatalf("POST /api/mesh/join status = %d, body = %s", joinRec.Code, joinRec.Body.String())
-	}
-	var joinResp struct {
-		Bootstrap MeshBootstrap `json:"bootstrap"`
-	}
-	if err := json.Unmarshal(joinRec.Body.Bytes(), &joinResp); err != nil {
-		t.Fatalf("unmarshal join: %v", err)
-	}
-	if len(joinResp.Bootstrap.Peers) != 3 {
-		t.Fatalf("expected 3 merged peers in bootstrap (2 Pebble hosts + 1 local iOS), got %d: %+v", len(joinResp.Bootstrap.Peers), joinResp.Bootstrap.Peers)
+	if len(bs.Peers) != 3 {
+		t.Fatalf("expected 3 merged peers in bootstrap (2 Pebble hosts + 1 local iOS), got %d: %+v", len(bs.Peers), bs.Peers)
 	}
 
 	// Verify GET /api/mesh/peers returns all 3 merged peers with exact fields.
-	peersRec := doJSON(t, h, http.MethodGet, "/api/mesh/peers", nil)
+	peersRec := doJSON(t, hostH, http.MethodGet, "/api/mesh/peers", nil)
 	if peersRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/mesh/peers status = %d", peersRec.Code)
 	}
@@ -599,7 +625,7 @@ func TestMeshPeersMergedWithPebbleDaemon(t *testing.T) {
 	}
 
 	// Verify GET /api/mesh/invites also includes merged peers.
-	invListRec := doJSON(t, h, http.MethodGet, "/api/mesh/invites", nil)
+	invListRec := doJSON(t, hostH, http.MethodGet, "/api/mesh/invites", nil)
 	var invListResp struct {
 		Peers []MeshPeer `json:"peers"`
 	}

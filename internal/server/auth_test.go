@@ -24,6 +24,7 @@ func doRemoteJSON(t *testing.T, handler http.Handler, method, path, remoteAddr, 
 		}
 	}
 	req := httptest.NewRequest(method, path, &buf)
+	req.Host = "127.0.0.1:7890"
 	req.RemoteAddr = remoteAddr
 	req.Header.Set("Content-Type", "application/json")
 	if bearerToken != "" {
@@ -34,29 +35,75 @@ func doRemoteJSON(t *testing.T, handler http.Handler, method, path, remoteAddr, 
 	return rec
 }
 
-func TestAuthMiddlewareLoopbackAndWhitelist(t *testing.T) {
+func TestAuthMiddlewareLoopbackRequiresSessionTokenAndCookieBootstrap(t *testing.T) {
 	uiFS := fstest.MapFS{
 		"static/index.html": {Data: []byte("<html>ok</html>")},
 	}
 	srv := New(Config{
-		Version:  "0.1.0",
-		NodeID:   "node-auth",
-		Hostname: "mac-mini.local",
-		DataDir:  t.TempDir(),
-		UI:       uiFS,
+		Version:     "0.1.0",
+		NodeID:      "node-auth",
+		Hostname:    "mac-mini.local",
+		DataDir:     t.TempDir(),
+		UI:          uiFS,
+		OwnerAuthFn: allowTestOwnerAuth,
 	})
 	h := srv.Handler()
 
-	// Loopback IPv4 & IPv6 bypass auth without any token.
+	// CRIT-1: Unauthenticated loopback requests MUST be rejected with 401 (no unconditional bypass).
 	for _, addr := range []string{"127.0.0.1:54321", "[::1]:54321"} {
 		rec := doRemoteJSON(t, h, http.MethodGet, "/api/info", addr, "", nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("loopback %s GET /api/info status = %d, want 200", addr, rec.Code)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated loopback %s GET /api/info status = %d, want 401", addr, rec.Code)
 		}
 	}
 
-	// Non-loopback whitelisted endpoints succeed without token.
+	// GET / from same-origin loopback mints HttpOnly; SameSite=Strict local session cookie.
+	rootReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	rootReq.Host = "127.0.0.1:7890"
+	rootReq.RemoteAddr = "127.0.0.1:54321"
+	rootRec := httptest.NewRecorder()
+	h.ServeHTTP(rootRec, rootReq)
+	if rootRec.Code != http.StatusOK {
+		t.Fatalf("loopback GET / status = %d, want 200", rootRec.Code)
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range rootRec.Result().Cookies() {
+		if c.Name == localSessionCookieName {
+			sessionCookie = c
+			break
+		}
+	}
+	if sessionCookie == nil || len(sessionCookie.Value) != 64 {
+		t.Fatalf("expected 64-char %s cookie, got %+v", localSessionCookieName, sessionCookie)
+	}
+	if !sessionCookie.HttpOnly || sessionCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("cookie must be HttpOnly + SameSite=Strict, got %+v", sessionCookie)
+	}
+
+	// Authenticated loopback with the minted cookie succeeds.
+	authedReq := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	authedReq.Host = "127.0.0.1:7890"
+	authedReq.RemoteAddr = "127.0.0.1:54321"
+	authedReq.AddCookie(sessionCookie)
+	authedRec := httptest.NewRecorder()
+	h.ServeHTTP(authedRec, authedReq)
+	if authedRec.Code != http.StatusOK {
+		t.Fatalf("loopback cookie GET /api/info status = %d, want 200", authedRec.Code)
+	}
+
+	// Same cookie from non-loopback IP MUST be rejected (localSessionToken is loopback-only).
 	remote := "192.168.1.88:41234"
+	stolenCookieReq := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	stolenCookieReq.Host = "192.168.1.42:7890"
+	stolenCookieReq.RemoteAddr = remote
+	stolenCookieReq.AddCookie(sessionCookie)
+	stolenRec := httptest.NewRecorder()
+	h.ServeHTTP(stolenRec, stolenCookieReq)
+	if stolenRec.Code != http.StatusUnauthorized {
+		t.Fatalf("remote with local cookie status = %d, want 401", stolenRec.Code)
+	}
+
+	// Non-loopback whitelisted endpoints succeed without token and do NOT receive local cookie.
 	healthRec := doRemoteJSON(t, h, http.MethodGet, "/api/health", remote, "", nil)
 	if healthRec.Code != http.StatusOK {
 		t.Fatalf("remote GET /api/health status = %d, want 200", healthRec.Code)
@@ -65,6 +112,11 @@ func TestAuthMiddlewareLoopbackAndWhitelist(t *testing.T) {
 	staticRec := doRemoteJSON(t, h, http.MethodGet, "/", remote, "", nil)
 	if staticRec.Code != http.StatusOK {
 		t.Fatalf("remote GET / status = %d, want 200", staticRec.Code)
+	}
+	for _, c := range staticRec.Result().Cookies() {
+		if c.Name == localSessionCookieName {
+			t.Fatalf("remote GET / must NOT receive %s cookie", localSessionCookieName)
+		}
 	}
 
 	// Protected API endpoints reject non-loopback requests without token with 401 {"error":"unauthorized"}.
@@ -77,6 +129,7 @@ func TestAuthMiddlewareLoopbackAndWhitelist(t *testing.T) {
 		{http.MethodGet, "/api/bootstrap"},
 		{http.MethodGet, "/api/diagnostics"},
 		{http.MethodGet, "/api/mesh/peers"},
+		{http.MethodGet, "/api/mesh/join-requests"},
 		{http.MethodGet, "/api/events"},
 		{http.MethodGet, "/ws/desktop/v2"},
 	} {
@@ -96,9 +149,10 @@ func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 	now := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
 	srv := newMeshTestServer(t, dataDir, &now, []net.IP{net.ParseIP("192.168.1.42")})
 	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
-	// 1. Create invite from loopback.
-	invRec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", nil)
+	// 1. Create invite from authenticated loopback host.
+	invRec := doJSON(t, hostH, http.MethodPost, "/api/mesh/invites", nil)
 	if invRec.Code != http.StatusCreated {
 		t.Fatalf("create invite status = %d, body = %s", invRec.Code, invRec.Body.String())
 	}
@@ -109,7 +163,7 @@ func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 	u, _ := url.Parse(invResp.Invite.URI)
 	enrollToken := u.Query().Get("token")
 
-	// 2. Join from non-loopback client (whitelisted route).
+	// 2. Join from non-loopback client -> 202 Accepted pending approval (NO sessionToken yet).
 	remote := "192.168.1.99:55123"
 	joinRec := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/join", remote, "", map[string]any{
 		"inviteId":   invResp.Invite.ID,
@@ -119,26 +173,57 @@ func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 		"arch":       "arm64",
 		"peerId":     "ios_auth_01",
 	})
-	if joinRec.Code != http.StatusOK {
-		t.Fatalf("remote join status = %d, body = %s", joinRec.Code, joinRec.Body.String())
+	if joinRec.Code != http.StatusAccepted {
+		t.Fatalf("remote join status = %d, want 202, body = %s", joinRec.Code, joinRec.Body.String())
 	}
-	if strings.Contains(joinRec.Body.String(), "sessionTokenHash") {
-		t.Fatalf("POST /api/mesh/join leaked sessionTokenHash: %s", joinRec.Body.String())
+	if strings.Contains(joinRec.Body.String(), "sessionToken") {
+		t.Fatalf("POST /api/mesh/join must not return sessionToken before host approval: %s", joinRec.Body.String())
+	}
+	var pendingResp struct {
+		Status    string `json:"status"`
+		RequestID string `json:"requestId"`
+		SASCode   string `json:"sasCode"`
+		PollNonce string `json:"pollNonce"`
+	}
+	if err := json.Unmarshal(joinRec.Body.Bytes(), &pendingResp); err != nil {
+		t.Fatalf("unmarshal pending join: %v", err)
+	}
+	if pendingResp.Status != "pending" || pendingResp.RequestID == "" || len(pendingResp.SASCode) != 6 || len(pendingResp.PollNonce) != 64 {
+		t.Fatalf("unexpected pending join response: %+v", pendingResp)
 	}
 
-	var joinResp struct {
+	// 3. Host approves pending join request (with OS owner auth).
+	approveRec := doJSON(t, hostH, http.MethodPost, "/api/mesh/join-requests/"+pendingResp.RequestID+"/approve", nil)
+	if approveRec.Code != http.StatusOK {
+		t.Fatalf("approve status = %d, body = %s", approveRec.Code, approveRec.Body.String())
+	}
+
+	// 4. Client polls with X-Pebble-Join-Nonce to receive bootstrap + sessionToken.
+	pollReq := httptest.NewRequest(http.MethodGet, "/api/mesh/join-requests/"+pendingResp.RequestID, nil)
+	pollReq.RemoteAddr = remote
+	pollReq.Header.Set(joinPollNonceHeader, pendingResp.PollNonce)
+	pollRec := httptest.NewRecorder()
+	h.ServeHTTP(pollRec, pollReq)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("poll status = %d, body = %s", pollRec.Code, pollRec.Body.String())
+	}
+	if strings.Contains(pollRec.Body.String(), "sessionTokenHash") {
+		t.Fatalf("poll leaked sessionTokenHash: %s", pollRec.Body.String())
+	}
+	var pollResp struct {
+		Status    string        `json:"status"`
 		Bootstrap MeshBootstrap `json:"bootstrap"`
 	}
-	if err := json.Unmarshal(joinRec.Body.Bytes(), &joinResp); err != nil {
-		t.Fatalf("unmarshal join: %v", err)
+	if err := json.Unmarshal(pollRec.Body.Bytes(), &pollResp); err != nil {
+		t.Fatalf("unmarshal poll: %v", err)
 	}
-	sessionToken := joinResp.Bootstrap.SessionToken
-	if len(sessionToken) != 64 {
-		t.Fatalf("unexpected sessionToken: %q", sessionToken)
+	sessionToken := pollResp.Bootstrap.SessionToken
+	if pollResp.Status != "approved" || len(sessionToken) != 64 {
+		t.Fatalf("unexpected approved poll: %+v", pollResp)
 	}
-	peerID := joinResp.Bootstrap.Peers[0].ID
+	peerID := pollResp.Bootstrap.Peers[0].ID
 
-	// 3. Verify mesh-peers.json stores SHA-256 hash and NOT plaintext token.
+	// 5. Verify mesh-peers.json stores SHA-256 hash and NOT plaintext token.
 	rawPeersFile, err := os.ReadFile(filepath.Join(dataDir, meshPeersFilename))
 	if err != nil {
 		t.Fatalf("read mesh-peers.json: %v", err)
@@ -151,7 +236,7 @@ func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 		t.Fatalf("mesh-peers.json missing expected sessionTokenHash %s", wantHash)
 	}
 
-	// 4. Verify non-loopback requests with wrong token fail (401), valid Bearer succeeds (200).
+	// 6. Verify non-loopback requests with wrong token fail (401), valid Bearer succeeds (200).
 	badRec := doRemoteJSON(t, h, http.MethodGet, "/api/info", remote, strings.Repeat("a", 64), nil)
 	if badRec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong bearer status = %d, want 401", badRec.Code)
@@ -174,7 +259,7 @@ func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 	}
 
 	// Query token is accepted on /ws/* (passes auth middleware, reaches WS upgrade check instead of 401)
-	// but NOT on standard REST /api/info.
+	// but NOT on standard REST /api/info even when a spoofed `Upgrade: websocket` header is sent.
 	wsQueryRec := doRemoteJSON(t, h, http.MethodGet, "/ws/desktop/v2?token="+sessionToken, remote, "", nil)
 	if wsQueryRec.Code == http.StatusUnauthorized {
 		t.Fatalf("WS with ?token= must pass auth middleware, got 401")
@@ -183,16 +268,24 @@ func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 	if restQueryRec.Code != http.StatusUnauthorized {
 		t.Fatalf("REST /api/info with ?token= must be rejected (401), got %d", restQueryRec.Code)
 	}
+	spoofUpgradeReq := httptest.NewRequest(http.MethodGet, "/api/info?token="+sessionToken, nil)
+	spoofUpgradeReq.RemoteAddr = remote
+	spoofUpgradeReq.Header.Set("Upgrade", "websocket")
+	spoofUpgradeRec := httptest.NewRecorder()
+	h.ServeHTTP(spoofUpgradeRec, spoofUpgradeReq)
+	if spoofUpgradeRec.Code != http.StatusUnauthorized {
+		t.Fatalf("REST /api/info with ?token= and spoofed Upgrade: websocket must be rejected (401), got %d", spoofUpgradeRec.Code)
+	}
 
-	// 5. Reload Server from same dataDir: persisted sessionTokenHash remains valid.
+	// 7. Reload Server from same dataDir: persisted sessionTokenHash remains valid.
 	srvReloaded := newMeshTestServer(t, dataDir, &now, []net.IP{net.ParseIP("192.168.1.42")})
 	reloadedRec := doRemoteJSON(t, srvReloaded.Handler(), http.MethodGet, "/api/info", remote, sessionToken, nil)
 	if reloadedRec.Code != http.StatusOK {
 		t.Fatalf("reloaded server valid bearer status = %d, want 200", reloadedRec.Code)
 	}
 
-	// 6. Revoke peer via DELETE /api/mesh/peers/{id} -> token immediately rejected (401).
-	delRec := doJSON(t, srvReloaded.Handler(), http.MethodDelete, "/api/mesh/peers/"+peerID, nil)
+	// 8. Revoke peer via DELETE /api/mesh/peers/{id} -> token immediately rejected (401).
+	delRec := doJSON(t, hostTestHandler(srvReloaded), http.MethodDelete, "/api/mesh/peers/"+peerID, nil)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("DELETE peer status = %d, body = %s", delRec.Code, delRec.Body.String())
 	}

@@ -101,7 +101,8 @@ class SecureStorage(
         const val SECURE_PREFS_NAME = "pebble_remote_secure_prefs"
         const val LEGACY_PREFS_NAME = "pebble_remote_desktop_prefs"
 
-        private const val KEY_ENC_SESSION_TOKEN = "enc_mesh_session_token"
+        private const val KEY_ENC_HOST_TOKENS = "enc_host_session_tokens"
+        private const val LEGACY_KEY_ENC_GLOBAL_SESSION_TOKEN = "enc_mesh_session_token"
         private const val KEY_ENC_SAVED_HOSTS = "enc_saved_hosts"
         private const val KEY_ACTIVE_HOST_URL = "active_host_url"
         private const val KEY_MESH_PEER_ID = "mesh_peer_id"
@@ -135,19 +136,17 @@ class SecureStorage(
         val legacyPeerId = legacy.getString(LEGACY_KEY_PEER_ID, "").orEmpty().trim()
         val legacyMeshId = legacy.getString(LEGACY_KEY_MESH_ID, "").orEmpty().trim()
 
-        if (legacyToken.isNotBlank() && getSessionToken().isBlank()) {
-            saveSessionToken(legacyToken)
-        }
         if (legacyPeerId.isNotBlank() && securePrefs.getString(KEY_MESH_PEER_ID, null).isNullOrBlank()) {
             securePrefs.edit().putString(KEY_MESH_PEER_ID, legacyPeerId).apply()
         }
         if (legacyMeshId.isNotBlank() && securePrefs.getString(KEY_MESH_ID, null).isNullOrBlank()) {
             securePrefs.edit().putString(KEY_MESH_ID, legacyMeshId).apply()
         }
-        if (legacyHost.isNotBlank() && getActiveHostUrl().isBlank()) {
+        var migratedHost = getActiveHostUrl()
+        if (legacyHost.isNotBlank() && migratedHost.isBlank()) {
             val normalized = normalizeMeshHostUrl(legacyHost)
             if (normalized.isNotBlank()) {
-                saveActiveHostUrl(normalized)
+                migratedHost = saveActiveHostUrl(normalized)
                 upsertHost(
                     SavedHost(
                         id = UUID.randomUUID().toString(),
@@ -157,38 +156,85 @@ class SecureStorage(
                 )
             }
         }
+        if (legacyToken.isNotBlank() && migratedHost.isNotBlank() && getSessionToken(migratedHost).isBlank()) {
+            saveSessionToken(legacyToken, migratedHost)
+        }
 
-        // Scrub plaintext token from legacy SharedPreferences immediately
+        // Scrub plaintext token from legacy SharedPreferences and any legacy unscoped global key.
         legacy.edit()
             .remove(LEGACY_KEY_SESSION_TOKEN)
             .apply()
-        securePrefs.edit().putBoolean(KEY_MIGRATED_V1, true).apply()
+        securePrefs.edit()
+            .remove(LEGACY_KEY_ENC_GLOBAL_SESSION_TOKEN)
+            .putBoolean(KEY_MIGRATED_V1, true)
+            .apply()
     }
 
-    fun getSessionToken(): String {
-        val enc = securePrefs.getString(KEY_ENC_SESSION_TOKEN, "").orEmpty()
-        if (enc.isBlank()) return ""
-        return cipher.decrypt(enc).orEmpty()
+    private fun hostTokenKey(hostUrl: String): String =
+        normalizeMeshHostUrl(hostUrl).lowercase()
+
+    private fun readHostTokensMap(): MutableMap<String, String> {
+        val enc = securePrefs.getString(KEY_ENC_HOST_TOKENS, "").orEmpty()
+        if (enc.isBlank()) return LinkedHashMap()
+        val decoded = cipher.decrypt(enc).orEmpty()
+        if (decoded.isBlank()) return LinkedHashMap()
+        return runCatching {
+            json.decodeFromString<Map<String, String>>(decoded).toMutableMap()
+        }.getOrDefault(LinkedHashMap())
     }
 
-    fun saveSessionToken(token: String) {
-        val clean = token.trim()
-        if (clean.isEmpty()) {
-            securePrefs.edit().remove(KEY_ENC_SESSION_TOKEN).apply()
+    private fun writeHostTokensMap(tokens: Map<String, String>) {
+        if (tokens.isEmpty()) {
+            securePrefs.edit()
+                .remove(KEY_ENC_HOST_TOKENS)
+                .remove(LEGACY_KEY_ENC_GLOBAL_SESSION_TOKEN)
+                .apply()
             return
         }
-        val enc = runCatching { cipher.encrypt(clean) }.getOrDefault("")
+        val payload = json.encodeToString(tokens)
+        val enc = runCatching { cipher.encrypt(payload) }.getOrDefault("")
         if (enc.isNotEmpty()) {
-            securePrefs.edit().putString(KEY_ENC_SESSION_TOKEN, enc).apply()
+            securePrefs.edit()
+                .putString(KEY_ENC_HOST_TOKENS, enc)
+                .remove(LEGACY_KEY_ENC_GLOBAL_SESSION_TOKEN)
+                .apply()
+        }
+    }
+
+    fun getSessionToken(hostUrl: String = getActiveHostUrl()): String {
+        val key = hostTokenKey(hostUrl)
+        if (key.isBlank()) return ""
+        return readHostTokensMap()[key].orEmpty()
+    }
+
+    fun saveSessionToken(token: String, hostUrl: String = getActiveHostUrl()) {
+        val key = hostTokenKey(hostUrl)
+        if (key.isBlank()) return
+        val clean = token.trim()
+        val tokens = readHostTokensMap()
+        if (clean.isEmpty()) {
+            tokens.remove(key)
+        } else {
+            tokens[key] = clean
+        }
+        writeHostTokensMap(tokens)
+    }
+
+    fun deleteSessionToken(hostUrl: String) {
+        val key = hostTokenKey(hostUrl)
+        if (key.isBlank()) return
+        val tokens = readHostTokensMap()
+        if (tokens.remove(key) != null) {
+            writeHostTokensMap(tokens)
         }
     }
 
     fun getMeshId(): String = securePrefs.getString(KEY_MESH_ID, "").orEmpty()
 
-    fun saveMeshSession(meshId: String, sessionToken: String) {
+    fun saveMeshSession(meshId: String, sessionToken: String, hostUrl: String = getActiveHostUrl()) {
         securePrefs.edit().putString(KEY_MESH_ID, meshId.trim()).apply()
         if (sessionToken.isNotBlank()) {
-            saveSessionToken(sessionToken)
+            saveSessionToken(sessionToken, hostUrl)
         }
     }
 
@@ -248,7 +294,11 @@ class SecureStorage(
     }
 
     fun removeHost(hostId: String): List<SavedHost> {
-        val remaining = getSavedHosts().filterNot { it.id == hostId }
+        val existing = getSavedHosts()
+        existing.filter { it.id == hostId }.forEach { removed ->
+            deleteSessionToken(removed.url)
+        }
+        val remaining = existing.filterNot { it.id == hostId }
         saveHosts(remaining)
         return remaining
     }

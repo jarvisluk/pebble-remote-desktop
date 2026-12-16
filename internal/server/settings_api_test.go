@@ -16,7 +16,7 @@ func TestHostSettingsGetPatchValidateAndPersist(t *testing.T) {
 		Hostname: "mac-mini.local",
 		DataDir:  dataDir,
 	})
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// 1. GET /api/settings returns defaults.
 	rec := doJSON(t, h, http.MethodGet, "/api/settings", nil)
@@ -91,7 +91,7 @@ func TestHostSettingsGetPatchValidateAndPersist(t *testing.T) {
 		Hostname: "mac-mini.local",
 		DataDir:  dataDir,
 	})
-	reloadRec := doJSON(t, srvReloaded.Handler(), http.MethodGet, "/api/settings", nil)
+	reloadRec := doJSON(t, hostTestHandler(srvReloaded), http.MethodGet, "/api/settings", nil)
 	if reloadRec.Code != http.StatusOK {
 		t.Fatalf("reloaded GET /api/settings status = %d", reloadRec.Code)
 	}

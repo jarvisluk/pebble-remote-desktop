@@ -1,14 +1,16 @@
 import Foundation
 import Security
 
-/// Keychain-backed credential storage for Pebble session tokens and per-host auth secrets.
-/// Automatically migrates any legacy plaintext token from `UserDefaults` on first access.
+/// Keychain-backed credential storage for Pebble session tokens strictly scoped per host URL.
+/// Automatically migrates any legacy plaintext token from `UserDefaults` and removes any legacy
+/// unscoped global Keychain token on first access.
 final class AuthKeychainStore: Sendable {
     static let shared = AuthKeychainStore()
 
     private let service = "com.jarvislu.pebble-remote-desktop.auth"
     private let legacySessionTokenKey = "pebble.remoteDesktop.meshSessionToken"
-    private let globalSessionAccount = "session.token.default"
+    private let legacyHostURLKey = "pebble.remoteDesktop.hostURL"
+    private let legacyGlobalSessionAccount = "session.token.default"
 
     private init() {
         migrateLegacyTokenIfNeeded()
@@ -16,65 +18,78 @@ final class AuthKeychainStore: Sendable {
 
     // MARK: - Session Token API
 
-    /// Returns the stored bearer token for a specific host URL, falling back to the global session token.
+    /// Returns the stored bearer token strictly scoped to `hostURL`.
+    /// Never falls back to a global token across hosts.
     func sessionToken(for hostURL: String? = nil) -> String? {
-        if let hostURL, !hostURL.isEmpty {
-            let account = hostAccountKey(for: hostURL)
-            if let hostToken = readString(account: account), !hostToken.isEmpty {
-                return hostToken
-            }
+        guard let account = hostAccountKey(for: hostURL) else {
+            return nil
         }
-        return readString(account: globalSessionAccount)
+        return readString(account: account)
     }
 
-    /// Saves a bearer token into the iOS Keychain (scoped to `hostURL` if provided, and also as default).
+    /// Saves a bearer token into the iOS Keychain strictly scoped to `hostURL`.
     func saveSessionToken(_ token: String, for hostURL: String? = nil) {
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            deleteSessionToken(for: hostURL)
+        guard let account = hostAccountKey(for: hostURL) else {
             return
         }
-        if let hostURL, !hostURL.isEmpty {
-            writeString(trimmed, account: hostAccountKey(for: hostURL))
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            deleteItem(account: account)
+            return
         }
-        writeString(trimmed, account: globalSessionAccount)
+        writeString(trimmed, account: account)
     }
 
-    /// Deletes the stored bearer token for `hostURL` (or the global token when `hostURL` is nil).
+    /// Deletes the stored bearer token for `hostURL`.
     func deleteSessionToken(for hostURL: String? = nil) {
-        if let hostURL, !hostURL.isEmpty {
-            deleteItem(account: hostAccountKey(for: hostURL))
-        } else {
-            deleteItem(account: globalSessionAccount)
+        guard let account = hostAccountKey(for: hostURL) else {
+            return
         }
+        deleteItem(account: account)
     }
 
     // MARK: - Legacy Migration
 
     func migrateLegacyTokenIfNeeded() {
         let defaults = UserDefaults.standard
-        guard let legacy = defaults.string(forKey: legacySessionTokenKey)?
+        let savedHost = defaults.string(forKey: legacyHostURLKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let legacy = defaults.string(forKey: legacySessionTokenKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
-              !legacy.isEmpty else {
-            if defaults.object(forKey: legacySessionTokenKey) != nil {
-                defaults.removeObject(forKey: legacySessionTokenKey)
-            }
-            return
+           !legacy.isEmpty,
+           let account = hostAccountKey(for: savedHost),
+           readString(account: account) == nil {
+            writeString(legacy, account: account)
+        }
+        if defaults.object(forKey: legacySessionTokenKey) != nil {
+            defaults.removeObject(forKey: legacySessionTokenKey)
         }
 
-        if readString(account: globalSessionAccount) == nil {
-            writeString(legacy, account: globalSessionAccount)
+        // Scrub any legacy unscoped global Keychain item so tokens cannot leak across hosts.
+        if let legacyGlobal = readString(account: legacyGlobalSessionAccount),
+           !legacyGlobal.isEmpty,
+           let account = hostAccountKey(for: savedHost),
+           readString(account: account) == nil {
+            writeString(legacyGlobal, account: account)
         }
-        defaults.removeObject(forKey: legacySessionTokenKey)
+        deleteItem(account: legacyGlobalSessionAccount)
     }
 
     // MARK: - Low-Level SecItem Helpers
 
-    private func hostAccountKey(for hostURL: String) -> String {
-        let normalized = hostURL
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return "host.token.\(normalized)"
+    private func hostAccountKey(for hostURL: String?) -> String? {
+        guard let raw = hostURL else { return nil }
+        var normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return nil }
+        if !normalized.contains("://") {
+            normalized = "http://\(normalized)"
+        }
+        while normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        guard !normalized.isEmpty else { return nil }
+        return "host.token.\(normalized.lowercased())"
     }
 
     private func readString(account: String) -> String? {

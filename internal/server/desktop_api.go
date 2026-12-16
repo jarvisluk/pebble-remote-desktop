@@ -106,7 +106,38 @@ func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
 	return displays
 }
 
+func (s *Server) requirePeerViewPolicy(w http.ResponseWriter, r *http.Request) bool {
+	if isHostRequest(r) {
+		return true
+	}
+	if !s.settings.Get().AllowPeerView {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "peer viewing is disabled by host policy",
+			"code":  "peer_view_disabled",
+		})
+		return false
+	}
+	return true
+}
+
+func (s *Server) requirePeerControlPolicy(w http.ResponseWriter, r *http.Request) bool {
+	if isHostRequest(r) {
+		return true
+	}
+	if !s.settings.Get().AllowPeerControl {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "peer control is disabled by host policy",
+			"code":  "peer_control_disabled",
+		})
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePeerViewPolicy(w, r) {
+		return
+	}
 	target := strings.TrimSpace(r.URL.Query().Get("target"))
 	if isRemoteDesktopTarget(target) {
 		if s.pebbleClient == nil || hasDesktopProxyHop(r) {
@@ -206,18 +237,33 @@ func (s *Server) shouldProxyDesktopToPebble(r *http.Request, target string, requ
 }
 
 func (s *Server) handleDesktopVideoWS(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePeerViewPolicy(w, r) {
+		return
+	}
 	s.serveDesktopV2Stream(w, r, "/api/desktop/v2/video/ws", false, s.desktopV2.ServeVideoWS)
 }
 
 func (s *Server) handleDesktopControlWS(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePeerControlPolicy(w, r) {
+		return
+	}
 	s.serveDesktopV2Stream(w, r, "/api/desktop/v2/control/ws", true, s.desktopV2.ServeControlWS)
 }
 
 func (s *Server) handleDesktopAudioWS(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePeerViewPolicy(w, r) {
+		return
+	}
 	s.serveDesktopV2Stream(w, r, "/api/desktop/v2/audio/ws", false, s.desktopV2.ServeAudioWS)
 }
 
 func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, upstreamPath string, requireAccessibility bool, localHandler http.HandlerFunc) {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	unreg := s.peerSessions.register(requestPeerID(r), cancel)
+	defer unreg()
+	r = r.WithContext(ctx)
+
 	target := strings.TrimSpace(r.URL.Query().Get("target"))
 	if s.shouldProxyDesktopToPebble(r, target, requireAccessibility) {
 		_ = s.pebbleClient.ProxyDesktopRequest(w, r, upstreamPath)
@@ -231,6 +277,9 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 }
 
 func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePeerControlPolicy(w, r) {
+		return
+	}
 	var bodyBytes []byte
 	if r.Body != nil {
 		var err error
@@ -471,6 +520,9 @@ func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID
 }
 
 func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePeerViewPolicy(w, r) {
+		return
+	}
 	target := strings.TrimSpace(r.URL.Query().Get("target"))
 	maxWidth := parseMaxWidthParam(r, 1440)
 	quality := parseQualityParam(r.URL.Query().Get("quality"), 75)
@@ -695,6 +747,13 @@ func (s *Server) proxyDesktopFilesIfNeeded(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleDesktopV2Files(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if !s.requirePeerControlPolicy(w, r) {
+			return
+		}
+	} else if !s.requirePeerViewPolicy(w, r) {
+		return
+	}
 	if s.proxyDesktopFilesIfNeeded(w, r) {
 		return
 	}
@@ -704,10 +763,17 @@ func (s *Server) handleDesktopV2Files(w http.ResponseWriter, r *http.Request) {
 // handleDesktopV2FilesPath bridges `/api/desktop/v2/files/{name}` to `pebble-kit/desktop/v2`'s
 // ServeFiles router while also supporting direct `GET /api/desktop/v2/files/{name}` downloads.
 func (s *Server) handleDesktopV2FilesPath(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PathValue("name"))
+	if r.Method != http.MethodGet && r.Method != http.MethodHead || strings.EqualFold(name, "upload") {
+		if !s.requirePeerControlPolicy(w, r) {
+			return
+		}
+	} else if !s.requirePeerViewPolicy(w, r) {
+		return
+	}
 	if s.proxyDesktopFilesIfNeeded(w, r) {
 		return
 	}
-	name := strings.TrimSpace(r.PathValue("name"))
 	switch strings.ToLower(name) {
 	case "", "upload", "download", "list":
 		s.desktopV2.ServeFiles(w, r)

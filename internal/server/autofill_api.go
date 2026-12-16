@@ -184,6 +184,9 @@ type autofillExecuteRequest struct {
 }
 
 func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePeerControlPolicy(w, r) {
+		return
+	}
 	if s.proxyAutofillIfNeeded(w, r) {
 		return
 	}
@@ -196,12 +199,25 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
+	if req.RequireSecureField != nil && !*req.RequireSecureField {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "client cannot override requireSecureField host policy",
+			"code":  "secure_field_policy_violation",
+		})
+		return
+	}
+	if s.settings.Get().RequireBiometricAutofill {
+		if !s.requireHostOwnerAuth(w, r, "Authorize credential autofill") {
+			return
+		}
+	}
 
 	targetNode := strings.TrimSpace(req.TargetNodeID)
 	if targetNode == "" {
 		targetNode = s.nodeID
 	}
 
+	enforceSecureField := true
 	execReq := autofill.FillExecuteRequest{
 		ChallengeID:        req.ChallengeID,
 		Nonce:              req.Nonce,
@@ -210,7 +226,7 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 		Mode:               autofill.FillMode(strings.TrimSpace(req.Mode)),
 		ConfirmedBy:        req.ConfirmedBy,
 		SubmitAfterFill:    req.Submit || req.SubmitAfterFill,
-		RequireSecureField: req.RequireSecureField,
+		RequireSecureField: &enforceSecureField,
 	}
 
 	res, _ := s.autofill.ExecuteFill(r.Context(), execReq)
