@@ -1,6 +1,5 @@
 import PebbleDesktopKit
 import SwiftUI
-import UIKit
 
 // MARK: - Plan A: L1 Computers Home (Clean 16:9 Screen Tile Wall)
 
@@ -234,6 +233,7 @@ struct HostConnectView: View {
                     onOpenAddDevice?()
                 } label: {
                     Label("Add Computer", systemImage: "qrcode.viewfinder")
+                        .foregroundStyle(PebbleTheme.onAccent)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(PebbleTheme.accent)
@@ -261,7 +261,7 @@ struct HostConnectView: View {
                                         .font(PebbleTheme.bodyFont(.semibold))
                                         .foregroundStyle(PebbleTheme.textPrimary)
                                     Text("\(peer.host):\(peer.port)")
-                                        .font(PebbleTheme.monoFont(11))
+                                        .font(AppFont.mono(.caption))
                                         .foregroundStyle(PebbleTheme.textMuted)
                                 }
                                 Spacer()
@@ -396,12 +396,12 @@ struct HostConnectView: View {
                                 .fill(item.isOnline ? PebbleTheme.success : Color(hex: "#948e88"))
                                 .frame(width: 6, height: 6)
                             Text(statusText)
-                                .font(PebbleTheme.monoFont(9, weight: .bold))
+                                .font(AppFont.mono(.caption, weight: .bold))
                                 .foregroundStyle(item.isOnline ? Color(hex: "#f3f1ee") : Color(hex: "#b5b0aa"))
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(PebbleTheme.surfaceGlass, in: Capsule())
+                        .background(PebbleTheme.stageGlass, in: Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
                     }
                     .padding(10)
@@ -411,7 +411,7 @@ struct HostConnectView: View {
                     HStack(spacing: 8) {
                         HStack(spacing: 6) {
                             Image(systemName: item.iconName)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(Color(hex: "#ccc7c1"))
                             Text(item.title)
                                 .font(PebbleTheme.captionFont(.semibold))
@@ -420,26 +420,26 @@ struct HostConnectView: View {
                         }
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
-                        .background(PebbleTheme.surfaceGlass, in: Capsule())
+                        .background(PebbleTheme.stageGlass, in: Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
 
                         Spacer(minLength: 4)
 
                         if probingTileID == item.id {
                             ProgressView()
-                                .controlSize(.small)
+                                .controlSize(platformInlineProgressControlSize)
                                 .tint(.white)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
-                                .background(PebbleTheme.surfaceGlass, in: Capsule())
+                                .background(PebbleTheme.stageGlass, in: Capsule())
                                 .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
                         } else if !item.osBadgeLabel.isEmpty {
                             Text(item.osBadgeLabel)
-                                .font(PebbleTheme.monoFont(10, weight: .semibold))
+                                .font(AppFont.mono(.caption, weight: .semibold))
                                 .foregroundStyle(Color(hex: "#ccc7c1"))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
-                                .background(PebbleTheme.surfaceGlass, in: Capsule())
+                                .background(PebbleTheme.stageGlass, in: Capsule())
                                 .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.75))
                         }
                     }
@@ -665,8 +665,7 @@ struct HostConnectView: View {
     }
 
     private static func decodedImage(from data: Data) -> Image? {
-        guard let uiImage = UIImage(data: data) else { return nil }
-        return Image(uiImage: uiImage)
+        decodePlatformImage(from: data)
     }
 
     private func pairingSuccessBanner(_ message: String) -> some View {
@@ -682,14 +681,16 @@ struct HostConnectView: View {
                 client.pairingStatusMessage = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(AppFont.font(.caption, weight: .bold))
                     .foregroundStyle(PebbleTheme.textMuted)
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
         .background(PebbleTheme.sageSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -698,10 +699,9 @@ struct HostConnectView: View {
     }
 
     private func hostStatusBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: "info.circle.fill")
                 .foregroundStyle(PebbleTheme.warning)
-                .padding(.top, 1)
             Text(message)
                 .font(PebbleTheme.captionFont(.medium))
                 .foregroundStyle(PebbleTheme.textPrimary)
@@ -711,14 +711,16 @@ struct HostConnectView: View {
                 tileStatusBanner = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(AppFont.font(.caption, weight: .bold))
                     .foregroundStyle(PebbleTheme.textMuted)
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 6)
         .background(PebbleTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -747,7 +749,7 @@ struct AddDeviceSheetView: View {
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "qrcode.viewfinder")
-                                .font(.system(size: 20, weight: .semibold))
+                                .font(AppFont.font(.title, weight: .semibold))
                                 .foregroundStyle(PebbleTheme.onAccent)
                                 .frame(width: 38, height: 38)
                                 .background(PebbleTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -774,10 +776,8 @@ struct AddDeviceSheetView: View {
                         .autocorrectionDisabled(true)
 
                     TextField("http://192.168.x.x:7890", text: $urlDraft)
-                        .font(.body.monospaced())
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
+                        .font(AppFont.mono(.body))
+                        .pebbleURLInputSemantics()
                         .onSubmit { connectURL(urlDraft, name: nameDraft) }
 
                     Button {
@@ -863,7 +863,7 @@ struct AddDeviceSheetView: View {
             }
             .formStyle(.grouped)
             .navigationTitle("Add Computer")
-            .navigationBarTitleDisplayMode(.inline)
+            .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }

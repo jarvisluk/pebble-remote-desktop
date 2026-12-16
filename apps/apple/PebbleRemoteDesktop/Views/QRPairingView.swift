@@ -2,7 +2,6 @@ import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import SwiftUI
-import UIKit
 
 // MARK: - CoreImage QR Code Generator
 
@@ -40,7 +39,7 @@ struct PebbleQRCodeView: View {
                     .frame(width: 32, height: 32)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("扫码组网 · Mesh QR")
+                    Text("Mesh QR Pairing")
                         .font(PebbleTheme.headlineFont(.bold))
                         .foregroundStyle(PebbleTheme.textPrimary)
                     Text("Use Pebble Desktop on iPhone or iPad to scan and join")
@@ -57,21 +56,19 @@ struct PebbleQRCodeView: View {
                     HStack(spacing: 5) {
                         if isGenerating {
                             ProgressView()
-                                .controlSize(.small)
+                                .controlSize(platformInlineProgressControlSize)
                         } else {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                         }
                         Text("Refresh QR")
-                            .font(PebbleTheme.captionFont(.semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                     }
-                    .foregroundStyle(PebbleTheme.textPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(PebbleTheme.surfaceElevated, in: Capsule())
-                    .overlay(Capsule().stroke(PebbleTheme.borderSubtle, lineWidth: 1))
                 }
-                .buttonStyle(PebblePressButtonStyle())
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(platformControlSize)
+                .frame(minHeight: platformMinHitTarget)
                 .disabled(isGenerating)
             }
 
@@ -85,7 +82,7 @@ struct PebbleQRCodeView: View {
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .fill(Color.white)
                                 .frame(width: 212, height: 212)
-                                .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+                                .shadow(color: .black.opacity(0.22), radius: 12, y: 4)
 
                             if let cgImage = PebbleQRCodeRenderer.makeCGImage(from: invite.uri) {
                                 Image(decorative: cgImage, scale: 1.0)
@@ -96,7 +93,7 @@ struct PebbleQRCodeView: View {
                                     .opacity(expired ? 0.25 : 1.0)
                             } else {
                                 Image(systemName: "qrcode")
-                                    .font(.system(size: 64))
+                                    .font(AppFont.font(.hero))
                                     .foregroundStyle(Color.black.opacity(0.6))
                             }
 
@@ -105,12 +102,15 @@ struct PebbleQRCodeView: View {
                                     Text("QR Expired")
                                         .font(PebbleTheme.headlineFont(.bold))
                                         .foregroundStyle(Color(hex: "#171717"))
-                                    Button("Generate New") {
+                                    Button {
                                         Task { await generateInvite() }
+                                    } label: {
+                                        Text("Generate New")
+                                            .foregroundStyle(PebbleTheme.onAccent)
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .tint(PebbleTheme.accent)
-                                    .controlSize(.small)
+                                    .controlSize(platformControlSize)
                                 }
                                 .padding(12)
                                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -137,7 +137,7 @@ struct PebbleQRCodeView: View {
                             }
 
                             Text(invite.hostUrl.isEmpty ? client.hostURLString : invite.hostUrl)
-                                .font(PebbleTheme.monoFont(11))
+                                .font(AppFont.mono(.caption))
                                 .foregroundStyle(PebbleTheme.textMuted)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -150,19 +150,17 @@ struct PebbleQRCodeView: View {
                                     copiedFeedback = false
                                 }
                             } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: copiedFeedback ? "checkmark" : "doc.on.doc")
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Text(copiedFeedback ? "Pairing URI Copied" : "Copy Pairing URI")
-                                        .font(PebbleTheme.captionFont(.semibold))
-                                }
-                                .foregroundStyle(copiedFeedback ? PebbleTheme.success : PebbleTheme.accent)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(PebbleTheme.bgSecondary, in: Capsule())
-                                .overlay(Capsule().stroke(PebbleTheme.borderSubtle, lineWidth: 1))
+                                Label(
+                                    copiedFeedback ? "Pairing URI Copied" : "Copy Pairing URI",
+                                    systemImage: copiedFeedback ? "checkmark" : "doc.on.doc"
+                                )
+                                .font(AppFont.font(.caption, weight: .semibold))
                             }
-                            .buttonStyle(PebblePressButtonStyle())
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(platformControlSize)
+                            .tint(copiedFeedback ? PebbleTheme.success : PebbleTheme.accent)
+                            .frame(minHeight: platformMinHitTarget)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -180,7 +178,7 @@ struct PebbleQRCodeView: View {
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "qrcode")
-                        .font(.system(size: 36, weight: .light))
+                        .font(AppFont.font(.hero, weight: .light))
                         .foregroundStyle(PebbleTheme.textMuted)
 
                     if let errorText, !errorText.isEmpty {
@@ -243,7 +241,7 @@ struct PebbleQRCodeView: View {
     }
 }
 
-// MARK: - iOS / iPadOS Native AVFoundation QR Scanner Sheet
+// MARK: - Cross-Platform QR Pairing & Manual URI Sheet
 
 struct PebbleQRScannerSheet: View {
     @EnvironmentObject var client: RemoteClient
@@ -253,7 +251,7 @@ struct PebbleQRScannerSheet: View {
     var onPaired: ((MeshJoinBootstrap) -> Void)? = nil
 
     @State private var authStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
-    @State private var hasCameraHardware: Bool = selectPebbleScannerCamera() != nil
+    @State private var hasCameraHardware: Bool = platformHasScannerCameraHardware()
     @State private var hasTorch: Bool = false
     @State private var torchOn: Bool = false
     @State private var showManualPaste: Bool = false
@@ -282,19 +280,18 @@ struct PebbleQRScannerSheet: View {
                     joiningOverlay
                 }
             }
-            .navigationTitle("扫码组网")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Pair via Mesh QR")
+            .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
                         torchOn = false
                         dismiss()
                     }
-                    .foregroundStyle(PebbleTheme.textSecondary)
                 }
 
                 if hasCameraHardware && authStatus == .authorized {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: platformToolbarTrailingPlacement) {
                         Button(showManualPaste ? "Camera" : "Paste URI") {
                             scannerError = nil
                             torchOn = false
@@ -302,12 +299,11 @@ struct PebbleQRScannerSheet: View {
                                 showManualPaste.toggle()
                             }
                         }
-                        .foregroundStyle(PebbleTheme.accent)
                     }
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .pebblePresentationDragIndicatorVisible()
         .onAppear {
             refreshCameraState()
             if hasCameraHardware && authStatus == .notDetermined && !didRequestInitialPermission {
@@ -329,7 +325,7 @@ struct PebbleQRScannerSheet: View {
 
     private var cameraScannerContent: some View {
         ZStack {
-            PebbleQRCameraPreview(
+            PlatformQRCameraPreview(
                 torchOn: torchOn,
                 onHasTorch: { hasTorch = $0 },
                 onCode: { code in
@@ -355,54 +351,37 @@ struct PebbleQRScannerSheet: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .background(Color.black.opacity(0.75), in: Capsule())
+                            .background(PebbleTheme.stageGlass, in: Capsule())
                     }
 
-                    Text("Align the Mac's Pebble Mesh QR code inside the frame")
+                    Text("Align the computer's Pebble Mesh QR code inside the frame")
                         .font(PebbleTheme.captionFont(.medium))
                         .foregroundStyle(Color.white.opacity(0.92))
                         .multilineTextAlignment(.center)
 
                     HStack(spacing: 12) {
                         if hasTorch {
-                            Button {
+                            PebbleGlassIconButton(
+                                systemImage: torchOn ? "flashlight.on.fill" : "flashlight.off.fill",
+                                label: torchOn ? "Torch On" : "Torch",
+                                tint: PebbleTheme.accent,
+                                isActive: torchOn
+                            ) {
                                 torchOn.toggle()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
-                                    Text(torchOn ? "Torch On" : "Torch")
-                                }
-                                .font(PebbleTheme.captionFont(.semibold))
-                                .foregroundStyle(torchOn ? PebbleTheme.bgPrimary : .white)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(
-                                    torchOn ? PebbleTheme.accent : Color.black.opacity(0.65),
-                                    in: Capsule()
-                                )
-                                .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1))
                             }
-                            .buttonStyle(PebblePressButtonStyle())
                         }
 
-                        Button {
+                        PebbleGlassIconButton(
+                            systemImage: "doc.on.clipboard",
+                            label: "Paste Pairing URI",
+                            tint: PebbleTheme.accent,
+                            isActive: false
+                        ) {
                             torchOn = false
                             withAnimation(.easeOut(duration: 0.2)) {
                                 showManualPaste = true
                             }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "doc.on.clipboard")
-                                Text("Paste Pairing URI")
-                            }
-                            .font(PebbleTheme.captionFont(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(Color.black.opacity(0.65), in: Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1))
                         }
-                        .buttonStyle(PebblePressButtonStyle())
                     }
                 }
                 .padding(.horizontal, 20)
@@ -411,7 +390,7 @@ struct PebbleQRScannerSheet: View {
         }
     }
 
-    // MARK: - Simulator / Manual Paste Fallback
+    // MARK: - Manual Paste Fallback (macOS & Simulator)
 
     private var manualFallbackContent: some View {
         ScrollView {
@@ -420,7 +399,7 @@ struct PebbleQRScannerSheet: View {
                     PebbleMascotView(size: 56, mood: isJoining ? .connected : .idle)
                         .frame(width: 56, height: 56)
 
-                    Text(hasCameraHardware ? "Paste Pairing URI" : "Camera Unavailable in Simulator")
+                    Text(hasCameraHardware ? "Paste Pairing URI" : "Pair with Pairing URI")
                         .font(PebbleTheme.titleFont(.bold))
                         .foregroundStyle(PebbleTheme.textPrimary)
                         .multilineTextAlignment(.center)
@@ -436,39 +415,31 @@ struct PebbleQRScannerSheet: View {
                     Button {
                         if authStatus == .notDetermined {
                             requestCameraPermission()
-                        } else if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(settingsURL)
+                        } else {
+                            platformOpenAppSettings()
                         }
                     } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "camera.fill")
-                            Text(authStatus == .notDetermined ? "Enable Camera Access" : "Open Settings for Camera")
-                                .font(PebbleTheme.bodyFont(.semibold))
-                        }
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                        Label(
+                            authStatus == .notDetermined ? "Enable Camera Access" : "Open Settings for Camera",
+                            systemImage: "camera.fill"
                         )
+                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(PebblePressButtonStyle())
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .frame(minHeight: platformMinHitTarget)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text("PAIRING URI")
-                        .font(PebbleTheme.captionFont(.semibold))
+                        .font(AppFont.sectionHeader)
                         .foregroundStyle(PebbleTheme.textMuted)
 
                     TextField("pebble://pair?host=...&token=...&invite=...", text: $manualURIDraft, axis: .vertical)
                         .textFieldStyle(.plain)
-                        .font(PebbleTheme.monoFont(13))
+                        .font(AppFont.mono(.secondary))
                         .foregroundStyle(PebbleTheme.textPrimary)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
+                        .pebbleURLInputSemantics()
                         .lineLimit(3...6)
                         .padding(12)
                         .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -479,26 +450,20 @@ struct PebbleQRScannerSheet: View {
 
                     HStack(spacing: 10) {
                         Button {
-                            if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-                               !clip.isEmpty {
+                            let clip = platformReadClipboardString().trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !clip.isEmpty {
                                 manualURIDraft = clip
                                 scannerError = nil
                             } else {
                                 scannerError = "Clipboard is empty"
                             }
                         } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "doc.on.clipboard")
-                                Text("Paste")
-                                    .font(PebbleTheme.bodyFont(.medium))
-                            }
-                            .foregroundStyle(PebbleTheme.textPrimary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(PebbleTheme.surfaceElevated, in: Capsule())
-                            .overlay(Capsule().stroke(PebbleTheme.borderSubtle, lineWidth: 1))
+                            Label("Paste", systemImage: "doc.on.clipboard")
                         }
-                        .buttonStyle(PebblePressButtonStyle())
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(platformControlSize)
+                        .frame(minHeight: platformMinHitTarget)
 
                         PebblePrimaryButton(
                             "Join Mesh",
@@ -534,7 +499,7 @@ struct PebbleQRScannerSheet: View {
 
     private var joiningOverlay: some View {
         ZStack {
-            Color.black.opacity(0.65).ignoresSafeArea()
+            Color.black.opacity(0.55).ignoresSafeArea()
             VStack(spacing: 12) {
                 ProgressView()
                     .controlSize(.large)
@@ -551,16 +516,16 @@ struct PebbleQRScannerSheet: View {
 
     private var fallbackSubtitle: String {
         if !hasCameraHardware {
-            return "Paste a pebble://pair?... URI copied from your Mac to test mesh pairing directly."
+            return "Paste a pebble://pair?... URI copied from your host computer to join Pebble Mesh."
         }
         if authStatus != .authorized {
             return "Grant camera access to scan QR codes, or paste a pairing URI below."
         }
-        return "Paste a pebble://pair?... or pebble-remote://pair?... link from your Mac host."
+        return "Paste a pebble://pair?... or pebble-remote://pair?... link from your host computer."
     }
 
     private func refreshCameraState() {
-        hasCameraHardware = selectPebbleScannerCamera() != nil
+        hasCameraHardware = platformHasScannerCameraHardware()
         authStatus = AVCaptureDevice.authorizationStatus(for: .video)
     }
 
@@ -584,7 +549,7 @@ struct PebbleQRScannerSheet: View {
         }
         handledCode = true
         torchOn = false
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        platformHapticNotification(.success)
         joinWithURI(trimmed)
     }
 
@@ -600,12 +565,12 @@ struct PebbleQRScannerSheet: View {
         Task {
             do {
                 let bootstrap = try await client.joinViaPairingURI(trimmed)
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                platformHapticNotification(.success)
                 isJoining = false
                 onPaired?(bootstrap)
                 dismiss()
             } catch {
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                platformHapticNotification(.error)
                 isJoining = false
                 handledCode = false
                 scannerError = error.localizedDescription
@@ -624,16 +589,12 @@ private struct PebbleReticleOverlay: View {
             let y = max(48, (size.height - side) / 2 - 42)
             let rect = CGRect(x: x, y: y, width: side, height: side)
 
-            // Dim outside region
             let cutout = Path(roundedRect: rect, cornerRadius: 20, style: .continuous)
             var mask = Path(CGRect(origin: .zero, size: size))
             mask.addPath(cutout)
             ctx.fill(mask, with: .color(Color.black.opacity(0.52)), style: FillStyle(eoFill: true))
-
-            // Subtle inner frame
             ctx.stroke(cutout, with: .color(Color.white.opacity(0.22)), lineWidth: 1)
 
-            // Pebble sage (#7aaa98) corner brackets
             let cornerLen: CGFloat = 28
             let radius: CGFloat = 18
             let stroke = StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
@@ -676,221 +637,6 @@ private struct PebbleReticleOverlay: View {
             corners.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - cornerLen))
 
             ctx.stroke(corners, with: .color(PebbleTheme.accent), style: stroke)
-        }
-    }
-}
-
-// MARK: - AVFoundation Camera Preview
-
-private func selectPebbleScannerCamera() -> AVCaptureDevice? {
-    let discovery = AVCaptureDevice.DiscoverySession(
-        deviceTypes: [
-            .builtInTripleCamera,
-            .builtInDualWideCamera,
-            .builtInDualCamera,
-            .builtInWideAngleCamera
-        ],
-        mediaType: .video,
-        position: .back
-    )
-    return discovery.devices.first ?? AVCaptureDevice.default(for: .video)
-}
-
-private struct PebbleQRCameraPreview: UIViewRepresentable {
-    var torchOn: Bool
-    var onHasTorch: (Bool) -> Void
-    var onCode: (String) -> Void
-    var onInvalidCode: (String) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onHasTorch: onHasTorch, onCode: onCode, onInvalidCode: onInvalidCode)
-    }
-
-    func makeUIView(context: Context) -> PreviewView {
-        let view = PreviewView()
-        view.backgroundColor = .black
-        let coordinator = context.coordinator
-        view.previewLayer.session = coordinator.session
-        view.previewLayer.videoGravity = .resizeAspectFill
-        coordinator.previewLayer = view.previewLayer
-
-        if let device = selectPebbleScannerCamera() {
-            coordinator.device = device
-            let hasTorch = device.hasTorch
-            DispatchQueue.main.async {
-                coordinator.onHasTorch(hasTorch)
-            }
-
-            let rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: view.previewLayer)
-            coordinator.rotationCoordinator = rotationCoordinator
-            coordinator.rotationObs = rotationCoordinator.observe(
-                \.videoRotationAngleForHorizonLevelPreview,
-                options: [.initial, .new]
-            ) { [weak layer = view.previewLayer] _, change in
-                guard let angle = change.newValue else { return }
-                DispatchQueue.main.async {
-                    if let conn = layer?.connection, conn.isVideoRotationAngleSupported(angle) {
-                        conn.videoRotationAngle = angle
-                    }
-                }
-            }
-
-            coordinator.sessionQueue.async {
-                guard !coordinator.disposed else { return }
-                let session = coordinator.session
-                session.beginConfiguration()
-                if session.canSetSessionPreset(.high) {
-                    session.sessionPreset = .high
-                }
-                if let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) {
-                    session.addInput(input)
-                }
-                let output = AVCaptureMetadataOutput()
-                if session.canAddOutput(output) {
-                    session.addOutput(output)
-                    output.setMetadataObjectsDelegate(coordinator, queue: .main)
-                    if output.availableMetadataObjectTypes.contains(.qr) {
-                        output.metadataObjectTypes = [.qr]
-                    }
-                }
-                session.commitConfiguration()
-
-                if (try? device.lockForConfiguration()) != nil {
-                    if device.isFocusModeSupported(.continuousAutoFocus) {
-                        device.focusMode = .continuousAutoFocus
-                    }
-                    if device.isAutoFocusRangeRestrictionSupported {
-                        device.autoFocusRangeRestriction = .near
-                    }
-                    device.unlockForConfiguration()
-                }
-
-                if !coordinator.disposed && !session.isRunning {
-                    session.startRunning()
-                }
-            }
-        } else {
-            DispatchQueue.main.async {
-                coordinator.onHasTorch(false)
-            }
-        }
-
-        return view
-    }
-
-    func updateUIView(_ uiView: PreviewView, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.onHasTorch = onHasTorch
-        coordinator.onCode = onCode
-        coordinator.onInvalidCode = onInvalidCode
-        if coordinator.lastAppliedTorch != torchOn {
-            coordinator.lastAppliedTorch = torchOn
-            coordinator.setTorch(torchOn)
-        }
-    }
-
-    static func dismantleUIView(_ uiView: PreviewView, coordinator: Coordinator) {
-        coordinator.disposed = true
-        coordinator.rotationObs?.invalidate()
-        coordinator.rotationObs = nil
-        coordinator.rotationCoordinator = nil
-        let session = coordinator.session
-        let device = coordinator.device
-        coordinator.sessionQueue.async {
-            if let device, device.hasTorch, device.torchMode != .off {
-                if (try? device.lockForConfiguration()) != nil {
-                    device.torchMode = .off
-                    device.unlockForConfiguration()
-                }
-            }
-            if session.isRunning {
-                session.stopRunning()
-            }
-        }
-    }
-
-    final class PreviewView: UIView {
-        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-    }
-
-    final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
-        var onHasTorch: (Bool) -> Void
-        var onCode: (String) -> Void
-        var onInvalidCode: (String) -> Void
-
-        let sessionQueue = DispatchQueue(label: "ai.pebble.remotedesktop.qrscanner", qos: .userInitiated)
-        let session = AVCaptureSession()
-        weak var previewLayer: AVCaptureVideoPreviewLayer?
-        var device: AVCaptureDevice?
-        var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
-        var rotationObs: NSKeyValueObservation?
-
-        var locked = false
-        var disposed = false
-        var lastAppliedTorch = false
-        private var lastInvalidTime = Date.distantPast
-
-        init(
-            onHasTorch: @escaping (Bool) -> Void,
-            onCode: @escaping (String) -> Void,
-            onInvalidCode: @escaping (String) -> Void
-        ) {
-            self.onHasTorch = onHasTorch
-            self.onCode = onCode
-            self.onInvalidCode = onInvalidCode
-        }
-
-        func setTorch(_ on: Bool) {
-            let device = self.device
-            sessionQueue.async { [weak self] in
-                guard let self, !self.disposed, let device, device.hasTorch else { return }
-                guard (try? device.lockForConfiguration()) != nil else { return }
-                defer { device.unlockForConfiguration() }
-                if on && device.isTorchModeSupported(.on) {
-                    device.torchMode = .on
-                } else if device.isTorchModeSupported(.off) {
-                    device.torchMode = .off
-                }
-            }
-        }
-
-        func metadataOutput(
-            _ output: AVCaptureMetadataOutput,
-            didOutput metadataObjects: [AVMetadataObject],
-            from connection: AVCaptureConnection
-        ) {
-            guard !locked, !disposed else { return }
-            guard let raw = (metadataObjects.first as? AVMetadataMachineReadableCodeObject)?.stringValue?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-                !raw.isEmpty else {
-                return
-            }
-
-            if ParsedPairingURI.isValid(raw) {
-                locked = true
-                lastAppliedTorch = false
-                let session = self.session
-                let device = self.device
-                sessionQueue.async {
-                    if let device, device.hasTorch, device.torchMode != .off {
-                        if (try? device.lockForConfiguration()) != nil {
-                            device.torchMode = .off
-                            device.unlockForConfiguration()
-                        }
-                    }
-                    if session.isRunning {
-                        session.stopRunning()
-                    }
-                }
-                onCode(raw)
-            } else {
-                let now = Date()
-                if now.timeIntervalSince(lastInvalidTime) >= 1.2 {
-                    lastInvalidTime = now
-                    onInvalidCode("Unrecognized QR code. Scan a Pebble Mesh pairing QR.")
-                }
-            }
         }
     }
 }

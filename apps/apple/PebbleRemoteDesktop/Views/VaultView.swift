@@ -1,6 +1,5 @@
 import Combine
 import SwiftUI
-import UIKit
 
 enum VaultSegment: String, CaseIterable, Hashable {
     case credentials = "Credentials"
@@ -161,32 +160,29 @@ struct VaultView: View {
                 auditSections
             }
         }
-        .listStyle(.insetGrouped)
-        .searchable(
+        .pebbleGroupedListStyle()
+        .pebbleSearchable(
             text: $searchText,
-            placement: .navigationBarDrawer(displayMode: .automatic),
             prompt: segment == .credentials ? "Search credentials, hosts…" : "Search audit log…"
         )
         .refreshable {
             await reloadVault()
         }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: platformToolbarTrailingPlacement) {
                 if segment == .credentials {
                     categoryFilterMenu
                     Button {
                         showAddSheet = true
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 15, weight: .semibold))
+                        Label("Add Credential", systemImage: "plus")
                     }
                     .accessibilityLabel("Add Credential")
                 } else {
                     Button {
                         Task { await reloadVault() }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 15, weight: .medium))
+                        Label("Refresh Audit Log", systemImage: "arrow.clockwise")
                     }
                     .accessibilityLabel("Refresh Audit Log")
                 }
@@ -200,7 +196,7 @@ struct VaultView: View {
             AddCredentialSheetView(defaultCategory: defaultCreateCategory) { request in
                 _ = try await client.createVaultItem(request)
             }
-            .presentationDragIndicator(.visible)
+            .pebblePresentationDragIndicatorVisible()
         }
         .task(id: client.hostURLString) {
             await reloadVault()
@@ -271,7 +267,6 @@ struct VaultView: View {
                     ? "line.3.horizontal.decrease.circle"
                     : "line.3.horizontal.decrease.circle.fill"
             )
-            .font(.system(size: 16, weight: .medium))
             .foregroundStyle(selectedCategory == .all ? PebbleTheme.textPrimary : PebbleTheme.accent)
         }
         .accessibilityLabel("Filter by Category")
@@ -293,6 +288,7 @@ struct VaultView: View {
                             showAddSheet = true
                         } label: {
                             Label("Add Credential", systemImage: "plus")
+                                .foregroundStyle(PebbleTheme.onAccent)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(PebbleTheme.accent)
@@ -373,7 +369,7 @@ struct VaultView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Image(systemName: iconForItem(item))
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
                     .foregroundStyle(PebbleTheme.accent)
                     .frame(width: 36, height: 36)
                     .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -436,13 +432,13 @@ struct VaultView: View {
                         )
                         .rotationEffect(.degrees(-90))
                     Text("\(totp.remainingSec)")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .font(AppFont.mono(.caption, weight: .bold))
                         .foregroundStyle(.secondary)
                 }
                 .frame(width: 24, height: 24)
 
                 Text(formattedTOTP(totp.code))
-                    .font(.system(size: 17, weight: .bold, design: .monospaced))
+                    .font(AppFont.mono(.cardTitle, weight: .bold))
                     .foregroundStyle(PebbleTheme.textPrimary)
                     .tracking(2)
 
@@ -527,7 +523,7 @@ struct VaultView: View {
                     .foregroundStyle(PebbleTheme.textPrimary)
 
                 Text(event.outcome.isEmpty ? "RECORDED" : event.outcome.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .font(AppFont.mono(.caption, weight: .bold))
                     .foregroundStyle(outcomeColor)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -696,8 +692,7 @@ private struct AddCredentialSheetView: View {
 
                     if category != .apiEnv {
                         TextField("Username / Email", text: $username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
+                            .pebbleNoAutocap()
                     }
 
                     SecureField(
@@ -707,23 +702,19 @@ private struct AddCredentialSheetView: View {
 
                     if category == .websiteLogin {
                         TextField("URL (https://...)", text: $url)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
+                            .pebbleURLInputSemantics()
                     }
 
                     if category == .sshKey || category == .osPassword || category == .websiteLogin {
                         TextField("Hosts (comma-separated, optional)", text: $hostsCSV)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
+                            .pebbleNoAutocap()
                     }
                 }
 
                 if category == .websiteLogin {
                     Section {
                         SecureField("Base32 TOTP Secret or otpauth:// URI", text: $totpSecret)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
+                            .pebbleNoAutocap()
                     } header: {
                         Text("2FA / TOTP (Optional)")
                     } footer: {
@@ -740,7 +731,7 @@ private struct AddCredentialSheetView: View {
             }
             .formStyle(.grouped)
             .navigationTitle("Add Credential")
-            .navigationBarTitleDisplayMode(.inline)
+            .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -826,7 +817,7 @@ struct VaultItemDetailView: View {
             Section {
                 HStack(spacing: 14) {
                     Image(systemName: detailIconName)
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(AppFont.font(.hero, weight: .semibold))
                         .foregroundStyle(PebbleTheme.accent)
                         .frame(width: 48, height: 48)
                         .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -861,6 +852,7 @@ struct VaultItemDetailView: View {
                             Task { await authenticateAndReveal() }
                         } label: {
                             Label("Unlock & Reveal", systemImage: biometry.systemImage)
+                                .foregroundStyle(PebbleTheme.onAccent)
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
@@ -927,13 +919,13 @@ struct VaultItemDetailView: View {
                                     )
                                     .rotationEffect(.degrees(-90))
                                 Text("\(liveTOTPRemaining)")
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .font(AppFont.mono(.caption, weight: .bold))
                                     .foregroundStyle(.secondary)
                             }
                             .frame(width: 28, height: 28)
 
                             Text(formattedTOTP(liveTOTPCode))
-                                .font(.system(size: 22, weight: .bold, design: .monospaced))
+                                .font(AppFont.mono(.hero, weight: .bold))
                                 .foregroundStyle(PebbleTheme.textPrimary)
                                 .tracking(2)
 
@@ -986,8 +978,8 @@ struct VaultItemDetailView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationBarTitleDisplayMode(.inline)
+        .pebbleGroupedListStyle()
+        .pebbleNavTitleDisplayMode(.inline)
         .navigationTitle(displayTitle)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -1143,9 +1135,10 @@ struct VaultItemDetailView: View {
                     }
                 } label: {
                     Image(systemName: isVisible ? "eye.slash" : "eye")
-                        .font(.system(size: 15))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(isVisible ? "Hide \(label)" : "Show \(label)")
@@ -1155,9 +1148,10 @@ struct VaultItemDetailView: View {
                 triggerCopy(value, fieldID: id, sensitive: sensitive)
             } label: {
                 Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
-                    .font(.system(size: 15))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(isCopied ? PebbleTheme.success : PebbleTheme.accent)
-                    .frame(width: 28, height: 28)
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Copy \(label)")
@@ -1185,8 +1179,10 @@ struct VaultItemDetailView: View {
                     triggerCopy(value, fieldID: copyID, sensitive: false)
                 } label: {
                     Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
-                        .font(.system(size: 14))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(isCopied ? PebbleTheme.success : .secondary)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
             }

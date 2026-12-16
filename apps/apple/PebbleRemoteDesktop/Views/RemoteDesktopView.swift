@@ -29,10 +29,8 @@ private struct RemoteDesktopStageContent: View {
     @State private var showDiagnosticsSheet = false
 
     private let hudInk = Color(hex: "#f3f1ee")
-    private let hudMuted = Color(hex: "#b5b0aa")
-    private let hudGlass = Color(hex: "#1c1c1e").opacity(0.80)
-    private let hudElevated = Color(hex: "#2c2c2e").opacity(0.90)
-    private let hudBorder = Color.white.opacity(0.14)
+    private let hudGlass = Color(hex: "#1c1c1e").opacity(0.84)
+    private let hudBorder = Color.white.opacity(0.16)
     private let stageAccent = Color(hex: "#7aaa98")
 
     private var isStageActive: Bool {
@@ -97,7 +95,7 @@ private struct RemoteDesktopStageContent: View {
                 }
             }
         }
-        .persistentSystemOverlays(.hidden)
+        .pebbleHideSystemOverlays()
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showKeyboardBar)
         .animation(.easeOut(duration: 0.2), value: isControlsCollapsed)
         .animation(.easeOut(duration: 0.2), value: session.viewport.isZoomed)
@@ -106,8 +104,7 @@ private struct RemoteDesktopStageContent: View {
                 DiagnosticsView(isModal: true)
                     .environmentObject(client)
             }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            .pebbleSheetDetentsMediumLarge()
         }
     }
 
@@ -119,19 +116,15 @@ private struct RemoteDesktopStageContent: View {
                 Button {
                     onExitSession()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 12, weight: .bold))
-                        Text("Computers")
-                            .font(PebbleTheme.captionFont(.semibold))
-                    }
-                    .foregroundStyle(hudInk)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(hudGlass, in: Capsule())
-                    .overlay(Capsule().stroke(hudBorder, lineWidth: 1))
+                    Label("Computers", systemImage: "chevron.left")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(hudInk)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(platformControlSize)
+                .tint(hudGlass)
+                .frame(minHeight: platformMinHitTarget)
             }
 
             Spacer(minLength: 4)
@@ -144,22 +137,22 @@ private struct RemoteDesktopStageContent: View {
                         .fill(session.isConnected ? PebbleTheme.success : PebbleTheme.warning)
                         .frame(width: 7, height: 7)
                     Text(shortHostName)
-                        .font(PebbleTheme.captionFont(.semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(hudInk)
                         .lineLimit(1)
                     if session.isConnected {
                         Text(telemetryCompact)
-                            .font(PebbleTheme.monoFont(10, weight: .semibold))
+                            .font(AppFont.mono(.caption, weight: .semibold))
                             .foregroundStyle(stageAccent)
                             .lineLimit(1)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(hudGlass, in: Capsule())
-                .overlay(Capsule().stroke(hudBorder, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(platformControlSize)
+            .tint(hudGlass)
+            .frame(minHeight: platformMinHitTarget)
             .accessibilityLabel("Open Stream Diagnostics")
 
             Spacer(minLength: 4)
@@ -168,13 +161,14 @@ private struct RemoteDesktopStageContent: View {
                 isControlsCollapsed.toggle()
             } label: {
                 Image(systemName: isControlsCollapsed ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(AppFont.font(.caption, weight: .bold))
                     .foregroundStyle(hudInk)
-                    .frame(width: 30, height: 30)
-                    .background(hudGlass, in: Circle())
-                    .overlay(Circle().stroke(hudBorder, lineWidth: 1))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .controlSize(platformControlSize)
+            .tint(hudGlass)
+            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
             .accessibilityLabel(isControlsCollapsed ? "Show Controls" : "Hide Controls")
         }
     }
@@ -192,10 +186,10 @@ private struct RemoteDesktopStageContent: View {
     private var connectingBannerOverlay: some View {
         HStack(spacing: 10) {
             ProgressView()
-                .controlSize(.small)
+                .controlSize(platformInlineProgressControlSize)
                 .tint(stageAccent)
             Text("Streaming \(session.codecLabel)…")
-                .font(PebbleTheme.captionFont(.semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(hudInk)
         }
         .padding(.horizontal, 16)
@@ -229,34 +223,19 @@ private struct RemoteDesktopStageContent: View {
             }
 
             HStack(spacing: 10) {
-                Button {
+                PebblePrimaryButton("Reconnect", systemImage: "arrow.clockwise", tint: stageAccent) {
                     client.connect()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.clockwise")
-                        Text("Reconnect")
-                            .font(PebbleTheme.bodyFont(.semibold))
-                    }
-                    .foregroundStyle(Color(hex: "#111110"))
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(stageAccent, in: Capsule())
                 }
-                .buttonStyle(.plain)
 
                 if let onExitSession {
-                    Button {
+                    Button("Back to Computers") {
                         onExitSession()
-                    } label: {
-                        Text("Back to Computers")
-                            .font(PebbleTheme.bodyFont(.semibold))
-                            .foregroundStyle(hudInk)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(hudElevated, in: Capsule())
-                            .overlay(Capsule().stroke(hudBorder, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(platformControlSize)
+                    .tint(hudInk)
+                    .frame(minHeight: platformMinHitTarget)
                 }
             }
         }
@@ -272,22 +251,21 @@ private struct RemoteDesktopStageContent: View {
         Button {
             session.resetZoom()
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.up.left.and.down.right.magnifyingglass")
-                    .font(.system(size: 12, weight: .semibold))
-                Text(String(format: "%.1f× · Reset Zoom", session.viewport.scale))
-                    .font(PebbleTheme.monoFont(11, weight: .semibold))
-            }
+            Label(
+                String(format: "%.1f× · Reset Zoom", session.viewport.scale),
+                systemImage: "arrow.up.left.and.down.right.magnifyingglass"
+            )
+            .font(AppFont.mono(.caption, weight: .semibold))
             .foregroundStyle(hudInk)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(hudGlass, in: Capsule())
-            .overlay(Capsule().stroke(hudBorder, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(platformControlSize)
+        .tint(hudGlass)
+        .frame(minHeight: platformMinHitTarget)
     }
 
-    // MARK: - Floating Glass Bottom Control Bar (Full iOS/iPadOS Feature Parity)
+    // MARK: - Floating Glass Bottom Control Bar (Native Bordered Controls + >= 44pt Touch Targets)
 
     private var floatingControlBar: some View {
         HStack(spacing: 6) {
@@ -297,12 +275,13 @@ private struct RemoteDesktopStageContent: View {
                 session.virtualCursor.isVisible = (session.pointerMode == .trackpad)
             } label: {
                 Image(systemName: session.pointerMode.icon)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(session.pointerMode == .trackpad ? stageAccent : hudInk)
-                    .frame(width: 34, height: 34)
-                    .background(hudElevated, in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .controlSize(platformControlSize)
+            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
             .accessibilityLabel(session.pointerMode == .trackpad ? "Switch to Direct Touch" : "Switch to Trackpad")
 
             // Keyboard Bar Toggle
@@ -310,25 +289,27 @@ private struct RemoteDesktopStageContent: View {
                 showKeyboardBar.toggle()
             } label: {
                 Image(systemName: showKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(showKeyboardBar ? stageAccent : hudInk)
-                    .frame(width: 34, height: 34)
-                    .background(hudElevated, in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .controlSize(platformControlSize)
+            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
             .accessibilityLabel("Toggle Keyboard Input")
 
-            // Remote Audio Toggle (AVAudioSession-backed on iOS/iPadOS)
+            // Remote Audio Toggle
             Button {
                 client.setRemoteAudioEnabled(!session.audioEnabled)
             } label: {
                 Image(systemName: session.audioEnabled ? "speaker.wave.2.fill" : "speaker.slash")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(session.audioEnabled ? stageAccent : hudInk)
-                    .frame(width: 34, height: 34)
-                    .background(hudElevated, in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .controlSize(platformControlSize)
+            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
             .accessibilityLabel(session.audioEnabled ? "Mute Remote Audio" : "Enable Remote Audio")
 
             // Stream Quality Preset Menu
@@ -346,10 +327,9 @@ private struct RemoteDesktopStageContent: View {
                 }
             } label: {
                 Image(systemName: "sparkles.tv")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(hudInk)
-                    .frame(width: 34, height: 34)
-                    .background(hudElevated, in: Circle())
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
             }
             .accessibilityLabel("Stream Quality Preset")
 
@@ -425,10 +405,9 @@ private struct RemoteDesktopStageContent: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .bold))
+                    .font(AppFont.font(.secondary, weight: .bold))
                     .foregroundStyle((session.curtainEnabled || session.viewOnly) ? stageAccent : hudInk)
-                    .frame(width: 34, height: 34)
-                    .background(hudElevated, in: Circle())
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
             }
             .accessibilityLabel("More Session Controls")
 
@@ -438,23 +417,19 @@ private struct RemoteDesktopStageContent: View {
             Button {
                 onOpenAutofill()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 12, weight: .bold))
-                    Text("Autofill")
-                        .font(PebbleTheme.captionFont(.bold))
-                        .lineLimit(1)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(Color(hex: "#111110"))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(stageAccent, in: Capsule())
+                Label("Autofill", systemImage: "lock.shield.fill")
+                    .font(AppFont.font(.caption, weight: .bold))
+                    .foregroundStyle(Color(hex: "#111110"))
+                    .lineLimit(1)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(platformControlSize)
+            .tint(stageAccent)
+            .frame(minHeight: platformMinHitTarget)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
         .background(hudGlass, in: Capsule())
         .overlay(Capsule().stroke(hudBorder, lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 14, y: 6)

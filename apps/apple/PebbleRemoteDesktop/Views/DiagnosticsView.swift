@@ -159,9 +159,9 @@ private struct DiagnosticsContentView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .pebbleGroupedListStyle()
         .navigationTitle("Diagnostics")
-        .navigationBarTitleDisplayMode(.inline)
+        .pebbleNavTitleDisplayMode(.inline)
         .refreshable {
             await refreshAll()
         }
@@ -171,12 +171,12 @@ private struct DiagnosticsContentView: View {
                     Button("Done") { onDismiss() }
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: platformToolbarTrailingPlacement) {
                 ShareLink(
                     item: buildDiagnosticReport(),
                     subject: Text("Pebble Remote Desktop Diagnostics")
                 ) {
-                    Image(systemName: "square.and.arrow.up")
+                    Label("Export Diagnostics Report", systemImage: "square.and.arrow.up")
                 }
                 .accessibilityLabel("Export Diagnostics Report")
             }
@@ -224,7 +224,7 @@ private struct DiagnosticsContentView: View {
         var lines: [String] = [
             "Pebble Remote Desktop — Diagnostic Report",
             "Generated: \(ISO8601DateFormatter().string(from: Date()))",
-            "Client: iOS/iPadOS \(UIDevice.current.systemVersion) (\(UIDevice.current.model)) v\(appVersion) (\(buildNumber))",
+            "Client: \(platformClientDescription(version: appVersion, build: buildNumber))",
             "",
             "[Connection]",
             "Status: \(connectionLabel)",

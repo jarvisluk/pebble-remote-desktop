@@ -1,0 +1,464 @@
+#if os(macOS)
+import AppKit
+import Combine
+import Foundation
+import SwiftUI
+
+/// Manages the local Go `pebble-remote-desktop` sidecar daemon lifecycle on macOS.
+@MainActor
+final class MacDaemonManager: ObservableObject {
+    static let shared = MacDaemonManager()
+
+    @Published private(set) var isRunning: Bool = false
+    @Published private(set) var isManagedProcess: Bool = false
+    @Published private(set) var binaryPath: String? = nil
+    @Published private(set) var listenAddress: String = "http://127.0.0.1:7890"
+    @Published private(set) var statusText: String = "Stopped"
+    @Published private(set) var lastError: String? = nil
+
+    private var process: Process?
+    private var stderrHandle: FileHandle?
+    private var starting: Bool = false
+
+    private init() {
+        binaryPath = Self.resolveBinaryPath()
+    }
+
+    /// Resolves the Go daemon binary from env var, app bundle resources, or standard local install paths.
+    static func resolveBinaryPath() -> String? {
+        let env = ProcessInfo.processInfo.environment
+        for key in ["PEBBLE_REMOTE_DAEMON_BIN", "PEBBLE_DAEMON_BIN"] {
+            if let custom = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !custom.isEmpty,
+               FileManager.default.isExecutableFile(atPath: custom) {
+                return custom
+            }
+        }
+
+        let bundleCandidates = [
+            "bin/pebble-remote-desktop",
+            "pebble-remote-desktop"
+        ]
+        for rel in bundleCandidates {
+            if let bundled = Bundle.main.resourceURL?.appendingPathComponent(rel).path,
+               FileManager.default.isExecutableFile(atPath: bundled) {
+                return bundled
+            }
+        }
+        if let macOSDir = Bundle.main.executableURL?.deletingLastPathComponent() {
+            let sidecar = macOSDir.appendingPathComponent("pebble-remote-desktop-daemon").path
+            if FileManager.default.isExecutableFile(atPath: sidecar) {
+                return sidecar
+            }
+        }
+
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let systemCandidates = [
+            "/opt/homebrew/bin/pebble-remote-desktop",
+            "/usr/local/bin/pebble-remote-desktop",
+            "\(home)/.local/bin/pebble-remote-desktop"
+        ]
+        for path in systemCandidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        return nil
+    }
+
+    func startIfNeeded() {
+        guard !ProcessInfo.processInfo.arguments.contains("--no-daemon") else {
+            statusText = "Disabled (--no-daemon)"
+            return
+        }
+        guard process == nil, !starting else { return }
+        starting = true
+        lastError = nil
+        statusText = "Checking local host…"
+
+        Task { @MainActor in
+            if await probeLocalHealth() {
+                isRunning = true
+                isManagedProcess = false
+                statusText = "Running (External)"
+                starting = false
+                return
+            }
+
+            binaryPath = Self.resolveBinaryPath()
+            guard let bin = binaryPath else {
+                isRunning = false
+                isManagedProcess = false
+                statusText = "Binary Not Found"
+                lastError = "No local pebble-remote-desktop binary found in bundle or PATH."
+                starting = false
+                return
+            }
+
+            spawnProcess(binaryPath: bin)
+        }
+    }
+
+    private func spawnProcess(binaryPath bin: String) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: bin)
+        proc.arguments = ["--listen", "127.0.0.1:7890"]
+        proc.environment = ProcessInfo.processInfo.environment
+
+        let logHandle = Self.openLogHandle()
+        proc.standardOutput = logHandle ?? FileHandle.nullDevice
+        proc.standardError = logHandle ?? FileHandle.standardError
+
+        proc.terminationHandler = { [weak self] terminated in
+            Task { @MainActor [weak self] in
+                guard let self, self.process === terminated else { return }
+                self.process = nil
+                try? self.stderrHandle?.close()
+                self.stderrHandle = nil
+                self.isRunning = false
+                self.isManagedProcess = false
+                self.starting = false
+                if terminated.terminationStatus != 0 {
+                    self.statusText = "Exited (\(terminated.terminationStatus))"
+                    self.lastError = "Local daemon exited with status \(terminated.terminationStatus)."
+                } else {
+                    self.statusText = "Stopped"
+                }
+            }
+        }
+
+        do {
+            try proc.run()
+            process = proc
+            stderrHandle = logHandle
+            isRunning = true
+            isManagedProcess = true
+            statusText = "Running (Bundled)"
+            starting = false
+        } catch {
+            try? logHandle?.close()
+            isRunning = false
+            isManagedProcess = false
+            statusText = "Failed to Start"
+            lastError = error.localizedDescription
+            starting = false
+        }
+    }
+
+    func stop() {
+        if let proc = process, proc.isRunning {
+            proc.terminate()
+        }
+        process = nil
+        try? stderrHandle?.close()
+        stderrHandle = nil
+        isRunning = false
+        isManagedProcess = false
+        starting = false
+        statusText = "Stopped"
+    }
+
+    func restart() {
+        stop()
+        startIfNeeded()
+    }
+
+    func probeLocalHealth() async -> Bool {
+        guard let url = URL(string: "\(listenAddress)/api/info") else { return false }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.5
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, (200..<500).contains(http.statusCode) {
+                return true
+            }
+        } catch {
+            return false
+        }
+        return false
+    }
+
+    private static func openLogHandle() -> FileHandle? {
+        guard let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = base.appendingPathComponent("Logs/PebbleRemoteDesktop", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let logURL = dir.appendingPathComponent("daemon.log")
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        }
+        if let fh = try? FileHandle(forWritingTo: logURL) {
+            fh.seekToEndOfFile()
+            return fh
+        }
+        return nil
+    }
+}
+
+/// Native macOS NSStatusItem menu bar controller with quick access to computers, autofill, and local daemon.
+@MainActor
+final class MacStatusBarController: NSObject, NSMenuDelegate {
+    static let shared = MacStatusBarController()
+
+    private static let showMenuBarKey = "pebble.remoteDesktop.mac.showMenuBarIcon"
+
+    private weak var client: RemoteClient?
+    private var openMainWindow: (() -> Void)?
+    private var statusItem: NSStatusItem?
+    private let menu = NSMenu()
+    private var actions: [Int: () -> Void] = [:]
+    private var nextTag = 1
+
+    var showMenuBarIcon: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Self.showMenuBarKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: Self.showMenuBarKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.showMenuBarKey)
+            updateStatusItem()
+        }
+    }
+
+    private override init() {
+        super.init()
+        menu.delegate = self
+        menu.autoenablesItems = false
+    }
+
+    func configure(client: RemoteClient, openMainWindow: @escaping () -> Void) {
+        self.client = client
+        self.openMainWindow = openMainWindow
+        updateStatusItem()
+    }
+
+    func teardown() {
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        actions.removeAll()
+    }
+
+    func updateStatusItem() {
+        guard showMenuBarIcon else {
+            if let item = statusItem {
+                NSStatusBar.system.removeStatusItem(item)
+                statusItem = nil
+            }
+            return
+        }
+
+        if statusItem == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.menu = menu
+            statusItem = item
+        }
+
+        guard let button = statusItem?.button else { return }
+        if let icon = NSImage(named: "MenuBarIcon") {
+            icon.isTemplate = true
+            button.image = icon
+        } else if let sym = NSImage(systemSymbolName: "display", accessibilityDescription: "Pebble Remote Desktop") {
+            sym.isTemplate = true
+            button.image = sym
+        }
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel("Pebble Remote Desktop")
+    }
+
+    private func symbolImage(_ name: String) -> NSImage? {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+        img?.isTemplate = true
+        return img
+    }
+
+    private func makeActionItem(
+        title: String,
+        image: NSImage? = nil,
+        keyEquivalent: String = "",
+        enabled: Bool = true,
+        action: @escaping () -> Void
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(handleMenuItem(_:)), keyEquivalent: keyEquivalent)
+        item.target = self
+        item.image = image
+        item.isEnabled = enabled
+        let tag = nextTag
+        nextTag += 1
+        item.tag = tag
+        actions[tag] = action
+        return item
+    }
+
+    @objc private func handleMenuItem(_ sender: NSMenuItem) {
+        actions[sender.tag]?()
+    }
+
+    private func bringMainWindowFront() {
+        NSApp.activate(ignoringOtherApps: true)
+        openMainWindow?()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        actions.removeAll()
+        nextTag = 1
+
+        let daemon = MacDaemonManager.shared
+        let statusHeader = NSMenuItem(
+            title: "Local Host Daemon: \(daemon.statusText)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        statusHeader.isEnabled = false
+        menu.addItem(statusHeader)
+
+        if let client, client.hasConfiguredHost {
+            let hostLabel = client.hostInfo?.hostname ?? client.hostURLString
+            let connItem = NSMenuItem(
+                title: "Active Host: \(hostLabel)",
+                action: nil,
+                keyEquivalent: ""
+            )
+            connItem.isEnabled = false
+            menu.addItem(connItem)
+        }
+
+        menu.addItem(.separator())
+
+        menu.addItem(makeActionItem(title: "Open Pebble Remote Desktop", image: symbolImage("macwindow")) { [weak self] in
+            self?.bringMainWindowFront()
+        })
+
+        menu.addItem(makeActionItem(title: "Add Computer…", image: symbolImage("plus"), keyEquivalent: "n") { [weak self] in
+            self?.bringMainWindowFront()
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .pebbleOpenAddComputer, object: nil)
+            }
+        })
+
+        menu.addItem(makeActionItem(title: "Smart Autofill", image: symbolImage("lock.shield")) { [weak self] in
+            self?.bringMainWindowFront()
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .pebbleOpenAutofill, object: nil)
+            }
+        })
+
+        menu.addItem(.separator())
+
+        if daemon.isRunning {
+            menu.addItem(makeActionItem(title: "Restart Local Daemon", image: symbolImage("arrow.clockwise")) {
+                daemon.restart()
+            })
+            if daemon.isManagedProcess {
+                menu.addItem(makeActionItem(title: "Stop Local Daemon", image: symbolImage("stop.circle")) {
+                    daemon.stop()
+                })
+            }
+        } else {
+            menu.addItem(makeActionItem(title: "Start Local Daemon", image: symbolImage("play.circle")) {
+                daemon.startIfNeeded()
+            })
+        }
+
+        menu.addItem(.separator())
+
+        menu.addItem(makeActionItem(title: "Settings…", image: symbolImage("gearshape"), keyEquivalent: ",") { [weak self] in
+            self?.bringMainWindowFront()
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .pebbleOpenSettings, object: nil)
+            }
+        })
+
+        menu.addItem(makeActionItem(title: "Quit Pebble Remote Desktop", image: symbolImage("power"), keyEquivalent: "q") {
+            NSApp.terminate(nil)
+        })
+    }
+}
+
+/// AppKit delegate for macOS lifecycle (daemon teardown + dock icon reopen).
+@MainActor
+final class MacAppDelegate: NSObject, NSApplicationDelegate {
+    var onReopenWindow: (() -> Void)?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MacDaemonManager.shared.startIfNeeded()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            onReopenWindow?()
+        }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MacStatusBarController.shared.teardown()
+        MacDaemonManager.shared.stop()
+    }
+}
+
+/// Native macOS Settings section for Menu Bar icon toggle and Local Go Daemon lifecycle.
+struct MacHostSettingsSectionView: View {
+    @ObservedObject private var daemon = MacDaemonManager.shared
+    @State private var showMenuBarIcon: Bool = MacStatusBarController.shared.showMenuBarIcon
+
+    var body: some View {
+        Section("macOS Host & Menu Bar") {
+            Toggle("Show Menu Bar Icon", isOn: $showMenuBarIcon)
+                .onChange(of: showMenuBarIcon) { _, next in
+                    MacStatusBarController.shared.showMenuBarIcon = next
+                }
+
+            LabeledContent("Local Daemon") {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(daemon.isRunning ? PebbleTheme.success : PebbleTheme.textMuted)
+                        .frame(width: 7, height: 7)
+                    Text(daemon.statusText)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let bin = daemon.binaryPath, !bin.isEmpty {
+                LabeledContent("Binary") {
+                    Text(bin)
+                        .font(AppFont.mono(.caption))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            if let err = daemon.lastError, !err.isEmpty {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(PebbleTheme.warning)
+            }
+
+            HStack(spacing: 8) {
+                Button(daemon.isRunning ? "Restart Daemon" : "Start Daemon") {
+                    if daemon.isRunning {
+                        daemon.restart()
+                    } else {
+                        daemon.startIfNeeded()
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+
+                if daemon.isManagedProcess && daemon.isRunning {
+                    Button("Stop", role: .destructive) {
+                        daemon.stop()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                }
+            }
+        }
+    }
+}
+#endif
