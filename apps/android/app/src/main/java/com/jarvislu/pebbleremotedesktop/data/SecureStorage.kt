@@ -107,6 +107,7 @@ class SecureStorage(
         private const val KEY_MESH_PEER_ID = "mesh_peer_id"
         private const val KEY_MESH_ID = "mesh_id"
         private const val KEY_LOCAL_SETTINGS = "local_app_settings"
+        private const val KEY_LOCAL_BIOMETRIC_LOCK = "local_biometric_lock_enabled"
         private const val KEY_MIGRATED_V1 = "migrated_legacy_v1"
 
         private const val LEGACY_KEY_HOST_URL = "host_url"
@@ -253,13 +254,26 @@ class SecureStorage(
         return remaining
     }
 
+    fun isBiometricLockEnabled(): Boolean =
+        securePrefs.getBoolean(KEY_LOCAL_BIOMETRIC_LOCK, false)
+
+    fun setBiometricLockEnabled(enabled: Boolean) {
+        securePrefs.edit().putBoolean(KEY_LOCAL_BIOMETRIC_LOCK, enabled).apply()
+    }
+
     fun getLocalSettings(): LocalAppSettings {
         val raw = securePrefs.getString(KEY_LOCAL_SETTINGS, "").orEmpty()
-        if (raw.isBlank()) return LocalAppSettings()
-        return runCatching { json.decodeFromString<LocalAppSettings>(raw) }.getOrDefault(LocalAppSettings())
+        val base = if (raw.isBlank()) {
+            LocalAppSettings()
+        } else {
+            runCatching { json.decodeFromString<LocalAppSettings>(raw) }.getOrDefault(LocalAppSettings())
+        }
+        // Biometric lock is strictly a local-device preference (default false) and never synced from remote.
+        return base.copy(requireBiometricLock = isBiometricLockEnabled())
     }
 
     fun saveLocalSettings(settings: LocalAppSettings) {
+        setBiometricLockEnabled(settings.requireBiometricLock)
         val encoded = json.encodeToString(settings)
         securePrefs.edit().putString(KEY_LOCAL_SETTINGS, encoded).apply()
     }

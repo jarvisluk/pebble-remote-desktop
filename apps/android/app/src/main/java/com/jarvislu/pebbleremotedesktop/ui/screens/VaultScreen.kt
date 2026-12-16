@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvislu.pebbleremotedesktop.data.AuditEvent
 import com.jarvislu.pebbleremotedesktop.data.BiometricAuthHelper
+import com.jarvislu.pebbleremotedesktop.data.BiometricSessionCache
 import com.jarvislu.pebbleremotedesktop.data.CreateVaultItemRequest
 import com.jarvislu.pebbleremotedesktop.data.FillModeOption
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
@@ -1150,9 +1151,12 @@ private fun VaultItemDetailBottomSheet(
 
     SecureScreenEffect(enabled = state.screenSecurityEnabled)
 
+    val initialNeedsUnlock = remember(item.id, state.requireBiometricLock) {
+        state.requireBiometricLock && !BiometricSessionCache.isUnlocked()
+    }
     var revealed by remember(item.id) { mutableStateOf<VaultRevealedItem?>(null) }
-    var isLoading by remember(item.id) { mutableStateOf(!state.requireBiometricLock) }
-    var isLockedByBiometric by remember(item.id) { mutableStateOf(state.requireBiometricLock) }
+    var isLoading by remember(item.id) { mutableStateOf(!initialNeedsUnlock) }
+    var isLockedByBiometric by remember(item.id) { mutableStateOf(initialNeedsUnlock) }
     var errorMessage by remember(item.id) { mutableStateOf<String?>(null) }
     var visibleFields by remember(item.id) { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -1174,12 +1178,10 @@ private fun VaultItemDetailBottomSheet(
     }
 
     fun requestUnlockAndReveal() {
-        if (!state.requireBiometricLock) {
-            loadReveal()
-            return
-        }
-        BiometricAuthHelper.authenticate(
+        errorMessage = null
+        BiometricAuthHelper.authenticateIfNeeded(
             context = context,
+            requireLock = state.requireBiometricLock,
             title = "Unlock Credential",
             subtitle = "Authenticate to reveal ${item.title.ifBlank { item.id }}",
             onSuccess = { loadReveal() },
@@ -1191,10 +1193,13 @@ private fun VaultItemDetailBottomSheet(
     }
 
     LaunchedEffect(item.id) {
-        if (state.requireBiometricLock) {
-            requestUnlockAndReveal()
-        } else {
+        if (!state.requireBiometricLock || BiometricSessionCache.isUnlocked()) {
             loadReveal()
+        } else {
+            // Do not force-pop BiometricPrompt on open; let the user tap the clean unlock button.
+            isLockedByBiometric = true
+            isLoading = false
+            errorMessage = null
         }
     }
 
@@ -1264,7 +1269,12 @@ private fun VaultItemDetailBottomSheet(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                IconButton(onClick = { loadReveal() }, enabled = !isLoading) {
+                IconButton(
+                    onClick = {
+                        if (isLockedByBiometric) requestUnlockAndReveal() else loadReveal()
+                    },
+                    enabled = !isLoading,
+                ) {
                     PebbleIcon(
                         iconRes = PebbleIcons.Refresh,
                         contentDescription = "Refresh",
@@ -1365,17 +1375,49 @@ private fun VaultItemDetailBottomSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(horizontal = 18.dp, vertical = 22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(p.brand.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.VpnKey,
+                                    contentDescription = null,
+                                    tint = p.brand,
+                                    size = 22.dp,
+                                )
+                            }
                             Text(
-                                text = errorMessage ?: "Biometric authentication required to reveal secrets.",
+                                text = "Biometric Lock Enabled",
+                                color = p.text,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Tap below to authenticate and reveal secrets. Stays unlocked for 5 minutes.",
                                 color = p.text2,
                                 style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center,
                             )
+                            if (!errorMessage.isNullOrBlank()) {
+                                Text(
+                                    text = errorMessage!!,
+                                    color = p.danger,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
                             Button(
                                 onClick = { requestUnlockAndReveal() },
                                 colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
+                                shape = PebbleDimens.pillShape,
                             ) {
                                 Text("Unlock & Reveal", fontWeight = FontWeight.SemiBold)
                             }

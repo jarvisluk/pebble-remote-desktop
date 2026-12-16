@@ -205,6 +205,7 @@ data class LocalAppSettings(
     fun toRemoteSettings(
         allowPeerView: Boolean = true,
         allowPeerControl: Boolean = true,
+        requireBiometricAutofill: Boolean = false,
     ): RemoteSettings = RemoteSettings(
         defaultPreset = defaultPreset,
         defaultFps = defaultFps,
@@ -212,7 +213,7 @@ data class LocalAppSettings(
         curtainEnabled = curtainEnabled,
         allowPeerView = allowPeerView,
         allowPeerControl = allowPeerControl,
-        requireBiometricAutofill = requireBiometricLock,
+        requireBiometricAutofill = requireBiometricAutofill,
         clipboardClearSeconds = clipboardClearSeconds,
     )
 
@@ -221,7 +222,7 @@ data class LocalAppSettings(
         defaultFps = if (remote.defaultFps in listOf(15, 30, 60)) remote.defaultFps else defaultFps,
         audioEnabled = remote.audioEnabled,
         curtainEnabled = remote.curtainEnabled,
-        requireBiometricLock = remote.requireBiometricAutofill,
+        // Keep requireBiometricLock strictly local-only; never overwrite from remote /api/settings.
         clipboardClearSeconds = remote.clipboardClearSeconds.coerceAtLeast(0),
     )
 }

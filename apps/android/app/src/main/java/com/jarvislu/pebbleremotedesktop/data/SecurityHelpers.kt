@@ -21,6 +21,32 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
+ * Session-level biometric unlock cache with a 5-minute validity window.
+ * Automatically invalidated when the app moves to background (`Lifecycle.Event.ON_STOP`).
+ */
+object BiometricSessionCache {
+    const val DEFAULT_TTL_MS: Long = 5L * 60L * 1000L
+
+    @Volatile
+    private var unlockedUntilMs: Long = 0L
+
+    internal var clockMs: () -> Long = { System.currentTimeMillis() }
+
+    fun isUnlocked(nowMs: Long = clockMs()): Boolean = unlockedUntilMs > nowMs
+
+    fun markUnlocked(ttlMs: Long = DEFAULT_TTL_MS, nowMs: Long = clockMs()) {
+        unlockedUntilMs = nowMs + ttlMs.coerceAtLeast(0L)
+    }
+
+    fun invalidate() {
+        unlockedUntilMs = 0L
+    }
+
+    fun remainingMs(nowMs: Long = clockMs()): Long =
+        (unlockedUntilMs - nowMs).coerceAtLeast(0L)
+}
+
+/**
  * Native Android BiometricPrompt helper (API 28+) with zero extra Gradle dependencies.
  */
 object BiometricAuthHelper {
@@ -38,6 +64,27 @@ object BiometricAuthHelper {
         return true
     }
 
+    fun authenticateIfNeeded(
+        context: Context,
+        requireLock: Boolean,
+        title: String,
+        subtitle: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (!requireLock || BiometricSessionCache.isUnlocked()) {
+            onSuccess()
+            return
+        }
+        authenticate(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            onSuccess = onSuccess,
+            onError = onError,
+        )
+    }
+
     fun authenticate(
         context: Context,
         title: String,
@@ -46,6 +93,7 @@ object BiometricAuthHelper {
         onError: (String) -> Unit,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            BiometricSessionCache.markUnlocked()
             onSuccess()
             return
         }
@@ -76,6 +124,7 @@ object BiometricAuthHelper {
                 executor,
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        BiometricSessionCache.markUnlocked()
                         onSuccess()
                     }
 
