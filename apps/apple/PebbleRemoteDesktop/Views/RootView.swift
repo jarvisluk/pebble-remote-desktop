@@ -5,11 +5,13 @@ import PebbleDesktopKit
 private enum IOSRootTab: String, CaseIterable, Hashable {
     case computers
     case vault
+    case settings
 
     var title: String {
         switch self {
         case .computers: return "Computers"
         case .vault: return "Vault"
+        case .settings: return "Settings"
         }
     }
 
@@ -17,6 +19,7 @@ private enum IOSRootTab: String, CaseIterable, Hashable {
         switch self {
         case .computers: return "display"
         case .vault: return "lock.shield"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -54,10 +57,14 @@ struct RootView: View {
     @State private var isDesktopFullscreen = true
     @State private var showAutofillSheet = false
     @State private var showAddDeviceSheet = false
-    @State private var showHostSettingsSheet = false
 
     #if os(iOS)
-    @State private var selectedTab: IOSRootTab = ProcessInfo.processInfo.arguments.contains("--tab-vault") ? .vault : .computers
+    @State private var selectedTab: IOSRootTab = {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--tab-vault") { return .vault }
+        if args.contains("--tab-settings") { return .settings }
+        return .computers
+    }()
     #endif
 
     #if os(macOS)
@@ -118,7 +125,7 @@ struct RootView: View {
                         showAddDeviceSheet = true
                     },
                     onOpenHostSettings: {
-                        showHostSettingsSheet = true
+                        selectedTab = .settings
                     }
                 )
                 .navigationTitle("Computers")
@@ -131,7 +138,7 @@ struct RootView: View {
                         )
                         .frame(width: 26, height: 26)
                     }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             showAddDeviceSheet = true
                         } label: {
@@ -139,14 +146,6 @@ struct RootView: View {
                                 .font(.system(size: 15, weight: .semibold))
                         }
                         .accessibilityLabel("Add Computer")
-
-                        Button {
-                            showHostSettingsSheet = true
-                        } label: {
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 15, weight: .medium))
-                        }
-                        .accessibilityLabel("Host Settings")
                     }
                 }
             }
@@ -164,21 +163,18 @@ struct RootView: View {
             .tabItem {
                 Label(IOSRootTab.vault.title, systemImage: IOSRootTab.vault.systemImage)
             }
-        }
-        .tint(PebbleTheme.accent)
-        .sheet(isPresented: $showHostSettingsSheet) {
+
             NavigationStack {
                 ThisMacHostView()
-                    .environmentObject(client)
-                    .navigationTitle("Host & Pairing")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { showHostSettingsSheet = false }
-                        }
-                    }
+                    .navigationTitle("Settings")
+                    .navigationBarTitleDisplayMode(.large)
+            }
+            .tag(IOSRootTab.settings)
+            .tabItem {
+                Label(IOSRootTab.settings.title, systemImage: IOSRootTab.settings.systemImage)
             }
         }
+        .tint(PebbleTheme.accent)
         .fullScreenCover(isPresented: $isSessionPresented) {
             RemoteDesktopView(
                 isFullscreen: $isDesktopFullscreen,

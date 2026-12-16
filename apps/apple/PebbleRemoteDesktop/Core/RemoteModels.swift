@@ -93,9 +93,15 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
     var targetNodeId: String
     var hasTotp: Bool
     var updatedAt: String
+    var sshPublicKey: String
+    var sshFingerprint: String
+    var sshAlgorithm: String
+    var sshHost: String
+    var sshPort: Int
 
     enum CodingKeys: String, CodingKey {
         case id, kind, subtype, subkind, title, subtitle, username, url, hosts, envKeys, targetNodeId, hasTotp, updatedAt
+        case sshPublicKey, sshFingerprint, sshAlgorithm, sshHost, sshPort
     }
 
     init(
@@ -110,7 +116,12 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         envKeys: [String] = [],
         targetNodeId: String = "",
         hasTotp: Bool = false,
-        updatedAt: String = ""
+        updatedAt: String = "",
+        sshPublicKey: String = "",
+        sshFingerprint: String = "",
+        sshAlgorithm: String = "",
+        sshHost: String = "",
+        sshPort: Int = 0
     ) {
         self.id = id
         self.kind = kind
@@ -124,6 +135,11 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         self.targetNodeId = targetNodeId
         self.hasTotp = hasTotp
         self.updatedAt = updatedAt
+        self.sshPublicKey = sshPublicKey
+        self.sshFingerprint = sshFingerprint
+        self.sshAlgorithm = sshAlgorithm
+        self.sshHost = sshHost
+        self.sshPort = sshPort
     }
 
     init(from decoder: Decoder) throws {
@@ -142,6 +158,11 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         targetNodeId = try c.decodeIfPresent(String.self, forKey: .targetNodeId) ?? ""
         hasTotp = try c.decodeIfPresent(Bool.self, forKey: .hasTotp) ?? false
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        sshPublicKey = try c.decodeIfPresent(String.self, forKey: .sshPublicKey) ?? ""
+        sshFingerprint = try c.decodeIfPresent(String.self, forKey: .sshFingerprint) ?? ""
+        sshAlgorithm = try c.decodeIfPresent(String.self, forKey: .sshAlgorithm) ?? ""
+        sshHost = try c.decodeIfPresent(String.self, forKey: .sshHost) ?? ""
+        sshPort = try c.decodeIfPresent(Int.self, forKey: .sshPort) ?? 0
     }
 
     func encode(to encoder: Encoder) throws {
@@ -158,6 +179,77 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         try c.encode(targetNodeId, forKey: .targetNodeId)
         try c.encode(hasTotp, forKey: .hasTotp)
         try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(sshPublicKey, forKey: .sshPublicKey)
+        try c.encode(sshFingerprint, forKey: .sshFingerprint)
+        try c.encode(sshAlgorithm, forKey: .sshAlgorithm)
+        try c.encode(sshHost, forKey: .sshHost)
+        try c.encode(sshPort, forKey: .sshPort)
+    }
+}
+
+struct VaultSecretPayload: Codable, Hashable, Sendable {
+    var password: String
+    var env: [String: String]
+    var privateKey: String
+    var passphrase: String
+    var totpSecret: String
+    var customFields: [String: String]
+    var note: String
+
+    init(
+        password: String = "",
+        env: [String: String] = [:],
+        privateKey: String = "",
+        passphrase: String = "",
+        totpSecret: String = "",
+        customFields: [String: String] = [:],
+        note: String = ""
+    ) {
+        self.password = password
+        self.env = env
+        self.privateKey = privateKey
+        self.passphrase = passphrase
+        self.totpSecret = totpSecret
+        self.customFields = customFields
+        self.note = note
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+        env = try c.decodeIfPresent([String: String].self, forKey: .env) ?? [:]
+        privateKey = try c.decodeIfPresent(String.self, forKey: .privateKey) ?? ""
+        passphrase = try c.decodeIfPresent(String.self, forKey: .passphrase) ?? ""
+        totpSecret = try c.decodeIfPresent(String.self, forKey: .totpSecret) ?? ""
+        customFields = try c.decodeIfPresent([String: String].self, forKey: .customFields) ?? [:]
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+    }
+}
+
+struct VaultRevealedItem: Codable, Hashable, Sendable {
+    var item: VaultItem?
+    var secret: VaultSecretPayload
+    var totpCode: String
+    var totpRemainingSec: Int
+
+    init(
+        item: VaultItem? = nil,
+        secret: VaultSecretPayload = VaultSecretPayload(),
+        totpCode: String = "",
+        totpRemainingSec: Int = 0
+    ) {
+        self.item = item
+        self.secret = secret
+        self.totpCode = totpCode
+        self.totpRemainingSec = totpRemainingSec
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        item = try c.decodeIfPresent(VaultItem.self, forKey: .item)
+        secret = try c.decodeIfPresent(VaultSecretPayload.self, forKey: .secret) ?? VaultSecretPayload()
+        totpCode = try c.decodeIfPresent(String.self, forKey: .totpCode) ?? ""
+        totpRemainingSec = try c.decodeIfPresent(Int.self, forKey: .totpRemainingSec) ?? 0
     }
 }
 

@@ -47,6 +47,7 @@ private enum class MainTab(
 ) {
     Computers("Computers", PebbleIcons.DesktopWindows),
     Vault("Vault", PebbleIcons.VpnKey),
+    Settings("Settings", PebbleIcons.Settings),
 }
 
 @Composable
@@ -105,11 +106,14 @@ fun MainScreen(state: RemoteAppState) {
                         activeTab = activeTab,
                         onSelect = { tab ->
                             activeTab = tab
-                            if (tab == MainTab.Vault) {
-                                state.loadVaultItems()
-                                state.loadAuditEvents()
-                            } else if (tab == MainTab.Computers) {
-                                state.refreshMeshPeers()
+                            when (tab) {
+                                MainTab.Vault -> {
+                                    state.loadVaultItems()
+                                    state.loadAuditEvents()
+                                }
+                                MainTab.Computers, MainTab.Settings -> {
+                                    state.refreshMeshPeers()
+                                }
                             }
                         },
                     )
@@ -127,6 +131,7 @@ fun MainScreen(state: RemoteAppState) {
                             onOpenDesktop = { isSessionOpen = true },
                         )
                         MainTab.Vault -> VaultScreen(state = state)
+                        MainTab.Settings -> HostSettingsScreen(state = state)
                     }
                 }
             }

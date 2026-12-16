@@ -1,5 +1,10 @@
 import Combine
 import SwiftUI
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 enum VaultSegment: String, CaseIterable, Hashable {
     case credentials = "Credentials"
@@ -219,6 +224,10 @@ struct VaultView: View {
             }
             #endif
         }
+        .navigationDestination(for: VaultItem.self) { item in
+            VaultItemDetailView(item: item)
+                .environmentObject(client)
+        }
         .sheet(isPresented: $showAddSheet) {
             AddCredentialSheetView(defaultCategory: defaultCreateCategory) { request in
                 _ = try await client.createVaultItem(request)
@@ -343,34 +352,36 @@ struct VaultView: View {
         } else {
             Section {
                 ForEach(filteredItems) { item in
-                    vaultItemRow(item)
-                        .listRowBackground(PebbleTheme.surfaceCard)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    NavigationLink(value: item) {
+                        vaultItemRow(item)
+                    }
+                    .listRowBackground(PebbleTheme.surfaceCard)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button {
+                            itemPendingDelete = item
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                        .tint(PebbleTheme.danger)
+                    }
+                    .contextMenu {
+                        if item.hasTotp {
                             Button {
-                                itemPendingDelete = item
+                                Task { await loadTOTP(for: item.id) }
                             } label: {
-                                Label("Delete", systemImage: "trash")
+                                Label(
+                                    totpByItemID[item.id] == nil ? "Reveal Live TOTP" : "Refresh TOTP",
+                                    systemImage: "clock.badge.checkmark"
+                                )
                             }
-                            .tint(PebbleTheme.danger)
+                            Divider()
                         }
-                        .contextMenu {
-                            if item.hasTotp {
-                                Button {
-                                    Task { await loadTOTP(for: item.id) }
-                                } label: {
-                                    Label(
-                                        totpByItemID[item.id] == nil ? "Reveal Live TOTP" : "Refresh TOTP",
-                                        systemImage: "clock.badge.checkmark"
-                                    )
-                                }
-                                Divider()
-                            }
-                            Button(role: .destructive) {
-                                itemPendingDelete = item
-                            } label: {
-                                Label("Delete Credential", systemImage: "trash")
-                            }
+                        Button(role: .destructive) {
+                            itemPendingDelete = item
+                        } label: {
+                            Label("Delete Credential", systemImage: "trash")
                         }
+                    }
                 }
             } header: {
                 HStack {
@@ -435,32 +446,6 @@ struct VaultView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(PebbleTheme.surfaceElevated, in: Capsule())
-
-                Menu {
-                    if item.hasTotp {
-                        Button {
-                            Task { await loadTOTP(for: item.id) }
-                        } label: {
-                            Label(
-                                totpByItemID[item.id] == nil ? "Reveal Live TOTP" : "Refresh TOTP",
-                                systemImage: "clock.badge.checkmark"
-                            )
-                        }
-                        Divider()
-                    }
-                    Button(role: .destructive) {
-                        itemPendingDelete = item
-                    } label: {
-                        Label("Delete Credential", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 18, weight: .regular))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("More actions for \(item.title.isEmpty ? item.id : item.title)")
             }
 
             if item.hasTotp {
@@ -843,6 +828,502 @@ private struct AddCredentialSheetView: View {
 
         do {
             try await onSave(req)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Vault Item Detail & Secret Reveal View
+
+private func copyToSystemPasteboard(_ text: String) {
+    guard !text.isEmpty else { return }
+    #if os(iOS)
+    UIPasteboard.general.string = text
+    #else
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+    #endif
+}
+
+struct VaultItemDetailView: View {
+    @EnvironmentObject var client: RemoteClient
+    @Environment(\.dismiss) private var dismiss
+
+    let item: VaultItem
+
+    @State private var revealed: VaultRevealedItem? = nil
+    @State private var isLoading: Bool = true
+    @State private var errorMessage: String? = nil
+    @State private var visibleFieldIDs: Set<String> = []
+    @State private var copiedFieldID: String? = nil
+    @State private var showDeleteConfirm: Bool = false
+    @State private var isDeleting: Bool = false
+
+    @State private var liveTOTPCode: String = ""
+    @State private var liveTOTPRemaining: Int = 0
+    @State private var liveTOTPPeriod: Int = 30
+
+    private let totpTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var activeItem: VaultItem {
+        revealed?.item ?? item
+    }
+
+    private var displayTitle: String {
+        activeItem.title.isEmpty ? activeItem.id : activeItem.title
+    }
+
+    var body: some View {
+        List {
+            // Overview Header
+            Section {
+                HStack(spacing: 14) {
+                    Image(systemName: detailIconName)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(PebbleTheme.accent)
+                        .frame(width: 48, height: 48)
+                        .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(displayTitle)
+                            .font(.headline)
+                            .foregroundStyle(PebbleTheme.textPrimary)
+                        Text(detailCategoryLabel)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 4)
+                .listRowBackground(PebbleTheme.surfaceCard)
+            }
+
+            // Revealed Secrets
+            Section {
+                if isLoading && revealed == nil {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Decrypting credential on host…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .listRowBackground(PebbleTheme.surfaceCard)
+                } else if let errorMessage, !errorMessage.isEmpty, revealed == nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(PebbleTheme.danger)
+                        Button("Retry") {
+                            Task { await loadReveal() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .listRowBackground(PebbleTheme.surfaceCard)
+                } else if let rev = revealed {
+                    revealedSecretsRows(rev)
+                }
+            } header: {
+                HStack {
+                    Text("Secret Values")
+                    Spacer()
+                    if let env = revealed?.secret.env, !env.isEmpty {
+                        Button {
+                            let allEnv = env.keys.sorted().map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n")
+                            triggerCopy(allEnv, fieldID: "env-all")
+                        } label: {
+                            Label(
+                                copiedFieldID == "env-all" ? "Copied .env" : "Copy All (.env)",
+                                systemImage: copiedFieldID == "env-all" ? "checkmark" : "doc.on.doc"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .textCase(nil)
+                        }
+                    }
+                }
+            } footer: {
+                Text("Values are decrypted on demand from the host vault. Tap the eye icon to inspect or copy directly.")
+            }
+
+            // Live TOTP Section
+            if activeItem.hasTotp || !liveTOTPCode.isEmpty {
+                Section("One-Time Password (TOTP)") {
+                    if !liveTOTPCode.isEmpty {
+                        let progress = Double(max(0, liveTOTPRemaining)) / Double(max(1, liveTOTPPeriod))
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .stroke(PebbleTheme.borderSubtle, lineWidth: 3)
+                                Circle()
+                                    .trim(from: 0, to: progress)
+                                    .stroke(
+                                        liveTOTPRemaining <= 5 ? PebbleTheme.danger : PebbleTheme.accent,
+                                        style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
+                                Text("\(liveTOTPRemaining)")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(width: 28, height: 28)
+
+                            Text(formattedTOTP(liveTOTPCode))
+                                .font(.system(size: 22, weight: .bold, design: .monospaced))
+                                .foregroundStyle(PebbleTheme.textPrimary)
+                                .tracking(2)
+
+                            Spacer()
+
+                            Button {
+                                triggerCopy(liveTOTPCode, fieldID: "totp-live")
+                            } label: {
+                                Image(systemName: copiedFieldID == "totp-live" ? "checkmark.circle.fill" : "doc.on.doc")
+                                    .foregroundStyle(copiedFieldID == "totp-live" ? PebbleTheme.success : PebbleTheme.accent)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Copy TOTP code")
+                        }
+                        .padding(.vertical, 4)
+                        .listRowBackground(PebbleTheme.surfaceCard)
+                    } else {
+                        Button("Load Live TOTP Code") {
+                            Task { await refreshLiveTOTP() }
+                        }
+                        .listRowBackground(PebbleTheme.surfaceCard)
+                    }
+                }
+            }
+
+            // Metadata Section
+            if hasMetadata {
+                Section("Details") {
+                    if !activeItem.url.isEmpty {
+                        metadataRow(label: "URL", value: activeItem.url, copyID: "meta-url")
+                    }
+                    if !activeItem.hosts.isEmpty {
+                        metadataRow(label: "Hosts", value: activeItem.hosts.joined(separator: ", "), copyID: "meta-hosts")
+                    }
+                    if !activeItem.sshHost.isEmpty {
+                        let sshTarget = activeItem.sshPort > 0 && activeItem.sshPort != 22
+                            ? "\(activeItem.sshHost):\(activeItem.sshPort)"
+                            : activeItem.sshHost
+                        metadataRow(label: "SSH Host", value: sshTarget, copyID: "meta-ssh-host")
+                    }
+                    if !activeItem.sshFingerprint.isEmpty {
+                        metadataRow(label: "Fingerprint", value: activeItem.sshFingerprint, copyID: "meta-ssh-fp", mono: true)
+                    }
+                    if !activeItem.targetNodeId.isEmpty {
+                        metadataRow(label: "Target Device", value: activeItem.targetNodeId.replacingOccurrences(of: "host:", with: ""), copyID: nil)
+                    }
+                    if !activeItem.updatedAt.isEmpty {
+                        metadataRow(label: "Updated", value: String(activeItem.updatedAt.prefix(19)).replacingOccurrences(of: "T", with: " "), copyID: nil, mono: true)
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        .navigationBarTitleDisplayMode(.inline)
+        #else
+        .listStyle(.inset)
+        #endif
+        .scrollContentBackground(.hidden)
+        .background(PebbleTheme.bgPrimary.ignoresSafeArea())
+        .navigationTitle(displayTitle)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button {
+                        Task { await loadReveal() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        showDeleteConfirm = true
+                    } label: {
+                        Label("Delete Credential", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
+        .task(id: item.id) {
+            await loadReveal()
+        }
+        .onReceive(totpTimer) { _ in
+            guard !liveTOTPCode.isEmpty else { return }
+            if liveTOTPRemaining > 1 {
+                liveTOTPRemaining -= 1
+            } else {
+                Task { await refreshLiveTOTP() }
+            }
+        }
+        .alert("Delete Credential?", isPresented: $showDeleteConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                Task { await performDelete() }
+            }
+        } message: {
+            Text("Are you sure you want to permanently delete \"\(displayTitle)\"? This action cannot be undone.")
+        }
+    }
+
+    @ViewBuilder
+    private func revealedSecretsRows(_ rev: VaultRevealedItem) -> some View {
+        let usernameVal = activeItem.username
+        let hasAny = !usernameVal.isEmpty
+            || !rev.secret.password.isEmpty
+            || !rev.secret.env.isEmpty
+            || !activeItem.sshPublicKey.isEmpty
+            || !rev.secret.privateKey.isEmpty
+            || !rev.secret.passphrase.isEmpty
+            || !rev.secret.totpSecret.isEmpty
+            || !rev.secret.customFields.isEmpty
+            || !rev.secret.note.isEmpty
+
+        if !hasAny {
+            Text("No secret fields stored for this credential.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .listRowBackground(PebbleTheme.surfaceCard)
+        } else {
+            if !usernameVal.isEmpty {
+                secretFieldRow(id: "username", label: "Username", value: usernameVal, sensitive: false)
+            }
+            if !rev.secret.password.isEmpty {
+                secretFieldRow(id: "password", label: "Password", value: rev.secret.password, sensitive: true)
+            }
+            if !rev.secret.env.isEmpty {
+                ForEach(rev.secret.env.keys.sorted(), id: \.self) { key in
+                    secretFieldRow(id: "env-\(key)", label: key, value: rev.secret.env[key] ?? "", sensitive: true)
+                }
+            }
+            if !activeItem.sshPublicKey.isEmpty {
+                secretFieldRow(id: "ssh-pub", label: "SSH Public Key", value: activeItem.sshPublicKey, sensitive: false, multiline: true)
+            }
+            if !rev.secret.privateKey.isEmpty {
+                secretFieldRow(id: "ssh-priv", label: "SSH Private Key", value: rev.secret.privateKey, sensitive: true, multiline: true)
+            }
+            if !rev.secret.passphrase.isEmpty {
+                secretFieldRow(id: "ssh-passphrase", label: "Key Passphrase", value: rev.secret.passphrase, sensitive: true)
+            }
+            if !rev.secret.totpSecret.isEmpty {
+                secretFieldRow(id: "totp-secret", label: "TOTP Secret", value: rev.secret.totpSecret, sensitive: true)
+            }
+            if !rev.secret.customFields.isEmpty {
+                ForEach(rev.secret.customFields.keys.sorted(), id: \.self) { key in
+                    secretFieldRow(id: "custom-\(key)", label: key, value: rev.secret.customFields[key] ?? "", sensitive: true)
+                }
+            }
+            if !rev.secret.note.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Note")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text(rev.secret.note)
+                        .font(.subheadline)
+                        .foregroundStyle(PebbleTheme.textPrimary)
+                        .textSelection(.enabled)
+                }
+                .padding(.vertical, 2)
+                .listRowBackground(PebbleTheme.surfaceCard)
+            }
+        }
+    }
+
+    private func secretFieldRow(
+        id: String,
+        label: String,
+        value: String,
+        sensitive: Bool,
+        multiline: Bool = false
+    ) -> some View {
+        let isVisible = !sensitive || visibleFieldIDs.contains(id)
+        let isCopied = copiedFieldID == id
+
+        return HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                if isVisible {
+                    Text(value)
+                        .font(.subheadline.monospaced())
+                        .foregroundStyle(PebbleTheme.textPrimary)
+                        .lineLimit(multiline ? 6 : 3)
+                        .textSelection(.enabled)
+                } else {
+                    Text(String(repeating: "•", count: min(max(value.count, 8), 18)))
+                        .font(.subheadline.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if sensitive {
+                    if visibleFieldIDs.contains(id) {
+                        visibleFieldIDs.remove(id)
+                    } else {
+                        visibleFieldIDs.insert(id)
+                    }
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            if sensitive {
+                Button {
+                    if visibleFieldIDs.contains(id) {
+                        visibleFieldIDs.remove(id)
+                    } else {
+                        visibleFieldIDs.insert(id)
+                    }
+                } label: {
+                    Image(systemName: isVisible ? "eye.slash" : "eye")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(isVisible ? "Hide \(label)" : "Show \(label)")
+            }
+
+            Button {
+                triggerCopy(value, fieldID: id)
+            } label: {
+                Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
+                    .font(.system(size: 15))
+                    .foregroundStyle(isCopied ? PebbleTheme.success : PebbleTheme.accent)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Copy \(label)")
+        }
+        .padding(.vertical, 2)
+        .listRowBackground(PebbleTheme.surfaceCard)
+    }
+
+    private func metadataRow(label: String, value: String, copyID: String?, mono: Bool = false) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(mono ? .subheadline.monospaced() : .subheadline)
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 6)
+            if let copyID {
+                let isCopied = copiedFieldID == copyID
+                Button {
+                    triggerCopy(value, fieldID: copyID)
+                } label: {
+                    Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
+                        .font(.system(size: 14))
+                        .foregroundStyle(isCopied ? PebbleTheme.success : .secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.vertical, 2)
+        .listRowBackground(PebbleTheme.surfaceCard)
+    }
+
+    private var hasMetadata: Bool {
+        !activeItem.url.isEmpty
+            || !activeItem.hosts.isEmpty
+            || !activeItem.sshHost.isEmpty
+            || !activeItem.sshFingerprint.isEmpty
+            || !activeItem.targetNodeId.isEmpty
+            || !activeItem.updatedAt.isEmpty
+    }
+
+    private var detailIconName: String {
+        let sub = activeItem.subtype.lowercased()
+        if sub == "api_env" || !activeItem.envKeys.isEmpty {
+            return "chevron.left.forwardslash.chevron.right"
+        }
+        switch activeItem.kind.lowercased() {
+        case "ssh", "ssh_key": return "terminal.fill"
+        case "env", "api_env", "api": return "chevron.left.forwardslash.chevron.right"
+        case "os_password", "system", "system_key": return "macbook"
+        default: return "globe"
+        }
+    }
+
+    private var detailCategoryLabel: String {
+        let sub = activeItem.subtype.lowercased()
+        if sub == "api_env" || !activeItem.envKeys.isEmpty { return "API Environment Secret" }
+        if sub == "os_password" || sub == "sudo" { return "OS Password" }
+        switch activeItem.kind.lowercased() {
+        case "ssh", "ssh_key": return "SSH Credential"
+        case "website_login", "login": return "Website Login"
+        case "system_key", "system": return "System Key"
+        default: return activeItem.kind.isEmpty ? "Credential" : activeItem.kind
+        }
+    }
+
+    private func formattedTOTP(_ code: String) -> String {
+        guard code.count == 6 else { return code }
+        return "\(code.prefix(3)) \(code.suffix(3))"
+    }
+
+    private func triggerCopy(_ text: String, fieldID: String) {
+        copyToSystemPasteboard(text)
+        copiedFieldID = fieldID
+        Task {
+            try? await Task.sleep(for: .seconds(1.8))
+            if copiedFieldID == fieldID {
+                copiedFieldID = nil
+            }
+        }
+    }
+
+    private func loadReveal() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let rev = try await client.revealVaultItem(id: item.id)
+            revealed = rev
+            if !rev.totpCode.isEmpty {
+                liveTOTPCode = rev.totpCode
+                liveTOTPRemaining = max(1, rev.totpRemainingSec)
+                liveTOTPPeriod = 30
+            } else if activeItem.hasTotp {
+                await refreshLiveTOTP()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func refreshLiveTOTP() async {
+        do {
+            let resp = try await client.fetchTOTP(id: item.id)
+            liveTOTPCode = resp.code
+            liveTOTPRemaining = max(1, resp.remainingSec)
+            liveTOTPPeriod = max(1, resp.period)
+        } catch {
+            // Keep existing reveal state even if TOTP refresh fails
+        }
+    }
+
+    private func performDelete() async {
+        guard !isDeleting else { return }
+        isDeleting = true
+        defer { isDeleting = false }
+        do {
+            try await client.deleteVaultItem(id: item.id)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

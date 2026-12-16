@@ -676,6 +676,14 @@ class RemoteAppState(
         }
     }
 
+    suspend fun revealVaultItem(itemId: String): VaultRevealedItem {
+        return client.revealVaultItem(hostUrl, itemId)
+    }
+
+    fun notifyCopied(label: String) {
+        showToast("Copied $label")
+    }
+
     fun loadAuditEvents() {
         scope.launch {
             isLoadingAudit = true

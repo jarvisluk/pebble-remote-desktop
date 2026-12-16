@@ -288,6 +288,11 @@ class RemoteClient(context: Context) {
         return requestJson(baseUrl, "GET", "/api/vault/items/$enc/totp")
     }
 
+    suspend fun revealVaultItem(baseUrl: String, id: String): VaultRevealedItem {
+        val enc = URLEncoder.encode(id, "UTF-8")
+        return requestJson(baseUrl, "POST", "/api/vault/items/$enc/reveal", "{}")
+    }
+
     suspend fun probeAutofill(baseUrl: String): AutofillProbeResponse =
         requestJson(baseUrl, "POST", "/api/autofill/probe", "{}")
 

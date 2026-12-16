@@ -301,6 +301,12 @@ final class RemoteClient: ObservableObject {
         return try await requestJSON(method: "GET", path: "/api/vault/items/\(escaped)/totp")
     }
 
+    func revealVaultItem(id: String) async throws -> VaultRevealedItem {
+        struct EmptyBody: Encodable {}
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await requestJSON(method: "POST", path: "/api/vault/items/\(escaped)/reveal", body: EmptyBody())
+    }
+
     // MARK: - Zero-Clipboard Autofill API
 
     func probeFocus() async throws -> AutofillProbeResponse {

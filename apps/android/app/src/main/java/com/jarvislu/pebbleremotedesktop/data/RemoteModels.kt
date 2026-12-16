@@ -82,9 +82,33 @@ data class VaultItem(
     val targetNodeId: String = "",
     val hasTotp: Boolean = false,
     val updatedAt: String = "",
+    val sshPublicKey: String = "",
+    val sshFingerprint: String = "",
+    val sshAlgorithm: String = "",
+    val sshHost: String = "",
+    val sshPort: Int = 0,
 ) {
     val resolvedSubtype: String get() = subtype.ifBlank { subkind }
 }
+
+@Serializable
+data class VaultSecretPayload(
+    val password: String = "",
+    val env: Map<String, String> = emptyMap(),
+    val privateKey: String = "",
+    val passphrase: String = "",
+    val totpSecret: String = "",
+    val customFields: Map<String, String> = emptyMap(),
+    val note: String = "",
+)
+
+@Serializable
+data class VaultRevealedItem(
+    val item: VaultItem? = null,
+    val secret: VaultSecretPayload = VaultSecretPayload(),
+    val totpCode: String = "",
+    val totpRemainingSec: Int = 0,
+)
 
 @Serializable
 data class VaultListResponse(

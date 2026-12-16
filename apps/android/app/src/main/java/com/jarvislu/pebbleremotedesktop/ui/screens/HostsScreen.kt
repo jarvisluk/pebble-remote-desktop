@@ -96,7 +96,6 @@ fun HostsScreen(
 ) {
     val p = LocalPalette.current
     var showAddSheet by remember { mutableStateOf(false) }
-    var showHostSettingsSheet by remember { mutableStateOf(false) }
 
     val syncedMeshComputers = state.syncedMeshComputers
     val syncedMeshUrls = remember(syncedMeshComputers) {
@@ -285,25 +284,6 @@ fun HostsScreen(
                         size = 20.dp,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(p.s1)
-                        .border(0.75.dp, p.s2, CircleShape)
-                        .clickable {
-                            state.refreshMeshPeers()
-                            showHostSettingsSheet = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.Settings,
-                        contentDescription = "Host & Mesh Settings",
-                        tint = p.text2,
-                        size = 19.dp,
-                    )
-                }
             }
         }
 
@@ -475,13 +455,6 @@ fun HostsScreen(
                 showAddSheet = false
                 onOpenDesktop()
             },
-        )
-    }
-
-    if (showHostSettingsSheet) {
-        HostSettingsModal(
-            state = state,
-            onDismiss = { showHostSettingsSheet = false },
         )
     }
 
@@ -785,114 +758,91 @@ private fun AddComputerModal(
 }
 
 @Composable
-private fun HostSettingsModal(
+fun HostSettingsScreen(
     state: RemoteAppState,
-    onDismiss: () -> Unit,
 ) {
     val p = LocalPalette.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(p.page)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        Text(
+            text = "Settings",
+            color = p.text,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+        )
+
+        PairedPeersSection(
+            peers = state.meshPeers,
+            isLoading = state.isLoadingMeshPeers,
+            error = state.meshPeersError,
+            revokingIds = state.revokingPeerIds,
+            onRefresh = { state.refreshMeshPeers() },
+            onRevoke = { peerId -> state.revokeMeshPeer(peerId) },
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp)
-                .clip(PebbleDimens.cardShape)
-                .background(p.page)
-                .border(1.dp, p.s2, PebbleDimens.cardShape)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .clip(RoundedCornerShape(20.dp))
+                .background(p.card)
+                .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Host & Mesh",
-                    color = p.text,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(p.s1)
-                        .clickable(onClick = onDismiss)
-                        .padding(8.dp),
-                ) {
-                    PebbleIcon(PebbleIcons.Close, contentDescription = "Close", tint = p.text2, size = 18.dp)
-                }
-            }
-
-            PairedPeersSection(
-                peers = state.meshPeers,
-                isLoading = state.isLoadingMeshPeers,
-                error = state.meshPeersError,
-                revokingIds = state.revokingPeerIds,
-                onRefresh = { state.refreshMeshPeers() },
-                onRevoke = { peerId -> state.revokeMeshPeer(peerId) },
+            Text(
+                text = "Host Health & Permissions",
+                color = p.text2,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            val perms = state.hostInfo?.permissions
+            PermissionRow(
+                title = "Screen Recording",
+                subtitle = "Required for remote desktop capture",
+                granted = perms?.screenRecording,
+            )
+            PermissionRow(
+                title = "Accessibility (AX)",
+                subtitle = "Required for HID injection & Smart Autofill probe",
+                granted = perms?.accessibility,
             )
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(p.card)
-                    .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            if (state.displays.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "Host Health & Permissions",
-                    color = p.text2,
-                    fontSize = 12.sp,
+                    text = "Displays (${state.displays.size})",
+                    color = p.mute,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                val perms = state.hostInfo?.permissions
-                PermissionRow(
-                    title = "Screen Recording",
-                    subtitle = "Required for remote desktop capture",
-                    granted = perms?.screenRecording,
-                )
-                PermissionRow(
-                    title = "Accessibility (AX)",
-                    subtitle = "Required for HID injection & Smart Autofill probe",
-                    granted = perms?.accessibility,
-                )
-
-                if (state.displays.isNotEmpty()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Displays (${state.displays.size})",
-                        color = p.mute,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    state.displays.forEach { d ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(PebbleDimens.rowShape)
-                                .background(p.s1)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(d.name, color = p.text, fontSize = 13.sp)
-                            Text(
-                                text = "${d.width}×${d.height}${if (d.primary) " ★" else ""}",
-                                color = p.mute,
-                                fontSize = 12.sp,
-                                fontFamily = MonoFont,
-                            )
-                        }
+                state.displays.forEach { d ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PebbleDimens.rowShape)
+                            .background(p.s1)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(d.name, color = p.text, fontSize = 13.sp)
+                        Text(
+                            text = "${d.width}×${d.height}${if (d.primary) " ★" else ""}",
+                            color = p.mute,
+                            fontSize = 12.sp,
+                            fontFamily = MonoFont,
+                        )
                     }
                 }
             }
         }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
