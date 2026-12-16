@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -432,50 +433,65 @@ fun RemoteDesktopScreen(
             }
         }
 
-        // Floating Glass Top Toolbar with Live V2 Telemetry
+        // Floating Top Session Bar (Back + Centered Host/Telemetry + Zoom Reset)
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 10.dp)
-                .fillMaxWidth()
-                .clip(PebbleDimens.pillShape)
-                .background(p.card.copy(alpha = 0.90f))
-                .border(0.75.dp, p.s2, PebbleDimens.pillShape)
-                .padding(horizontal = 8.dp, vertical = 7.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (onExitSession != null) {
-                ToolbarIconButton(
-                    iconRes = PebbleIcons.ArrowBack,
-                    contentDescription = "Back to Computers",
-                    onClick = onExitSession,
-                )
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(p.card.copy(alpha = 0.90f))
+                        .border(0.75.dp, p.s2, CircleShape)
+                        .clickable(onClick = onExitSession),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.ArrowBack,
+                        contentDescription = "Back to Computers",
+                        tint = p.text,
+                        size = 20.dp,
+                    )
+                }
             } else {
                 PebbleMascot(
                     mood = state.mascotMood,
-                    size = 30.dp,
+                    size = 36.dp,
                     showStatusDot = true,
                 )
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                val displayTitle = state.activeComputerName?.takeIf { it.isNotBlank() }
-                    ?: state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
-                    ?: "Pebble Host"
-                Text(
-                    text = displayTitle,
-                    color = p.text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(horizontal = 8.dp)
+                    .clip(PebbleDimens.pillShape)
+                    .background(p.card.copy(alpha = 0.90f))
+                    .border(0.75.dp, p.s2, PebbleDimens.pillShape)
+                    .clickable(enabled = onOpenDiagnostics != null) { onOpenDiagnostics?.invoke() }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val displayTitle = state.activeComputerName?.takeIf { it.isNotBlank() }
+                        ?: state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
+                        ?: "Pebble Host"
+                    Text(
+                        text = displayTitle,
+                        color = p.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     val statusColor = when (state.streamStatus) {
                         StreamStatus.Connected -> p.brand
                         StreamStatus.Connecting -> p.busy
@@ -506,219 +522,211 @@ fun RemoteDesktopScreen(
                 }
             }
 
-            // Touch / Trackpad Mode Toggle
-            ToolbarIconButton(
-                iconRes = PebbleIcons.PanTool,
-                contentDescription = "Mode: ${state.touchMode.label}",
-                active = state.touchMode == TouchInputMode.Trackpad,
-                onClick = {
-                    state.toggleTouchMode()
-                    state.showToast("${state.touchMode.label} mode")
-                },
-            )
-
-            // Display Switcher
-            Box {
-                ToolbarIconButton(
-                    iconRes = PebbleIcons.DesktopWindows,
-                    contentDescription = "Switch Display",
-                    onClick = { showDisplayMenu = true },
-                )
-                DropdownMenu(
-                    expanded = showDisplayMenu,
-                    onDismissRequest = { showDisplayMenu = false },
-                    containerColor = p.card,
+            if (zoomScale > 1.05f) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(PebbleDimens.pillShape)
+                        .background(p.card.copy(alpha = 0.92f))
+                        .border(0.75.dp, p.brand.copy(alpha = 0.6f), PebbleDimens.pillShape)
+                        .clickable {
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                        }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    val list = state.displays.ifEmpty {
-                        listOf(DisplayInfo(id = "main", name = "Primary Display"))
-                    }
-                    list.forEach { d ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "${d.name} (${d.width}×${d.height})",
-                                    color = if (d.id == state.selectedDisplayId) p.brand else p.text,
-                                    fontSize = 13.sp,
-                                )
-                            },
-                            onClick = {
-                                showDisplayMenu = false
-                                state.selectDisplay(d.id)
-                            },
-                        )
-                    }
+                    Text(
+                        text = String.format(Locale.US, "%.1f×", zoomScale),
+                        color = p.brand,
+                        fontSize = 12.sp,
+                        fontFamily = MonoFont,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
-            }
-
-            // V2 Codec Selector
-            Box {
-                ToolbarIconButton(
-                    iconRes = PebbleIcons.Tune,
-                    contentDescription = "V2 Codec",
-                    onClick = { showQualityMenu = true },
-                )
-                DropdownMenu(
-                    expanded = showQualityMenu,
-                    onDismissRequest = { showQualityMenu = false },
-                    containerColor = p.card,
-                ) {
-                    listOf(
-                        "auto" to "Auto (HEVC / H.264)",
-                        "hevc" to "HEVC Hardware",
-                        "h264" to "H.264 Hardware",
-                        "jpeg" to "V2 Binary JPEG",
-                    ).forEach { (wire, label) ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = label,
-                                    color = if (state.codecPreference == wire) p.brand else p.text,
-                                    fontSize = 13.sp,
-                                )
-                            },
-                            onClick = {
-                                showQualityMenu = false
-                                state.selectCodec(wire)
-                            },
-                        )
-                    }
-                }
-            }
-
-            // Soft Keyboard Toggle
-            ToolbarIconButton(
-                iconRes = PebbleIcons.Keyboard,
-                contentDescription = "Toggle Keyboard",
-                active = showKeyboardBar,
-                onClick = { showKeyboardBar = !showKeyboardBar },
-            )
-
-            // Smart Autofill CTA Pill
-            Row(
-                modifier = Modifier
-                    .clip(PebbleDimens.pillShape)
-                    .background(p.lilac)
-                    .border(0.75.dp, p.lilacInk.copy(alpha = 0.55f), PebbleDimens.pillShape)
-                    .clickable { state.openSmartAutofill() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                PebbleIcon(
-                    iconRes = PebbleIcons.VpnKey,
-                    contentDescription = "Smart Autofill",
-                    tint = p.lilacInk,
-                    size = 15.dp,
-                )
-                Text(
-                    text = "Autofill",
-                    color = p.lilacInk,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-
-            // More (•••) Session Menu: Audio, Curtain, Read-Only, Refresh Keyframe, Diagnostics
-            Box {
-                ToolbarIconButton(
-                    iconRes = PebbleIcons.MoreVert,
-                    contentDescription = "More Session Options",
-                    active = state.sessionAudioEnabled || state.sessionCurtainEnabled || state.isReadOnly,
-                    onClick = { showMoreMenu = true },
-                )
-                DropdownMenu(
-                    expanded = showMoreMenu,
-                    onDismissRequest = { showMoreMenu = false },
-                    containerColor = p.card,
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (state.sessionAudioEnabled) "Remote Audio: On" else "Remote Audio: Off",
-                                color = if (state.sessionAudioEnabled) p.brand else p.text,
-                                fontSize = 13.sp,
-                            )
-                        },
-                        onClick = {
-                            showMoreMenu = false
-                            state.toggleSessionAudio()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (state.sessionCurtainEnabled) "Privacy Curtain: On" else "Privacy Curtain: Off",
-                                color = if (state.sessionCurtainEnabled) p.brand else p.text,
-                                fontSize = 13.sp,
-                            )
-                        },
-                        onClick = {
-                            showMoreMenu = false
-                            state.toggleSessionCurtain()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (state.isReadOnly) "Read-Only Mode: On" else "Read-Only Mode: Off",
-                                color = if (state.isReadOnly) p.busy else p.text,
-                                fontSize = 13.sp,
-                            )
-                        },
-                        onClick = {
-                            showMoreMenu = false
-                            state.toggleReadOnly()
-                        },
-                    )
-                    HorizontalDivider(color = p.s2)
-                    DropdownMenuItem(
-                        text = { Text("Refresh Keyframe", color = p.text, fontSize = 13.sp) },
-                        onClick = {
-                            showMoreMenu = false
-                            state.requestStreamRefresh()
-                        },
-                    )
-                    if (onOpenDiagnostics != null) {
-                        DropdownMenuItem(
-                            text = { Text("Diagnostics", color = p.text, fontSize = 13.sp) },
-                            onClick = {
-                                showMoreMenu = false
-                                onOpenDiagnostics()
-                            },
-                        )
-                    }
-                }
+            } else {
+                Spacer(Modifier.size(48.dp))
             }
         }
 
-        // Zoom Reset Pill when pinched > 1.05x
+        // Centered Material 3 Bottom Floating Control Pill (48dp touch targets)
         AnimatedVisibility(
-            visible = zoomScale > 1.05f,
+            visible = !showKeyboardBar,
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 66.dp, end = 14.dp),
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             Row(
                 modifier = Modifier
                     .clip(PebbleDimens.pillShape)
-                    .background(p.card.copy(alpha = 0.90f))
-                    .border(0.75.dp, p.brand.copy(alpha = 0.6f), PebbleDimens.pillShape)
-                    .clickable {
-                        zoomScale = 1f
-                        panOffset = Offset.Zero
-                    }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .background(p.card.copy(alpha = 0.92f))
+                    .border(0.75.dp, p.s2, PebbleDimens.pillShape)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = String.format(Locale.US, "%.1f× · Reset", zoomScale),
-                    color = p.brand,
-                    fontSize = 11.sp,
-                    fontFamily = MonoFont,
-                    fontWeight = FontWeight.SemiBold,
+                // Touch / Trackpad Mode Toggle
+                ToolbarIconButton(
+                    iconRes = PebbleIcons.PanTool,
+                    contentDescription = "Mode: ${state.touchMode.label}",
+                    active = state.touchMode == TouchInputMode.Trackpad,
+                    onClick = {
+                        state.toggleTouchMode()
+                        state.showToast("${state.touchMode.label} mode")
+                    },
                 )
+
+                // Soft Keyboard Toggle
+                ToolbarIconButton(
+                    iconRes = PebbleIcons.Keyboard,
+                    contentDescription = "Toggle Keyboard",
+                    active = showKeyboardBar,
+                    onClick = { showKeyboardBar = !showKeyboardBar },
+                )
+
+                // Display Switcher (only shown directly if >1 display)
+                if (state.displays.size > 1) {
+                    Box {
+                        ToolbarIconButton(
+                            iconRes = PebbleIcons.DesktopWindows,
+                            contentDescription = "Switch Display",
+                            onClick = { showDisplayMenu = true },
+                        )
+                        DropdownMenu(
+                            expanded = showDisplayMenu,
+                            onDismissRequest = { showDisplayMenu = false },
+                            containerColor = p.card,
+                        ) {
+                            state.displays.forEach { d ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "${d.name} (${d.width}×${d.height})",
+                                            color = if (d.id == state.selectedDisplayId) p.brand else p.text,
+                                            fontSize = 13.sp,
+                                        )
+                                    },
+                                    onClick = {
+                                        showDisplayMenu = false
+                                        state.selectDisplay(d.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // More (•••) Session Menu: Audio, Curtain, Read-Only, Codec, Refresh Keyframe, Diagnostics
+                Box {
+                    ToolbarIconButton(
+                        iconRes = PebbleIcons.MoreVert,
+                        contentDescription = "More Session Options",
+                        active = state.sessionAudioEnabled || state.sessionCurtainEnabled || state.isReadOnly,
+                        onClick = { showMoreMenu = true },
+                    )
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false },
+                        containerColor = p.card,
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (state.sessionAudioEnabled) "Remote Audio: On" else "Remote Audio: Off",
+                                    color = if (state.sessionAudioEnabled) p.brand else p.text,
+                                    fontSize = 13.sp,
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                state.toggleSessionAudio()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (state.sessionCurtainEnabled) "Privacy Curtain: On" else "Privacy Curtain: Off",
+                                    color = if (state.sessionCurtainEnabled) p.brand else p.text,
+                                    fontSize = 13.sp,
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                state.toggleSessionCurtain()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (state.isReadOnly) "Read-Only Mode: On" else "Read-Only Mode: Off",
+                                    color = if (state.isReadOnly) p.busy else p.text,
+                                    fontSize = 13.sp,
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                state.toggleReadOnly()
+                            },
+                        )
+                        HorizontalDivider(color = p.s2)
+                        listOf(
+                            "auto" to "Codec: Auto (HEVC / H.264)",
+                            "hevc" to "Codec: HEVC Hardware",
+                            "h264" to "Codec: H.264 Hardware",
+                            "jpeg" to "Codec: V2 Binary JPEG",
+                        ).forEach { (wire, label) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        color = if (state.codecPreference == wire) p.brand else p.text,
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    state.selectCodec(wire)
+                                },
+                            )
+                        }
+                        HorizontalDivider(color = p.s2)
+                        DropdownMenuItem(
+                            text = { Text("Refresh Keyframe", color = p.text, fontSize = 13.sp) },
+                            onClick = {
+                                showMoreMenu = false
+                                state.requestStreamRefresh()
+                            },
+                        )
+                        if (onOpenDiagnostics != null) {
+                            DropdownMenuItem(
+                                text = { Text("Diagnostics", color = p.text, fontSize = 13.sp) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onOpenDiagnostics()
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Smart Autofill CTA Circle (48dp touch target)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(p.lilac)
+                        .border(0.75.dp, p.lilacInk.copy(alpha = 0.55f), CircleShape)
+                        .clickable { state.openSmartAutofill() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.VpnKey,
+                        contentDescription = "Smart Autofill",
+                        tint = p.lilacInk,
+                        size = 20.dp,
+                    )
+                }
             }
         }
 
@@ -910,18 +918,25 @@ private fun ToolbarIconButton(
     val p = LocalPalette.current
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(if (active) p.brand.copy(alpha = 0.22f) else p.s1)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        PebbleIcon(
-            iconRes = iconRes,
-            contentDescription = contentDescription,
-            tint = if (active) p.brand else p.text2,
-            size = 17.dp,
-        )
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(if (active) p.brand.copy(alpha = 0.22f) else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            PebbleIcon(
+                iconRes = iconRes,
+                contentDescription = contentDescription,
+                tint = if (active) p.brand else p.text,
+                size = 20.dp,
+            )
+        }
     }
 }
 
