@@ -21,8 +21,8 @@ app: build
 		'#!/usr/bin/env bash' \
 		'set -euo pipefail' \
 		'DIR="$$(cd "$$(dirname "$$0")" && pwd)"' \
-		'ADDR="127.0.0.1:7890"' \
-		'URL="http://$${ADDR}"' \
+		'ADDR="0.0.0.0:7890"' \
+		'URL="http://127.0.0.1:7890"' \
 		'DATA_DIR="$${HOME}/.pebble-remote-desktop"' \
 		'mkdir -p "$${DATA_DIR}"' \
 		'if ! curl -sf "$${URL}/api/health" >/dev/null 2>&1; then' \
