@@ -1,4 +1,5 @@
 import SwiftUI
+import PebbleDesktopKit
 
 #if os(iOS)
 private enum IOSRootTab: String, CaseIterable, Hashable {
@@ -317,7 +318,7 @@ struct RootView: View {
                             Circle()
                                 .fill(PebbleTheme.success)
                                 .frame(width: 7, height: 7)
-                            Text(String(format: "%.0f FPS", client.currentFPS))
+                            Text("\(client.desktopSession.codecLabel) · \(String(format: "%.0f FPS", client.currentFPS))")
                                 .font(PebbleTheme.monoFont(11, weight: .semibold))
                                 .foregroundStyle(PebbleTheme.textSecondary)
                         }
@@ -325,6 +326,43 @@ struct RootView: View {
                         .padding(.vertical, 4)
                         .background(PebbleTheme.surfaceCard, in: Capsule())
                         .overlay(Capsule().stroke(PebbleTheme.borderSubtle, lineWidth: 1))
+
+                        Button {
+                            client.desktopSession.setAudioEnabled(!client.desktopSession.audioEnabled)
+                        } label: {
+                            Label(
+                                client.desktopSession.audioEnabled ? "Mute Audio" : "Remote Audio",
+                                systemImage: client.desktopSession.audioEnabled ? "speaker.wave.2.fill" : "speaker.slash"
+                            )
+                        }
+                        .help("Toggle Remote Audio")
+
+                        Button {
+                            client.desktopSession.setCurtainEnabled(!client.desktopSession.curtainEnabled)
+                        } label: {
+                            Label(
+                                "Privacy Curtain",
+                                systemImage: client.desktopSession.curtainEnabled ? "eye.slash.fill" : "eye.slash"
+                            )
+                        }
+                        .help("Toggle Privacy Curtain")
+
+                        Button {
+                            client.desktopSession.setViewOnly(!client.desktopSession.viewOnly)
+                        } label: {
+                            Label(
+                                client.desktopSession.viewOnly ? "View Only" : "Interactive",
+                                systemImage: client.desktopSession.viewOnly ? "lock.fill" : "hand.draw"
+                            )
+                        }
+                        .help("Toggle View-Only Mode")
+
+                        Button {
+                            client.desktopSession.refreshStream()
+                        } label: {
+                            Label("Refresh Stream", systemImage: "arrow.clockwise")
+                        }
+                        .help("Refresh Stream Keyframe")
                     }
 
                     Button {

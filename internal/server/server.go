@@ -172,14 +172,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 
-	// Desktop Capture & HID Streaming
+	// Desktop Capture & V2 Hardware Streaming (Video, Control, Audio, File Transfer)
 	s.mux.HandleFunc("GET /api/desktop/displays", s.handleDesktopDisplays)
 	s.mux.HandleFunc("GET /api/desktop/frame", s.handleDesktopFrame)
-	s.mux.HandleFunc("GET /ws/desktop", s.handleDesktopWS)
 	s.mux.HandleFunc("GET /ws/desktop/v2", s.desktopV2.ServeVideoWS)
 	s.mux.HandleFunc("GET /api/desktop/v2/video", s.desktopV2.ServeVideoWS)
 	s.mux.HandleFunc("GET /ws/desktop/control", s.desktopV2.ServeControlWS)
 	s.mux.HandleFunc("GET /api/desktop/v2/control", s.desktopV2.ServeControlWS)
+	s.mux.HandleFunc("GET /ws/desktop/audio", s.desktopV2.ServeAudioWS)
+	s.mux.HandleFunc("GET /api/desktop/v2/audio", s.desktopV2.ServeAudioWS)
+	s.mux.HandleFunc("/api/desktop/v2/files", s.desktopV2.ServeFiles)
+	s.mux.HandleFunc("/api/desktop/v2/files/{name}", s.handleDesktopV2FilesPath)
 
 	// Vault CRUD & TOTP (strictly redacted metadata)
 	s.mux.HandleFunc("GET /api/vault/items", s.handleVaultListItems)

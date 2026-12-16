@@ -1,13 +1,12 @@
 package com.jarvislu.pebbleremotedesktop.data
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
+import com.jarvislu.pebbleremotedesktop.ui.components.DesktopVideoDecoderController
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +24,11 @@ enum class StreamStatus {
     PermissionDenied,
     Error,
     Disconnected,
+}
+
+enum class TouchInputMode(val label: String) {
+    Direct("Direct"),
+    Trackpad("Trackpad"),
 }
 
 data class TotpLiveState(
@@ -52,19 +56,23 @@ class RemoteAppState(
         private set
     var selectedDisplayId by mutableStateOf("main")
         private set
-    var targetFps by mutableIntStateOf(15)
+    var targetFps by mutableIntStateOf(60)
         private set
+    var codecPreference by mutableStateOf("auto")
+        private set
+    var touchMode by mutableStateOf(TouchInputMode.Direct)
     var hostError by mutableStateOf<String?>(null)
         private set
     var isRefreshingHost by mutableStateOf(false)
         private set
 
-    // Desktop Stream
+    // Desktop V2 Stream & Live Telemetry
+    val videoController = DesktopVideoDecoderController()
     var streamStatus by mutableStateOf(StreamStatus.Disconnected)
         private set
     var streamError by mutableStateOf<String?>(null)
         private set
-    var currentFrame by mutableStateOf<ImageBitmap?>(null)
+    var hasRenderedFrame by mutableStateOf(false)
         private set
     var frameWidth by mutableIntStateOf(0)
         private set
@@ -72,9 +80,17 @@ class RemoteAppState(
         private set
     var measuredFps by mutableIntStateOf(0)
         private set
+    var activeCodec by mutableStateOf("AUTO")
+        private set
+    var rttMs by mutableIntStateOf(-1)
+        private set
+    var bitrateKbps by mutableIntStateOf(0)
+        private set
 
     private val frameCounter = AtomicInteger(0)
     private var fpsJob: Job? = null
+    private var pingJob: Job? = null
+    private var steppedDownToJpeg = false
 
     // Smart Autofill Sheet
     var showAutofillSheet by mutableStateOf(false)
@@ -156,16 +172,48 @@ class RemoteAppState(
         }
 
     fun start() {
+        wireVideoControllerCallbacks()
         startFpsMonitor()
+        startPingLoop()
         startTotpTicker()
         refreshAllAndConnect()
     }
 
     fun stop() {
         fpsJob?.cancel()
+        pingJob?.cancel()
         totpTickerJob?.cancel()
         challengeTimerJob?.cancel()
+        videoController.reset(clearFrame = false)
         client.disconnectDesktopStream()
+    }
+
+    private fun wireVideoControllerCallbacks() {
+        videoController.onFrameRendered = { w, h, codecLabel, isIdleHeartbeat ->
+            if (!isIdleHeartbeat) {
+                frameCounter.incrementAndGet()
+            }
+            scope.launch(Dispatchers.Main) {
+                hasRenderedFrame = true
+                if (w > 0) frameWidth = w
+                if (h > 0) frameHeight = h
+                if (codecLabel.isNotBlank()) activeCodec = codecLabel
+                if (streamStatus != StreamStatus.Connected) {
+                    streamStatus = StreamStatus.Connected
+                }
+                streamError = null
+            }
+        }
+        videoController.onHardwareDecodeFailed = { reason ->
+            scope.launch(Dispatchers.Main) {
+                if (!steppedDownToJpeg && codecPreference != "jpeg") {
+                    steppedDownToJpeg = true
+                    activeCodec = "JPEG"
+                    showToast("Hardware decoder fallback -> V2 JPEG ($reason)")
+                    connectStream(overrideCodec = "jpeg")
+                }
+            }
+        }
     }
 
     fun clearSnackbar() {
@@ -182,12 +230,13 @@ class RemoteAppState(
     }
 
     fun refreshAllAndConnect() {
+        // Connect V2 Video + Control WebSockets immediately in parallel with metadata fetches
+        connectStream()
         scope.launch {
-            refreshHostInfo()
-            connectStream()
-            loadVaultItems()
-            loadAuditEvents()
-            refreshMeshPeers()
+            launch { refreshHostInfo() }
+            launch { loadVaultItems() }
+            launch { loadAuditEvents() }
+            launch { refreshMeshPeers() }
         }
     }
 
@@ -226,59 +275,104 @@ class RemoteAppState(
     }
 
     fun selectFps(fps: Int) {
-        targetFps = fps.coerceIn(5, 30)
+        targetFps = fps.coerceIn(5, 60)
         connectStream()
     }
 
-    fun connectStream() {
+    fun selectCodec(codec: String) {
+        val clean = codec.trim().lowercase().ifBlank { "auto" }
+        if (codecPreference == clean) return
+        codecPreference = clean
+        steppedDownToJpeg = (clean == "jpeg")
+        connectStream()
+    }
+
+    fun toggleTouchMode() {
+        touchMode = if (touchMode == TouchInputMode.Direct) {
+            TouchInputMode.Trackpad
+        } else {
+            TouchInputMode.Direct
+        }
+    }
+
+    fun requestStreamRefresh() {
+        if (!client.sendRefreshStream()) {
+            connectStream()
+        }
+    }
+
+    fun connectStream(overrideCodec: String? = null) {
+        wireVideoControllerCallbacks()
+        val requestedCodec = overrideCodec ?: when (codecPreference) {
+            "auto" -> if (DesktopVideoDecoderController.supportsHardwareHevc) "auto" else "h264"
+            else -> codecPreference
+        }
         streamStatus = StreamStatus.Connecting
         streamError = null
-        client.connectDesktopStream(
+        hasRenderedFrame = false
+        rttMs = -1
+        videoController.reset(clearFrame = false)
+
+        client.connectDesktopV2(
             baseUrl = hostUrl,
             displayId = selectedDisplayId,
+            codec = requestedCodec,
+            quality = "auto",
             fps = targetFps,
-            onOpen = {
-                scope.launch(Dispatchers.Main) {
-                    streamStatus = StreamStatus.Connected
-                    streamError = null
-                }
-            },
-            onFrame = { bitmap, w, h ->
-                frameCounter.incrementAndGet()
-                scope.launch(Dispatchers.Main) {
-                    currentFrame = bitmap
-                    frameWidth = w
-                    frameHeight = h
-                    if (streamStatus != StreamStatus.Connected) {
+            callbacks = V2StreamCallbacks(
+                onVideoOpen = {
+                    scope.launch(Dispatchers.Main) {
                         streamStatus = StreamStatus.Connected
+                        streamError = null
                     }
-                    streamError = null
-                }
-            },
-            onStatus = { status ->
-                scope.launch(Dispatchers.Main) {
-                    if (status.permissionRequired) {
+                },
+                onCodecConfig = { header, config ->
+                    videoController.onCodecConfig(header, config)
+                    scope.launch(Dispatchers.Main) {
+                        activeCodec = header.codecName
+                        if (header.width > 0) frameWidth = header.width
+                        if (header.height > 0) frameHeight = header.height
+                    }
+                },
+                onVideoFrame = { header, raw, offset, length ->
+                    videoController.onVideoFrame(header, raw, offset, length)
+                },
+                onStillJpeg = { header, raw, offset, length ->
+                    videoController.onStillJpeg(header, raw, offset, length)
+                },
+                onTelemetry = { codec, _, bitrate, w, h ->
+                    scope.launch(Dispatchers.Main) {
+                        if (!codec.isNullOrBlank()) activeCodec = codec
+                        if (bitrate != null && bitrate > 0) bitrateKbps = bitrate
+                        if (w != null && w > 0) frameWidth = w
+                        if (h != null && h > 0) frameHeight = h
+                    }
+                },
+                onRttMs = { rtt ->
+                    scope.launch(Dispatchers.Main) {
+                        rttMs = rtt
+                    }
+                },
+                onPermissionDenied = { msg ->
+                    scope.launch(Dispatchers.Main) {
                         streamStatus = StreamStatus.PermissionDenied
-                        streamError = status.error.ifBlank { "Screen Recording permission required on macOS host." }
-                    } else if (status.error.isNotBlank()) {
+                        streamError = msg
+                    }
+                },
+                onError = { err ->
+                    scope.launch(Dispatchers.Main) {
                         streamStatus = StreamStatus.Error
-                        streamError = status.error
+                        streamError = err
                     }
-                }
-            },
-            onError = { err ->
-                scope.launch(Dispatchers.Main) {
-                    streamStatus = StreamStatus.Error
-                    streamError = err
-                }
-            },
-            onClosed = {
-                scope.launch(Dispatchers.Main) {
-                    if (streamStatus == StreamStatus.Connected) {
-                        streamStatus = StreamStatus.Disconnected
+                },
+                onClosed = {
+                    scope.launch(Dispatchers.Main) {
+                        if (streamStatus == StreamStatus.Connected) {
+                            streamStatus = StreamStatus.Disconnected
+                        }
                     }
-                }
-            },
+                },
+            ),
         )
     }
 
@@ -288,6 +382,18 @@ class RemoteAppState(
             while (isActive) {
                 delay(1000)
                 measuredFps = frameCounter.getAndSet(0)
+            }
+        }
+    }
+
+    private fun startPingLoop() {
+        pingJob?.cancel()
+        pingJob = scope.launch {
+            while (isActive) {
+                delay(3000)
+                if (streamStatus == StreamStatus.Connected) {
+                    client.sendControlPing()
+                }
             }
         }
     }

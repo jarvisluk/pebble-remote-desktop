@@ -3,14 +3,11 @@ package server
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/coder/websocket"
 	"github.com/jarvisluk/pebble-kit/desktop"
 )
 
@@ -144,184 +141,22 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(imgBytes)
 }
 
-type wsHIDMessage struct {
-	Type       string   `json:"type"`
-	Kind       string   `json:"kind,omitempty"`
-	X          *float64 `json:"x,omitempty"`
-	Y          *float64 `json:"y,omitempty"`
-	NX         *float64 `json:"nx,omitempty"`
-	NY         *float64 `json:"ny,omitempty"`
-	Button     string   `json:"button,omitempty"`
-	ClickCount int      `json:"clickCount,omitempty"`
-	DX         float64  `json:"dx,omitempty"`
-	DY         float64  `json:"dy,omitempty"`
-	DeltaX     float64  `json:"deltaX,omitempty"`
-	DeltaY     float64  `json:"deltaY,omitempty"`
-	Key        string   `json:"key,omitempty"`
-	Code       string   `json:"code,omitempty"`
-	Modifiers  []string `json:"modifiers,omitempty"`
-	Shift      bool     `json:"shift,omitempty"`
-	Ctrl       bool     `json:"ctrl,omitempty"`
-	Alt        bool     `json:"alt,omitempty"`
-	Meta       bool     `json:"meta,omitempty"`
-	Text       string   `json:"text,omitempty"`
-}
-
-func (m wsHIDMessage) toUnifiedInput() (desktop.UnifiedInput, bool) {
-	t := strings.ToLower(strings.TrimSpace(m.Type))
-	if t == "" {
-		t = strings.ToLower(strings.TrimSpace(m.Kind))
-	}
-	ev := desktop.UnifiedInput{
-		X:          m.X,
-		Y:          m.Y,
-		NX:         m.NX,
-		NY:         m.NY,
-		Button:     m.Button,
-		ClickCount: m.ClickCount,
-		DX:         m.DX,
-		DY:         m.DY,
-		DeltaX:     m.DeltaX,
-		DeltaY:     m.DeltaY,
-		Key:        m.Key,
-		Code:       m.Code,
-		Modifiers:  m.Modifiers,
-		Shift:      m.Shift,
-		Ctrl:       m.Ctrl,
-		Alt:        m.Alt,
-		Meta:       m.Meta,
-		Text:       m.Text,
-	}
-	switch t {
-	case "mouse_move", "move":
-		ev.Kind = "move"
-	case "mouse_down", "down":
-		ev.Kind = "mouse_down"
-	case "mouse_up", "up":
-		ev.Kind = "mouse_up"
-	case "mouse_wheel", "wheel", "scroll":
-		ev.Kind = "wheel"
-	case "key_down", "keydown":
-		ev.Kind = "key_down"
-	case "key_up", "keyup":
-		ev.Kind = "key_up"
-	case "type_text", "text", "type":
-		ev.Kind = "text"
-	case "click", "double_click", "right_click", "key":
-		ev.Kind = t
-	default:
-		return desktop.UnifiedInput{}, false
-	}
-	if ev.NX == nil && ev.NY == nil && ev.X != nil && ev.Y != nil && *ev.X >= 0 && *ev.X <= 1 && *ev.Y >= 0 && *ev.Y <= 1 {
-		switch ev.Kind {
-		case "move", "mouse_down", "mouse_up", "wheel", "click", "double_click", "right_click":
-			nx, ny := *ev.X, *ev.Y
-			ev.NX = &nx
-			ev.NY = &ny
-		}
-	}
-	return ev, true
-}
-
-func (s *Server) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
-	if err != nil {
+// handleDesktopV2FilesPath bridges `/api/desktop/v2/files/{name}` to `pebble-kit/desktop/v2`'s
+// ServeFiles router while also supporting direct `GET /api/desktop/v2/files/{name}` downloads.
+func (s *Server) handleDesktopV2FilesPath(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PathValue("name"))
+	switch strings.ToLower(name) {
+	case "", "upload", "download", "list":
+		s.desktopV2.ServeFiles(w, r)
 		return
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "closed")
-
-	fps := 5
-	if raw := strings.TrimSpace(r.URL.Query().Get("fps")); raw != "" {
-		if parsed, pErr := strconv.Atoi(raw); pErr == nil && parsed > 0 {
-			fps = parsed
-		}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
 	}
-	if fps > 30 {
-		fps = 30
-	}
-
-	windowID := ""
-	if d := strings.TrimSpace(r.URL.Query().Get("display")); d != "" && d != "main" && d != "primary" && d != "0" {
-		windowID = d
-	}
-
-	quality := parseQualityParam(r.URL.Query().Get("quality"), 70)
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-
-	// Reader goroutine: handle incoming JSON HID input events.
-	go func() {
-		defer cancel()
-		for {
-			msgType, data, rErr := conn.Read(ctx)
-			if rErr != nil {
-				return
-			}
-			if msgType != websocket.MessageText || (s.desktop == nil && s.sendInputFn == nil) {
-				continue
-			}
-			var msg wsHIDMessage
-			if uErr := json.Unmarshal(data, &msg); uErr != nil {
-				continue
-			}
-			if ev, ok := msg.toUnifiedInput(); ok {
-				_ = s.dispatchInput(ctx, ev)
-			}
-		}
-	}()
-
-	interval := time.Second / time.Duration(fps)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	var lastErrSent time.Time
-	sendStatus := func(errMsg string, permReq bool) error {
-		payload := map[string]any{
-			"type":               "status",
-			"connected":          true,
-			"fps":                fps,
-			"quality":            quality,
-			"error":              errMsg,
-			"permissionRequired": permReq,
-		}
-		raw, _ := json.Marshal(payload)
-		return conn.Write(ctx, websocket.MessageText, raw)
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if !s.hasDesktopBackend() {
-				if time.Since(lastErrSent) >= 2*time.Second {
-					lastErrSent = time.Now()
-					if wErr := sendStatus("desktop engine unavailable", false); wErr != nil {
-						return
-					}
-				}
-				continue
-			}
-			jpegBase64, fErr := s.captureFrameBase64(ctx, windowID, 1280, quality)
-			if fErr != nil {
-				if time.Since(lastErrSent) >= 2*time.Second {
-					lastErrSent = time.Now()
-					if wErr := sendStatus(fErr.Error(), desktop.IsScreenRecordingDeniedError(fErr)); wErr != nil {
-						return
-					}
-				}
-				continue
-			}
-			imgBytes, dErr := base64.StdEncoding.DecodeString(jpegBase64)
-			if dErr != nil || len(imgBytes) == 0 {
-				continue
-			}
-			if wErr := conn.Write(ctx, websocket.MessageBinary, imgBytes); wErr != nil {
-				return
-			}
-		}
-	}
+	r2 := r.Clone(r.Context())
+	q := r2.URL.Query()
+	q.Set("name", name)
+	r2.URL.RawQuery = q.Encode()
+	s.desktopV2.ServeFileDownload(w, r2)
 }

@@ -1,0 +1,545 @@
+package com.jarvislu.pebbleremotedesktop.ui.components
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaCodec
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import com.jarvislu.pebbleremotedesktop.data.DesktopV2CodecConfig
+import com.jarvislu.pebbleremotedesktop.data.DesktopV2FrameHeader
+import com.jarvislu.pebbleremotedesktop.data.DesktopV2Wire
+import java.nio.ByteBuffer
+import java.util.ArrayDeque
+
+/**
+ * Hardware MediaCodec (HEVC/H.264) + V2 StillJPEG surface controller.
+ * Keeps decoding off the main thread with latest-frame coalescing on a native TextureView/ImageView surface.
+ */
+class DesktopVideoDecoderController {
+    @Volatile
+    private var attachedView: HardwareDesktopNativeView? = null
+
+    var onFrameRendered: ((width: Int, height: Int, codec: String, isIdleHeartbeat: Boolean) -> Unit)? = null
+    var onHardwareDecodeFailed: ((reason: String) -> Unit)? = null
+
+    internal fun attach(view: HardwareDesktopNativeView) {
+        attachedView = view
+    }
+
+    internal fun detach(view: HardwareDesktopNativeView) {
+        if (attachedView === view) {
+            attachedView = null
+        }
+    }
+
+    fun onCodecConfig(header: DesktopV2FrameHeader, config: DesktopV2CodecConfig) {
+        attachedView?.enqueueCodecConfig(header, config)
+    }
+
+    fun onVideoFrame(header: DesktopV2FrameHeader, raw: ByteArray, offset: Int, length: Int) {
+        attachedView?.enqueueVideoFrame(header, raw, offset, length)
+    }
+
+    fun onStillJpeg(header: DesktopV2FrameHeader, raw: ByteArray, offset: Int, length: Int) {
+        attachedView?.enqueueStillJpeg(header, raw, offset, length)
+    }
+
+    fun reset(clearFrame: Boolean = false) {
+        attachedView?.resetDecoder(clearFrame)
+    }
+
+    companion object {
+        val supportsHardwareHevc: Boolean by lazy {
+            runCatching {
+                val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                list.codecInfos.any { info ->
+                    !info.isEncoder && info.supportedTypes.any {
+                        it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
+                    }
+                }
+            }.getOrDefault(false)
+        }
+
+        internal fun selectHardwareDecoderName(mime: String): String? = runCatching {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            var fallback: String? = null
+            for (info in list.codecInfos) {
+                if (info.isEncoder) continue
+                if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+                val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    info.isHardwareAccelerated && !info.isSoftwareOnly
+                } else {
+                    val lower = info.name.lowercase()
+                    !lower.startsWith("omx.google.") && !lower.startsWith("c2.android.")
+                }
+                if (isHw) return@runCatching info.name
+                if (fallback == null) fallback = info.name
+            }
+            fallback
+        }.getOrNull()
+    }
+}
+
+@Composable
+fun HardwareDesktopSurface(
+    controller: DesktopVideoDecoderController,
+    modifier: Modifier = Modifier,
+) {
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            HardwareDesktopNativeView(ctx, controller)
+        },
+        update = { view ->
+            controller.attach(view)
+        },
+    )
+}
+
+internal class HardwareDesktopNativeView(
+    context: Context,
+    private val controller: DesktopVideoDecoderController,
+) : FrameLayout(context), TextureView.SurfaceTextureListener {
+
+    private data class PendingVideoFrame(
+        val header: DesktopV2FrameHeader,
+        val raw: ByteArray,
+        val offset: Int,
+        val length: Int,
+    )
+
+    private data class PendingStillJpeg(
+        val header: DesktopV2FrameHeader,
+        val raw: ByteArray,
+        val offset: Int,
+        val length: Int,
+    )
+
+    private val textureView = TextureView(context).apply {
+        visibility = View.VISIBLE
+    }
+    private val jpegImageView = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        visibility = View.GONE
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val decodeThreadLock = Any()
+    private var decodeThread: HandlerThread? = null
+    private var decodeHandler: Handler? = null
+
+    private var surface: Surface? = null
+    private var codec: MediaCodec? = null
+    private var configuredMime: String = ""
+    private var configuredW: Int = 0
+    private var configuredH: Int = 0
+    private var csd0: ByteArray? = null
+    private var csd1: ByteArray? = null
+    private var needKeyframe: Boolean = true
+    private var lastConfigHeader: DesktopV2FrameHeader? = null
+    private var lastConfig: DesktopV2CodecConfig? = null
+    private var pendingKeyFrame: PendingVideoFrame? = null
+    private val pendingFrames = ArrayDeque<PendingVideoFrame>()
+    private val bufferInfo = MediaCodec.BufferInfo()
+    private var syntheticPtsUs: Long = 0L
+
+    private val jpegLock = Any()
+    private var latestStillJpeg: PendingStillJpeg? = null
+    private var stillJpegScheduled: Boolean = false
+
+    private var videoW: Int = 0
+    private var videoH: Int = 0
+
+    init {
+        textureView.surfaceTextureListener = this
+        addView(textureView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(jpegImageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        ensureDecodeHandler()
+        controller.attach(this)
+    }
+
+    private fun ensureDecodeHandler(): Handler = synchronized(decodeThreadLock) {
+        val existing = decodeHandler
+        val thread = decodeThread
+        if (existing != null && thread != null && thread.isAlive) {
+            return@synchronized existing
+        }
+        val nextThread = HandlerThread("pebble-v2-decode").apply { start() }
+        val nextHandler = Handler(nextThread.looper)
+        decodeThread = nextThread
+        decodeHandler = nextHandler
+        nextHandler
+    }
+
+    private fun postDecode(block: () -> Unit) {
+        ensureDecodeHandler().post(block)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        controller.attach(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        controller.detach(this)
+        postDecode {
+            releaseCodecLocked()
+            surface?.release()
+            surface = null
+        }
+        synchronized(decodeThreadLock) {
+            decodeThread?.quitSafely()
+            decodeThread = null
+            decodeHandler = null
+        }
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateAspectFitTransform()
+    }
+
+    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+        val newSurface = Surface(st)
+        postDecode {
+            surface?.release()
+            surface = newSurface
+            val cfgHdr = lastConfigHeader
+            val cfg = lastConfig
+            if (cfgHdr != null && cfg != null) {
+                configureCodecLocked(cfgHdr, cfg)
+                pendingKeyFrame?.let { key ->
+                    decodeVideoFrameLocked(key)
+                }
+            }
+        }
+        updateAspectFitTransform()
+    }
+
+    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+        updateAspectFitTransform()
+    }
+
+    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+        postDecode {
+            releaseCodecLocked()
+            surface?.release()
+            surface = null
+        }
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+
+    fun resetDecoder(clearFrame: Boolean) {
+        synchronized(jpegLock) {
+            latestStillJpeg = null
+        }
+        postDecode {
+            releaseCodecLocked()
+            pendingFrames.clear()
+            pendingKeyFrame = null
+            lastConfigHeader = null
+            lastConfig = null
+            csd0 = null
+            csd1 = null
+            needKeyframe = true
+            syntheticPtsUs = 0L
+        }
+        if (clearFrame) {
+            mainHandler.post {
+                jpegImageView.setImageBitmap(null)
+                jpegImageView.visibility = View.GONE
+                textureView.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    fun enqueueCodecConfig(header: DesktopV2FrameHeader, config: DesktopV2CodecConfig) {
+        postDecode {
+            val csd = DesktopV2Wire.buildMediaCodecCsd(config, isHevc = header.isHevc)
+            if (csd == null) {
+                notifyDecodeError("Missing SPS/PPS/VPS in V2 CodecConfig")
+                return@postDecode
+            }
+            lastConfigHeader = header
+            lastConfig = config
+            val newCsd0 = csd.first
+            val newCsd1 = csd.second
+            val mime = if (header.isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+            val changed = configuredMime != mime ||
+                configuredW != header.width ||
+                configuredH != header.height ||
+                !newCsd0.contentEquals(csd0) ||
+                !nullableBytesEqual(newCsd1, csd1)
+            csd0 = newCsd0
+            csd1 = newCsd1
+            if (changed || codec == null) {
+                configureCodecLocked(header, config)
+            }
+        }
+    }
+
+    fun enqueueVideoFrame(header: DesktopV2FrameHeader, raw: ByteArray, offset: Int, length: Int) {
+        val frame = PendingVideoFrame(header, raw, offset, length)
+        postDecode {
+            if (header.isKey) {
+                pendingKeyFrame = frame
+            }
+            if (pendingFrames.size >= 8) {
+                // Drop oldest non-key frames to keep glass-to-glass latency low
+                while (pendingFrames.size >= 4 && !pendingFrames.first().header.isKey) {
+                    pendingFrames.removeFirst()
+                }
+            }
+            pendingFrames.addLast(frame)
+            drainPendingFramesLocked()
+        }
+    }
+
+    fun enqueueStillJpeg(header: DesktopV2FrameHeader, raw: ByteArray, offset: Int, length: Int) {
+        val shouldSchedule: Boolean
+        synchronized(jpegLock) {
+            latestStillJpeg = PendingStillJpeg(header, raw, offset, length)
+            shouldSchedule = !stillJpegScheduled
+            if (shouldSchedule) stillJpegScheduled = true
+        }
+        if (shouldSchedule) {
+            postDecode { processStillJpegLoop() }
+        }
+    }
+
+    private fun processStillJpegLoop() {
+        while (true) {
+            val next = synchronized(jpegLock) {
+                val item = latestStillJpeg
+                latestStillJpeg = null
+                if (item == null) {
+                    stillJpegScheduled = false
+                }
+                item
+            } ?: return
+
+            val bmp: Bitmap = runCatching {
+                BitmapFactory.decodeByteArray(next.raw, next.offset, next.length)
+            }.getOrNull() ?: continue
+
+            val w = next.header.width.takeIf { it > 0 } ?: bmp.width
+            val h = next.header.height.takeIf { it > 0 } ?: bmp.height
+            mainHandler.post {
+                videoW = w
+                videoH = h
+                if (jpegImageView.visibility != View.VISIBLE) {
+                    jpegImageView.visibility = View.VISIBLE
+                    textureView.visibility = View.INVISIBLE
+                }
+                jpegImageView.setImageBitmap(bmp)
+                controller.onFrameRendered?.invoke(w, h, "JPEG", next.header.isIdleHeartbeat)
+            }
+        }
+    }
+
+    private fun configureCodecLocked(header: DesktopV2FrameHeader, config: DesktopV2CodecConfig) {
+        val activeSurface = surface ?: return
+        val localCsd0 = csd0 ?: return
+        val mime = if (header.isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        val w = header.width.coerceAtLeast(16)
+        val h = header.height.coerceAtLeast(16)
+
+        releaseCodecLocked()
+        try {
+            val decoderName = DesktopVideoDecoderController.selectHardwareDecoderName(mime)
+            val mc = if (decoderName != null) {
+                MediaCodec.createByCodecName(decoderName)
+            } else {
+                MediaCodec.createDecoderByType(mime)
+            }
+            val fmt = MediaFormat.createVideoFormat(mime, w, h).apply {
+                setByteBuffer("csd-0", ByteBuffer.wrap(localCsd0))
+                csd1?.let { setByteBuffer("csd-1", ByteBuffer.wrap(it)) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (w * h).coerceAtLeast(2 * 1024 * 1024))
+            }
+            mc.configure(fmt, activeSurface, null, 0)
+            mc.start()
+            codec = mc
+            configuredMime = mime
+            configuredW = w
+            configuredH = h
+            needKeyframe = true
+            mainHandler.post {
+                videoW = w
+                videoH = h
+                if (textureView.visibility != View.VISIBLE) {
+                    textureView.visibility = View.VISIBLE
+                    jpegImageView.visibility = View.GONE
+                }
+                updateAspectFitTransform()
+            }
+        } catch (t: Throwable) {
+            releaseCodecLocked()
+            notifyDecodeError("MediaCodec configure failed ($mime ${w}x${h}): ${t.message}")
+        }
+    }
+
+    private fun drainPendingFramesLocked() {
+        while (pendingFrames.isNotEmpty()) {
+            val frame = pendingFrames.removeFirst()
+            decodeVideoFrameLocked(frame)
+        }
+    }
+
+    private fun decodeVideoFrameLocked(frame: PendingVideoFrame) {
+        val mc = codec
+        if (mc == null) {
+            val cfgHdr = lastConfigHeader
+            val cfg = lastConfig
+            if (cfgHdr != null && cfg != null && surface != null) {
+                configureCodecLocked(cfgHdr, cfg)
+            }
+        }
+        val activeCodec = codec ?: return
+
+        if (needKeyframe) {
+            if (!frame.header.isKey) return
+            needKeyframe = false
+        }
+
+        try {
+            val inIdx = activeCodec.dequeueInputBuffer(10_000L)
+            if (inIdx >= 0) {
+                val inputBuf = activeCodec.getInputBuffer(inIdx)
+                if (inputBuf != null) {
+                    inputBuf.clear()
+                    val written = DesktopV2Wire.writeLengthPrefixedAsAnnexB(
+                        frame.raw,
+                        frame.offset,
+                        frame.length,
+                        inputBuf,
+                    )
+                    if (written > 0) {
+                        val pts = if (frame.header.ptsUs > 0L) {
+                            frame.header.ptsUs
+                        } else {
+                            syntheticPtsUs += 16_666L
+                            syntheticPtsUs
+                        }
+                        val flags = if (frame.header.isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        activeCodec.queueInputBuffer(inIdx, 0, written, pts, flags)
+                    } else {
+                        activeCodec.queueInputBuffer(inIdx, 0, 0, 0L, 0)
+                    }
+                }
+            }
+
+            var rendered = false
+            while (true) {
+                val outIdx = activeCodec.dequeueOutputBuffer(bufferInfo, 0L)
+                when {
+                    outIdx >= 0 -> {
+                        activeCodec.releaseOutputBuffer(outIdx, true)
+                        rendered = true
+                    }
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFmt = activeCodec.outputFormat
+                        val ow = outFmt.getInteger(MediaFormat.KEY_WIDTH)
+                        val oh = outFmt.getInteger(MediaFormat.KEY_HEIGHT)
+                        if (ow > 0 && oh > 0) {
+                            mainHandler.post {
+                                videoW = ow
+                                videoH = oh
+                                updateAspectFitTransform()
+                            }
+                        }
+                    }
+                    else -> break
+                }
+            }
+
+            if (rendered) {
+                val w = frame.header.width.takeIf { it > 0 } ?: configuredW
+                val h = frame.header.height.takeIf { it > 0 } ?: configuredH
+                val codecLabel = frame.header.codecName
+                val isHeartbeat = frame.header.isIdleHeartbeat
+                mainHandler.post {
+                    if (videoW != w || videoH != h) {
+                        videoW = w
+                        videoH = h
+                        updateAspectFitTransform()
+                    }
+                    if (textureView.visibility != View.VISIBLE) {
+                        textureView.visibility = View.VISIBLE
+                        jpegImageView.visibility = View.GONE
+                    }
+                    controller.onFrameRendered?.invoke(w, h, codecLabel, isHeartbeat)
+                }
+            }
+        } catch (t: Throwable) {
+            releaseCodecLocked()
+            notifyDecodeError("MediaCodec decode failed: ${t.message}")
+        }
+    }
+
+    private fun releaseCodecLocked() {
+        val mc = codec
+        codec = null
+        configuredMime = ""
+        configuredW = 0
+        configuredH = 0
+        if (mc != null) {
+            runCatching { mc.stop() }
+            runCatching { mc.release() }
+        }
+    }
+
+    private fun notifyDecodeError(reason: String) {
+        mainHandler.post {
+            controller.onHardwareDecodeFailed?.invoke(reason)
+        }
+    }
+
+    private fun updateAspectFitTransform() {
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+        if (vw <= 0f || vh <= 0f || videoW <= 0 || videoH <= 0) return
+
+        val viewAspect = vw / vh
+        val videoAspect = videoW.toFloat() / videoH.toFloat()
+        val scaleX: Float
+        val scaleY: Float
+        if (videoAspect > viewAspect) {
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
+        } else {
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        }
+        val matrix = Matrix()
+        matrix.setScale(scaleX, scaleY, vw / 2f, vh / 2f)
+        textureView.setTransform(matrix)
+    }
+
+    private fun nullableBytesEqual(a: ByteArray?, b: ByteArray?): Boolean {
+        if (a === b) return true
+        if (a == null || b == null) return false
+        return a.contentEquals(b)
+    }
+}

@@ -21,16 +21,7 @@ private struct RemoteDesktopStageContent: View {
     @Binding var isFullscreen: Bool
     var onOpenAutofill: () -> Void
 
-    @State private var showKeyboardBar = false
-    @State private var draftText = ""
-    @State private var activeModifiers: Set<String> = []
-
-    private let quickModifiers: [(id: String, label: String)] = [
-        ("Meta", "⌘"),
-        ("Control", "⌃"),
-        ("Alt", "⌥"),
-        ("Shift", "⇧")
-    ]
+    @State private var showKeyboardBar = ProcessInfo.processInfo.arguments.contains("--show-keybar")
 
     private var isStageActive: Bool {
         switch session.state {
@@ -74,7 +65,7 @@ private struct RemoteDesktopStageContent: View {
                 #endif
 
                 if showKeyboardBar {
-                    keyboardInputBar
+                    PebbleMobileKeyBar(session: session, showTextInput: true)
                         .padding(.horizontal, 14)
                         .padding(.bottom, 8)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -240,118 +231,6 @@ private struct RemoteDesktopStageContent: View {
     }
     #endif
 
-    // MARK: - Soft Keyboard & Quick Keys Bar
-
-    private var keyboardInputBar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                TextField("Type text to remote Mac…", text: $draftText)
-                    .textFieldStyle(.plain)
-                    .font(PebbleTheme.bodyFont())
-                    .foregroundStyle(PebbleTheme.textPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .onSubmit {
-                        sendDraftText()
-                    }
-
-                Button {
-                    sendDraftText()
-                } label: {
-                    Text("Send")
-                        .font(PebbleTheme.captionFont(.semibold))
-                        .foregroundStyle(PebbleTheme.bgPrimary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(PebbleTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(draftText.isEmpty)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    quickKeyButton(title: "Esc", key: "Escape")
-                    quickKeyButton(title: "Tab", key: "Tab")
-                    quickKeyButton(title: "⏎", key: "Enter")
-                    quickKeyButton(title: "⌫", key: "Backspace")
-
-                    Divider()
-                        .frame(height: 18)
-                        .overlay(PebbleTheme.borderSubtle)
-
-                    ForEach(quickModifiers, id: \.id) { mod in
-                        let isActive = activeModifiers.contains(mod.id)
-                        Button {
-                            if isActive {
-                                activeModifiers.remove(mod.id)
-                            } else {
-                                activeModifiers.insert(mod.id)
-                            }
-                        } label: {
-                            Text(mod.label)
-                                .font(PebbleTheme.monoFont(13, weight: .semibold))
-                                .foregroundStyle(isActive ? PebbleTheme.bgPrimary : PebbleTheme.textPrimary)
-                                .frame(minWidth: 32, minHeight: 28)
-                                .background(
-                                    isActive ? PebbleTheme.accent : PebbleTheme.surfaceElevated,
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    quickKeyButton(title: "↑", key: "ArrowUp")
-                    quickKeyButton(title: "↓", key: "ArrowDown")
-                    quickKeyButton(title: "←", key: "ArrowLeft")
-                    quickKeyButton(title: "→", key: "ArrowRight")
-                }
-            }
-        }
-        .padding(10)
-        .background(PebbleTheme.surfaceGlass, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-        )
-    }
-
-    private func quickKeyButton(title: String, key: String) -> some View {
-        Button {
-            session.sendKey(key: key, modifiers: Array(activeModifiers))
-            activeModifiers.removeAll()
-        } label: {
-            Text(title)
-                .font(PebbleTheme.monoFont(12, weight: .semibold))
-                .foregroundStyle(PebbleTheme.textPrimary)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 28)
-                .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func sendDraftText() {
-        let text = draftText
-        guard !text.isEmpty else { return }
-        if !activeModifiers.isEmpty && text.count == 1 {
-            session.sendKey(key: text.lowercased(), modifiers: Array(activeModifiers))
-            activeModifiers.removeAll()
-        } else {
-            session.sendTypeText(text)
-        }
-        draftText = ""
-    }
-
     // MARK: - Live Telemetry Pill & Floating Glass Bottom Control Bar
 
     private var telemetryLabel: String {
@@ -397,6 +276,84 @@ private struct RemoteDesktopStageContent: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(session.pointerMode == .trackpad ? "Switch to Direct Touch" : "Switch to Trackpad")
+            #endif
+
+            #if os(macOS)
+            // macOS Audio Toggle
+            Button {
+                session.setAudioEnabled(!session.audioEnabled)
+            } label: {
+                Image(systemName: session.audioEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(session.audioEnabled ? PebbleTheme.accent : PebbleTheme.textPrimary)
+                    .frame(width: 34, height: 34)
+                    .background(PebbleTheme.surfaceElevated, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help(session.audioEnabled ? "Mute Remote Audio" : "Enable Remote Audio")
+
+            // macOS Privacy Curtain Toggle
+            Button {
+                session.setCurtainEnabled(!session.curtainEnabled)
+            } label: {
+                Image(systemName: session.curtainEnabled ? "eye.slash.fill" : "eye.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(session.curtainEnabled ? PebbleTheme.accent : PebbleTheme.textPrimary)
+                    .frame(width: 34, height: 34)
+                    .background(PebbleTheme.surfaceElevated, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Privacy Curtain")
+
+            // macOS View-Only Toggle
+            Button {
+                session.setViewOnly(!session.viewOnly)
+            } label: {
+                Image(systemName: session.viewOnly ? "lock.fill" : "hand.draw")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(session.viewOnly ? PebbleTheme.accent : PebbleTheme.textPrimary)
+                    .frame(width: 34, height: 34)
+                    .background(PebbleTheme.surfaceElevated, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help(session.viewOnly ? "View-Only Enabled" : "Interactive Control")
+
+            // macOS Refresh Stream
+            Button {
+                session.refreshStream()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                    .frame(width: 34, height: 34)
+                    .background(PebbleTheme.surfaceElevated, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Refresh Stream Keyframe")
+
+            // macOS Smart Cmd/Ctrl Remap Picker
+            Menu {
+                ForEach(DesktopKeyRemapMode.allCases) { mode in
+                    Button {
+                        session.keyRemapMode = mode
+                    } label: {
+                        HStack {
+                            Text(mode.label)
+                            if session.keyRemapMode == mode {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "command")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(session.keyRemapMode == .raw ? PebbleTheme.textSecondary : PebbleTheme.accent)
+                    .frame(width: 34, height: 34)
+                    .background(PebbleTheme.surfaceElevated, in: Circle())
+            }
+            .menuStyle(.borderlessButton)
+            .help("Shortcut Remap Mode (\(session.keyRemapMode.label))")
             #endif
 
             // Quality Preset Picker

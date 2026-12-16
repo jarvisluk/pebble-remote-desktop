@@ -141,6 +141,7 @@ final class RemoteClient: ObservableObject {
             viewOnly: desktopSession.viewOnly,
             videoPath: "/ws/desktop/v2",
             controlPath: "/ws/desktop/control",
+            audioPath: "/ws/desktop/audio",
             stillSnapshotPath: "/api/desktop/frame"
         )
         desktopSession.connect(config: config)
@@ -165,6 +166,9 @@ final class RemoteClient: ObservableObject {
             let info: HostInfo = try await requestJSON(method: "GET", path: "/api/info")
             hostInfo = info
             displays = info.displays
+            if !info.os.isEmpty {
+                desktopSession.remotePlatform = info.os
+            }
             if !displays.isEmpty && !displays.contains(where: { $0.id == selectedDisplayID }) {
                 selectedDisplayID = displays.first(where: { $0.primary })?.id ?? displays[0].id
             }

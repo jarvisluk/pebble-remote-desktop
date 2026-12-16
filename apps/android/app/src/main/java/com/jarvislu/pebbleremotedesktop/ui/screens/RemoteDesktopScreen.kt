@@ -1,12 +1,15 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,6 +35,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,9 +44,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -51,8 +58,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvislu.pebbleremotedesktop.data.DisplayInfo
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.data.StreamStatus
+import com.jarvislu.pebbleremotedesktop.data.TouchInputMode
+import com.jarvislu.pebbleremotedesktop.ui.components.HardwareDesktopSurface
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
@@ -60,6 +70,8 @@ import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleDimens
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.min
 
 @Composable
@@ -68,28 +80,78 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var showKeyboardBar by remember { mutableStateOf(false) }
     var showDisplayMenu by remember { mutableStateOf(false) }
-    var showFpsMenu by remember { mutableStateOf(false) }
+    var showQualityMenu by remember { mutableStateOf(false) }
 
+    // Pinch-to-zoom & pan state
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+
+    // Virtual cursor for Trackpad mode (normalized 0..1)
+    var cursorNormX by remember { mutableFloatStateOf(0.5f) }
+    var cursorNormY by remember { mutableFloatStateOf(0.5f) }
+    var lastTapMs by remember { mutableLongStateOf(0L) }
+    var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+
+    // Modifier keys & keyboard buffer
     var modCmd by remember { mutableStateOf(false) }
     var modCtrl by remember { mutableStateOf(false) }
     var modAlt by remember { mutableStateOf(false) }
     var modShift by remember { mutableStateOf(false) }
     var typedBuffer by remember { mutableStateOf("") }
 
-    fun mapOffsetToNormalized(offset: Offset): Pair<Double, Double>? {
+    fun clampPan(rawPan: Offset, scale: Float): Offset {
+        if (scale <= 1.01f) return Offset.Zero
+        val maxX = (containerSize.width * (scale - 1f)) / 2f
+        val maxY = (containerSize.height * (scale - 1f)) / 2f
+        return Offset(
+            x = rawPan.x.coerceIn(-maxX, maxX),
+            y = rawPan.y.coerceIn(-maxY, maxY),
+        )
+    }
+
+    fun mapScreenOffsetToNormalized(screenOffset: Offset): Pair<Double, Double>? {
         val cw = containerSize.width.toFloat()
         val ch = containerSize.height.toFloat()
         if (cw <= 0f || ch <= 0f) return null
+
+        // Invert graphicsLayer(scaleX, scaleY, translationX, translationY) centered at (cw/2, ch/2)
+        val cx = cw / 2f
+        val cy = ch / 2f
+        val contentX = (screenOffset.x - panOffset.x - cx) / zoomScale + cx
+        val contentY = (screenOffset.y - panOffset.y - cy) / zoomScale + cy
+
         val fw = state.frameWidth.toFloat().takeIf { it > 0f } ?: cw
         val fh = state.frameHeight.toFloat().takeIf { it > 0f } ?: ch
-        val scale = min(cw / fw, ch / fh)
-        val drawW = fw * scale
-        val drawH = fh * scale
+        val fitScale = min(cw / fw, ch / fh)
+        val drawW = fw * fitScale
+        val drawH = fh * fitScale
         val left = (cw - drawW) / 2f
         val top = (ch - drawH) / 2f
-        val nx = ((offset.x - left) / drawW).coerceIn(0f, 1f).toDouble()
-        val ny = ((offset.y - top) / drawH).coerceIn(0f, 1f).toDouble()
+
+        val nx = ((contentX - left) / drawW).coerceIn(0f, 1f).toDouble()
+        val ny = ((contentY - top) / drawH).coerceIn(0f, 1f).toDouble()
         return nx to ny
+    }
+
+    fun normalizedToScreenOffset(nx: Float, ny: Float): Offset {
+        val cw = containerSize.width.toFloat()
+        val ch = containerSize.height.toFloat()
+        if (cw <= 0f || ch <= 0f) return Offset.Zero
+        val fw = state.frameWidth.toFloat().takeIf { it > 0f } ?: cw
+        val fh = state.frameHeight.toFloat().takeIf { it > 0f } ?: ch
+        val fitScale = min(cw / fw, ch / fh)
+        val drawW = fw * fitScale
+        val drawH = fh * fitScale
+        val left = (cw - drawW) / 2f
+        val top = (ch - drawH) / 2f
+        val contentX = left + nx * drawW
+        val contentY = top + ny * drawH
+        val cx = cw / 2f
+        val cy = ch / 2f
+        return Offset(
+            x = (contentX - cx) * zoomScale + cx + panOffset.x,
+            y = (contentY - cy) * zoomScale + cy + panOffset.y,
+        )
     }
 
     Box(
@@ -97,76 +159,209 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
             .fillMaxSize()
             .background(p.stage),
     ) {
-        // Native Remote Desktop Viewport
+        // Native Hardware V2 Desktop Viewport (MediaCodec TextureView + StillJPEG fallback)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { containerSize = it }
-                .pointerInput(state.frameWidth, state.frameHeight) {
-                    detectTapGestures(
-                        onTap = { pos ->
-                            mapOffsetToNormalized(pos)?.let { (nx, ny) ->
-                                state.client.sendClick(nx, ny, button = "left", clickCount = 1)
+                .pointerInput(state.frameWidth, state.frameHeight, state.touchMode) {
+                    val slopPx = viewConfiguration.touchSlop
+                    val longPressMs = 450L
+                    val doubleTapMs = 300L
+
+                    awaitEachGesture {
+                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        val downPos = firstDown.position
+                        val downTime = System.currentTimeMillis()
+                        var isMultiTouch = false
+                        var isDragging = false
+                        var longPressFired = false
+                        var lastSinglePos = downPos
+                        var lastDragNorm: Pair<Double, Double>? = null
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+
+                            if (pressed.size >= 2) {
+                                // Cancel any active 1-finger mouse drag before switching to 2-finger gesture
+                                if (isDragging && state.touchMode == TouchInputMode.Direct) {
+                                    lastDragNorm?.let { (nx, ny) ->
+                                        state.client.sendMouseUp(nx, ny, button = "left")
+                                    }
+                                    isDragging = false
+                                    lastDragNorm = null
+                                }
+                                isMultiTouch = true
+
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
+
+                                val isPinching = abs(zoomChange - 1f) > 0.015f
+                                if (isPinching || zoomScale > 1.03f) {
+                                    val nextScale = (zoomScale * zoomChange).coerceIn(1f, 4f)
+                                    zoomScale = nextScale
+                                    panOffset = clampPan(panOffset + panChange, nextScale)
+                                } else if (panChange != Offset.Zero) {
+                                    // 2-finger drag at 1x zoom -> smooth remote scroll
+                                    val scrollTarget = if (state.touchMode == TouchInputMode.Trackpad) {
+                                        cursorNormX.toDouble() to cursorNormY.toDouble()
+                                    } else {
+                                        mapScreenOffsetToNormalized(centroid) ?: (0.5 to 0.5)
+                                    }
+                                    state.client.sendScroll(
+                                        nx = scrollTarget.first,
+                                        ny = scrollTarget.second,
+                                        deltaX = (panChange.x * 0.35).toDouble(),
+                                        deltaY = (panChange.y * 0.35).toDouble(),
+                                    )
+                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                continue
                             }
-                        },
-                        onDoubleTap = { pos ->
-                            mapOffsetToNormalized(pos)?.let { (nx, ny) ->
-                                state.client.sendClick(nx, ny, button = "left", clickCount = 2)
+
+                            if (pressed.isEmpty()) {
+                                // All fingers lifted
+                                if (!isMultiTouch) {
+                                    val upTime = System.currentTimeMillis()
+                                    if (isDragging) {
+                                        if (state.touchMode == TouchInputMode.Direct) {
+                                            lastDragNorm?.let { (nx, ny) ->
+                                                state.client.sendMouseUp(nx, ny, button = "left")
+                                            }
+                                        }
+                                    } else if (!longPressFired) {
+                                        val heldMs = upTime - downTime
+                                        val isDouble = (upTime - lastTapMs) <= doubleTapMs &&
+                                            hypot(
+                                                (downPos.x - lastTapPos.x).toDouble(),
+                                                (downPos.y - lastTapPos.y).toDouble(),
+                                            ) < slopPx * 4
+
+                                        val target = if (state.touchMode == TouchInputMode.Trackpad) {
+                                            cursorNormX.toDouble() to cursorNormY.toDouble()
+                                        } else {
+                                            mapScreenOffsetToNormalized(downPos)
+                                        }
+
+                                        if (target != null) {
+                                            when {
+                                                heldMs >= longPressMs -> {
+                                                    state.client.sendClick(target.first, target.second, button = "right", clickCount = 1)
+                                                    lastTapMs = 0L
+                                                }
+                                                isDouble -> {
+                                                    state.client.sendClick(target.first, target.second, button = "left", clickCount = 2)
+                                                    lastTapMs = 0L
+                                                }
+                                                else -> {
+                                                    state.client.sendClick(target.first, target.second, button = "left", clickCount = 1)
+                                                    lastTapMs = upTime
+                                                    lastTapPos = downPos
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                break
                             }
-                        },
-                        onLongPress = { pos ->
-                            mapOffsetToNormalized(pos)?.let { (nx, ny) ->
-                                state.client.sendClick(nx, ny, button = "right", clickCount = 1)
+
+                            if (!isMultiTouch && pressed.size == 1) {
+                                val change = pressed.first()
+                                val pos = change.position
+                                val distFromDown = hypot(
+                                    (pos.x - downPos.x).toDouble(),
+                                    (pos.y - downPos.y).toDouble(),
+                                )
+                                val elapsed = System.currentTimeMillis() - downTime
+
+                                if (!isDragging && !longPressFired && elapsed >= longPressMs && distFromDown < slopPx) {
+                                    longPressFired = true
+                                    val target = if (state.touchMode == TouchInputMode.Trackpad) {
+                                        cursorNormX.toDouble() to cursorNormY.toDouble()
+                                    } else {
+                                        mapScreenOffsetToNormalized(pos)
+                                    }
+                                    target?.let { (nx, ny) ->
+                                        state.client.sendClick(nx, ny, button = "right", clickCount = 1)
+                                    }
+                                    change.consume()
+                                } else if (distFromDown >= slopPx) {
+                                    if (!isDragging) {
+                                        isDragging = true
+                                        if (state.touchMode == TouchInputMode.Direct) {
+                                            mapScreenOffsetToNormalized(downPos)?.let { (nx, ny) ->
+                                                lastDragNorm = nx to ny
+                                                state.client.sendMouseDown(nx, ny, button = "left")
+                                            }
+                                        }
+                                    }
+                                    val delta = pos - lastSinglePos
+                                    lastSinglePos = pos
+
+                                    if (state.touchMode == TouchInputMode.Trackpad) {
+                                        val cw = containerSize.width.toFloat().coerceAtLeast(1f)
+                                        val ch = containerSize.height.toFloat().coerceAtLeast(1f)
+                                        val gain = 1.35f / zoomScale.coerceAtLeast(1f)
+                                        cursorNormX = (cursorNormX + (delta.x / cw) * gain).coerceIn(0f, 1f)
+                                        cursorNormY = (cursorNormY + (delta.y / ch) * gain).coerceIn(0f, 1f)
+                                        state.client.sendMouseMove(cursorNormX.toDouble(), cursorNormY.toDouble())
+                                    } else {
+                                        mapScreenOffsetToNormalized(pos)?.let { (nx, ny) ->
+                                            lastDragNorm = nx to ny
+                                            state.client.sendMouseMove(nx, ny)
+                                        }
+                                    }
+                                    change.consume()
+                                }
                             }
-                        },
-                    )
-                }
-                .pointerInput(state.frameWidth, state.frameHeight) {
-                    var lastDragNorm: Pair<Double, Double>? = null
-                    detectDragGestures(
-                        onDragStart = { start ->
-                            mapOffsetToNormalized(start)?.let { (nx, ny) ->
-                                lastDragNorm = nx to ny
-                                state.client.sendMouseDown(nx, ny, button = "left")
-                            }
-                        },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            mapOffsetToNormalized(change.position)?.let { (nx, ny) ->
-                                lastDragNorm = nx to ny
-                                state.client.sendMouseMove(nx, ny)
-                            }
-                        },
-                        onDragEnd = {
-                            lastDragNorm?.let { (nx, ny) ->
-                                state.client.sendMouseUp(nx, ny, button = "left")
-                            }
-                            lastDragNorm = null
-                        },
-                        onDragCancel = {
-                            lastDragNorm?.let { (nx, ny) ->
-                                state.client.sendMouseUp(nx, ny, button = "left")
-                            }
-                            lastDragNorm = null
-                        },
-                    )
+                        }
+                    }
                 },
             contentAlignment = Alignment.Center,
         ) {
-            val frame = state.currentFrame
-            if (frame != null) {
-                Image(
-                    bitmap = frame,
-                    contentDescription = "Remote Desktop Stream",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
+            HardwareDesktopSurface(
+                controller = state.videoController,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = zoomScale,
+                        scaleY = zoomScale,
+                        translationX = panOffset.x,
+                        translationY = panOffset.y,
+                    ),
+            )
+
+            // Virtual cursor reticle in Trackpad mode
+            if (state.hasRenderedFrame && state.touchMode == TouchInputMode.Trackpad) {
+                val cursorScreen = normalizedToScreenOffset(cursorNormX, cursorNormY)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(
+                        color = p.brand.copy(alpha = 0.25f),
+                        radius = 16.dp.toPx(),
+                        center = cursorScreen,
+                    )
+                    drawCircle(
+                        color = p.brand,
+                        radius = 6.dp.toPx(),
+                        center = cursorScreen,
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = 6.dp.toPx(),
+                        center = cursorScreen,
+                        style = Stroke(width = 1.5.dp.toPx()),
+                    )
+                }
+            }
+
+            if (!state.hasRenderedFrame) {
                 StreamEmptyOverlay(state = state)
             }
         }
 
-        // Floating Glass Top Toolbar
+        // Floating Glass Top Toolbar with Live V2 Telemetry
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -178,7 +373,7 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
                 .border(0.75.dp, p.s2, PebbleDimens.pillShape)
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             PebbleMascot(
                 mood = state.mascotMood,
@@ -196,40 +391,57 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val statusLabel = when (state.streamStatus) {
-                        StreamStatus.Connected -> "${state.measuredFps} FPS"
-                        StreamStatus.Connecting -> "Connecting…"
-                        StreamStatus.PermissionDenied -> "Screen Denied"
-                        StreamStatus.Error -> "Offline"
-                        StreamStatus.Disconnected -> "Paused"
-                    }
                     val statusColor = when (state.streamStatus) {
-                        StreamStatus.Connected -> p.sageInk
+                        StreamStatus.Connected -> p.brand
                         StreamStatus.Connecting -> p.busy
                         StreamStatus.PermissionDenied -> p.busy
                         StreamStatus.Error -> p.danger
                         StreamStatus.Disconnected -> p.mute
                     }
+                    val telemetryText = when (state.streamStatus) {
+                        StreamStatus.Connected -> {
+                            val rttPart = if (state.rttMs >= 0) " · ${state.rttMs}ms" else ""
+                            "${state.activeCodec} · ${state.measuredFps}fps$rttPart"
+                        }
+                        StreamStatus.Connecting -> "V2 Connecting…"
+                        StreamStatus.PermissionDenied -> "Screen Denied"
+                        StreamStatus.Error -> "Offline"
+                        StreamStatus.Disconnected -> "Paused"
+                    }
                     Text(
-                        text = statusLabel,
+                        text = telemetryText,
                         color = statusColor,
                         fontSize = 11.sp,
                         fontFamily = MonoFont,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    if (state.frameWidth > 0 && state.frameHeight > 0) {
+                    if (state.frameWidth > 0 && state.frameHeight > 0 && state.streamStatus == StreamStatus.Connected) {
                         Text(
                             text = "${state.frameWidth}×${state.frameHeight}",
                             color = p.mute,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontFamily = MonoFont,
+                            maxLines = 1,
                         )
                     }
                 }
             }
+
+            // Touch / Trackpad Mode Toggle
+            ToolbarIconButton(
+                iconRes = PebbleIcons.PanTool,
+                contentDescription = "Mode: ${state.touchMode.label}",
+                active = state.touchMode == TouchInputMode.Trackpad,
+                onClick = {
+                    state.toggleTouchMode()
+                    state.showToast("${state.touchMode.label} mode")
+                },
+            )
 
             // Display Switcher
             Box {
@@ -245,7 +457,7 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
                 ) {
                     val list = state.displays.ifEmpty {
                         listOf(
-                            com.jarvislu.pebbleremotedesktop.data.DisplayInfo(
+                            DisplayInfo(
                                 id = "main",
                                 name = "Primary Display",
                             ),
@@ -269,42 +481,51 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
                 }
             }
 
-            // FPS Selector
+            // V2 Codec / Refresh Selector
             Box {
-                Box(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(p.s1)
-                        .clickable { showFpsMenu = true }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        text = "${state.targetFps}fps",
-                        color = p.text2,
-                        fontSize = 11.sp,
-                        fontFamily = MonoFont,
-                    )
-                }
+                ToolbarIconButton(
+                    iconRes = PebbleIcons.Tune,
+                    contentDescription = "V2 Codec & Stream",
+                    onClick = { showQualityMenu = true },
+                )
                 DropdownMenu(
-                    expanded = showFpsMenu,
-                    onDismissRequest = { showFpsMenu = false },
+                    expanded = showQualityMenu,
+                    onDismissRequest = { showQualityMenu = false },
                     containerColor = p.card,
                 ) {
-                    listOf(5, 10, 15, 24, 30).forEach { fps ->
+                    listOf(
+                        "auto" to "Auto (HEVC / H.264)",
+                        "hevc" to "HEVC Hardware",
+                        "h264" to "H.264 Hardware",
+                        "jpeg" to "V2 Binary JPEG",
+                    ).forEach { (wire, label) ->
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = "$fps FPS",
-                                    color = if (fps == state.targetFps) p.brand else p.text,
-                                    fontFamily = MonoFont,
+                                    text = label,
+                                    color = if (state.codecPreference == wire) p.brand else p.text,
+                                    fontSize = 13.sp,
                                 )
                             },
                             onClick = {
-                                showFpsMenu = false
-                                state.selectFps(fps)
+                                showQualityMenu = false
+                                state.selectCodec(wire)
                             },
                         )
                     }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Refresh Keyframe",
+                                color = p.text2,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        onClick = {
+                            showQualityMenu = false
+                            state.requestStreamRefresh()
+                        },
+                    )
                 }
             }
 
@@ -323,9 +544,9 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
                     .background(p.lilac)
                     .border(0.75.dp, p.lilacInk.copy(alpha = 0.55f), PebbleDimens.pillShape)
                     .clickable { state.openSmartAutofill() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 PebbleIcon(
                     iconRes = PebbleIcons.VpnKey,
@@ -337,6 +558,37 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
                     text = "Autofill",
                     color = p.lilacInk,
                     fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        // Zoom Reset Pill when pinched > 1.05x
+        AnimatedVisibility(
+            visible = zoomScale > 1.05f,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 66.dp, end = 14.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(PebbleDimens.pillShape)
+                    .background(p.card.copy(alpha = 0.90f))
+                    .border(0.75.dp, p.brand.copy(alpha = 0.6f), PebbleDimens.pillShape)
+                    .clickable {
+                        zoomScale = 1f
+                        panOffset = Offset.Zero
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = String.format("%.1f× · Reset", zoomScale),
+                    color = p.brand,
+                    fontSize = 11.sp,
+                    fontFamily = MonoFont,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -358,7 +610,6 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Modifier keys + Special HID keys
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -380,7 +631,6 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
                     SpecialKeyChip("→") { state.client.sendKey("ArrowRight", modShift, modCtrl, modAlt, modCmd) }
                 }
 
-                // Direct HID Text Input Bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -395,7 +645,7 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
                     ) {
                         if (typedBuffer.isEmpty()) {
                             Text(
-                                text = "Type text to send via HID…",
+                                text = "Type text to send via V2 HID…",
                                 color = p.mute,
                                 fontSize = 13.sp,
                             )
@@ -475,7 +725,7 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
         PebbleMascot(mood = mood, size = 68.dp, interactive = true)
         Text(
             text = when (state.streamStatus) {
-                StreamStatus.Connecting -> "Connecting to Desktop…"
+                StreamStatus.Connecting -> "Connecting V2 Stream…"
                 StreamStatus.PermissionDenied -> "Screen Recording Required"
                 StreamStatus.Error -> "Host Unreachable"
                 else -> "Ready to Stream"
@@ -486,7 +736,7 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
         )
         Text(
             text = state.streamError
-                ?: "Streaming from ${state.hostUrl}",
+                ?: "V2 HEVC/H.264 stream from ${state.hostUrl}",
             color = p.text2,
             fontSize = 13.sp,
         )
