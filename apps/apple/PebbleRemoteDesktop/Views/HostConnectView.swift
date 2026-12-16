@@ -22,9 +22,9 @@ struct HostConnectView: View {
     @State private var stageLoopID: UUID = UUID()
 
     private var tileItems: [ComputerTileItem] {
-        var items: [ComputerTileItem] = []
-        var seenURLs = Set<String>()
-
+        // L1 Computers Home shows only your configured / paired computers.
+        // Raw Bonjour LAN broadcasts (which include many _pebble._tcp bot-hub instances)
+        // stay cleanly inside the "+" Add Computer sheet with deduplication.
         let configuredURL = client.hostURLString
         let configuredName: String = {
             if let raw = client.hostInfo?.hostname, !raw.isEmpty {
@@ -36,7 +36,7 @@ struct HostConnectView: View {
             return "Mac Host"
         }()
 
-        items.append(
+        return [
             ComputerTileItem(
                 id: "configured-\(configuredURL)",
                 title: configuredName,
@@ -44,25 +44,7 @@ struct HostConnectView: View {
                 isCurrentConfigured: true,
                 isReachable: client.hostInfo != nil || client.isConnected
             )
-        )
-        seenURLs.insert(configuredURL.lowercased())
-
-        for peer in client.lanBrowser.peers {
-            let key = peer.urlString.lowercased()
-            guard seenURLs.insert(key).inserted else { continue }
-            let cleanName = peer.name.hasSuffix(".local") ? String(peer.name.dropLast(6)) : peer.name
-            items.append(
-                ComputerTileItem(
-                    id: "lan-\(peer.id)",
-                    title: cleanName.isEmpty ? peer.host : cleanName,
-                    url: peer.urlString,
-                    isCurrentConfigured: false,
-                    isReachable: true
-                )
-            )
-        }
-
-        return items
+        ]
     }
 
     private var gridColumns: [GridItem] {
@@ -446,14 +428,15 @@ struct AddDeviceSheetView: View {
                     .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous).stroke(PebbleTheme.borderSubtle, lineWidth: 1))
 
-                    // LAN Discovery
-                    if !client.lanBrowser.peers.isEmpty {
+                    // LAN Discovery (deduplicated by host:port to avoid stale ephemeral _pebble._tcp spam)
+                    let uniqueLANPeers = deduplicatedLANPeers(client.lanBrowser.peers)
+                    if !uniqueLANPeers.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("NEARBY LAN HOSTS")
                                 .font(PebbleTheme.captionFont(.semibold))
                                 .foregroundStyle(PebbleTheme.textMuted)
 
-                            ForEach(client.lanBrowser.peers) { peer in
+                            ForEach(uniqueLANPeers) { peer in
                                 Button {
                                     connectURL(peer.urlString)
                                 } label: {
@@ -803,4 +786,16 @@ private struct PebbleStageOverlay: View {
         }
         .allowsHitTesting(false)
     }
+}
+
+private func deduplicatedLANPeers(_ peers: [LANDiscoveredPeer]) -> [LANDiscoveredPeer] {
+    var seen = Set<String>()
+    var result: [LANDiscoveredPeer] = []
+    for peer in peers {
+        let hostKey = "\(peer.host.lowercased()):\(peer.port)"
+        if seen.insert(hostKey).inserted {
+            result.append(peer)
+        }
+    }
+    return result
 }
