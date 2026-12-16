@@ -79,6 +79,10 @@ import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.data.StreamStatus
 import com.jarvislu.pebbleremotedesktop.data.TouchInputMode
 import com.jarvislu.pebbleremotedesktop.ui.components.HardwareDesktopSurface
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageBarIconButton
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageChromeColors
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageChromeLayout
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCircleButton
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
@@ -101,8 +105,8 @@ fun RemoteDesktopScreen(
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var showKeyboardBar by remember { mutableStateOf(false) }
     var showDisplayMenu by remember { mutableStateOf(false) }
-    var showQualityMenu by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var isControlsCollapsed by remember { mutableStateOf(false) }
 
     // Keep screen awake during active remote desktop sessions
     KeepScreenOnEffect(enabled = true)
@@ -433,166 +437,150 @@ fun RemoteDesktopScreen(
             }
         }
 
-        // Floating Top Session Bar (Back + Centered Host/Telemetry + Zoom Reset)
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            if (onExitSession != null) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(p.card.copy(alpha = 0.90f))
-                        .border(0.75.dp, p.s2, CircleShape)
-                        .clickable(onClick = onExitSession),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.ArrowBack,
-                        contentDescription = "Back to Computers",
-                        tint = p.text,
-                        size = 20.dp,
-                    )
-                }
-            } else {
-                PebbleMascot(
-                    mood = state.mascotMood,
-                    size = 36.dp,
-                    showStatusDot = true,
+        val chromeColors = PebbleStageChromeColors(
+            surface = p.card.copy(alpha = 0.92f),
+            border = p.s2,
+            ink = p.text,
+            accent = p.brand,
+        )
+
+        PebbleStageChromeLayout(
+            isZoomed = zoomScale > 1.05f,
+            zoomScale = zoomScale,
+            onResetZoom = {
+                zoomScale = 1f
+                panOffset = Offset.Zero
+            },
+            isControlsCollapsed = isControlsCollapsed,
+            onToggleControlsCollapsed = { isControlsCollapsed = !isControlsCollapsed },
+            colors = chromeColors,
+            hideBottomBar = showKeyboardBar,
+            collapseIcon = { collapsed ->
+                PebbleIcon(
+                    iconRes = if (collapsed) PebbleIcons.ExpandMore else PebbleIcons.ExpandLess,
+                    contentDescription = if (collapsed) "Show Controls" else "Hide Controls",
+                    tint = p.text,
+                    size = 20.dp,
                 )
-            }
-
-            Row(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .padding(horizontal = 8.dp)
-                    .clip(PebbleDimens.pillShape)
-                    .background(p.card.copy(alpha = 0.90f))
-                    .border(0.75.dp, p.s2, PebbleDimens.pillShape)
-                    .clickable(enabled = onOpenDiagnostics != null) { onOpenDiagnostics?.invoke() }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    val displayTitle = state.activeComputerName?.takeIf { it.isNotBlank() }
-                        ?: state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
-                        ?: "Pebble Host"
-                    Text(
-                        text = displayTitle,
-                        color = p.text,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val statusColor = when (state.streamStatus) {
-                        StreamStatus.Connected -> p.brand
-                        StreamStatus.Connecting -> p.busy
-                        StreamStatus.PermissionDenied -> p.busy
-                        StreamStatus.Error -> p.danger
-                        StreamStatus.Disconnected -> p.mute
+            },
+            topLeading = { _ ->
+                if (onExitSession != null) {
+                    PebbleStageCircleButton(onClick = onExitSession, colors = chromeColors) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.ArrowBack,
+                            contentDescription = "Back to Computers",
+                            tint = p.text,
+                            size = 20.dp,
+                        )
                     }
-                    val telemetryText = when (state.streamStatus) {
-                        StreamStatus.Connected -> {
-                            val rttPart = if (state.rttMs >= 0) " · ${state.rttMs}ms" else ""
-                            val roPart = if (state.isReadOnly) " · RO" else ""
-                            "${state.activeCodec} · ${state.measuredFps}fps$rttPart$roPart"
-                        }
-                        StreamStatus.Connecting -> "V2 Connecting…"
-                        StreamStatus.PermissionDenied -> "Screen Denied"
-                        StreamStatus.Error -> "Offline"
-                        StreamStatus.Disconnected -> "Paused"
-                    }
-                    Text(
-                        text = telemetryText,
-                        color = statusColor,
-                        fontSize = 11.sp,
-                        fontFamily = MonoFont,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                } else {
+                    PebbleMascot(
+                        mood = state.mascotMood,
+                        size = 36.dp,
+                        showStatusDot = true,
                     )
                 }
-            }
-
-            if (zoomScale > 1.05f) {
-                Box(
+            },
+            topCenter = { _ ->
+                Row(
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
                         .clip(PebbleDimens.pillShape)
-                        .background(p.card.copy(alpha = 0.92f))
-                        .border(0.75.dp, p.brand.copy(alpha = 0.6f), PebbleDimens.pillShape)
-                        .clickable {
-                            zoomScale = 1f
-                            panOffset = Offset.Zero
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
+                        .background(chromeColors.surface)
+                        .border(0.75.dp, chromeColors.border, PebbleDimens.pillShape)
+                        .clickable(enabled = onOpenDiagnostics != null) { onOpenDiagnostics?.invoke() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = String.format(Locale.US, "%.1f×", zoomScale),
-                        color = p.brand,
-                        fontSize = 12.sp,
-                        fontFamily = MonoFont,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val displayTitle = state.activeComputerName?.takeIf { it.isNotBlank() }
+                            ?: state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
+                            ?: "Pebble Host"
+                        Text(
+                            text = displayTitle,
+                            color = p.text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val statusColor = when (state.streamStatus) {
+                            StreamStatus.Connected -> p.brand
+                            StreamStatus.Connecting -> p.busy
+                            StreamStatus.PermissionDenied -> p.busy
+                            StreamStatus.Error -> p.danger
+                            StreamStatus.Disconnected -> p.mute
+                        }
+                        val telemetryText = when (state.streamStatus) {
+                            StreamStatus.Connected -> {
+                                val rttPart = if (state.rttMs >= 0) " · ${state.rttMs}ms" else ""
+                                val roPart = if (state.isReadOnly) " · RO" else ""
+                                "${state.activeCodec} · ${state.measuredFps}fps$rttPart$roPart"
+                            }
+                            StreamStatus.Connecting -> "V2 Connecting…"
+                            StreamStatus.PermissionDenied -> "Screen Denied"
+                            StreamStatus.Error -> "Offline"
+                            StreamStatus.Disconnected -> "Paused"
+                        }
+                        Text(
+                            text = telemetryText,
+                            color = statusColor,
+                            fontSize = 11.sp,
+                            fontFamily = MonoFont,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            } else {
-                Spacer(Modifier.size(48.dp))
-            }
-        }
-
-        // Centered Material 3 Bottom Floating Control Pill (48dp touch targets)
-        AnimatedVisibility(
-            visible = !showKeyboardBar,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(PebbleDimens.pillShape)
-                    .background(p.card.copy(alpha = 0.92f))
-                    .border(0.75.dp, p.s2, PebbleDimens.pillShape)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                // Touch / Trackpad Mode Toggle
-                ToolbarIconButton(
-                    iconRes = PebbleIcons.PanTool,
-                    contentDescription = "Mode: ${state.touchMode.label}",
+            },
+            bottomControls = { isCompact ->
+                // 1. Touch / Trackpad Mode Toggle
+                PebbleStageBarIconButton(
                     active = state.touchMode == TouchInputMode.Trackpad,
+                    accentColor = p.brand,
                     onClick = {
                         state.toggleTouchMode()
                         state.showToast("${state.touchMode.label} mode")
                     },
-                )
+                ) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.PanTool,
+                        contentDescription = "Mode: ${state.touchMode.label}",
+                        tint = if (state.touchMode == TouchInputMode.Trackpad) p.brand else p.text,
+                        size = 20.dp,
+                    )
+                }
 
-                // Soft Keyboard Toggle
-                ToolbarIconButton(
-                    iconRes = PebbleIcons.Keyboard,
-                    contentDescription = "Toggle Keyboard",
+                // 2. Soft Keyboard Toggle
+                PebbleStageBarIconButton(
                     active = showKeyboardBar,
+                    accentColor = p.brand,
                     onClick = { showKeyboardBar = !showKeyboardBar },
-                )
+                ) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.Keyboard,
+                        contentDescription = "Toggle Keyboard",
+                        tint = if (showKeyboardBar) p.brand else p.text,
+                        size = 20.dp,
+                    )
+                }
 
-                // Display Switcher (only shown directly if >1 display)
+                // 3. Display Switcher (only if >1 display)
                 if (state.displays.size > 1) {
                     Box {
-                        ToolbarIconButton(
-                            iconRes = PebbleIcons.DesktopWindows,
-                            contentDescription = "Switch Display",
+                        PebbleStageBarIconButton(
+                            active = false,
+                            accentColor = p.brand,
                             onClick = { showDisplayMenu = true },
-                        )
+                        ) {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.DesktopWindows,
+                                contentDescription = "Switch Display",
+                                tint = p.text,
+                                size = 20.dp,
+                            )
+                        }
                         DropdownMenu(
                             expanded = showDisplayMenu,
                             onDismissRequest = { showDisplayMenu = false },
@@ -617,14 +605,20 @@ fun RemoteDesktopScreen(
                     }
                 }
 
-                // More (•••) Session Menu: Audio, Curtain, Read-Only, Codec, Refresh Keyframe, Diagnostics
+                // 4. More (•••) Session Menu
                 Box {
-                    ToolbarIconButton(
-                        iconRes = PebbleIcons.MoreVert,
-                        contentDescription = "More Session Options",
+                    PebbleStageBarIconButton(
                         active = state.sessionAudioEnabled || state.sessionCurtainEnabled || state.isReadOnly,
+                        accentColor = p.brand,
                         onClick = { showMoreMenu = true },
-                    )
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.MoreVert,
+                            contentDescription = "More Session Options",
+                            tint = if (state.sessionAudioEnabled || state.sessionCurtainEnabled || state.isReadOnly) p.brand else p.text,
+                            size = 20.dp,
+                        )
+                    }
                     DropdownMenu(
                         expanded = showMoreMenu,
                         onDismissRequest = { showMoreMenu = false },
@@ -710,25 +704,52 @@ fun RemoteDesktopScreen(
                     }
                 }
 
-                // Smart Autofill CTA Circle (48dp touch target)
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(p.lilac)
-                        .border(0.75.dp, p.lilacInk.copy(alpha = 0.55f), CircleShape)
-                        .clickable { state.openSmartAutofill() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.VpnKey,
-                        contentDescription = "Smart Autofill",
-                        tint = p.lilacInk,
-                        size = 20.dp,
-                    )
+                // 5. Smart Autofill Primary Action
+                if (isCompact) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(p.lilac)
+                            .border(0.75.dp, p.lilacInk.copy(alpha = 0.55f), CircleShape)
+                            .clickable { state.openSmartAutofill() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.VpnKey,
+                            contentDescription = "Smart Autofill",
+                            tint = p.lilacInk,
+                            size = 20.dp,
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .background(p.lilac)
+                            .border(0.75.dp, p.lilacInk.copy(alpha = 0.55f), CircleShape)
+                            .clickable { state.openSmartAutofill() }
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.VpnKey,
+                            contentDescription = "Smart Autofill",
+                            tint = p.lilacInk,
+                            size = 18.dp,
+                        )
+                        Text(
+                            text = "Autofill",
+                            color = p.lilacInk,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
-            }
-        }
+            },
+        )
 
         // Floating Soft Keyboard & Modifier Bar with imePadding()
         AnimatedVisibility(

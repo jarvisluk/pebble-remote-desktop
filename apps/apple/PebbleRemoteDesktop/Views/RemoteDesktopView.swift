@@ -55,51 +55,179 @@ private struct RemoteDesktopStageContent: View {
         platformMinHitTarget
     }
 
+    private var telemetryCompact: String {
+        var parts = [String(format: "%.0f FPS", session.fps)]
+        if let rtt = session.rttMs {
+            parts.append("\(rtt)ms")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            let isCompact = geo.size.width < 540
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-            ZStack {
-                Color.black.ignoresSafeArea()
+            if isStageActive {
+                PebbleHardwareDesktopView(session: session)
+                    .ignoresSafeArea()
 
-                if isStageActive {
-                    PebbleHardwareDesktopView(session: session)
-                        .ignoresSafeArea()
-
-                    if !session.isConnected {
-                        connectingBannerOverlay
-                    }
-                } else {
-                    emptyStageView
+                if !session.isConnected {
+                    connectingBannerOverlay
                 }
-
-                VStack(spacing: 0) {
-                    topSessionBar(isCompact: isCompact)
-                        .padding(.top, 8)
-                        .padding(.horizontal, 14)
-
-                    Spacer()
-
-                    if showKeyboardBar && !isControlsCollapsed {
-                        PebbleMobileKeyBar(session: session, showTextInput: true)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 8)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    if !isControlsCollapsed {
-                        floatingControlBar(isCompact: isCompact)
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 12)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
+            } else {
+                emptyStageView
             }
+
+            PebbleStageChromeLayout(
+                isZoomed: session.viewport.isZoomed,
+                zoomScale: session.viewport.scale,
+                onResetZoom: { session.resetZoom() },
+                isControlsCollapsed: $isControlsCollapsed,
+                accentColor: stageAccent,
+                inkColor: hudInk,
+                topLeading: { isCompact in
+                    if let onExitSession {
+                        Button(action: onExitSession) {
+                            if isCompact {
+                                Image(systemName: "chevron.left")
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(hudInk)
+                                    .frame(width: 44, height: 44)
+                                    .pebbleStageGlassCircle()
+                            } else {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "chevron.left")
+                                        .font(.footnote.weight(.semibold))
+                                    Text("Computers")
+                                        .font(PebbleTheme.captionFont(.semibold))
+                                }
+                                .foregroundStyle(hudInk)
+                                .padding(.horizontal, 14)
+                                .frame(height: 44)
+                                .pebbleStageGlassCapsule()
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Back to Computers")
+                    } else {
+                        Color.clear.frame(width: 44, height: 44)
+                    }
+                },
+                topCenter: { isCompact in
+                    Button {
+                        showDiagnosticsSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(session.isConnected ? PebbleTheme.success : PebbleTheme.warning)
+                                .frame(width: 7, height: 7)
+                            Text(shortHostName)
+                                .font(PebbleTheme.captionFont(.semibold))
+                                .foregroundStyle(hudInk)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            if session.isConnected {
+                                Text(telemetryCompact)
+                                    .font(PebbleTheme.monoFont(10, weight: .semibold))
+                                    .foregroundStyle(stageAccent)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            if session.viewOnly {
+                                Image(systemName: "eye")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(PebbleTheme.warning)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: isCompact ? 38 : 44)
+                        .pebbleStageGlassCapsule()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open Stream Diagnostics")
+                },
+                keyboardOverlay: {
+                    if showKeyboardBar {
+                        PebbleMobileKeyBar(session: session, showTextInput: true)
+                    }
+                },
+                bottomControls: { isCompact in
+                    // 1. Pointer Mode Toggle
+                    Button {
+                        session.pointerMode = (session.pointerMode == .directTouch) ? .trackpad : .directTouch
+                        session.virtualCursor.isVisible = (session.pointerMode == .trackpad)
+                    } label: {
+                        PebbleStageBarIcon(
+                            systemName: session.pointerMode.icon,
+                            active: session.pointerMode == .trackpad,
+                            accentColor: stageAccent,
+                            inkColor: hudInk
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(session.pointerMode == .trackpad ? "Switch to Direct Touch" : "Switch to Trackpad")
+
+                    // 2. Keyboard Toggle
+                    Button {
+                        showKeyboardBar.toggle()
+                    } label: {
+                        PebbleStageBarIcon(
+                            systemName: showKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard",
+                            active: showKeyboardBar,
+                            accentColor: stageAccent,
+                            inkColor: hudInk
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Toggle Keyboard Input")
+
+                    // 3. Remote Audio Toggle
+                    Button {
+                        client.setRemoteAudioEnabled(!session.audioEnabled)
+                    } label: {
+                        PebbleStageBarIcon(
+                            systemName: session.audioEnabled ? "speaker.wave.2.fill" : "speaker.slash",
+                            active: session.audioEnabled,
+                            accentColor: stageAccent,
+                            inkColor: hudInk
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(session.audioEnabled ? "Mute Remote Audio" : "Enable Remote Audio")
+
+                    // 4. More Menu
+                    moreOptionsMenu(isCompact: isCompact)
+
+                    // 5. Primary Trailing Action (Smart Autofill)
+                    Button(action: onOpenAutofill) {
+                        if isCompact {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(Color(hex: "#111110"))
+                                .frame(width: 44, height: 44)
+                                .background(stageAccent, in: Circle())
+                        } else {
+                            HStack(spacing: 5) {
+                                Image(systemName: "lock.shield.fill")
+                                    .font(.caption.weight(.bold))
+                                Text("Autofill")
+                                    .font(PebbleTheme.captionFont(.bold))
+                                    .lineLimit(1)
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(Color(hex: "#111110"))
+                            .padding(.horizontal, 14)
+                            .frame(height: 44)
+                            .background(stageAccent, in: Capsule())
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Smart Autofill")
+                }
+            )
         }
         .pebbleHideSystemOverlays()
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showKeyboardBar)
-        .animation(.easeOut(duration: 0.2), value: isControlsCollapsed)
-        .animation(.easeOut(duration: 0.2), value: session.viewport.isZoomed)
         .sheet(isPresented: $showDiagnosticsSheet) {
             NavigationStack {
                 DiagnosticsView(isModal: true)
@@ -109,111 +237,106 @@ private struct RemoteDesktopStageContent: View {
         }
     }
 
-    // MARK: - Top Session Bar (Native Liquid Glass + Tappable Diagnostics Pill)
-
-    private func topSessionBar(isCompact: Bool) -> some View {
-        HStack(spacing: 10) {
-            if let onExitSession {
-                Button {
-                    onExitSession()
-                } label: {
-                    if isCompact {
-                        Image(systemName: "chevron.left")
-                            .font(AppFont.font(.body, weight: .semibold))
-                            .foregroundStyle(hudInk)
-                            .frame(width: controlButtonSize, height: controlButtonSize)
-                            .stageGlassCircle()
-                    } else {
-                        HStack(spacing: 5) {
-                            Image(systemName: "chevron.left")
-                                .font(AppFont.font(.caption, weight: .semibold))
-                            Text("Computers")
-                                .font(PebbleTheme.captionFont(.semibold))
+    private func moreOptionsMenu(isCompact: Bool) -> some View {
+        Menu {
+            Menu {
+                ForEach(DesktopQualityPreset.allCases) { preset in
+                    Button {
+                        session.setPreset(preset)
+                    } label: {
+                        if session.preset == preset {
+                            Label(preset.label, systemImage: "checkmark")
+                        } else {
+                            Text(preset.label)
                         }
-                        .foregroundStyle(hudInk)
-                        .padding(.horizontal, 14)
-                        .frame(height: controlButtonSize)
-                        .stageGlassCapsule()
                     }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back to Computers")
+            } label: {
+                Label("Stream Quality: \(session.preset.label)", systemImage: "sparkles.tv")
             }
 
-            Spacer(minLength: 4)
+            Divider()
+
+            Button {
+                session.setCurtainEnabled(!session.curtainEnabled)
+            } label: {
+                Label(
+                    session.curtainEnabled ? "Disable Privacy Curtain" : "Enable Privacy Curtain",
+                    systemImage: session.curtainEnabled ? "eye.slash.fill" : "eye.slash"
+                )
+            }
+
+            Button {
+                session.setViewOnly(!session.viewOnly)
+            } label: {
+                Label(
+                    session.viewOnly ? "Enable Interactive Control" : "Switch to View-Only",
+                    systemImage: session.viewOnly ? "hand.draw" : "lock.fill"
+                )
+            }
+
+            Button {
+                session.refreshStream()
+            } label: {
+                Label("Refresh Keyframe", systemImage: "arrow.clockwise")
+            }
+
+            Divider()
+
+            Menu {
+                ForEach(DesktopKeyRemapMode.allCases) { mode in
+                    Button {
+                        session.keyRemapMode = mode
+                    } label: {
+                        if session.keyRemapMode == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
+            } label: {
+                Label("Key Remap: \(session.keyRemapMode.label)", systemImage: "command")
+            }
+
+            if session.displays.count > 1 {
+                Menu {
+                    ForEach(session.displays) { display in
+                        Button {
+                            session.switchDisplay(display.id)
+                        } label: {
+                            let title = "\(display.name) (\(display.width)×\(display.height))"
+                            if session.activeDisplayId == display.id {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Switch Display", systemImage: "display.2")
+                }
+            }
+
+            Divider()
 
             Button {
                 showDiagnosticsSheet = true
             } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(session.isConnected ? PebbleTheme.success : PebbleTheme.warning)
-                        .frame(width: 7, height: 7)
-                    Text(shortHostName)
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(hudInk)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if session.isConnected {
-                        Text(telemetryCompact)
-                            .font(AppFont.mono(.caption, weight: .semibold))
-                            .foregroundStyle(stageAccent)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if session.viewOnly {
-                        Image(systemName: "eye")
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(PebbleTheme.warning)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: isCompact ? 38 : controlButtonSize)
-                .stageGlassCapsule()
+                Label("Stream Diagnostics", systemImage: "waveform.path.ecg")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open Stream Diagnostics")
-
-            Spacer(minLength: 4)
-
-            if session.viewport.isZoomed {
-                Button {
-                    session.resetZoom()
-                } label: {
-                    Text(String(format: "%.1f×", session.viewport.scale))
-                        .font(AppFont.mono(.caption, weight: .semibold))
-                        .foregroundStyle(stageAccent)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: controlButtonSize)
-                        .stageGlassCapsule()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Reset Zoom")
-            } else {
-                Button {
-                    isControlsCollapsed.toggle()
-                } label: {
-                    Image(systemName: isControlsCollapsed ? "chevron.down" : "chevron.up")
-                        .font(AppFont.font(.secondary, weight: .semibold))
-                        .foregroundStyle(hudInk)
-                        .frame(width: controlButtonSize, height: controlButtonSize)
-                        .stageGlassCircle()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isControlsCollapsed ? "Show Controls" : "Hide Controls")
-            }
+        } label: {
+            PebbleStageBarIcon(
+                systemName: "ellipsis",
+                active: session.curtainEnabled || session.viewOnly,
+                accentColor: stageAccent,
+                inkColor: hudInk
+            )
         }
+        .accessibilityLabel("More Session Controls")
     }
 
-    private var telemetryCompact: String {
-        var parts = [String(format: "%.0f FPS", session.fps)]
-        if let rtt = session.rttMs {
-            parts.append("\(rtt)ms")
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    // MARK: - Connecting Overlay
+    // MARK: - Connecting & Empty Overlays
 
     private var connectingBannerOverlay: some View {
         HStack(spacing: 10) {
@@ -226,11 +349,9 @@ private struct RemoteDesktopStageContent: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .stageGlassCapsule()
+        .pebbleStageGlassCapsule()
         .allowsHitTesting(false)
     }
-
-    // MARK: - Disconnected / Interrupted Fallback
 
     private var emptyStageView: some View {
         VStack(spacing: 16) {
@@ -274,231 +395,5 @@ private struct RemoteDesktopStageContent: View {
         .background(Color(hex: "#171717"), in: RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous).stroke(hudBorder, lineWidth: 1))
         .padding(24)
-    }
-
-    // MARK: - Floating Liquid Glass Bottom Control Bar (Responsive iOS/iPadOS)
-
-    private func floatingControlBar(isCompact: Bool) -> some View {
-        HStack(spacing: isCompact ? 4 : 6) {
-            // Pointer Mode Toggle (Direct Touch / Trackpad)
-            Button {
-                session.pointerMode = (session.pointerMode == .directTouch) ? .trackpad : .directTouch
-                session.virtualCursor.isVisible = (session.pointerMode == .trackpad)
-            } label: {
-                barIcon(
-                    systemName: session.pointerMode.icon,
-                    active: session.pointerMode == .trackpad
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(session.pointerMode == .trackpad ? "Switch to Direct Touch" : "Switch to Trackpad")
-
-            // Keyboard Bar Toggle
-            Button {
-                showKeyboardBar.toggle()
-            } label: {
-                barIcon(
-                    systemName: showKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard",
-                    active: showKeyboardBar
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Toggle Keyboard Input")
-
-            // Remote Audio Toggle
-            Button {
-                client.setRemoteAudioEnabled(!session.audioEnabled)
-            } label: {
-                barIcon(
-                    systemName: session.audioEnabled ? "speaker.wave.2.fill" : "speaker.slash",
-                    active: session.audioEnabled
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(session.audioEnabled ? "Mute Remote Audio" : "Enable Remote Audio")
-
-            if !isCompact {
-                // Stream Quality Preset Menu (direct on iPad/wide)
-                Menu {
-                    ForEach(DesktopQualityPreset.allCases) { preset in
-                        Button {
-                            session.setPreset(preset)
-                        } label: {
-                            if session.preset == preset {
-                                Label(preset.label, systemImage: "checkmark")
-                            } else {
-                                Text(preset.label)
-                            }
-                        }
-                    }
-                } label: {
-                    barIcon(systemName: "sparkles.tv", active: false)
-                }
-                .accessibilityLabel("Stream Quality Preset")
-            }
-
-            // Overflow Menu: Quality (compact), Curtain, View-Only, Force Keyframe, Key Remap, Display Switch, Diagnostics
-            Menu {
-                if isCompact {
-                    Menu {
-                        ForEach(DesktopQualityPreset.allCases) { preset in
-                            Button {
-                                session.setPreset(preset)
-                            } label: {
-                                if session.preset == preset {
-                                    Label(preset.label, systemImage: "checkmark")
-                                } else {
-                                    Text(preset.label)
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Stream Quality: \(session.preset.label)", systemImage: "sparkles.tv")
-                    }
-
-                    Divider()
-                }
-
-                Button {
-                    session.setCurtainEnabled(!session.curtainEnabled)
-                } label: {
-                    Label(
-                        session.curtainEnabled ? "Disable Privacy Curtain" : "Enable Privacy Curtain",
-                        systemImage: session.curtainEnabled ? "eye.slash.fill" : "eye.slash"
-                    )
-                }
-
-                Button {
-                    session.setViewOnly(!session.viewOnly)
-                } label: {
-                    Label(
-                        session.viewOnly ? "Enable Interactive Control" : "Switch to View-Only",
-                        systemImage: session.viewOnly ? "hand.draw" : "lock.fill"
-                    )
-                }
-
-                Button {
-                    session.refreshStream()
-                } label: {
-                    Label("Refresh Keyframe", systemImage: "arrow.clockwise")
-                }
-
-                Divider()
-
-                Menu {
-                    ForEach(DesktopKeyRemapMode.allCases) { mode in
-                        Button {
-                            session.keyRemapMode = mode
-                        } label: {
-                            if session.keyRemapMode == mode {
-                                Label(mode.label, systemImage: "checkmark")
-                            } else {
-                                Text(mode.label)
-                            }
-                        }
-                    }
-                } label: {
-                    Label("Key Remap: \(session.keyRemapMode.label)", systemImage: "command")
-                }
-
-                if session.displays.count > 1 {
-                    Menu {
-                        ForEach(session.displays) { display in
-                            Button {
-                                session.switchDisplay(display.id)
-                            } label: {
-                                let title = "\(display.name) (\(display.width)×\(display.height))"
-                                if session.activeDisplayId == display.id {
-                                    Label(title, systemImage: "checkmark")
-                                } else {
-                                    Text(title)
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Switch Display", systemImage: "display.2")
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    showDiagnosticsSheet = true
-                } label: {
-                    Label("Stream Diagnostics", systemImage: "waveform.path.ecg")
-                }
-            } label: {
-                barIcon(systemName: "ellipsis", active: session.curtainEnabled || session.viewOnly)
-            }
-            .accessibilityLabel("More Session Controls")
-
-            // Prominent Smart Autofill Action (icon circle on compact iPhone, pill on iPad)
-            Button {
-                onOpenAutofill()
-            } label: {
-                if isCompact {
-                    Image(systemName: "lock.shield.fill")
-                        .font(AppFont.font(.body, weight: .semibold))
-                        .foregroundStyle(Color(hex: "#111110"))
-                        .frame(width: controlButtonSize, height: controlButtonSize)
-                        .background(stageAccent, in: Circle())
-                } else {
-                    HStack(spacing: 5) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(AppFont.font(.caption, weight: .bold))
-                        Text("Autofill")
-                            .font(PebbleTheme.captionFont(.bold))
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(Color(hex: "#111110"))
-                    .padding(.horizontal, 14)
-                    .frame(height: controlButtonSize)
-                    .background(stageAccent, in: Capsule())
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Smart Autofill")
-        }
-        .padding(.horizontal, isCompact ? 6 : 8)
-        .padding(.vertical, 5)
-        .stageGlassCapsule()
-    }
-
-    private func barIcon(systemName: String, active: Bool) -> some View {
-        Image(systemName: systemName)
-            .font(AppFont.font(.body, weight: .semibold))
-            .foregroundStyle(active ? stageAccent : hudInk)
-            .frame(width: controlButtonSize, height: controlButtonSize)
-            .background(
-                Circle().fill(active ? stageAccent.opacity(0.18) : Color.clear)
-            )
-            .contentShape(Circle())
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func stageGlassCapsule() -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self.glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            self
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
-                .shadow(color: .black.opacity(0.38), radius: 12, y: 5)
-        }
-    }
-
-    @ViewBuilder
-    func stageGlassCircle() -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self.glassEffect(.regular.interactive(), in: Circle())
-        } else {
-            self
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
-                .shadow(color: .black.opacity(0.38), radius: 10, y: 4)
-        }
     }
 }
