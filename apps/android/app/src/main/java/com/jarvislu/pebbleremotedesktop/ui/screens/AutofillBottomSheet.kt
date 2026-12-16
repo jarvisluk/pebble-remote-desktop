@@ -36,10 +36,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import com.jarvislu.pebbleremotedesktop.data.AutofillChallenge
+import com.jarvislu.pebbleremotedesktop.data.BiometricAuthHelper
 import com.jarvislu.pebbleremotedesktop.data.FillCandidate
 import com.jarvislu.pebbleremotedesktop.data.FillModeOption
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
+import com.jarvislu.pebbleremotedesktop.data.SecureScreenEffect
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
@@ -57,6 +60,8 @@ fun AutofillBottomSheet(
 ) {
     val p = LocalPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    SecureScreenEffect(enabled = state.screenSecurityEnabled && state.activeChallenge != null)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -357,6 +362,7 @@ private fun CandidateCard(
     onFillClick: () -> Unit,
 ) {
     val p = LocalPalette.current
+    val context = LocalContext.current
     val item = candidate.resolvedItem
     Column(
         modifier = Modifier
@@ -439,6 +445,7 @@ private fun ChallengeConfirmationStep(
     challenge: AutofillChallenge,
 ) {
     val p = LocalPalette.current
+    val context = LocalContext.current
     val item = candidate.resolvedItem
     val progress = (state.challengeRemainingMs.toFloat() / state.challengeTotalMs.coerceAtLeast(1L).toFloat())
         .coerceIn(0f, 1f)
@@ -563,7 +570,19 @@ private fun ChallengeConfirmationStep(
                 }
             } else {
                 Button(
-                    onClick = { state.executeActiveChallenge() },
+                    onClick = {
+                        if (state.requireBiometricLock) {
+                            BiometricAuthHelper.authenticate(
+                                context = context,
+                                title = "Confirm Autofill",
+                                subtitle = "Authenticate to inject ${item.title.ifBlank { item.id }}",
+                                onSuccess = { state.executeActiveChallenge() },
+                                onError = { err -> state.showToast(err) },
+                            )
+                        } else {
+                            state.executeActiveChallenge()
+                        }
+                    },
                     enabled = !state.isExecutingChallenge,
                     colors = ButtonDefaults.buttonColors(containerColor = p.sageInk, contentColor = p.eye),
                     shape = PebbleDimens.pillShape,

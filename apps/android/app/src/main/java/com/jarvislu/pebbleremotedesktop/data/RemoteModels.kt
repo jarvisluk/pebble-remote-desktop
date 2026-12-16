@@ -129,6 +129,120 @@ data class CreateVaultItemRequest(
 )
 
 @Serializable
+data class UpdateVaultItemRequest(
+    val title: String? = null,
+    val username: String? = null,
+    val password: String? = null,
+    val url: String? = null,
+    val hosts: List<String>? = null,
+    val totpSecret: String? = null,
+)
+
+@Serializable
+data class PermissionRequestPayload(
+    val permission: String,
+    val openSettings: Boolean = true,
+)
+
+@Serializable
+data class SavedHost(
+    val id: String = "",
+    val name: String = "",
+    val url: String = "",
+    val addedAt: Long = 0L,
+)
+
+enum class ThemeMode(val wireValue: String, val label: String) {
+    System("system", "System"),
+    Light("light", "Light"),
+    Dark("dark", "Dark");
+
+    companion object {
+        fun fromWire(value: String?): ThemeMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: System
+    }
+}
+
+enum class QualityPreset(val wireValue: String, val label: String) {
+    Auto("auto", "Auto"),
+    Low("low", "Low"),
+    Medium("medium", "Medium"),
+    High("high", "High"),
+    Ultra("ultra", "Ultra");
+
+    companion object {
+        fun fromWire(value: String?): QualityPreset =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: Auto
+    }
+}
+
+@Serializable
+data class RemoteSettings(
+    val defaultPreset: String = "auto",
+    val defaultFps: Int = 30,
+    val audioEnabled: Boolean = false,
+    val curtainEnabled: Boolean = false,
+    val allowPeerView: Boolean = true,
+    val allowPeerControl: Boolean = true,
+    val requireBiometricAutofill: Boolean = false,
+    val clipboardClearSeconds: Int = 60,
+)
+
+@Serializable
+data class LocalAppSettings(
+    val defaultPreset: String = "auto",
+    val defaultFps: Int = 30,
+    val defaultTouchMode: String = "direct",
+    val trackpadSensitivity: Float = 1.35f,
+    val audioEnabled: Boolean = false,
+    val curtainEnabled: Boolean = false,
+    val requireBiometricLock: Boolean = false,
+    val clipboardClearSeconds: Int = 60,
+    val screenSecurityEnabled: Boolean = true,
+    val themeMode: String = "system",
+    val dynamicColorEnabled: Boolean = true,
+) {
+    fun toRemoteSettings(
+        allowPeerView: Boolean = true,
+        allowPeerControl: Boolean = true,
+    ): RemoteSettings = RemoteSettings(
+        defaultPreset = defaultPreset,
+        defaultFps = defaultFps,
+        audioEnabled = audioEnabled,
+        curtainEnabled = curtainEnabled,
+        allowPeerView = allowPeerView,
+        allowPeerControl = allowPeerControl,
+        requireBiometricAutofill = requireBiometricLock,
+        clipboardClearSeconds = clipboardClearSeconds,
+    )
+
+    fun mergeRemote(remote: RemoteSettings): LocalAppSettings = copy(
+        defaultPreset = QualityPreset.fromWire(remote.defaultPreset).wireValue,
+        defaultFps = if (remote.defaultFps in listOf(15, 30, 60)) remote.defaultFps else defaultFps,
+        audioEnabled = remote.audioEnabled,
+        curtainEnabled = remote.curtainEnabled,
+        requireBiometricLock = remote.requireBiometricAutofill,
+        clipboardClearSeconds = remote.clipboardClearSeconds.coerceAtLeast(0),
+    )
+}
+
+@Serializable
+data class HostDiagnostics(
+    val app: String = "",
+    val version: String = "",
+    val hostname: String = "",
+    val os: String = "",
+    val arch: String = "",
+    val uptimeSeconds: Long = 0L,
+    val pebbleLinked: Boolean = false,
+    val pebbleDaemonReachable: Boolean = false,
+    val pairedPeerCount: Int = 0,
+    val activeInviteCount: Int = 0,
+    val vaultItemCount: Int = 0,
+    val auditEventCount: Int = 0,
+)
+
+@Serializable
 data class TotpResponse(
     val code: String = "",
     val remainingSec: Double = 30.0,

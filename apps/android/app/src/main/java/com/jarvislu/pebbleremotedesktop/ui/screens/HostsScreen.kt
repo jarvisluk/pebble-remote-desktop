@@ -93,6 +93,7 @@ private data class StagePebbleActor(
 fun HostsScreen(
     state: RemoteAppState,
     onOpenDesktop: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val p = LocalPalette.current
     var showAddSheet by remember { mutableStateOf(false) }
@@ -101,11 +102,11 @@ fun HostsScreen(
     val syncedMeshUrls = remember(syncedMeshComputers) {
         syncedMeshComputers.mapNotNull { it.normalizedHostUrl.lowercase().ifBlank { null } }.toSet()
     }
-    val secondaryPresets = remember(state.hostPresets, state.hostUrl, syncedMeshUrls) {
+    val secondarySavedHosts = remember(state.savedHosts, state.hostUrl, syncedMeshUrls) {
         val activeNorm = normalizeMeshHostUrl(state.hostUrl).lowercase()
-        state.hostPresets.filterNot { preset ->
-            val pNorm = normalizeMeshHostUrl(preset.url).lowercase()
-            pNorm == activeNorm || pNorm in syncedMeshUrls
+        state.savedHosts.filterNot { host ->
+            val hNorm = normalizeMeshHostUrl(host.url).lowercase()
+            hNorm == activeNorm || hNorm in syncedMeshUrls
         }
     }
     // Periodically refresh live JPEG thumbnails for online Mesh computers
@@ -118,14 +119,15 @@ fun HostsScreen(
 
     val primaryPreview = state.previewFrames["primary"]
     val offlineCardIds = remember(
+        state.hostUrl,
         state.streamStatus,
         primaryPreview,
         syncedMeshComputers,
-        secondaryPresets,
+        secondarySavedHosts,
         state.previewFrames.keys.toSet(),
     ) {
         buildList {
-            if (primaryPreview == null && state.streamStatus != StreamStatus.Connected) {
+            if (state.hostUrl.isNotBlank() && primaryPreview == null && state.streamStatus != StreamStatus.Connected) {
                 add("primary")
             }
             syncedMeshComputers.forEach { peer ->
@@ -134,7 +136,7 @@ fun HostsScreen(
                     add(cardId)
                 }
             }
-            secondaryPresets.forEach { add("preset-${it.url}") }
+            secondarySavedHosts.forEach { add("saved-${it.id}") }
         }
     }
 
@@ -287,49 +289,103 @@ fun HostsScreen(
             }
         }
 
-        // Primary 16:9 Screen Tile for Active Host
-        val selfPeer = state.meshPeers.firstOrNull { it.isSelf }
-        val primaryName = cleanDeviceLabel(
-            state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
-                ?: selfPeer?.displayName?.takeIf { it.isNotBlank() }
-                ?: hostShortLabel(state.hostUrl),
-        )
-        val primaryOs = formatOsBadge(
-            state.hostInfo?.os?.takeIf { it.isNotBlank() }
-                ?: selfPeer?.os.orEmpty(),
-        )
-        val primaryStatusLabel = when (state.streamStatus) {
-            StreamStatus.Connected -> "Online"
-            StreamStatus.Connecting -> "Connecting"
-            StreamStatus.PermissionDenied -> "Permission Needed"
-            StreamStatus.Error -> "Offline"
-            StreamStatus.Disconnected -> if (state.hostInfo != null && state.hostError == null) "Online" else "Offline"
-        }
-        val primaryDotColor = when (state.streamStatus) {
-            StreamStatus.Connected -> p.brand
-            StreamStatus.Connecting -> p.busy
-            StreamStatus.PermissionDenied -> p.busy
-            StreamStatus.Error -> p.danger
-            StreamStatus.Disconnected -> if (state.hostInfo != null && state.hostError == null) p.brand else p.mute
-        }
-        ScreenTileCard(
-            name = primaryName,
-            osLabel = primaryOs,
-            statusLabel = primaryStatusLabel,
-            dotColor = primaryDotColor,
-            previewBitmap = primaryPreview,
-            stageActors = stageActors.filter { it.cardId == "primary" },
-            isLoading = state.streamStatus == StreamStatus.Connecting,
-            onClick = {
-                state.clearPeerSwitchStatus()
-                if (state.activeDesktopTarget != null) {
-                    state.selectDesktopTarget(target = null, name = primaryName)
-                } else if (state.streamStatus != StreamStatus.Connected) {
-                    state.refreshAllAndConnect()
+        // Primary 16:9 Screen Tile for Active Host (or Empty Onboarding Card when none configured)
+        if (state.hostUrl.isBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(PebbleDimens.cardShape)
+                    .background(p.card)
+                    .border(0.75.dp, p.s2, PebbleDimens.cardShape)
+                    .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                PebbleMascot(mood = PebbleMascotMood.Idle, size = 64.dp, interactive = true)
+                Text(
+                    text = "Connect Your First Computer",
+                    color = p.text,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Pair via QR Mesh link, discover a Pebble host on your LAN, or enter a host address manually.",
+                    color = p.text2,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+                Button(
+                    onClick = { state.openPairingModal() },
+                    colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
+                    shape = PebbleDimens.pillShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    PebbleIcon(PebbleIcons.Hub, contentDescription = null, tint = p.eye, size = 18.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("QR Mesh Pair", fontWeight = FontWeight.SemiBold)
                 }
-                onOpenDesktop()
-            },
-        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { showAddSheet = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = p.s1, contentColor = p.text),
+                        shape = PebbleDimens.pillShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Manual Host", fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = onOpenSettings,
+                        colors = ButtonDefaults.buttonColors(containerColor = p.s1, contentColor = p.text),
+                        shape = PebbleDimens.pillShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("LAN Scan", fontSize = 13.sp)
+                    }
+                }
+            }
+        } else {
+            val selfPeer = state.meshPeers.firstOrNull { it.isSelf }
+            val primaryName = cleanDeviceLabel(
+                state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
+                    ?: selfPeer?.displayName?.takeIf { it.isNotBlank() }
+                    ?: hostShortLabel(state.hostUrl),
+            )
+            val primaryOs = formatOsBadge(
+                state.hostInfo?.os?.takeIf { it.isNotBlank() }
+                    ?: selfPeer?.os.orEmpty(),
+            )
+            val primaryStatusLabel = when (state.streamStatus) {
+                StreamStatus.Connected -> "Online"
+                StreamStatus.Connecting -> "Connecting"
+                StreamStatus.PermissionDenied -> "Permission Needed"
+                StreamStatus.Error -> "Offline"
+                StreamStatus.Disconnected -> if (state.hostInfo != null && state.hostError == null) "Online" else "Offline"
+            }
+            val primaryDotColor = when (state.streamStatus) {
+                StreamStatus.Connected -> p.brand
+                StreamStatus.Connecting -> p.busy
+                StreamStatus.PermissionDenied -> p.busy
+                StreamStatus.Error -> p.danger
+                StreamStatus.Disconnected -> if (state.hostInfo != null && state.hostError == null) p.brand else p.mute
+            }
+            ScreenTileCard(
+                name = primaryName,
+                osLabel = primaryOs,
+                statusLabel = primaryStatusLabel,
+                dotColor = primaryDotColor,
+                previewBitmap = primaryPreview,
+                stageActors = stageActors.filter { it.cardId == "primary" },
+                isLoading = state.streamStatus == StreamStatus.Connecting,
+                onClick = {
+                    state.clearPeerSwitchStatus()
+                    state.selectDesktopTarget(target = null, name = primaryName)
+                    onOpenDesktop()
+                },
+            )
+        }
 
         val switchNotice = state.peerSwitchStatusMessage
         if (!switchNotice.isNullOrBlank()) {
@@ -412,8 +468,8 @@ fun HostsScreen(
             }
         }
 
-        // Additional Presets as Clean 16:9 Screen Tiles
-        if (secondaryPresets.isNotEmpty()) {
+        // Additional Saved Hosts as Clean 16:9 Screen Tiles
+        if (secondarySavedHosts.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = "Saved Computers",
@@ -422,17 +478,17 @@ fun HostsScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 4.dp),
                 )
-                secondaryPresets.forEach { preset ->
-                    val cardId = "preset-${preset.url}"
+                secondarySavedHosts.forEach { saved ->
+                    val cardId = "saved-${saved.id}"
                     ScreenTileCard(
-                        name = cleanDeviceLabel(preset.name),
+                        name = cleanDeviceLabel(saved.name),
                         osLabel = "",
-                        statusLabel = "Offline",
+                        statusLabel = "Saved",
                         dotColor = p.mute,
                         previewBitmap = null,
                         stageActors = stageActors.filter { it.cardId == cardId },
                         onClick = {
-                            state.updateHostUrl(preset.url)
+                            state.selectSavedHost(saved)
                             onOpenDesktop()
                         },
                     )
@@ -751,297 +807,6 @@ private fun AddComputerModal(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Save & Connect", fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun HostSettingsScreen(
-    state: RemoteAppState,
-) {
-    val p = LocalPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(p.page)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text(
-            text = "Settings",
-            color = p.text,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-        )
-
-        PairedPeersSection(
-            peers = state.meshPeers,
-            isLoading = state.isLoadingMeshPeers,
-            error = state.meshPeersError,
-            revokingIds = state.revokingPeerIds,
-            onRefresh = { state.refreshMeshPeers() },
-            onRevoke = { peerId -> state.revokeMeshPeer(peerId) },
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(p.card)
-                .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "Host Health & Permissions",
-                color = p.text2,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            val perms = state.hostInfo?.permissions
-            PermissionRow(
-                title = "Screen Recording",
-                subtitle = "Required for remote desktop capture",
-                granted = perms?.screenRecording,
-            )
-            PermissionRow(
-                title = "Accessibility (AX)",
-                subtitle = "Required for HID injection & Smart Autofill probe",
-                granted = perms?.accessibility,
-            )
-
-            if (state.displays.isNotEmpty()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Displays (${state.displays.size})",
-                    color = p.mute,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                state.displays.forEach { d ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(PebbleDimens.rowShape)
-                            .background(p.s1)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(d.name, color = p.text, fontSize = 13.sp)
-                        Text(
-                            text = "${d.width}×${d.height}${if (d.primary) " ★" else ""}",
-                            color = p.mute,
-                            fontSize = 12.sp,
-                            fontFamily = MonoFont,
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-    }
-}
-
-@Composable
-private fun PairedPeersSection(
-    peers: List<MeshPeer>,
-    isLoading: Boolean,
-    error: String?,
-    revokingIds: Set<String>,
-    onRefresh: () -> Unit,
-    onRevoke: (String) -> Unit,
-) {
-    val p = LocalPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(p.card)
-            .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "已配对设备 (Paired Peers)",
-                    color = p.text2,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(p.s1)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = "${peers.size}",
-                        color = if (peers.isNotEmpty()) p.brand else p.mute,
-                        fontSize = 11.sp,
-                        fontFamily = MonoFont,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .clip(PebbleDimens.pillShape)
-                    .background(p.s1)
-                    .clickable(enabled = !isLoading) { onRefresh() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        color = p.brand,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(14.dp),
-                    )
-                } else {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.Refresh,
-                        contentDescription = "刷新已配对设备",
-                        tint = p.text2,
-                        size = 15.dp,
-                    )
-                }
-            }
-        }
-
-        if (peers.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(PebbleDimens.rowShape)
-                    .background(p.s1)
-                    .padding(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                PebbleIcon(
-                    iconRes = PebbleIcons.Devices,
-                    contentDescription = null,
-                    tint = p.mute,
-                    size = 22.dp,
-                )
-                Text(
-                    text = if (isLoading) "正在同步已配对设备…" else "暂无已配对设备",
-                    color = p.text2,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = error ?: "点击右上角 +「扫码组网」粘贴或扫描 pebble://pair 邀请链接",
-                    color = if (error != null) p.pinkInk else p.mute,
-                    fontSize = 11.sp,
-                )
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                peers.forEach { peer ->
-                    val isRevoking = peer.id in revokingIds
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(PebbleDimens.rowShape)
-                            .background(p.s1)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.sage),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            PebbleIcon(
-                                iconRes = PebbleIcons.Devices,
-                                contentDescription = null,
-                                tint = p.brand,
-                                size = 18.dp,
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(if (peer.online) p.brand else p.mute),
-                                )
-                                Text(
-                                    text = peer.displayName,
-                                    color = p.text,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            val osLabel = peer.osBadge.ifBlank { "Device" }
-                            val statusText = if (peer.online) "Online" else "Offline"
-                            val metaLine = listOf(osLabel, statusText).joinToString(" · ")
-                            Text(
-                                text = metaLine,
-                                color = p.mute,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val stamp = peer.lastSeenAt.ifBlank { peer.joinedAt }
-                            if (stamp.isNotBlank()) {
-                                Text(
-                                    text = formatPeerStamp(stamp),
-                                    color = p.text2.copy(alpha = 0.72f),
-                                    fontSize = 10.sp,
-                                    fontFamily = MonoFont,
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(PebbleDimens.pillShape)
-                                .background(p.pink)
-                                .clickable(enabled = !isRevoking) { onRevoke(peer.id) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (isRevoking) {
-                                CircularProgressIndicator(
-                                    color = p.pinkInk,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            } else {
-                                PebbleIcon(
-                                    iconRes = PebbleIcons.DeleteOutline,
-                                    contentDescription = "移除设备",
-                                    tint = p.pinkInk,
-                                    size = 16.dp,
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -1377,46 +1142,5 @@ private fun PairingDetailRow(label: String, value: String) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-private fun formatPeerStamp(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.length >= 16 && trimmed.contains('T')) {
-        return trimmed.substring(0, 16).replace('T', ' ')
-    }
-    return trimmed
-}
-
-@Composable
-private fun PermissionRow(
-    title: String,
-    subtitle: String,
-    granted: Boolean?,
-) {
-    val p = LocalPalette.current
-    val (bg, ink, label) = when (granted) {
-        true -> Triple(p.sage, p.sageInk, "Granted")
-        false -> Triple(p.pink, p.pinkInk, "Denied")
-        null -> Triple(p.s1, p.mute, "Unknown")
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = p.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = p.mute, fontSize = 11.sp)
-        }
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .clip(PebbleDimens.pillShape)
-                .background(bg)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            Text(label, color = ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        }
     }
 }
