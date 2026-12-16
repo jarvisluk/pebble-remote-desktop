@@ -18,6 +18,8 @@ struct HostConnectView: View {
     var onOpenHostSettings: (() -> Void)? = nil
 
     @State private var previewNonce: Int = 0
+    @State private var stageActors: [PebbleStageActor] = []
+    @State private var stageLoopID: UUID = UUID()
 
     private var tileItems: [ComputerTileItem] {
         var items: [ComputerTileItem] = []
@@ -99,10 +101,17 @@ struct HostConnectView: View {
         .onDisappear {
             client.lanBrowser.stop()
         }
+        .task(id: offlineTileIDs) {
+            await runPebbleStageLoop(offlineIDs: offlineTileIDs)
+        }
         .task {
             await client.refreshInfo()
             await client.refreshMeshPeers()
         }
+    }
+
+    private var offlineTileIDs: [String] {
+        tileItems.filter { !$0.isReachable }.map(\.id)
     }
 
     // MARK: - Clean 16:9 Screen Tile (Pebble StageDesktopGridView Style)
@@ -133,21 +142,17 @@ struct HostConnectView: View {
                 }
 
                 if !item.isReachable {
-                    VStack(spacing: 8) {
-                        PebbleMascotView(size: 38, mood: client.connectionError != nil ? .error : .idle)
-                        Text(client.connectionError != nil ? "Host Unreachable" : "Tap to Connect")
-                            .font(PebbleTheme.captionFont(.semibold))
-                            .foregroundStyle(PebbleTheme.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    PebbleStageOverlay(
+                        actors: stageActors.filter { $0.cardID == item.id }
+                    )
                 }
 
                 LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.62)],
+                    colors: [Color.clear, Color.black.opacity(0.55)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 62)
+                .frame(height: 56)
                 .allowsHitTesting(false)
 
                 HStack(spacing: 8) {
@@ -173,7 +178,7 @@ struct HostConnectView: View {
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
             )
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
@@ -184,19 +189,127 @@ struct HostConnectView: View {
     private func tileBackground(for item: ComputerTileItem) -> some View {
         ZStack {
             LinearGradient(
-                colors: item.isReachable
-                    ? [Color(hex: "#0d1715"), Color(hex: "#101824"), Color(hex: "#151320")]
-                    : [PebbleTheme.surfaceCard, PebbleTheme.bgSecondary],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                colors: [Color(hex: "#151514"), Color(hex: "#0F0F0E")],
+                startPoint: .top,
+                endPoint: .bottom
             )
-            if item.isReachable {
-                RadialGradient(
-                    colors: [PebbleTheme.accent.opacity(0.22), Color.clear],
-                    center: .topLeading,
-                    startRadius: 8,
-                    endRadius: 220
-                )
+            if !item.isReachable {
+                // Subtle warm stage floor line so hopping Pebbles feel grounded
+                VStack {
+                    Spacer()
+                    Rectangle()
+                        .fill(Color.white.opacity(0.035))
+                        .frame(height: 1)
+                        .padding(.bottom, 42)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func runPebbleStageLoop(offlineIDs: [String]) async {
+        guard !offlineIDs.isEmpty else {
+            withAnimation(.easeOut(duration: 0.25)) {
+                stageActors = []
+            }
+            return
+        }
+
+        // At most 1 hopping Pebble for 1–2 offline cards, 2 for 3+ offline cards;
+        // never simultaneously occupying every card.
+        let desiredCount = offlineIDs.count >= 3 ? 2 : 1
+        var actors: [PebbleStageActor] = (0..<desiredCount).map { idx in
+            PebbleStageActor(
+                id: idx,
+                cardID: offlineIDs[idx % offlineIDs.count],
+                xFraction: idx == 0 ? 0.62 : 0.34,
+                isJumping: false,
+                isVisible: true,
+                size: idx == 0 ? 28 : 23,
+                tiltDeg: idx == 0 ? -6 : 5
+            )
+        }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+            stageActors = actors
+        }
+
+        var tick = 0
+        while !Task.isCancelled {
+            let pauseNs = UInt64(Double.random(in: 1.9...3.4) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: pauseNs)
+            guard !Task.isCancelled else { break }
+
+            let actorIdx = tick % actors.count
+            tick += 1
+
+            let shouldSwitchCard = (offlineIDs.count > 1 && Int.random(in: 0..<3) == 0)
+            let shouldRestOffStage = (offlineIDs.count == 1 && Int.random(in: 0..<4) == 0)
+
+            if shouldRestOffStage {
+                // Occasionally hop off-stage briefly when there is only 1 offline card
+                withAnimation(.easeIn(duration: 0.22)) {
+                    actors[actorIdx].isJumping = true
+                    actors[actorIdx].isVisible = false
+                    stageActors = actors
+                }
+                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                guard !Task.isCancelled else { break }
+                actors[actorIdx].xFraction = CGFloat.random(in: 0.24...0.78)
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.68)) {
+                    actors[actorIdx].isVisible = true
+                    actors[actorIdx].isJumping = false
+                    stageActors = actors
+                }
+                continue
+            }
+
+            if shouldSwitchCard {
+                let occupied = Set(actors.enumerated().filter { $0.offset != actorIdx }.map(\.element.cardID))
+                let candidates = offlineIDs.filter { $0 != actors[actorIdx].cardID && !occupied.contains($0) }
+                if let nextCard = candidates.randomElement() ?? offlineIDs.filter({ $0 != actors[actorIdx].cardID }).randomElement() {
+                    // Leap out of current card
+                    withAnimation(.easeIn(duration: 0.20)) {
+                        actors[actorIdx].isJumping = true
+                        actors[actorIdx].isVisible = false
+                        stageActors = actors
+                    }
+                    try? await Task.sleep(nanoseconds: 260_000_000)
+                    guard !Task.isCancelled else { break }
+                    // Land onto another card
+                    actors[actorIdx].cardID = nextCard
+                    actors[actorIdx].xFraction = CGFloat.random(in: 0.24...0.78)
+                    actors[actorIdx].tiltDeg = Double.random(in: -10...10)
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.62)) {
+                        actors[actorIdx].isVisible = true
+                        actors[actorIdx].isJumping = true
+                        stageActors = actors
+                    }
+                    try? await Task.sleep(nanoseconds: 260_000_000)
+                    guard !Task.isCancelled else { break }
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.66)) {
+                        actors[actorIdx].isJumping = false
+                        stageActors = actors
+                    }
+                    continue
+                }
+            }
+
+            // Playful little hop within the current card
+            let nextX = CGFloat.random(in: 0.22...0.80)
+            let direction: Double = nextX >= actors[actorIdx].xFraction ? 8 : -8
+            withAnimation(.easeOut(duration: 0.22)) {
+                actors[actorIdx].isJumping = true
+                actors[actorIdx].xFraction = (actors[actorIdx].xFraction + nextX) * 0.5
+                actors[actorIdx].tiltDeg = direction
+                stageActors = actors
+            }
+            try? await Task.sleep(nanoseconds: 210_000_000)
+            guard !Task.isCancelled else { break }
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.58)) {
+                actors[actorIdx].isJumping = false
+                actors[actorIdx].xFraction = nextX
+                actors[actorIdx].tiltDeg = Double.random(in: -5...5)
+                stageActors = actors
             }
         }
     }
@@ -637,5 +750,57 @@ struct ThisMacHostView: View {
             }
             revokingPeerID = nil
         }
+    }
+}
+
+
+// MARK: - Pebble Stage Playground (Disconnected Card Hopping Pebbles)
+
+private struct PebbleStageActor: Identifiable, Equatable {
+    let id: Int
+    var cardID: String
+    var xFraction: CGFloat
+    var isJumping: Bool
+    var isVisible: Bool
+    var size: CGFloat
+    var tiltDeg: Double
+}
+
+private struct PebbleStageOverlay: View {
+    let actors: [PebbleStageActor]
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                ForEach(actors) { actor in
+                    let floorY = geo.size.height - 46
+                    let posX = max(36, min(geo.size.width - 36, geo.size.width * actor.xFraction))
+                    let jumpOffset: CGFloat = actor.isJumping ? -26 : 0
+
+                    ZStack {
+                        // Soft ground shadow that shrinks & fades while Pebble hops
+                        Ellipse()
+                            .fill(Color.black.opacity(actor.isJumping ? 0.16 : 0.38))
+                            .frame(
+                                width: actor.size * (actor.isJumping ? 0.58 : 0.92),
+                                height: actor.size * 0.22
+                            )
+                            .position(x: posX, y: floorY + actor.size * 0.44)
+                            .opacity(actor.isVisible ? 1 : 0)
+
+                        PebbleMascotView(size: actor.size, mood: .idle)
+                            .rotationEffect(.degrees(actor.tiltDeg))
+                            .scaleEffect(
+                                x: actor.isJumping ? 0.92 : 1.04,
+                                y: actor.isJumping ? 1.10 : 0.96
+                            )
+                            .position(x: posX, y: floorY + jumpOffset)
+                            .opacity(actor.isVisible ? 1 : 0)
+                            .scaleEffect(actor.isVisible ? 1.0 : 0.45)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }

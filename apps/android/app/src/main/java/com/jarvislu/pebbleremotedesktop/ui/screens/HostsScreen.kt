@@ -1,10 +1,15 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -29,15 +35,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.delay
+import kotlin.random.Random
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +76,52 @@ fun HostsScreen(
     val p = LocalPalette.current
     var showAddSheet by remember { mutableStateOf(false) }
     var showHostSettingsSheet by remember { mutableStateOf(false) }
+
+    val secondaryPresets = remember(state.hostPresets, state.hostUrl) {
+        state.hostPresets.filterNot { it.url.equals(state.hostUrl, ignoreCase = true) }
+    }
+    val offlineCardIds = remember(state.streamStatus, secondaryPresets) {
+        buildList {
+            if (state.streamStatus != StreamStatus.Connected) add("primary")
+            secondaryPresets.forEach { add("preset-${it.url}") }
+        }
+    }
+    var activeStageCardId by remember { mutableStateOf<String?>(null) }
+    var stageXFraction by remember { mutableStateOf(0.62f) }
+    var stageJumping by remember { mutableStateOf(false) }
+    var stageVisible by remember { mutableStateOf(true) }
+    var stageHopCount by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(offlineCardIds) {
+        if (offlineCardIds.isEmpty()) {
+            activeStageCardId = null
+            return@LaunchedEffect
+        }
+        activeStageCardId = offlineCardIds.first()
+        stageVisible = true
+        while (true) {
+            delay(Random.nextLong(1900L, 3400L))
+            stageHopCount++
+            if (offlineCardIds.size > 1 && stageHopCount % 3 == 0) {
+                stageJumping = true
+                stageVisible = false
+                delay(240L)
+                val next = offlineCardIds.filter { it != activeStageCardId }.randomOrNull() ?: offlineCardIds.first()
+                activeStageCardId = next
+                stageXFraction = Random.nextFloat() * 0.54f + 0.24f
+                stageVisible = true
+                delay(240L)
+                stageJumping = false
+            } else {
+                val nextX = Random.nextFloat() * 0.56f + 0.22f
+                stageJumping = true
+                stageXFraction = (stageXFraction + nextX) / 2f
+                delay(200L)
+                stageXFraction = nextX
+                stageJumping = false
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -155,7 +212,10 @@ fun HostsScreen(
         ScreenTileCard(
             name = primaryName,
             dotColor = primaryDotColor,
-            isSelected = true,
+            isConnected = state.streamStatus == StreamStatus.Connected,
+            showPebbleActor = activeStageCardId == "primary" && stageVisible,
+            pebbleXFraction = stageXFraction,
+            pebbleJumping = stageJumping,
             onClick = {
                 if (state.streamStatus != StreamStatus.Connected) {
                     state.refreshAllAndConnect()
@@ -165,9 +225,6 @@ fun HostsScreen(
         )
 
         // Additional Presets as Clean 16:9 Screen Tiles
-        val secondaryPresets = state.hostPresets.filterNot {
-            it.url.equals(state.hostUrl, ignoreCase = true)
-        }
         if (secondaryPresets.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -178,10 +235,14 @@ fun HostsScreen(
                     modifier = Modifier.padding(start = 4.dp),
                 )
                 secondaryPresets.forEach { preset ->
+                    val cardId = "preset-${preset.url}"
                     ScreenTileCard(
                         name = preset.name,
                         dotColor = p.mute,
-                        isSelected = false,
+                        isConnected = false,
+                        showPebbleActor = activeStageCardId == cardId && stageVisible,
+                        pebbleXFraction = stageXFraction,
+                        pebbleJumping = stageJumping,
                         onClick = {
                             state.updateHostUrl(preset.url)
                             onOpenDesktop()
@@ -234,49 +295,77 @@ fun HostsScreen(
 private fun ScreenTileCard(
     name: String,
     dotColor: Color,
-    isSelected: Boolean,
+    isConnected: Boolean,
+    showPebbleActor: Boolean,
+    pebbleXFraction: Float,
+    pebbleJumping: Boolean,
     onClick: () -> Unit,
 ) {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(16.dp)
-    Box(
+    val jumpOffsetY by animateDpAsState(
+        targetValue = if (pebbleJumping) (-22).dp else 0.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "pebbleJump",
+    )
+    val animatedX by animateFloatAsState(
+        targetValue = pebbleXFraction,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
+        label = "pebbleX",
+    )
+    val actorAlpha by animateFloatAsState(
+        targetValue = if (showPebbleActor) 1f else 0f,
+        label = "pebbleAlpha",
+    )
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(shape)
             .background(
-                Brush.linearGradient(
-                    colors = if (isSelected) {
-                        listOf(Color(0xFF141D1B), Color(0xFF0E1113), Color(0xFF161518))
-                    } else {
-                        listOf(Color(0xFF151516), Color(0xFF0E0E0F))
-                    },
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF151514), Color(0xFF0F0F0E)),
                 ),
             )
             .border(
-                width = if (isSelected) 1.dp else 0.75.dp,
-                color = if (isSelected) p.brand.copy(alpha = 0.42f) else p.s2,
+                width = 0.75.dp,
+                color = Color.White.copy(alpha = 0.08f),
                 shape = shape,
             )
             .clickable(onClick = onClick),
     ) {
-        // Subtle abstract desktop window silhouette when live thumbnail isn't rendered yet
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth(0.72f)
-                .height(84.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color.White.copy(alpha = if (isSelected) 0.045f else 0.025f))
-                .border(0.5.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp)),
-        ) {
-            Row(
-                modifier = Modifier.padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)))
-                Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)))
-                Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f)))
+        if (!isConnected) {
+            // Subtle warm stage floor line
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 42.dp)
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Color.White.copy(alpha = 0.035f)),
+            )
+
+            // Playful wandering Pebble visiting this card's stage
+            if (actorAlpha > 0.01f) {
+                val xPos = (maxWidth - 48.dp) * animatedX + 10.dp
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .offset(x = xPos, y = (-34).dp + jumpOffsetY)
+                        .alpha(actorAlpha)
+                        .graphicsLayer {
+                            scaleX = if (pebbleJumping) 0.92f else 1.04f
+                            scaleY = if (pebbleJumping) 1.09f else 0.96f
+                        },
+                ) {
+                    PebbleMascot(
+                        mood = com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood.Idle,
+                        size = 28.dp,
+                        interactive = false,
+                        showStatusDot = false,
+                    )
+                }
             }
         }
 
@@ -285,10 +374,10 @@ private fun ScreenTileCard(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(64.dp)
+                .height(56.dp)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
                     ),
                 ),
         )
