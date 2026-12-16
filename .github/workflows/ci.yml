@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout pebble-remote-desktop
+        uses: actions/checkout@v4
+        with:
+          path: pebble-remote-desktop
+
+      - name: Checkout private pebble-kit
+        uses: actions/checkout@v4
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: pebble-remote-desktop/go.mod
+
+      - name: Verify version metadata
+        working-directory: pebble-remote-desktop
+        run: python3 scripts/version.py check
+
+      - name: Run Go vet and tests
+        working-directory: pebble-remote-desktop
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...

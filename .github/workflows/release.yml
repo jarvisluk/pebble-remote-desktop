@@ -1,0 +1,373 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build"
+        required: true
+        type: string
+      draft:
+        description: "Publish as draft GitHub Release"
+        required: false
+        default: false
+        type: boolean
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (defaults to tag in version.json)"
+        required: false
+        type: string
+      draft:
+        description: "Publish as draft GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      already_published: ${{ steps.meta.outputs.already_published }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and verify release version
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "workflow_call" ]; then
+            TAG="$(python3 scripts/version.py show --field tag)"
+          else
+            TAG="$REF_NAME"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid release tag (expected strict SemVer tag vX.Y.Z or vX.Y.Z-prerelease)" >&2
+            exit 1
+          fi
+          git checkout "$TAG"
+          python3 scripts/version.py check --expect-tag "$TAG"
+          VERSION="$(python3 scripts/version.py show --field version)"
+          PRERELEASE="$(python3 scripts/version.py show --field prerelease)"
+          ALREADY_PUB="false"
+          if [ "$EVENT_NAME" = "push" ] && [ -z "$INPUT_TAG" ]; then
+            REL_JSON="$(gh release view "$TAG" --json isDraft,assets 2>/dev/null || true)"
+            if [ -n "$REL_JSON" ] && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); names={a.get("name") for a in d.get("assets",[])}; sys.exit(0 if (not d.get("isDraft") and "SHA256SUMS.txt" in names) else 1)' "$REL_JSON"; then
+              ALREADY_PUB="true"
+              echo "Release $TAG is already published with SHA256SUMS.txt; skipping duplicate CI build."
+            fi
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "prerelease=$PRERELEASE"
+            echo "already_published=$ALREADY_PUB"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate release notes
+        if: steps.meta.outputs.already_published != 'true'
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/version.py changelog \
+            --to "$RELEASE_TAG" \
+            --version "$RELEASE_VERSION" \
+            --no-header > release-notes.md
+          cat release-notes.md
+
+      - uses: actions/upload-artifact@v4
+        if: steps.meta.outputs.already_published != 'true'
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  build-desktop-linux-win:
+    needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          path: pebble-remote-desktop
+
+      - uses: actions/checkout@v4
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pebble-remote-desktop/go.mod
+
+      - name: Build Linux and Windows archives
+        working-directory: pebble-remote-desktop
+        env:
+          PLATFORMS: linux/amd64 linux/arm64 windows/amd64 windows/arm64
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./scripts/release/build-desktop.sh --version "$RELEASE_VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-linux-win
+          path: pebble-remote-desktop/dist/release/${{ needs.prepare.outputs.version }}/*
+
+  build-macos:
+    needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          path: pebble-remote-desktop
+
+      - uses: actions/checkout@v4
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pebble-remote-desktop/go.mod
+
+      - name: Build macOS binary and app bundle
+        working-directory: pebble-remote-desktop
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$PWD/dist/release/$RELEASE_VERSION"
+          mkdir -p "$OUT_DIR"
+          CGO_ENABLED=1 PLATFORMS="darwin/arm64" ./scripts/release/build-desktop.sh --version "$RELEASE_VERSION" --out-dir "$OUT_DIR"
+          make app VERSION="$RELEASE_VERSION"
+          (cd dist && COPYFILE_DISABLE=1 zip -qry "$OUT_DIR/PebbleRemoteDesktop_${RELEASE_VERSION}_macos_arm64.app.zip" "Pebble Remote Desktop.app")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: pebble-remote-desktop/dist/release/${{ needs.prepare.outputs.version }}/*
+
+  build-android:
+    needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          path: pebble-remote-desktop
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configure Android keystore (optional)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KS_PATH="$RUNNER_TEMP/pebble-rd-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
+            echo "PEBBLE_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          else
+            echo "note: ANDROID_KEYSTORE_* secrets not configured; falling back to debug signing."
+          fi
+
+      - name: Build Android APK
+        working-directory: pebble-remote-desktop
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          PEBBLE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PEBBLE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PEBBLE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./scripts/release/package-android.sh --version "$RELEASE_VERSION"
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/pebble-rd-release.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: pebble-remote-desktop/dist/release/${{ needs.prepare.outputs.version }}/*
+
+  build-ios:
+    needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          path: pebble-remote-desktop
+
+      - uses: actions/checkout@v4
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Package unsigned iOS IPA (GitHub Releases)
+        working-directory: pebble-remote-desktop
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./scripts/release/package-ios.sh --version "$RELEASE_VERSION"
+
+      - name: Upload signed iOS build to TestFlight (if ASC Secrets configured)
+        if: ${{ inputs.draft != true }}
+        continue-on-error: true
+        working-directory: pebble-remote-desktop
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || '9SK9K2BH23' }}
+          APPLE_IOS_BUNDLE_ID: ${{ vars.APPLE_IOS_BUNDLE_ID || 'com.jarvislu.pebble-remote-desktop' }}
+          APPLE_ASC_KEY_BASE64: ${{ secrets.APPLE_ASC_KEY_BASE64 }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "$APPLE_ASC_KEY_BASE64" ] || [ -z "$APPLE_ASC_KEY_ID" ] || [ -z "$APPLE_ASC_ISSUER_ID" ]; then
+            echo "note: iOS TestFlight upload skipped (configure APPLE_ASC_KEY_* secrets to enable)."
+            exit 0
+          fi
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_ASC_KEY_ID}.p8"
+          printf '%s' "$APPLE_ASC_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          chmod 600 "$ASC_KEY_PATH"
+          if ! PEBBLE_DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            PEBBLE_IOS_BUNDLE_ID="$APPLE_IOS_BUNDLE_ID" \
+            APPLE_ASC_KEY_PATH="$ASC_KEY_PATH" \
+            APPLE_ASC_KEY_ID="$APPLE_ASC_KEY_ID" \
+            APPLE_ASC_ISSUER_ID="$APPLE_ASC_ISSUER_ID" \
+            ./scripts/release/archive-ios.sh --upload; then
+            echo "::warning::iOS TestFlight upload failed. Continuing so GitHub Release is not blocked."
+            exit 1
+          fi
+
+      - name: Cleanup temporary ASC credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: pebble-remote-desktop/dist/release/${{ needs.prepare.outputs.version }}/*
+
+  publish:
+    needs: [prepare, build-desktop-linux-win, build-macos, build-android, build-ios]
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-desktop-linux-win
+          path: dist/release/${{ needs.prepare.outputs.version }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-macos
+          path: dist/release/${{ needs.prepare.outputs.version }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-android
+          path: dist/release/${{ needs.prepare.outputs.version }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-ios
+          path: dist/release/${{ needs.prepare.outputs.version }}
+
+      - name: Generate SHA256SUMS.txt
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./scripts/release/checksums.sh "dist/release/$RELEASE_VERSION"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          IS_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          TAG="$RELEASE_TAG"
+          DIR="dist/release/$RELEASE_VERSION"
+          IS_LATEST="false"
+          if [ "$IS_DRAFT" != "true" ] && [ "$IS_PRERELEASE" != "true" ]; then
+            TOP_TAG="$(gh release list -L 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+            if [ -z "$TOP_TAG" ] || [ "$(printf '%s\n%s\n' "$TOP_TAG" "$TAG" | sort -V | tail -n 1)" = "$TAG" ]; then
+              IS_LATEST="true"
+            fi
+          fi
+          ARGS=("$TAG" "--title" "$TAG" "--notes-file" "release-notes/release-notes.md")
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=("--prerelease")
+          fi
+          if [ "$IS_DRAFT" = "true" ]; then
+            ARGS+=("--draft")
+          elif [ "$IS_LATEST" = "true" ]; then
+            ARGS+=("--latest")
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "${ARGS[@]}"
+          else
+            gh release create "${ARGS[@]}"
+          fi
+
+          shopt -s nullglob
+          ASSETS=("$DIR"/*)
+          if [ ${#ASSETS[@]} -eq 0 ]; then
+            echo "ERROR: no assets found in $DIR" >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "${ASSETS[@]}" --clobber; then
+              exit 0
+            fi
+            echo "Upload attempt $attempt failed; retrying in 5s..." >&2
+            sleep 5
+          done
+          exit 1
