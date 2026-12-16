@@ -1,10 +1,6 @@
 import Combine
 import SwiftUI
-#if os(iOS)
 import UIKit
-#else
-import AppKit
-#endif
 
 enum VaultSegment: String, CaseIterable, Hashable {
     case credentials = "Credentials"
@@ -165,27 +161,16 @@ struct VaultView: View {
                 auditSections
             }
         }
-        #if os(iOS)
         .listStyle(.insetGrouped)
         .searchable(
             text: $searchText,
             placement: .navigationBarDrawer(displayMode: .automatic),
             prompt: segment == .credentials ? "Search credentials, hosts…" : "Search audit log…"
         )
-        #else
-        .listStyle(.inset)
-        .searchable(
-            text: $searchText,
-            prompt: segment == .credentials ? "Search credentials, hosts…" : "Search audit log…"
-        )
-        #endif
-        .scrollContentBackground(.hidden)
-        .background(PebbleTheme.bgPrimary.ignoresSafeArea())
         .refreshable {
             await reloadVault()
         }
         .toolbar {
-            #if os(iOS)
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if segment == .credentials {
                     categoryFilterMenu
@@ -206,23 +191,6 @@ struct VaultView: View {
                     .accessibilityLabel("Refresh Audit Log")
                 }
             }
-            #else
-            ToolbarItemGroup(placement: .primaryAction) {
-                if segment == .credentials {
-                    categoryFilterMenu
-                    Button {
-                        showAddSheet = true
-                    } label: {
-                        Label("Add Credential", systemImage: "plus")
-                    }
-                }
-                Button {
-                    Task { await reloadVault() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-            }
-            #endif
         }
         .navigationDestination(for: VaultItem.self) { item in
             VaultItemDetailView(item: item)
@@ -232,11 +200,7 @@ struct VaultView: View {
             AddCredentialSheetView(defaultCategory: defaultCreateCategory) { request in
                 _ = try await client.createVaultItem(request)
             }
-            #if os(iOS)
             .presentationDragIndicator(.visible)
-            #else
-            .frame(minWidth: 460, minHeight: 500)
-            #endif
         }
         .task(id: client.hostURLString) {
             await reloadVault()
@@ -732,9 +696,7 @@ private struct AddCredentialSheetView: View {
 
                     if category != .apiEnv {
                         TextField("Username / Email", text: $username)
-                            #if os(iOS)
                             .textInputAutocapitalization(.never)
-                            #endif
                             .autocorrectionDisabled(true)
                     }
 
@@ -745,18 +707,14 @@ private struct AddCredentialSheetView: View {
 
                     if category == .websiteLogin {
                         TextField("URL (https://...)", text: $url)
-                            #if os(iOS)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
-                            #endif
                             .autocorrectionDisabled(true)
                     }
 
                     if category == .sshKey || category == .osPassword || category == .websiteLogin {
                         TextField("Hosts (comma-separated, optional)", text: $hostsCSV)
-                            #if os(iOS)
                             .textInputAutocapitalization(.never)
-                            #endif
                             .autocorrectionDisabled(true)
                     }
                 }
@@ -764,9 +722,7 @@ private struct AddCredentialSheetView: View {
                 if category == .websiteLogin {
                     Section {
                         SecureField("Base32 TOTP Secret or otpauth:// URI", text: $totpSecret)
-                            #if os(iOS)
                             .textInputAutocapitalization(.never)
-                            #endif
                             .autocorrectionDisabled(true)
                     } header: {
                         Text("2FA / TOTP (Optional)")
@@ -784,9 +740,7 @@ private struct AddCredentialSheetView: View {
             }
             .formStyle(.grouped)
             .navigationTitle("Add Credential")
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -837,16 +791,6 @@ private struct AddCredentialSheetView: View {
 
 // MARK: - Vault Item Detail & Secret Reveal View
 
-private func copyToSystemPasteboard(_ text: String) {
-    guard !text.isEmpty else { return }
-    #if os(iOS)
-    UIPasteboard.general.string = text
-    #else
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
-    #endif
-}
-
 struct VaultItemDetailView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.dismiss) private var dismiss
@@ -854,7 +798,8 @@ struct VaultItemDetailView: View {
     let item: VaultItem
 
     @State private var revealed: VaultRevealedItem? = nil
-    @State private var isLoading: Bool = true
+    @State private var isLoading: Bool = false
+    @State private var isUnlocked: Bool = false
     @State private var errorMessage: String? = nil
     @State private var visibleFieldIDs: Set<String> = []
     @State private var copiedFieldID: String? = nil
@@ -902,26 +847,44 @@ struct VaultItemDetailView: View {
 
             // Revealed Secrets
             Section {
-                if isLoading && revealed == nil {
+                if client.remoteSettings.requireBiometricAutofill && !isUnlocked && revealed == nil {
+                    VStack(alignment: .leading, spacing: 10) {
+                        let biometry = BiometricGuard.availableBiometry
+                        Label("Protected by \(biometry.displayName)", systemImage: biometry.systemImage)
+                            .font(.subheadline.weight(.semibold))
+                        if let errorMessage, !errorMessage.isEmpty {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(PebbleTheme.danger)
+                        }
+                        Button {
+                            Task { await authenticateAndReveal() }
+                        } label: {
+                            Label("Unlock & Reveal", systemImage: biometry.systemImage)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(PebbleTheme.accent)
+                    }
+                    .padding(.vertical, 4)
+                } else if isLoading && revealed == nil {
                     HStack(spacing: 10) {
                         ProgressView()
                         Text("Decrypting credential on host…")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                    .listRowBackground(PebbleTheme.surfaceCard)
                 } else if let errorMessage, !errorMessage.isEmpty, revealed == nil {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                             .font(.subheadline)
                             .foregroundStyle(PebbleTheme.danger)
                         Button("Retry") {
-                            Task { await loadReveal() }
+                            Task { await authenticateAndReveal() }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
-                    .listRowBackground(PebbleTheme.surfaceCard)
                 } else if let rev = revealed {
                     revealedSecretsRows(rev)
                 }
@@ -1023,20 +986,14 @@ struct VaultItemDetailView: View {
                 }
             }
         }
-        #if os(iOS)
         .listStyle(.insetGrouped)
         .navigationBarTitleDisplayMode(.inline)
-        #else
-        .listStyle(.inset)
-        #endif
-        .scrollContentBackground(.hidden)
-        .background(PebbleTheme.bgPrimary.ignoresSafeArea())
         .navigationTitle(displayTitle)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button {
-                        Task { await loadReveal() }
+                        Task { await authenticateAndReveal() }
                     } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
@@ -1052,7 +1009,7 @@ struct VaultItemDetailView: View {
             }
         }
         .task(id: item.id) {
-            await loadReveal()
+            await authenticateAndReveal()
         }
         .onReceive(totpTimer) { _ in
             guard !liveTOTPCode.isEmpty else { return }
@@ -1195,7 +1152,7 @@ struct VaultItemDetailView: View {
             }
 
             Button {
-                triggerCopy(value, fieldID: id)
+                triggerCopy(value, fieldID: id, sensitive: sensitive)
             } label: {
                 Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
                     .font(.system(size: 15))
@@ -1225,7 +1182,7 @@ struct VaultItemDetailView: View {
             if let copyID {
                 let isCopied = copiedFieldID == copyID
                 Button {
-                    triggerCopy(value, fieldID: copyID)
+                    triggerCopy(value, fieldID: copyID, sensitive: false)
                 } label: {
                     Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
                         .font(.system(size: 14))
@@ -1277,8 +1234,15 @@ struct VaultItemDetailView: View {
         return "\(code.prefix(3)) \(code.suffix(3))"
     }
 
-    private func triggerCopy(_ text: String, fieldID: String) {
-        copyToSystemPasteboard(text)
+    private func triggerCopy(_ text: String, fieldID: String, sensitive: Bool = true) {
+        if sensitive {
+            SecureClipboard.copySensitive(
+                text,
+                clearAfterSeconds: client.remoteSettings.clipboardClearSeconds
+            )
+        } else {
+            SecureClipboard.copyPlain(text)
+        }
         copiedFieldID = fieldID
         Task {
             try? await Task.sleep(for: .seconds(1.8))
@@ -1286,6 +1250,18 @@ struct VaultItemDetailView: View {
                 copiedFieldID = nil
             }
         }
+    }
+
+    private func authenticateAndReveal() async {
+        if client.remoteSettings.requireBiometricAutofill && !isUnlocked {
+            let ok = await BiometricGuard.authenticate(reason: "Reveal secret values for \(displayTitle)")
+            guard ok else {
+                errorMessage = "\(BiometricGuard.availableBiometry.displayName) verification cancelled."
+                return
+            }
+            isUnlocked = true
+        }
+        await loadReveal()
     }
 
     private func loadReveal() async {

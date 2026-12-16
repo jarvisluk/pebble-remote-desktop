@@ -186,7 +186,7 @@ struct PebblePrimaryButton: View {
                 if isLoading {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(Color(hex: "#171717"))
+                        .tint(PebbleTheme.onAccent)
                 } else if let systemImage {
                     Image(systemName: systemImage)
                         .font(.system(size: 13, weight: .semibold))
@@ -195,7 +195,7 @@ struct PebblePrimaryButton: View {
                     .font(PebbleTheme.bodyFont(.semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(Color(hex: "#171717"))
+            .foregroundStyle(PebbleTheme.onAccent)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .frame(maxWidth: fullWidth ? .infinity : nil)

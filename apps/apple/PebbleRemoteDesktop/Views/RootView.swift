@@ -1,11 +1,12 @@
-import SwiftUI
 import PebbleDesktopKit
+import SwiftUI
 
-#if os(iOS)
-private enum IOSRootTab: String, CaseIterable, Hashable {
+private enum RootDestination: String, CaseIterable, Hashable, Identifiable {
     case computers
     case vault
     case settings
+
+    var id: String { rawValue }
 
     var title: String {
         switch self {
@@ -23,158 +24,45 @@ private enum IOSRootTab: String, CaseIterable, Hashable {
         }
     }
 }
-#endif
-
-#if os(macOS)
-private enum MacSidebarItem: String, CaseIterable, Hashable, Identifiable {
-    case computers
-    case vault
-    case thisMac
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .computers: return "Computers"
-        case .vault: return "Vault"
-        case .thisMac: return "This Mac"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .computers: return "display"
-        case .vault: return "lock.shield"
-        case .thisMac: return "antenna.radiowaves.left.and.right"
-        }
-    }
-}
-#endif
 
 struct RootView: View {
     @EnvironmentObject var client: RemoteClient
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     @State private var isSessionPresented = false
     @State private var isDesktopFullscreen = true
     @State private var showAutofillSheet = false
     @State private var showAddDeviceSheet = false
 
-    #if os(iOS)
-    @State private var selectedTab: IOSRootTab = {
+    @State private var selectedTab: RootDestination = {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--tab-vault") { return .vault }
         if args.contains("--tab-settings") { return .settings }
         return .computers
     }()
-    #endif
 
-    #if os(macOS)
-    @State private var selectedSidebar: MacSidebarItem? = .computers
-    #endif
+    @State private var sidebarSelection: RootDestination? = {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--tab-vault") { return .vault }
+        if args.contains("--tab-settings") { return .settings }
+        return .computers
+    }()
 
     var body: some View {
         Group {
-            #if os(iOS)
-            iosBody
-            #else
-            macBody
-            #endif
+            if horizontalSizeClass == .regular {
+                iPadSidebarLayout
+            } else {
+                compactTabLayout
+            }
         }
-        .background(PebbleTheme.bgPrimary.ignoresSafeArea())
+        .tint(PebbleTheme.accent)
         .sheet(isPresented: $showAddDeviceSheet) {
             AddDeviceSheetView(onConnected: {
                 isSessionPresented = true
             })
             .environmentObject(client)
-            #if os(macOS)
-            .frame(minWidth: 460, minHeight: 520)
-            #endif
         }
-        .onReceive(NotificationCenter.default.publisher(for: .pebbleOpenAutofill)) { _ in
-            showAutofillSheet = true
-        }
-        .task {
-            if ProcessInfo.processInfo.arguments.contains("--auto-connect") {
-                isSessionPresented = true
-                client.connect()
-            } else {
-                async let info: Void = client.refreshInfo()
-                async let vault: Void = client.refreshVault()
-                async let audit: Void = client.refreshAudit()
-                _ = await (info, vault, audit)
-            }
-        }
-    }
-
-    private func exitRemoteSession() {
-        client.disconnect()
-        showAutofillSheet = false
-        isSessionPresented = false
-    }
-
-    // MARK: - iOS / iPadOS Plan A Layout (2 Tabs + Fullscreen L2 Session)
-
-    #if os(iOS)
-    private var iosBody: some View {
-        TabView(selection: $selectedTab) {
-            NavigationStack {
-                HostConnectView(
-                    onOpenDesktop: {
-                        isSessionPresented = true
-                    },
-                    onOpenAddDevice: {
-                        showAddDeviceSheet = true
-                    },
-                    onOpenHostSettings: {
-                        selectedTab = .settings
-                    }
-                )
-                .navigationTitle("Computers")
-                .navigationBarTitleDisplayMode(.large)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        PebbleMascotView(
-                            size: 26,
-                            mood: client.isConnected ? .connected : (client.connectionError != nil ? .error : .idle)
-                        )
-                        .frame(width: 26, height: 26)
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            showAddDeviceSheet = true
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 15, weight: .semibold))
-                        }
-                        .accessibilityLabel("Add Computer")
-                    }
-                }
-            }
-            .tag(IOSRootTab.computers)
-            .tabItem {
-                Label(IOSRootTab.computers.title, systemImage: IOSRootTab.computers.systemImage)
-            }
-
-            NavigationStack {
-                VaultView(initialSegment: .credentials)
-                    .navigationTitle("Vault")
-                    .navigationBarTitleDisplayMode(.large)
-            }
-            .tag(IOSRootTab.vault)
-            .tabItem {
-                Label(IOSRootTab.vault.title, systemImage: IOSRootTab.vault.systemImage)
-            }
-
-            NavigationStack {
-                ThisMacHostView()
-                    .navigationTitle("Settings")
-                    .navigationBarTitleDisplayMode(.large)
-            }
-            .tag(IOSRootTab.settings)
-            .tabItem {
-                Label(IOSRootTab.settings.title, systemImage: IOSRootTab.settings.systemImage)
-            }
-        }
-        .tint(PebbleTheme.accent)
         .fullScreenCover(isPresented: $isSessionPresented) {
             RemoteDesktopView(
                 isFullscreen: $isDesktopFullscreen,
@@ -188,91 +76,147 @@ struct RootView: View {
                     .environmentObject(client)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .pebbleOpenAutofill)) { _ in
+            showAutofillSheet = true
+        }
+        .task {
+            if ProcessInfo.processInfo.arguments.contains("--auto-connect") && client.hasConfiguredHost {
+                isSessionPresented = true
+                client.connect()
+            } else if client.hasConfiguredHost {
+                async let info: Void = client.refreshInfo()
+                async let vault: Void = client.refreshVault()
+                async let audit: Void = client.refreshAudit()
+                async let settings: Void = client.refreshSettings()
+                _ = await (info, vault, audit, settings)
+            }
+        }
     }
-    #endif
 
-    // MARK: - macOS Plan A Layout (3-Item Sidebar + Full-Bleed L2 Session)
+    private func exitRemoteSession() {
+        client.disconnect()
+        showAutofillSheet = false
+        isSessionPresented = false
+    }
 
-    #if os(macOS)
-    private var macBody: some View {
-        Group {
-            if isSessionPresented {
-                RemoteDesktopView(
-                    isFullscreen: $isDesktopFullscreen,
-                    onOpenAutofill: { showAutofillSheet = true },
-                    onExitSession: exitRemoteSession
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(PebbleTheme.bgPrimary)
-            } else {
-                NavigationSplitView {
-                    List(selection: $selectedSidebar) {
-                        Section {
-                            HStack(spacing: 10) {
-                                PebbleMascotView(
-                                    size: 36,
-                                    mood: client.isConnected ? .connected : (client.connectionError != nil ? .error : .idle)
-                                )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Pebble")
-                                        .font(PebbleTheme.headlineFont(.bold))
-                                        .foregroundStyle(PebbleTheme.textPrimary)
-                                    Text("Remote Desktop")
-                                        .font(PebbleTheme.captionFont())
-                                        .foregroundStyle(PebbleTheme.textMuted)
-                                }
-                            }
-                            .padding(.vertical, 6)
-                            .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
-                            .listRowBackground(Color.clear)
-                        }
+    // MARK: - Compact iPhone TabView
 
-                        Section {
-                            ForEach(MacSidebarItem.allCases) { item in
-                                NavigationLink(value: item) {
-                                    Label(item.title, systemImage: item.systemImage)
-                                }
-                            }
+    private var compactTabLayout: some View {
+        TabView(selection: $selectedTab) {
+            NavigationStack {
+                computersContent
+            }
+            .tag(RootDestination.computers)
+            .tabItem {
+                Label(RootDestination.computers.title, systemImage: RootDestination.computers.systemImage)
+            }
+
+            NavigationStack {
+                VaultView(initialSegment: .credentials)
+                    .navigationTitle("Vault")
+                    .navigationBarTitleDisplayMode(.large)
+            }
+            .tag(RootDestination.vault)
+            .tabItem {
+                Label(RootDestination.vault.title, systemImage: RootDestination.vault.systemImage)
+            }
+
+            NavigationStack {
+                SettingsView()
+                    .navigationTitle("Settings")
+                    .navigationBarTitleDisplayMode(.large)
+            }
+            .tag(RootDestination.settings)
+            .tabItem {
+                Label(RootDestination.settings.title, systemImage: RootDestination.settings.systemImage)
+            }
+        }
+    }
+
+    // MARK: - Regular iPadOS NavigationSplitView
+
+    private var iPadSidebarLayout: some View {
+        NavigationSplitView {
+            List(selection: $sidebarSelection) {
+                Section {
+                    HStack(spacing: 10) {
+                        PebbleMascotView(
+                            size: 32,
+                            mood: client.isConnected ? .connected : (client.connectionError != nil ? .error : .idle)
+                        )
+                        .frame(width: 32, height: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Pebble")
+                                .font(PebbleTheme.headlineFont(.bold))
+                            Text("Remote Desktop")
+                                .font(PebbleTheme.captionFont())
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .listStyle(.sidebar)
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 260)
-                } detail: {
-                    Group {
-                        switch selectedSidebar ?? .computers {
-                        case .computers:
-                            HostConnectView(
-                                onOpenDesktop: { isSessionPresented = true },
-                                onOpenAddDevice: { showAddDeviceSheet = true }
-                            )
-                        case .vault:
-                            VaultView(initialSegment: .credentials)
-                        case .thisMac:
-                            ThisMacHostView()
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(PebbleTheme.bgPrimary)
-                    .toolbar {
-                        ToolbarItemGroup(placement: .primaryAction) {
-                            if (selectedSidebar ?? .computers) == .computers {
-                                Button {
-                                    showAddDeviceSheet = true
-                                } label: {
-                                    Label("Add Computer", systemImage: "plus")
-                                }
-                                .help("Pair or add a remote computer")
-                            }
+                    .padding(.vertical, 4)
+                    .listRowBackground(Color.clear)
+                }
+
+                Section {
+                    ForEach(RootDestination.allCases) { item in
+                        NavigationLink(value: item) {
+                            Label(item.title, systemImage: item.systemImage)
                         }
                     }
                 }
             }
-        }
-        .sheet(isPresented: $showAutofillSheet) {
-            AutofillSheetView()
-                .environmentObject(client)
-                .frame(minWidth: 520, minHeight: 620)
+            .listStyle(.sidebar)
+            .navigationTitle("Pebble")
+        } detail: {
+            NavigationStack {
+                switch sidebarSelection ?? .computers {
+                case .computers:
+                    computersContent
+                case .vault:
+                    VaultView(initialSegment: .credentials)
+                        .navigationTitle("Vault")
+                        .navigationBarTitleDisplayMode(.large)
+                case .settings:
+                    SettingsView()
+                        .navigationTitle("Settings")
+                        .navigationBarTitleDisplayMode(.large)
+                }
+            }
         }
     }
-    #endif
+
+    private var computersContent: some View {
+        HostConnectView(
+            onOpenDesktop: {
+                isSessionPresented = true
+            },
+            onOpenAddDevice: {
+                showAddDeviceSheet = true
+            },
+            onOpenHostSettings: {
+                selectedTab = .settings
+                sidebarSelection = .settings
+            }
+        )
+        .navigationTitle("Computers")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                PebbleMascotView(
+                    size: 26,
+                    mood: client.isConnected ? .connected : (client.connectionError != nil ? .error : .idle)
+                )
+                .frame(width: 26, height: 26)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showAddDeviceSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .accessibilityLabel("Add Computer")
+            }
+        }
+    }
 }

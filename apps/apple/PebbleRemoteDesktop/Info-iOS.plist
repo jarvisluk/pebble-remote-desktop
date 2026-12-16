@@ -26,8 +26,6 @@
 	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
-		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
@@ -39,12 +37,14 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Pebble Remote Desktop uses the camera to scan Pebble Mesh pairing QR codes.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Pebble Remote Desktop uses Face ID to protect Vault secret reveals and zero-clipboard autofill.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Pebble Remote Desktop connects to your local Mac over LAN for low-latency screen streaming and zero-clipboard autofill.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
-		<false/>
+		<true/>
 	</dict>
 	<key>UILaunchScreen</key>
 	<dict/>

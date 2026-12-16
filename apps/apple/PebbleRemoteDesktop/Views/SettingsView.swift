@@ -1,0 +1,468 @@
+import PebbleDesktopKit
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject var client: RemoteClient
+
+    @State private var showAddHostSheet: Bool = false
+    @State private var hostPendingDelete: SavedHost? = nil
+    @State private var peerPendingRevoke: MeshPeer? = nil
+    @State private var revokingPeerID: String? = nil
+    @State private var requestingPermissionID: String? = nil
+    @State private var actionError: String? = nil
+
+    private let presetOptions: [(id: String, label: String)] = [
+        ("auto", "Auto"),
+        ("low", "Low Latency"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("ultra", "Ultra")
+    ]
+
+    private let fpsOptions: [Int] = [15, 30, 60]
+
+    private let clipboardClearOptions: [(seconds: Int, label: String)] = [
+        (30, "30 Seconds"),
+        (60, "60 Seconds"),
+        (120, "2 Minutes"),
+        (0, "Off")
+    ]
+
+    private var appVersionLabel: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "\(short) (\(build))"
+    }
+
+    var body: some View {
+        Form {
+            if let actionError, !actionError.isEmpty {
+                Section {
+                    Label {
+                        Text(actionError)
+                            .font(.footnote)
+                            .foregroundStyle(PebbleTheme.danger)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(PebbleTheme.danger)
+                    }
+                }
+            }
+
+            // MARK: - Section 1: Hosts & Connection
+            hostsAndConnectionSection
+
+            // MARK: - Section 2: Paired Devices
+            pairedDevicesSection
+
+            // MARK: - Section 3: Desktop & Input
+            desktopAndInputSection
+
+            // MARK: - Section 4: Security & Privacy
+            securityAndPrivacySection
+
+            // MARK: - Section 5: Appearance, Diagnostics & About
+            appearanceDiagnosticsAboutSection
+        }
+        .formStyle(.grouped)
+        .refreshable {
+            await refreshAll()
+        }
+        .sheet(isPresented: $showAddHostSheet) {
+            AddDeviceSheetView()
+                .environmentObject(client)
+        }
+        .task {
+            await refreshAll()
+        }
+        .alert(
+            "Remove Saved Host?",
+            isPresented: Binding(
+                get: { hostPendingDelete != nil },
+                set: { if !$0 { hostPendingDelete = nil } }
+            ),
+            presenting: hostPendingDelete
+        ) { host in
+            Button("Cancel", role: .cancel) {
+                hostPendingDelete = nil
+            }
+            Button("Remove", role: .destructive) {
+                client.removeSavedHost(host)
+                hostPendingDelete = nil
+            }
+        } message: { host in
+            Text("Remove \"\(host.displayName)\" (\(host.url)) from saved hosts and clear its Keychain session token?")
+        }
+        .alert(
+            "Revoke Paired Device?",
+            isPresented: Binding(
+                get: { peerPendingRevoke != nil },
+                set: { if !$0 { peerPendingRevoke = nil } }
+            ),
+            presenting: peerPendingRevoke
+        ) { peer in
+            Button("Cancel", role: .cancel) {
+                peerPendingRevoke = nil
+            }
+            Button("Revoke", role: .destructive) {
+                let target = peer
+                peerPendingRevoke = nil
+                Task { await performRevoke(target) }
+            }
+        } message: { peer in
+            Text("Are you sure you want to revoke access for \"\(peer.cleanDisplayName)\"? It will need to scan a new QR code to reconnect.")
+        }
+    }
+
+    // MARK: - Section 1: Hosts & Connection
+
+    private var hostsAndConnectionSection: some View {
+        Section {
+            if client.savedHosts.isEmpty {
+                Text("No saved hosts yet. Scan a QR code or add a host address to connect.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(client.savedHosts) { host in
+                    let isSelected = host.url.lowercased() == client.hostURLString.lowercased()
+                    Button {
+                        client.selectSavedHost(host)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "desktopcomputer")
+                                .foregroundStyle(isSelected ? PebbleTheme.accent : .secondary)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(host.displayName)
+                                    .font(.body.weight(isSelected ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                Text(host.url)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.footnote.weight(.bold))
+                                    .foregroundStyle(PebbleTheme.accent)
+                            }
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button {
+                            hostPendingDelete = host
+                        } label: {
+                            Label("Remove", systemImage: "trash")
+                        }
+                        .tint(.red)
+                    }
+                }
+            }
+
+            Button {
+                showAddHostSheet = true
+            } label: {
+                Label("Add Host", systemImage: "plus.circle.fill")
+                    .foregroundStyle(PebbleTheme.accent)
+            }
+
+            if client.hasConfiguredHost {
+                HStack {
+                    Label("Connection", systemImage: "antenna.radiowaves.left.and.right")
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(connectionStatusColor)
+                            .frame(width: 8, height: 8)
+                        Text(connectionStatusText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if let info = client.hostInfo {
+                hostPermissionRow(
+                    title: "Screen Recording",
+                    permissionKey: "screen_recording",
+                    granted: info.permissions.screenRecording
+                )
+                hostPermissionRow(
+                    title: "Accessibility",
+                    permissionKey: "accessibility",
+                    granted: info.permissions.accessibility
+                )
+            }
+        } header: {
+            Text("Hosts & Connection")
+        }
+    }
+
+    private var connectionStatusText: String {
+        switch client.connectionState {
+        case .connected: return "Connected"
+        case .connecting: return "Connecting…"
+        case .disconnected: return client.hostInfo != nil ? "Reachable" : "Offline"
+        }
+    }
+
+    private var connectionStatusColor: Color {
+        switch client.connectionState {
+        case .connected: return PebbleTheme.success
+        case .connecting: return PebbleTheme.warning
+        case .disconnected: return client.hostInfo != nil ? PebbleTheme.success : PebbleTheme.textMuted
+        }
+    }
+
+    private func hostPermissionRow(title: String, permissionKey: String, granted: Bool) -> some View {
+        HStack {
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: granted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                    .foregroundStyle(granted ? PebbleTheme.success : PebbleTheme.warning)
+            }
+            Spacer()
+            if granted {
+                Text("Granted")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(PebbleTheme.success)
+            } else {
+                Button {
+                    Task { await requestPermission(permissionKey) }
+                } label: {
+                    if requestingPermissionID == permissionKey {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Text("Request")
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(PebbleTheme.accent)
+                .disabled(requestingPermissionID != nil)
+            }
+        }
+    }
+
+    // MARK: - Section 2: Paired Devices (Pure Peer Mesh Semantics + Menu-Gated Revoke)
+
+    private var pairedDevicesSection: some View {
+        Section {
+            if client.pairedPeers.isEmpty {
+                Text("No paired devices yet. Scan a Mesh QR code from your computer to pair.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(client.pairedPeers) { peer in
+                    HStack(spacing: 12) {
+                        Image(systemName: peer.iconName)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(PebbleTheme.accent)
+                            .frame(width: 28, height: 28)
+                            .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill((peer.online ?? false) ? PebbleTheme.success : PebbleTheme.textMuted)
+                                    .frame(width: 7, height: 7)
+                                Text(peer.cleanDisplayName)
+                                    .font(.body.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            Text(peerSubtitle(peer))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        if revokingPeerID == peer.id {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else if peer.isSelf != true {
+                            Menu {
+                                Button(role: .destructive) {
+                                    peerPendingRevoke = peer
+                                } label: {
+                                    Label("Revoke Device", systemImage: "trash")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 32, height: 32)
+                            }
+                            .accessibilityLabel("Actions for \(peer.cleanDisplayName)")
+                        }
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("Paired Devices")
+                Spacer()
+                if !client.pairedPeers.isEmpty {
+                    Text("\(client.pairedPeers.count)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func peerSubtitle(_ peer: MeshPeer) -> String {
+        let os = peer.osBadgeLabel.isEmpty ? peer.displayPlatform : peer.osBadgeLabel
+        let status = (peer.online ?? false) ? "Online" : "Offline"
+        return "\(os) · \(status)"
+    }
+
+    // MARK: - Section 3: Desktop & Input
+
+    private var desktopAndInputSection: some View {
+        Section {
+            Picker("Default Quality", selection: settingBinding(\.defaultPreset)) {
+                ForEach(presetOptions, id: \.id) { opt in
+                    Text(opt.label).tag(opt.id)
+                }
+            }
+
+            Picker("Default FPS", selection: settingBinding(\.defaultFps)) {
+                ForEach(fpsOptions, id: \.self) { fps in
+                    Text("\(fps) FPS").tag(fps)
+                }
+            }
+
+            Picker("Pointer Mode", selection: $client.defaultPointerMode) {
+                ForEach(DesktopPointerMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Trackpad Sensitivity")
+                    Spacer()
+                    Text(String(format: "%.2f×", client.trackpadSensitivity))
+                        .font(.subheadline.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $client.trackpadSensitivity, in: 0.5...2.5, step: 0.05)
+                    .tint(PebbleTheme.accent)
+            }
+            .padding(.vertical, 2)
+
+            Toggle("Remote Audio by Default", isOn: settingBinding(\.audioEnabled))
+
+            Toggle("Privacy Curtain by Default", isOn: settingBinding(\.curtainEnabled))
+
+            Picker("Shortcut Remapping", selection: $client.defaultKeyRemapMode) {
+                ForEach(DesktopKeyRemapMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+        } header: {
+            Text("Desktop & Input")
+        } footer: {
+            if let notice = client.settingsSyncNotice, !notice.isEmpty {
+                Text(notice)
+                    .foregroundStyle(PebbleTheme.warning)
+            } else {
+                Text("Stream defaults sync with the connected host and apply automatically to new sessions.")
+            }
+        }
+    }
+
+    // MARK: - Section 4: Security & Privacy
+
+    private var securityAndPrivacySection: some View {
+        Section {
+            let biometry = BiometricGuard.availableBiometry
+            Toggle(isOn: settingBinding(\.requireBiometricAutofill)) {
+                Label("\(biometry.displayName) Protection", systemImage: biometry.systemImage)
+            }
+
+            Picker("Auto-Clear Clipboard", selection: settingBinding(\.clipboardClearSeconds)) {
+                ForEach(clipboardClearOptions, id: \.seconds) { opt in
+                    Text(opt.label).tag(opt.seconds)
+                }
+            }
+        } header: {
+            Text("Security & Privacy")
+        } footer: {
+            Text("Sensitive secrets copied from Vault stay local-only (excluded from Universal Clipboard) and expire automatically.")
+        }
+    }
+
+    // MARK: - Section 5: Appearance, Diagnostics & About
+
+    private var appearanceDiagnosticsAboutSection: some View {
+        Section("Appearance, Diagnostics & About") {
+            Picker("Appearance", selection: $client.appAppearance) {
+                ForEach(AppAppearance.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+
+            NavigationLink {
+                DiagnosticsView()
+                    .environmentObject(client)
+            } label: {
+                Label("Diagnostics & Telemetry", systemImage: "waveform.path.ecg")
+            }
+
+            LabeledContent("Version", value: appVersionLabel)
+        }
+    }
+
+    // MARK: - Bindings & Actions
+
+    private func settingBinding<T: Equatable>(_ keyPath: WritableKeyPath<RemoteSettings, T>) -> Binding<T> {
+        Binding(
+            get: { client.remoteSettings[keyPath: keyPath] },
+            set: { newValue in
+                guard client.remoteSettings[keyPath: keyPath] != newValue else { return }
+                var updated = client.remoteSettings
+                updated[keyPath: keyPath] = newValue
+                Task {
+                    await client.saveSettings(updated)
+                }
+            }
+        )
+    }
+
+    private func refreshAll() async {
+        actionError = nil
+        async let info: Void = client.refreshInfo()
+        async let peers: Void = client.refreshMeshPeers()
+        async let settings: Void = client.refreshSettings()
+        _ = await (info, peers, settings)
+    }
+
+    private func performRevoke(_ peer: MeshPeer) async {
+        revokingPeerID = peer.id
+        actionError = nil
+        do {
+            try await client.revokeMeshPeer(id: peer.id)
+        } catch {
+            actionError = error.localizedDescription
+        }
+        revokingPeerID = nil
+    }
+
+    private func requestPermission(_ key: String) async {
+        requestingPermissionID = key
+        actionError = nil
+        do {
+            try await client.requestHostPermission(key)
+        } catch {
+            actionError = error.localizedDescription
+        }
+        requestingPermissionID = nil
+    }
+}

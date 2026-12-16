@@ -639,3 +639,134 @@ struct AuditEvent: Codable, Identifiable, Hashable, Sendable {
         clipboardTouched = try c.decodeIfPresent(Bool.self, forKey: .clipboardTouched) ?? false
     }
 }
+
+// MARK: - Multi-Host Management
+
+struct SavedHost: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var url: String
+    var lastConnectedAt: Date?
+
+    init(id: String = UUID().uuidString, name: String, url: String, lastConnectedAt: Date? = nil) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.lastConnectedAt = lastConnectedAt
+    }
+
+    var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed.hasSuffix(".local") ? String(trimmed.dropLast(6)) : trimmed
+        }
+        if let host = URL(string: url)?.host, !host.isEmpty {
+            return host.hasSuffix(".local") ? String(host.dropLast(6)) : host
+        }
+        return url
+    }
+}
+
+// MARK: - Remote Settings & Diagnostics Contract
+
+struct RemoteSettings: Codable, Equatable, Sendable {
+    var defaultPreset: String
+    var defaultFps: Int
+    var audioEnabled: Bool
+    var curtainEnabled: Bool
+    var allowPeerView: Bool
+    var allowPeerControl: Bool
+    var requireBiometricAutofill: Bool
+    var clipboardClearSeconds: Int
+
+    init(
+        defaultPreset: String = "auto",
+        defaultFps: Int = 60,
+        audioEnabled: Bool = false,
+        curtainEnabled: Bool = false,
+        allowPeerView: Bool = true,
+        allowPeerControl: Bool = true,
+        requireBiometricAutofill: Bool = true,
+        clipboardClearSeconds: Int = 60
+    ) {
+        self.defaultPreset = defaultPreset
+        self.defaultFps = defaultFps
+        self.audioEnabled = audioEnabled
+        self.curtainEnabled = curtainEnabled
+        self.allowPeerView = allowPeerView
+        self.allowPeerControl = allowPeerControl
+        self.requireBiometricAutofill = requireBiometricAutofill
+        self.clipboardClearSeconds = clipboardClearSeconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        defaultPreset = try c.decodeIfPresent(String.self, forKey: .defaultPreset) ?? "auto"
+        defaultFps = try c.decodeIfPresent(Int.self, forKey: .defaultFps) ?? 60
+        audioEnabled = try c.decodeIfPresent(Bool.self, forKey: .audioEnabled) ?? false
+        curtainEnabled = try c.decodeIfPresent(Bool.self, forKey: .curtainEnabled) ?? false
+        allowPeerView = try c.decodeIfPresent(Bool.self, forKey: .allowPeerView) ?? true
+        allowPeerControl = try c.decodeIfPresent(Bool.self, forKey: .allowPeerControl) ?? true
+        requireBiometricAutofill = try c.decodeIfPresent(Bool.self, forKey: .requireBiometricAutofill) ?? true
+        clipboardClearSeconds = try c.decodeIfPresent(Int.self, forKey: .clipboardClearSeconds) ?? 60
+    }
+}
+
+struct HostDiagnostics: Codable, Equatable, Sendable {
+    var app: String
+    var version: String
+    var hostname: String
+    var os: String
+    var arch: String
+    var uptimeSeconds: Int
+    var pebbleLinked: Bool
+    var pebbleDaemonReachable: Bool
+    var pairedPeerCount: Int
+    var activeInviteCount: Int
+    var vaultItemCount: Int
+    var auditEventCount: Int
+
+    init(
+        app: String = "",
+        version: String = "",
+        hostname: String = "",
+        os: String = "",
+        arch: String = "",
+        uptimeSeconds: Int = 0,
+        pebbleLinked: Bool = false,
+        pebbleDaemonReachable: Bool = false,
+        pairedPeerCount: Int = 0,
+        activeInviteCount: Int = 0,
+        vaultItemCount: Int = 0,
+        auditEventCount: Int = 0
+    ) {
+        self.app = app
+        self.version = version
+        self.hostname = hostname
+        self.os = os
+        self.arch = arch
+        self.uptimeSeconds = uptimeSeconds
+        self.pebbleLinked = pebbleLinked
+        self.pebbleDaemonReachable = pebbleDaemonReachable
+        self.pairedPeerCount = pairedPeerCount
+        self.activeInviteCount = activeInviteCount
+        self.vaultItemCount = vaultItemCount
+        self.auditEventCount = auditEventCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        app = try c.decodeIfPresent(String.self, forKey: .app) ?? ""
+        version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
+        hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
+        arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+        uptimeSeconds = try c.decodeIfPresent(Int.self, forKey: .uptimeSeconds) ?? 0
+        pebbleLinked = try c.decodeIfPresent(Bool.self, forKey: .pebbleLinked) ?? false
+        pebbleDaemonReachable = try c.decodeIfPresent(Bool.self, forKey: .pebbleDaemonReachable) ?? false
+        pairedPeerCount = try c.decodeIfPresent(Int.self, forKey: .pairedPeerCount) ?? 0
+        activeInviteCount = try c.decodeIfPresent(Int.self, forKey: .activeInviteCount) ?? 0
+        vaultItemCount = try c.decodeIfPresent(Int.self, forKey: .vaultItemCount) ?? 0
+        auditEventCount = try c.decodeIfPresent(Int.self, forKey: .auditEventCount) ?? 0
+    }
+}
