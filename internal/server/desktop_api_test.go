@@ -363,7 +363,9 @@ func TestDesktopFrameMeshProxyAndLocalFallback(t *testing.T) {
 
 	// 1. Remote Mesh target proxies directly via Pebble host-daemon.
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1&quality=80", nil))
+	reqRemote := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1&quality=80", nil)
+	reqRemote.RemoteAddr = "127.0.0.1:12345"
+	h.ServeHTTP(rec, reqRemote)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("remote frame status = %d, body = %s", rec.Code, rec.Body.String())
 	}
@@ -376,7 +378,9 @@ func TestDesktopFrameMeshProxyAndLocalFallback(t *testing.T) {
 
 	// 2. Local target automatically falls back to Pebble host-daemon on TCC denial.
 	recLocal := httptest.NewRecorder()
-	h.ServeHTTP(recLocal, httptest.NewRequest(http.MethodGet, "/api/desktop/frame", nil))
+	reqLocal := httptest.NewRequest(http.MethodGet, "/api/desktop/frame", nil)
+	reqLocal.RemoteAddr = "127.0.0.1:12345"
+	h.ServeHTTP(recLocal, reqLocal)
 	if recLocal.Code != http.StatusOK {
 		t.Fatalf("local fallback frame status = %d, body = %s", recLocal.Code, recLocal.Body.String())
 	}
@@ -394,7 +398,9 @@ func TestDesktopFrameMeshProxyAndLocalFallback(t *testing.T) {
 		return "", errors.New("macOS Screen Recording permission is denied")
 	}
 	recDenied := httptest.NewRecorder()
-	standalone.Handler().ServeHTTP(recDenied, httptest.NewRequest(http.MethodGet, "/api/desktop/frame", nil))
+	reqDenied := httptest.NewRequest(http.MethodGet, "/api/desktop/frame", nil)
+	reqDenied.RemoteAddr = "127.0.0.1:12345"
+	standalone.Handler().ServeHTTP(recDenied, reqDenied)
 	if recDenied.Code != http.StatusServiceUnavailable {
 		t.Fatalf("standalone denied status = %d, want 503", recDenied.Code)
 	}
@@ -411,7 +417,9 @@ func TestDesktopFrameMeshProxyAndLocalFallback(t *testing.T) {
 
 	// 4. Standalone server rejects remote target with 503.
 	recRemoteNoLink := httptest.NewRecorder()
-	standalone.Handler().ServeHTTP(recRemoteNoLink, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1", nil))
+	reqRemoteNoLink := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1", nil)
+	reqRemoteNoLink.RemoteAddr = "127.0.0.1:12345"
+	standalone.Handler().ServeHTTP(recRemoteNoLink, reqRemoteNoLink)
 	if recRemoteNoLink.Code != http.StatusServiceUnavailable {
 		t.Fatalf("standalone remote status = %d, want 503", recRemoteNoLink.Code)
 	}
@@ -988,7 +996,9 @@ func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
 	}
 
 	recRemoteWS := httptest.NewRecorder()
-	standalone.Handler().ServeHTTP(recRemoteWS, httptest.NewRequest(http.MethodGet, "/ws/desktop/v2?target=host:predator-a0c1", nil))
+	reqRemoteWS := httptest.NewRequest(http.MethodGet, "/ws/desktop/v2?target=host:predator-a0c1", nil)
+	reqRemoteWS.RemoteAddr = "127.0.0.1:12345"
+	standalone.Handler().ServeHTTP(recRemoteWS, reqRemoteWS)
 	if recRemoteWS.Code != http.StatusServiceUnavailable {
 		t.Fatalf("standalone remote WS status = %d, want 503", recRemoteWS.Code)
 	}
@@ -1023,7 +1033,9 @@ func TestDesktopFrameSingleflightAndSWR(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil))
+			req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil)
+			req.RemoteAddr = "127.0.0.1:12345"
+			h.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), frame1) {
 				t.Errorf("concurrent frame mismatch: code=%d body=%x", rec.Code, rec.Body.Bytes())
 			}
@@ -1039,7 +1051,9 @@ func TestDesktopFrameSingleflightAndSWR(t *testing.T) {
 	time.Sleep(120 * time.Millisecond)
 	start := time.Now()
 	recStale := httptest.NewRecorder()
-	h.ServeHTTP(recStale, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil))
+	reqStale := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil)
+	reqStale.RemoteAddr = "127.0.0.1:12345"
+	h.ServeHTTP(recStale, reqStale)
 	elapsed := time.Since(start)
 	if recStale.Code != http.StatusOK || !bytes.Equal(recStale.Body.Bytes(), frame1) {
 		t.Fatalf("expected immediate stale frame1, got code=%d body=%x", recStale.Code, recStale.Body.Bytes())
@@ -1052,7 +1066,9 @@ func TestDesktopFrameSingleflightAndSWR(t *testing.T) {
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		recFresh := httptest.NewRecorder()
-		h.ServeHTTP(recFresh, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil))
+		reqFresh := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil)
+		reqFresh.RemoteAddr = "127.0.0.1:12345"
+		h.ServeHTTP(recFresh, reqFresh)
 		if bytes.Equal(recFresh.Body.Bytes(), frame2) {
 			return
 		}
@@ -1146,6 +1162,7 @@ func BenchmarkHandleInfo(b *testing.B) {
 	}
 	h := srv.Handler()
 	req := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
 
 	// Warm cache.
 	warm := httptest.NewRecorder()
@@ -1179,6 +1196,7 @@ func BenchmarkHandleDesktopPermissions(b *testing.B) {
 	}
 	h := srv.Handler()
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/permissions?target=local", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
 
 	warm := httptest.NewRecorder()
 	h.ServeHTTP(warm, req)
@@ -1240,6 +1258,7 @@ func BenchmarkHandleDesktopFrameLocal(b *testing.B) {
 	}
 	h := srv.Handler()
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
 
 	warm := httptest.NewRecorder()
 	h.ServeHTTP(warm, req)
@@ -1274,6 +1293,7 @@ func BenchmarkHandleDesktopFrameMeshProxy(b *testing.B) {
 	})
 	h := srv.Handler()
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1&maxWidth=640", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
 
 	warm := httptest.NewRecorder()
 	h.ServeHTTP(warm, req)

@@ -10,7 +10,30 @@ import (
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
+func (s *Server) proxyAutofillIfNeeded(w http.ResponseWriter, r *http.Request) bool {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if isRemoteDesktopTarget(target) {
+		if s.pebbleClient == nil || hasDesktopProxyHop(r) {
+			writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
+			return true
+		}
+		if err := s.pebbleClient.ProxyAutofillRequest(w, r); err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+		}
+		return true
+	}
+	if s.pebbleClient != nil && !hasDesktopProxyHop(r) {
+		if err := s.pebbleClient.ProxyAutofillRequest(w, r); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleAutofillProbe(w http.ResponseWriter, r *http.Request) {
+	if s.proxyAutofillIfNeeded(w, r) {
+		return
+	}
 	if s.prober == nil {
 		writeError(w, http.StatusServiceUnavailable, "autofill context prober is not configured")
 		return
@@ -38,6 +61,9 @@ type autofillMatchRequest struct {
 }
 
 func (s *Server) handleAutofillMatch(w http.ResponseWriter, r *http.Request) {
+	if s.proxyAutofillIfNeeded(w, r) {
+		return
+	}
 	if s.vault == nil {
 		writeError(w, http.StatusServiceUnavailable, "vault service is not configured")
 		return
@@ -105,6 +131,9 @@ type autofillChallengeRequest struct {
 }
 
 func (s *Server) handleAutofillChallenge(w http.ResponseWriter, r *http.Request) {
+	if s.proxyAutofillIfNeeded(w, r) {
+		return
+	}
 	if s.autofill == nil {
 		writeError(w, http.StatusServiceUnavailable, "autofill engine is not configured")
 		return
@@ -155,6 +184,9 @@ type autofillExecuteRequest struct {
 }
 
 func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
+	if s.proxyAutofillIfNeeded(w, r) {
+		return
+	}
 	if s.autofill == nil {
 		writeError(w, http.StatusServiceUnavailable, "autofill engine is not configured")
 		return
@@ -187,7 +219,10 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleAutofillAudit(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAutofillAudit(w http.ResponseWriter, r *http.Request) {
+	if s.proxyAutofillIfNeeded(w, r) {
+		return
+	}
 	events := []autofill.AuditEvent{}
 	if s.audit != nil {
 		events = s.audit.Events()
