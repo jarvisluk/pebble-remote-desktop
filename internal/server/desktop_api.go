@@ -36,28 +36,61 @@ func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
 			out = []DisplayInfo{}
 		} else {
 			m := s.desktop.DisplayMetrics(ctx)
-			w := m.PixelWidth
-			h := m.PixelHeight
-			if w <= 0 {
-				w = int(math.Round(m.LogicalWidth))
-			}
-			if h <= 0 {
-				h = int(math.Round(m.LogicalHeight))
-			}
-			if w <= 0 {
-				w = 1440
-			}
-			if h <= 0 {
-				h = 900
-			}
-			out = []DisplayInfo{
-				{
-					ID:      "main",
-					Name:    "Primary Display",
-					Width:   w,
-					Height:  h,
-					Primary: true,
-				},
+			if len(m.Displays) > 0 {
+				out = make([]DisplayInfo, 0, len(m.Displays))
+				for i, d := range m.Displays {
+					id := strings.TrimSpace(d.ID)
+					if id == "" {
+						id = strconv.Itoa(i)
+					}
+					name := strings.TrimSpace(d.Name)
+					if name == "" {
+						if d.Primary {
+							name = "Primary Display"
+						} else {
+							name = "Display " + strconv.Itoa(i+1)
+						}
+					}
+					w := d.Width
+					h := d.Height
+					if w <= 0 {
+						w = int(math.Round(d.LogicalWidth))
+					}
+					if h <= 0 {
+						h = int(math.Round(d.LogicalHeight))
+					}
+					out = append(out, DisplayInfo{
+						ID:      id,
+						Name:    name,
+						Width:   w,
+						Height:  h,
+						Primary: d.Primary,
+					})
+				}
+			} else {
+				w := m.PixelWidth
+				h := m.PixelHeight
+				if w <= 0 {
+					w = int(math.Round(m.LogicalWidth))
+				}
+				if h <= 0 {
+					h = int(math.Round(m.LogicalHeight))
+				}
+				if w <= 0 {
+					w = 1440
+				}
+				if h <= 0 {
+					h = 900
+				}
+				out = []DisplayInfo{
+					{
+						ID:      "main",
+						Name:    "Primary Display",
+						Width:   w,
+						Height:  h,
+						Primary: true,
+					},
+				}
 			}
 		}
 		s.displaysCache.Store(&cachedDisplays{
@@ -74,6 +107,15 @@ func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
 }
 
 func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if isRemoteDesktopTarget(target) {
+		if s.pebbleClient == nil || hasDesktopProxyHop(r) {
+			writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
+			return
+		}
+		_ = s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/displays")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"displays": s.getDisplays(r.Context()),
 	})
@@ -635,9 +677,36 @@ func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) proxyDesktopFilesIfNeeded(w http.ResponseWriter, r *http.Request) bool {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if isRemoteDesktopTarget(target) {
+		if s.pebbleClient == nil || hasDesktopProxyHop(r) {
+			writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
+			return true
+		}
+		_ = s.pebbleClient.ProxyDesktopRequest(w, r, r.URL.Path)
+		return true
+	}
+	if s.pebbleClient != nil && !hasDesktopProxyHop(r) {
+		_ = s.pebbleClient.ProxyDesktopRequest(w, r, r.URL.Path)
+		return true
+	}
+	return false
+}
+
+func (s *Server) handleDesktopV2Files(w http.ResponseWriter, r *http.Request) {
+	if s.proxyDesktopFilesIfNeeded(w, r) {
+		return
+	}
+	s.desktopV2.ServeFiles(w, r)
+}
+
 // handleDesktopV2FilesPath bridges `/api/desktop/v2/files/{name}` to `pebble-kit/desktop/v2`'s
 // ServeFiles router while also supporting direct `GET /api/desktop/v2/files/{name}` downloads.
 func (s *Server) handleDesktopV2FilesPath(w http.ResponseWriter, r *http.Request) {
+	if s.proxyDesktopFilesIfNeeded(w, r) {
+		return
+	}
 	name := strings.TrimSpace(r.PathValue("name"))
 	switch strings.ToLower(name) {
 	case "", "upload", "download", "list":

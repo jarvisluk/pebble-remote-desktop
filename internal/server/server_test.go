@@ -106,6 +106,7 @@ func doJSON(t *testing.T, handler http.Handler, method, path string, body any) *
 		}
 	}
 	req := httptest.NewRequest(method, path, &buf)
+	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://127.0.0.1:7890")
 	rec := httptest.NewRecorder()

@@ -176,26 +176,30 @@ type Config struct {
 
 // Server serves the pebble-remote-desktop REST API, desktop WebSocket stream, and embedded UI.
 type Server struct {
-	version       string
-	nodeID        string
-	hostname      string
-	listenAddr    string
-	desktop       *desktop.Engine
-	desktopV2     *v2.Handler
-	vault         *vault.Service
-	autofill      *autofill.Engine
-	prober        autofill.ContextProber
-	audit         *bridge.RingAuditSink
-	pebbleClient  *bridge.PebbleDaemonClient
-	uiFS          fs.FS
-	meshPairing   *meshPairingStore
-	permissionsFn       func(ctx context.Context) PermissionsSummary
-	listPermissionsFn   func(ctx context.Context) (*desktop.PermissionsResponse, error)
-	requestPermissionFn func(ctx context.Context, opts desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error)
-	displaysFn          func(ctx context.Context) []DisplayInfo
-	frameFn             func(ctx context.Context, windowID string, maxWidth, quality int) (string, error)
-	sendInputFn         func(ctx context.Context, ev desktop.UnifiedInput) error
-	mux                 *http.ServeMux
+	version              string
+	nodeID               string
+	hostname             string
+	listenAddr           string
+	startedAt            time.Time
+	desktop              *desktop.Engine
+	desktopV2            *v2.Handler
+	vault                *vault.Service
+	autofill             *autofill.Engine
+	prober               autofill.ContextProber
+	audit                *bridge.RingAuditSink
+	pebbleClient         *bridge.PebbleDaemonClient
+	uiFS                 fs.FS
+	meshPairing          *meshPairingStore
+	settings             *settingsStore
+	events               *eventBroker
+	sseHeartbeatInterval time.Duration
+	permissionsFn        func(ctx context.Context) PermissionsSummary
+	listPermissionsFn    func(ctx context.Context) (*desktop.PermissionsResponse, error)
+	requestPermissionFn  func(ctx context.Context, opts desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error)
+	displaysFn           func(ctx context.Context) []DisplayInfo
+	frameFn              func(ctx context.Context, windowID string, maxWidth, quality int) (string, error)
+	sendInputFn          func(ctx context.Context, ev desktop.UnifiedInput) error
+	mux                  *http.ServeMux
 
 	localPermsCache  atomic.Pointer[cachedLocalPerms]
 	localPermsFlight flightGroup[*cachedLocalPerms]
@@ -231,21 +235,25 @@ func New(cfg Config) *Server {
 	}
 
 	s := &Server{
-		version:       version,
-		nodeID:        nodeID,
-		hostname:      hostname,
-		listenAddr:    strings.TrimSpace(cfg.ListenAddr),
-		desktop:       cfg.Desktop,
-		vault:         cfg.Vault,
-		autofill:      cfg.Autofill,
-		prober:        cfg.Prober,
-		audit:         cfg.Audit,
-		pebbleClient:  cfg.PebbleClient,
-		uiFS:          cfg.UI,
-		meshPairing:   newMeshPairingStore(cfg.DataDir),
-		permissionsFn: cfg.PermissionsFn,
-		displaysFn:    cfg.DisplaysFn,
-		mux:           http.NewServeMux(),
+		version:              version,
+		nodeID:               nodeID,
+		hostname:             hostname,
+		listenAddr:           strings.TrimSpace(cfg.ListenAddr),
+		startedAt:            time.Now().UTC(),
+		desktop:              cfg.Desktop,
+		vault:                cfg.Vault,
+		autofill:             cfg.Autofill,
+		prober:               cfg.Prober,
+		audit:                cfg.Audit,
+		pebbleClient:         cfg.PebbleClient,
+		uiFS:                 cfg.UI,
+		meshPairing:          newMeshPairingStore(cfg.DataDir),
+		settings:             newSettingsStore(cfg.DataDir),
+		events:               newEventBroker(),
+		sseHeartbeatInterval: defaultSSEHeartbeatInterval,
+		permissionsFn:        cfg.PermissionsFn,
+		displaysFn:           cfg.DisplaysFn,
+		mux:                  http.NewServeMux(),
 	}
 	v2Opts := v2.Options{
 		Engine:          s.desktop,
@@ -294,15 +302,20 @@ func New(cfg Config) *Server {
 	return s
 }
 
-// Handler returns the root http.Handler wrapped with localhost/LAN CORS support.
+// Handler returns the root http.Handler wrapped with localhost/LAN CORS and session token auth.
 func (s *Server) Handler() http.Handler {
-	return lanCORSMiddleware(s.mux)
+	return lanCORSMiddleware(s.authMiddleware(s.mux))
 }
 
 func (s *Server) registerRoutes() {
-	// Health & Host Info
+	// Health, Host Info, Bootstrap, Diagnostics, Realtime Events & Settings
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
+	s.mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
+	s.mux.HandleFunc("GET /api/diagnostics", s.handleDiagnostics)
+	s.mux.HandleFunc("GET /api/events", s.handleEventsSSE)
+	s.mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
+	s.mux.HandleFunc("PATCH /api/settings", s.handleSettingsPatch)
 
 	// Desktop Capture & V2 Hardware Streaming (Video, Control, Audio, File Transfer)
 	s.mux.HandleFunc("GET /api/desktop/displays", s.handleDesktopDisplays)
@@ -316,7 +329,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/desktop/v2/control", s.handleDesktopControlWS)
 	s.mux.HandleFunc("GET /ws/desktop/audio", s.handleDesktopAudioWS)
 	s.mux.HandleFunc("GET /api/desktop/v2/audio", s.handleDesktopAudioWS)
-	s.mux.HandleFunc("/api/desktop/v2/files", s.desktopV2.ServeFiles)
+	s.mux.HandleFunc("/api/desktop/v2/files", s.handleDesktopV2Files)
 	s.mux.HandleFunc("/api/desktop/v2/files/{name}", s.handleDesktopV2FilesPath)
 
 	// Vault CRUD, Reveal, Checkout, Status, Export/Import & TOTP
@@ -342,6 +355,7 @@ func (s *Server) registerRoutes() {
 	// Mesh QR Pairing & Onboarding
 	s.mux.HandleFunc("POST /api/mesh/invites", s.handleMeshInvitesCreate)
 	s.mux.HandleFunc("GET /api/mesh/invites", s.handleMeshInvitesList)
+	s.mux.HandleFunc("DELETE /api/mesh/invites/{id}", s.handleMeshInviteDelete)
 	s.mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
 	s.mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
 	s.mux.HandleFunc("DELETE /api/mesh/peers/{id}", s.handleMeshPeerDelete)

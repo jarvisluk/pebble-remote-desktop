@@ -62,6 +62,7 @@ type MeshPeer struct {
 	Source           string `json:"source,omitempty"`
 	AllowPeerView    bool   `json:"allowPeerView,omitempty"`
 	AllowPeerControl bool   `json:"allowPeerControl,omitempty"`
+	SessionTokenHash string `json:"sessionTokenHash,omitempty"`
 }
 
 // MeshBootstrap is returned to a joining client after validating an invite token.
@@ -154,7 +155,7 @@ func (st *meshPairingStore) persistPeersLocked() error {
 	}
 	doc := persistedMeshPeers{
 		Version: 1,
-		Peers:   st.snapshotPeersLocked(),
+		Peers:   st.snapshotPeersForDiskLocked(),
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -217,7 +218,7 @@ func (st *meshPairingStore) snapshotInvitesLocked() []MeshInvite {
 	return out
 }
 
-func (st *meshPairingStore) snapshotPeersLocked() []MeshPeer {
+func (st *meshPairingStore) snapshotPeersForDiskLocked() []MeshPeer {
 	out := make([]MeshPeer, 0, len(st.peers))
 	for _, p := range st.peers {
 		out = append(out, *p)
@@ -229,6 +230,33 @@ func (st *meshPairingStore) snapshotPeersLocked() []MeshPeer {
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+func (st *meshPairingStore) snapshotPeersLocked() []MeshPeer {
+	out := st.snapshotPeersForDiskLocked()
+	for i := range out {
+		out[i].SessionTokenHash = ""
+	}
+	return out
+}
+
+func (st *meshPairingStore) validateSessionToken(token string) bool {
+	candidate := hashSessionToken(token)
+	if candidate == "" {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	matched := 0
+	for _, p := range st.peers {
+		if p == nil || p.SessionTokenHash == "" {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(p.SessionTokenHash)) == 1 {
+			matched = 1
+		}
+	}
+	return matched == 1
 }
 
 func (s *Server) resolveHostPort(r *http.Request) string {
@@ -343,8 +371,33 @@ func (s *Server) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Request)
 	cp := *rec
 	s.meshPairing.mu.Unlock()
 
+	s.broadcastEvent("peers_updated", map[string]any{"reason": "invite_created", "inviteId": cp.ID})
+
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"invite": cp,
+	})
+}
+
+func (s *Server) handleMeshInviteDelete(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "invite id is required")
+		return
+	}
+
+	s.meshPairing.mu.Lock()
+	if _, ok := s.meshPairing.invites[id]; !ok {
+		s.meshPairing.mu.Unlock()
+		writeError(w, http.StatusNotFound, "invite not found")
+		return
+	}
+	delete(s.meshPairing.invites, id)
+	s.meshPairing.mu.Unlock()
+
+	s.broadcastEvent("peers_updated", map[string]any{"reason": "invite_revoked", "inviteId": id})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
 	})
 }
 
@@ -355,6 +408,8 @@ func (s *Server) handleMeshInvitesList(w http.ResponseWriter, r *http.Request) {
 	invites := s.meshPairing.snapshotInvitesLocked()
 	peers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.Unlock()
+
+	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_joined"})
 
 	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
 
@@ -490,6 +545,8 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	sessionTokenHash := hashSessionToken(sessionToken)
+
 	var prevCopy *MeshPeer
 	var createdID string
 	if existing != nil {
@@ -499,6 +556,7 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		existing.OS = reqOS
 		existing.Arch = reqArch
 		existing.LastSeenAt = nowStr
+		existing.SessionTokenHash = sessionTokenHash
 	} else {
 		createdID = "peer_" + newPeerHex
 		peerID := reqPeerID
@@ -506,13 +564,14 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			peerID = createdID
 		}
 		s.meshPairing.peers[createdID] = &MeshPeer{
-			ID:         createdID,
-			PeerID:     peerID,
-			DeviceName: deviceName,
-			OS:         reqOS,
-			Arch:       reqArch,
-			JoinedAt:   nowStr,
-			LastSeenAt: nowStr,
+			ID:               createdID,
+			PeerID:           peerID,
+			DeviceName:       deviceName,
+			OS:               reqOS,
+			Arch:             reqArch,
+			JoinedAt:         nowStr,
+			LastSeenAt:       nowStr,
+			SessionTokenHash: sessionTokenHash,
 		}
 	}
 
@@ -531,6 +590,8 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 
 	peers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.Unlock()
+
+	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_joined"})
 
 	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
 
@@ -561,6 +622,8 @@ func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
 	s.meshPairing.mu.Lock()
 	peers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.Unlock()
+
+	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_joined"})
 
 	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
 
@@ -708,7 +771,10 @@ func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to persist paired peers")
 		return
 	}
+	removed.SessionTokenHash = ""
 	s.meshPairing.mu.Unlock()
+
+	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_revoked", "peerId": targetKey})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,

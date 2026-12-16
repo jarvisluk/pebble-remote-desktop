@@ -369,6 +369,106 @@ func (c *PebbleDaemonClient) HasToken() bool {
 	return c != nil && c.token != ""
 }
 
+// Ping checks whether the linked Pebble host-daemon is reachable via GET /api/health.
+func (c *PebbleDaemonClient) Ping(ctx context.Context) bool {
+	if c == nil || c.baseURL == "" {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/health", nil)
+	if err != nil {
+		return false
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+// FetchVaultStatus queries GET /api/vault/status on the linked Pebble host-daemon.
+func (c *PebbleDaemonClient) FetchVaultStatus(ctx context.Context) (map[string]any, error) {
+	if c == nil || c.baseURL == "" {
+		return nil, ErrPebbleDaemonUnreachable
+	}
+	var out map[string]any
+	if err := c.getJSON(ctx, "/api/vault/status", &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ProxyAutofillRequest forwards an /api/autofill/* HTTP request to the linked
+// Pebble host-daemon with Authorization: Bearer <token> and DesktopProxyHopHeader.
+// On transport failure, r.Body is restored and ErrPebbleDaemonUnreachable is returned
+// without writing to w so callers may fall back locally when appropriate.
+func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http.Request) error {
+	if c == nil || c.baseURL == "" {
+		return ErrPebbleDaemonUnreachable
+	}
+
+	var bodyBytes []byte
+	if r.Body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, maxVaultProxyBodyBytes))
+		_ = r.Body.Close()
+		if err != nil {
+			return fmt.Errorf("bridge: read autofill request body: %w", err)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	}
+
+	targetURL := c.baseURL + r.URL.Path
+	if r.URL.RawQuery != "" {
+		targetURL += "?" + r.URL.RawQuery
+	}
+
+	var reqBody io.Reader
+	if len(bodyBytes) > 0 {
+		reqBody = bytes.NewReader(bodyBytes)
+	}
+
+	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, reqBody)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		upReq.Header.Set("Content-Type", ct)
+	}
+	if accept := strings.TrimSpace(r.Header.Get("Accept")); accept != "" {
+		upReq.Header.Set("Accept", accept)
+	}
+	upReq.Header.Set(DesktopProxyHopHeader, "1")
+	if c.token != "" {
+		upReq.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	resp, err := c.httpClient.Do(upReq)
+	if err != nil {
+		if bodyBytes != nil {
+			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		}
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	for _, hdr := range []string{"Content-Type", "Cache-Control"} {
+		if val := resp.Header.Get(hdr); val != "" {
+			w.Header().Set(hdr, val)
+		}
+	}
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+	return nil
+}
+
 // DiscoverPebbleAPIToken resolves the local Pebble host-daemon Bearer token in order:
 //  1. PEBBLE_API_TOKEN environment variable
 //  2. ~/Library/Application Support/bot-hub/config/bots.json -> http.apiToken

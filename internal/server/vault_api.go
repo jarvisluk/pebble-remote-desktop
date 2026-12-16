@@ -15,12 +15,19 @@ type VaultItemDTO struct {
 	ID           string   `json:"id"`
 	Kind         string   `json:"kind"`
 	Subtype      string   `json:"subtype"`
+	Subkind      string   `json:"subkind,omitempty"`
 	Title        string   `json:"title"`
 	Username     string   `json:"username"`
 	URL          string   `json:"url"`
 	Hosts        []string `json:"hosts"`
 	TargetNodeID string   `json:"targetNodeId"`
 	HasTOTP      bool     `json:"hasTotp"`
+	HasNote      bool     `json:"hasNote,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	SSHHost      string   `json:"sshHost,omitempty"`
+	SSHPort      int      `json:"sshPort,omitempty"`
+	EnvKeys      []string `json:"envKeys,omitempty"`
+	Note         string   `json:"note,omitempty"`
 	UpdatedAt    string   `json:"updatedAt"`
 }
 
@@ -29,16 +36,32 @@ func toVaultItemDTO(it vault.ItemSummary) VaultItemDTO {
 	if hosts == nil {
 		hosts = []string{}
 	}
+	var tags []string
+	if len(it.Tags) > 0 {
+		tags = make([]string, len(it.Tags))
+		copy(tags, it.Tags)
+	}
+	var envKeys []string
+	if len(it.EnvKeys) > 0 {
+		envKeys = make([]string, len(it.EnvKeys))
+		copy(envKeys, it.EnvKeys)
+	}
 	return VaultItemDTO{
 		ID:           it.ID,
 		Kind:         it.Kind,
 		Subtype:      it.Subkind,
+		Subkind:      it.Subkind,
 		Title:        it.Title,
 		Username:     it.Username,
 		URL:          it.URL,
 		Hosts:        hosts,
 		TargetNodeID: it.TargetNodeID,
 		HasTOTP:      it.HasTOTP,
+		HasNote:      it.HasNote,
+		Tags:         tags,
+		SSHHost:      it.SSHHost,
+		SSHPort:      it.SSHPort,
+		EnvKeys:      envKeys,
 		UpdatedAt:    it.UpdatedAt,
 	}
 }
@@ -98,6 +121,7 @@ func (s *Server) handleVaultListItems(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
+		s.broadcastEvent("vault_changed", map[string]any{"action": "created"})
 		return
 	}
 	if s.vault == nil {
@@ -141,11 +165,13 @@ func (s *Server) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	s.broadcastEvent("vault_changed", map[string]any{"action": "created", "id": created.ID})
 	writeJSON(w, http.StatusCreated, toVaultItemDTO(created))
 }
 
 func (s *Server) handleVaultUpdateItem(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
+		s.broadcastEvent("vault_changed", map[string]any{"action": "updated"})
 		return
 	}
 	if s.vault == nil {
@@ -194,11 +220,13 @@ func (s *Server) handleVaultUpdateItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	s.broadcastEvent("vault_changed", map[string]any{"action": "updated", "id": updated.ID})
 	writeJSON(w, http.StatusOK, toVaultItemDTO(updated))
 }
 
 func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
+		s.broadcastEvent("vault_changed", map[string]any{"action": "deleted"})
 		return
 	}
 	if s.vault == nil {
@@ -218,6 +246,7 @@ func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.broadcastEvent("vault_changed", map[string]any{"action": "deleted", "id": id})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -287,11 +316,13 @@ func (s *Server) handleVaultExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
 	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
+		s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
 		return
 	}
 	if s.vault == nil {
@@ -308,6 +339,7 @@ func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
 	writeJSON(w, http.StatusOK, res)
 }
 
