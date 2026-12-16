@@ -1,7 +1,7 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -10,29 +10,50 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,10 +62,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,276 +84,412 @@ import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
 
 private enum class VaultSubTab(val label: String) {
     Credentials("Credentials"),
-    Audit("Audit Log"),
+    Audit("Audit"),
 }
 
-private enum class VaultCategoryFilter(val label: String, val kindKey: String?) {
-    All("All", null),
-    Website("Website", "website_login"),
-    Ssh("SSH", "ssh_key"),
-    System("System", "system_key"),
+private enum class VaultCategoryFilter(val label: String) {
+    All("All"),
+    Website("Website"),
+    OsPassword("OS Password"),
+    Ssh("SSH"),
+    ApiEnv("API Env");
+
+    fun matches(item: VaultItem): Boolean {
+        val kind = item.kind.lowercase()
+        val sub = item.resolvedSubtype.lowercase()
+        return when (this) {
+            All -> true
+            Website -> (kind == "login" || kind == "website_login") && sub != "os_password" && sub != "os" && sub != "sudo"
+            OsPassword -> kind == "os_password" || sub == "os_password" || sub == "sudo" ||
+                ((kind == "system" || kind == "system_key") && sub != "api_env" && item.envKeys.isEmpty())
+            Ssh -> kind == "ssh" || kind == "ssh_key" || sub == "ssh"
+            ApiEnv -> kind == "env" || kind == "api_env" || kind == "api" || kind == "secret" ||
+                sub == "api_env" || item.envKeys.isNotEmpty()
+        }
+    }
 }
 
+private enum class VaultCreateCategory(
+    val label: String,
+    val wireKind: String,
+    val wireSubtype: String,
+) {
+    Website("Website", "website_login", ""),
+    OsPassword("OS Password", "system_key", "os_password"),
+    Ssh("SSH", "ssh_key", ""),
+    ApiEnv("API Env", "system_key", "api_env"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultScreen(state: RemoteAppState) {
     val p = LocalPalette.current
     var subTab by remember { mutableStateOf(VaultSubTab.Credentials) }
     var searchQuery by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(VaultCategoryFilter.All) }
-    var showAddDialog by remember { mutableStateOf(false) }
+    var showAddSheet by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<VaultItem?>(null) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(p.page)
-            .statusBarsPadding(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Spacer(Modifier.height(4.dp))
+    val filteredItems = remember(state.vaultItems, searchQuery, category) {
+        val q = searchQuery.trim().lowercase()
+        state.vaultItems.filter { item ->
+            val catOk = category.matches(item)
+            val queryOk = q.isEmpty() || listOf(
+                item.title,
+                item.subtitle,
+                item.username,
+                item.url,
+                item.kind,
+                item.resolvedSubtype,
+                item.hosts.joinToString(" "),
+                item.envKeys.joinToString(" "),
+            ).joinToString(" ").lowercase().contains(q)
+            catOk && queryOk
+        }
+    }
 
-            // Title + Refresh
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
+    val sortedAudit = remember(state.auditEvents, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        state.auditEvents
+            .sortedByDescending { it.resolvedTimestamp }
+            .filter { ev ->
+                q.isEmpty() || listOf(
+                    ev.action,
+                    ev.outcome,
+                    ev.mode,
+                    ev.reason,
+                    ev.itemId,
+                ).joinToString(" ").lowercase().contains(q)
+            }
+    }
+
+    Scaffold(
+        containerColor = p.page,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                title = {
                     Text(
-                        text = "Pebble Vault",
-                        color = p.text,
-                        fontSize = 22.sp,
+                        text = "Vault",
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
-                    Text(
-                        text = "Redacted metadata · Zero-clipboard autofill",
-                        color = p.mute,
-                        fontSize = 12.sp,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(p.s1)
-                        .clickable {
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
                             state.loadVaultItems()
                             state.loadAuditEvents()
+                        },
+                        enabled = !state.isLoadingVault,
+                    ) {
+                        if (state.isLoadingVault) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = p.brand,
+                            )
+                        } else {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.Refresh,
+                                contentDescription = "Refresh",
+                                tint = p.text2,
+                                size = 22.dp,
+                            )
                         }
-                        .padding(10.dp),
-                ) {
-                    PebbleIcon(PebbleIcons.Refresh, contentDescription = "Refresh", tint = p.text2, size = 18.dp)
-                }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = p.page,
+                    titleContentColor = p.text,
+                    actionIconContentColor = p.text2,
+                ),
+            )
+        },
+        floatingActionButton = {
+            if (subTab == VaultSubTab.Credentials) {
+                ExtendedFloatingActionButton(
+                    onClick = { showAddSheet = true },
+                    containerColor = p.brand,
+                    contentColor = p.eye,
+                    icon = {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Add,
+                            contentDescription = null,
+                            tint = p.eye,
+                            size = 20.dp,
+                        )
+                    },
+                    text = {
+                        Text("Add", fontWeight = FontWeight.SemiBold)
+                    },
+                )
             }
-
-            // Segmented Tab Switch (Credentials / Audit Log)
-            Row(
+        },
+    ) { innerPadding ->
+        PullToRefreshBox(
+            isRefreshing = state.isLoadingVault,
+            onRefresh = {
+                state.loadVaultItems()
+                state.loadAuditEvents()
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(PebbleDimens.pillShape)
-                    .background(p.card)
-                    .border(0.75.dp, p.s2, PebbleDimens.pillShape)
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                VaultSubTab.entries.forEach { tab ->
-                    val active = tab == subTab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(PebbleDimens.pillShape)
-                            .background(if (active) p.s2 else p.card)
-                            .clickable {
+                // Native Material 3 SingleChoiceSegmentedButtonRow
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    VaultSubTab.entries.forEachIndexed { idx, tab ->
+                        val count = if (tab == VaultSubTab.Credentials) state.vaultItems.size else state.auditEvents.size
+                        val label = if (count > 0) "${tab.label} ($count)" else tab.label
+                        SegmentedButton(
+                            selected = subTab == tab,
+                            onClick = {
                                 subTab = tab
                                 if (tab == VaultSubTab.Audit) state.loadAuditEvents()
-                            }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (tab == VaultSubTab.Credentials) {
-                                "${tab.label} (${state.vaultItems.size})"
-                            } else {
-                                "${tab.label} (${state.auditEvents.size})"
                             },
-                            color = if (active) p.text else p.mute,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-
-            if (subTab == VaultSubTab.Credentials) {
-                // Search Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(PebbleDimens.rowShape)
-                        .background(p.card)
-                        .border(0.75.dp, p.s2, PebbleDimens.rowShape)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PebbleIcon(PebbleIcons.Search, contentDescription = null, tint = p.mute, size = 18.dp)
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text("Search title, username, host…", color = p.mute, fontSize = 14.sp)
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = p.text, fontSize = 14.sp),
-                            cursorBrush = SolidColor(p.brand),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.Close,
-                            contentDescription = "Clear",
-                            tint = p.mute,
-                            size = 16.dp,
-                            modifier = Modifier.clickable { searchQuery = "" },
+                            shape = SegmentedButtonDefaults.itemShape(idx, VaultSubTab.entries.size),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = p.s2,
+                                activeContentColor = p.text,
+                                activeBorderColor = p.s3,
+                                inactiveContainerColor = p.card,
+                                inactiveContentColor = p.mute,
+                                inactiveBorderColor = p.s2,
+                            ),
+                            label = {
+                                Text(
+                                    text = label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            },
                         )
                     }
                 }
 
-                // Category Filter Chips
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    VaultCategoryFilter.entries.forEach { f ->
-                        val selected = f == category
-                        Box(
-                            modifier = Modifier
-                                .clip(PebbleDimens.pillShape)
-                                .background(if (selected) p.brand else p.s1)
-                                .clickable { category = f }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = f.label,
-                                color = if (selected) p.eye else p.text2,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-
-                val filtered = remember(state.vaultItems, searchQuery, category) {
-                    val q = searchQuery.trim().lowercase()
-                    state.vaultItems.filter { item ->
-                        val catOk = category.kindKey == null || item.kind == category.kindKey
-                        val queryOk = q.isEmpty() || listOf(
-                            item.title,
-                            item.subtitle,
-                            item.username,
-                            item.url,
-                            item.kind,
-                            item.resolvedSubtype,
-                            item.hosts.joinToString(" "),
-                            item.envKeys.joinToString(" "),
-                        ).joinToString(" ").lowercase().contains(q)
-                        catOk && queryOk
-                    }
-                }
-
-                if (filtered.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(PebbleDimens.cardShape)
-                            .background(p.card)
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                // Native Material 3 Pill Search Field
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(28.dp),
+                    placeholder = {
                         Text(
-                            text = when {
-                                state.isLoadingVault -> "Syncing Pebble Vault…"
-                                state.vaultError != null -> state.vaultError!!
-                                searchQuery.isNotBlank() -> "No vault items match \"$searchQuery\"."
-                                else -> "Your credential vault is empty. Tap + to add one."
+                            text = if (subTab == VaultSubTab.Credentials) {
+                                "Search credentials, hosts…"
+                            } else {
+                                "Search audit events…"
                             },
                             color = p.mute,
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.bodyMedium,
                         )
-                    }
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 88.dp),
+                    },
+                    leadingIcon = {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Search,
+                            contentDescription = null,
+                            tint = p.mute,
+                            size = 20.dp,
+                        )
+                    },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.Close,
+                                    contentDescription = "Clear search",
+                                    tint = p.mute,
+                                    size = 18.dp,
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    textStyle = TextStyle(color = p.text, fontSize = 15.sp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = p.card,
+                        unfocusedContainerColor = p.card,
+                        focusedBorderColor = p.brand,
+                        unfocusedBorderColor = p.s2,
+                        cursorColor = p.brand,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (subTab == VaultSubTab.Credentials) {
+                    // Native Material 3 FilterChip Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(filtered, key = { it.id }) { item ->
-                            VaultItemCard(
-                                item = item,
-                                totp = state.totpMap[item.id],
-                                onRefreshTotp = { state.refreshTotp(item.id) },
-                                onDeleteClick = { pendingDelete = item },
+                        VaultCategoryFilter.entries.forEach { f ->
+                            val selected = f == category
+                            FilterChip(
+                                selected = selected,
+                                onClick = { category = f },
+                                label = {
+                                    Text(
+                                        text = f.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    )
+                                },
+                                leadingIcon = if (selected) {
+                                    {
+                                        PebbleIcon(
+                                            iconRes = PebbleIcons.Check,
+                                            contentDescription = null,
+                                            tint = p.eye,
+                                            size = 16.dp,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = p.card,
+                                    labelColor = p.text2,
+                                    selectedContainerColor = p.brand,
+                                    selectedLabelColor = p.eye,
+                                    selectedLeadingIconColor = p.eye,
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = p.s2,
+                                    selectedBorderColor = p.brand,
+                                ),
                             )
                         }
                     }
-                }
-            } else {
-                // Audit Log Tab
-                val sortedAudit = remember(state.auditEvents) {
-                    state.auditEvents.sortedByDescending { it.resolvedTimestamp }
-                }
-                if (sortedAudit.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(PebbleDimens.cardShape)
-                            .background(p.card)
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("No autofill audit events recorded yet.", color = p.mute, fontSize = 13.sp)
+
+                    if (filteredItems.isEmpty()) {
+                        VaultEmptyStateCard(
+                            iconRes = if (state.vaultItems.isEmpty()) PebbleIcons.VpnKey else PebbleIcons.Search,
+                            title = when {
+                                state.isLoadingVault -> "Syncing Vault…"
+                                state.vaultError != null -> "Unable to Load Vault"
+                                state.vaultItems.isEmpty() -> "Vault is Empty"
+                                else -> "No Matching Credentials"
+                            },
+                            description = when {
+                                state.vaultError != null -> state.vaultError!!
+                                state.vaultItems.isEmpty() -> "Secrets remain encrypted on the host and never touch the clipboard."
+                                else -> "Try a different search term or reset the category filter."
+                            },
+                            actionLabel = when {
+                                state.vaultItems.isEmpty() && !state.isLoadingVault -> "Add Credential"
+                                state.vaultItems.isNotEmpty() -> "Reset Filters"
+                                else -> null
+                            },
+                            onAction = {
+                                if (state.vaultItems.isEmpty()) {
+                                    showAddSheet = true
+                                } else {
+                                    searchQuery = ""
+                                    category = VaultCategoryFilter.All
+                                }
+                            },
+                        )
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = 96.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            item(key = "vault-group-card") {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = p.card,
+                                    tonalElevation = 1.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        filteredItems.forEachIndexed { idx, item ->
+                                            if (idx > 0) {
+                                                HorizontalDivider(
+                                                    color = p.s2.copy(alpha = 0.65f),
+                                                    thickness = 0.75.dp,
+                                                    modifier = Modifier.padding(start = 68.dp),
+                                                )
+                                            }
+                                            VaultItemRow(
+                                                item = item,
+                                                totp = state.totpMap[item.id],
+                                                onRefreshTotp = { state.refreshTotp(item.id) },
+                                                onDeleteClick = { pendingDelete = item },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item(key = "vault-footer") {
+                                Text(
+                                    text = "Secrets remain encrypted on the host and never touch the clipboard.",
+                                    color = p.mute,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                     }
                 } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                    ) {
-                        items(sortedAudit) { ev ->
-                            AuditEventCard(event = ev)
+                    if (sortedAudit.isEmpty()) {
+                        VaultEmptyStateCard(
+                            iconRes = PebbleIcons.CheckCircle,
+                            title = if (state.auditEvents.isEmpty()) "No Audit Events Yet" else "No Matching Events",
+                            description = if (state.auditEvents.isEmpty()) {
+                                "Every autofill challenge, completion, or security abort is recorded here."
+                            } else {
+                                "Try clearing your search query."
+                            },
+                            actionLabel = if (searchQuery.isNotEmpty()) "Clear Search" else null,
+                            onAction = { searchQuery = "" },
+                        )
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                        ) {
+                            itemsIndexed(
+                                items = sortedAudit,
+                                key = { idx, ev -> "${ev.id}-${ev.resolvedTimestamp}-$idx" },
+                            ) { _, ev ->
+                                AuditEventCard(event = ev)
+                            }
                         }
                     }
                 }
-            }
-        }
-
-        if (subTab == VaultSubTab.Credentials) {
-            FloatingActionButton(
-                onClick = { showAddDialog = true },
-                containerColor = p.brand,
-                contentColor = p.eye,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(18.dp),
-            ) {
-                PebbleIcon(PebbleIcons.Add, contentDescription = "Add Credential", tint = p.eye, size = 24.dp)
             }
         }
     }
 
-    if (showAddDialog) {
-        AddCredentialDialog(
+    if (showAddSheet) {
+        val defaultCat = when (category) {
+            VaultCategoryFilter.OsPassword -> VaultCreateCategory.OsPassword
+            VaultCategoryFilter.Ssh -> VaultCreateCategory.Ssh
+            VaultCategoryFilter.ApiEnv -> VaultCreateCategory.ApiEnv
+            else -> VaultCreateCategory.Website
+        }
+        AddCredentialBottomSheet(
+            initialCategory = defaultCat,
             defaultNodeId = state.hostInfo?.nodeId.orEmpty(),
-            onDismiss = { showAddDialog = false },
+            onDismiss = { showAddSheet = false },
             onSave = { req ->
-                state.createVaultItem(req) { showAddDialog = false }
+                state.createVaultItem(req) { showAddSheet = false }
             },
         )
     }
@@ -344,7 +502,7 @@ fun VaultScreen(state: RemoteAppState) {
             titleContentColor = p.text,
             textContentColor = p.text2,
             title = { Text("Delete Credential?", fontWeight = FontWeight.Bold) },
-            text = { Text("Remove \"$displayTitle\" from Pebble Vault? This action cannot be undone.") },
+            text = { Text("Are you sure you want to permanently delete \"$displayTitle\"? This action cannot be undone.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -366,7 +524,85 @@ fun VaultScreen(state: RemoteAppState) {
 }
 
 @Composable
-private fun VaultItemCard(
+private fun VaultEmptyStateCard(
+    @DrawableRes iconRes: Int,
+    title: String,
+    description: String,
+    actionLabel: String? = null,
+    onAction: () -> Unit = {},
+) {
+    val p = LocalPalette.current
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = p.card,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 36.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(p.s1),
+                contentAlignment = Alignment.Center,
+            ) {
+                PebbleIcon(iconRes = iconRes, contentDescription = null, tint = p.brand, size = 24.dp)
+            }
+            Text(
+                text = title,
+                color = p.text,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = description,
+                color = p.mute,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+            )
+            if (actionLabel != null) {
+                Spacer(Modifier.height(4.dp))
+                FilledTonalButton(onClick = onAction) {
+                    Text(actionLabel)
+                }
+            }
+        }
+    }
+}
+
+@DrawableRes
+private fun iconForVaultItem(item: VaultItem): Int {
+    val sub = item.resolvedSubtype.lowercase()
+    if (sub == "api_env" || item.envKeys.isNotEmpty()) return PebbleIcons.Tune
+    return when (item.kind.lowercase()) {
+        "ssh", "ssh_key" -> PebbleIcons.Keyboard
+        "env", "api_env", "api" -> PebbleIcons.Tune
+        "os_password", "system", "system_key" -> PebbleIcons.DesktopWindows
+        else -> PebbleIcons.Public
+    }
+}
+
+private fun badgeLabelForVaultItem(item: VaultItem): String {
+    val sub = item.resolvedSubtype.lowercase()
+    if (sub == "api_env" || item.envKeys.isNotEmpty()) return "API Env"
+    if (sub == "os_password" || sub == "sudo") return "OS"
+    return when (item.kind.lowercase()) {
+        "website_login", "login" -> "Website"
+        "ssh_key", "ssh" -> "SSH"
+        "system_key", "system", "os_password" -> "System"
+        else -> item.kind.ifBlank { "Secret" }
+    }
+}
+
+@Composable
+private fun VaultItemRow(
     item: VaultItem,
     totp: TotpLiveState?,
     onRefreshTotp: () -> Unit,
@@ -374,161 +610,177 @@ private fun VaultItemCard(
 ) {
     val p = LocalPalette.current
     var menuExpanded by remember { mutableStateOf(false) }
-    val kindLabel = when (item.kind) {
-        "website_login" -> "Website"
-        "ssh_key" -> "SSH"
-        "system_key" -> when (item.resolvedSubtype) {
-            "os_password" -> "OS Password"
-            "api_env" -> "API Env"
-            else -> "System Key"
-        }
-        else -> item.kind.ifBlank { "Secret" }
-    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(p.card)
-            .border(0.75.dp, p.s2, RoundedCornerShape(18.dp))
-            .padding(14.dp),
+            .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.brand.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                PebbleIcon(
+                    iconRes = iconForVaultItem(item),
+                    contentDescription = null,
+                    tint = p.brand,
+                    size = 20.dp,
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = item.title.ifBlank { "Untitled" },
                     color = p.text,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val primaryDetail = item.username.ifBlank { item.subtitle }
+                if (primaryDetail.isNotBlank()) {
+                    Text(
+                        text = primaryDetail,
+                        color = p.text2,
+                        fontSize = 13.sp,
+                        fontFamily = MonoFont,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val hostSummary = item.hosts.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                    ?: item.url.ifBlank {
+                        item.subtitle.takeIf { it.isNotBlank() && it != item.username }.orEmpty()
+                    }
+                if (hostSummary.isNotBlank()) {
+                    Text(
+                        text = hostSummary,
+                        color = p.mute,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Surface(
+                shape = PebbleDimens.pillShape,
+                color = p.s1,
+            ) {
                 Text(
-                    text = item.username.ifBlank { item.subtitle.ifBlank { "—" } },
+                    text = badgeLabelForVaultItem(item),
                     color = p.text2,
-                    fontSize = 12.sp,
-                    fontFamily = MonoFont,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(p.s1)
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Text(kindLabel, color = p.brand, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.MoreVert,
+                        contentDescription = "More actions",
+                        tint = p.mute,
+                        size = 20.dp,
+                    )
                 }
-                Box {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { menuExpanded = true }
-                            .padding(6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.MoreVert,
-                            contentDescription = "More actions",
-                            tint = p.mute,
-                            size = 18.dp,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = p.s1,
-                    ) {
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = p.s1,
+                ) {
+                    if (item.hasTotp) {
                         DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Delete",
-                                    color = p.danger,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            },
+                            text = { Text("Refresh TOTP", color = p.text) },
                             leadingIcon = {
                                 PebbleIcon(
-                                    iconRes = PebbleIcons.DeleteOutline,
+                                    iconRes = PebbleIcons.Schedule,
                                     contentDescription = null,
-                                    tint = p.danger,
-                                    size = 16.dp,
+                                    tint = p.brand,
+                                    size = 18.dp,
                                 )
                             },
                             onClick = {
                                 menuExpanded = false
-                                onDeleteClick()
+                                onRefreshTotp()
                             },
                         )
                     }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Delete Credential",
+                                color = p.danger,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        },
+                        leadingIcon = {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.DeleteOutline,
+                                contentDescription = null,
+                                tint = p.danger,
+                                size = 18.dp,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDeleteClick()
+                        },
+                    )
                 }
             }
         }
 
-        val hostSummary = item.hosts.takeIf { it.isNotEmpty() }?.joinToString(", ")
-            ?: item.url.ifBlank {
-                item.subtitle.takeIf { it.isNotBlank() && it != item.username } ?: ""
-            }
-        if (hostSummary.isNotBlank()) {
-            Text(
-                text = hostSummary,
-                color = p.mute,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        if (item.hasTotp) {
+            val formattedCode = totp?.code?.let { raw ->
+                if (raw.length == 6) "${raw.take(3)} ${raw.drop(3)}" else raw
+            } ?: "••• •••"
+            val rem = totp?.remainingSec ?: 30
+            val period = (totp?.period ?: 30).coerceAtLeast(1)
+            val progress = (rem.toFloat() / period.toFloat()).coerceIn(0f, 1f)
+            val expiring = rem <= 5
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            if (item.hasTotp) {
-                val formattedCode = totp?.code?.let { raw ->
-                    if (raw.length == 6) "${raw.take(3)} ${raw.drop(3)}" else raw
-                } ?: "••• •••"
-                val rem = totp?.remainingSec ?: 30
-                val expiring = rem <= 5
-                Row(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(if (expiring) p.amberBg else p.sage)
-                        .clickable(onClick = onRefreshTotp)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = formattedCode,
-                        color = if (expiring) p.busyInk else p.sageInk,
-                        fontSize = 13.sp,
-                        fontFamily = MonoFont,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "${rem}s",
-                        color = if (expiring) p.busyInk else p.sageInk,
-                        fontSize = 11.sp,
-                        fontFamily = MonoFont,
-                    )
-                }
-            } else {
+            Row(
+                modifier = Modifier
+                    .padding(start = 52.dp, end = 10.dp)
+                    .clip(PebbleDimens.pillShape)
+                    .background(if (expiring) p.amberBg else p.sage)
+                    .clickable(onClick = onRefreshTotp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = if (expiring) p.busyInk else p.sageInk,
+                    trackColor = (if (expiring) p.busyInk else p.sageInk).copy(alpha = 0.22f),
+                )
                 Text(
-                    text = if (item.targetNodeId.isNotBlank()) "Ready on ${item.targetNodeId.removePrefix("host:")}" else "Ready for HID fill",
-                    color = p.mute,
+                    text = formattedCode,
+                    color = if (expiring) p.busyInk else p.sageInk,
+                    fontSize = 14.sp,
+                    fontFamily = MonoFont,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "${rem}s",
+                    color = if (expiring) p.busyInk else p.sageInk,
                     fontSize = 11.sp,
+                    fontFamily = MonoFont,
                 )
             }
         }
@@ -547,158 +799,282 @@ private fun AuditEventCard(event: AuditEvent) {
         else -> p.lilac to p.lilacInk
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.card)
-            .border(0.75.dp, p.s2, RoundedCornerShape(16.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = p.card,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = if (event.mode.isNotBlank()) FillModeOption.fromWire(event.mode).label else event.action.ifBlank { "Autofill Event" },
-                color = p.text,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Box(
-                modifier = Modifier
-                    .clip(PebbleDimens.pillShape)
-                    .background(badgeBg)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = event.outcome.ifBlank { event.action.ifBlank { "recorded" } },
-                    color = badgeInk,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = if (event.mode.isNotBlank()) FillModeOption.fromWire(event.mode).label else event.action.ifBlank { "Autofill Event" },
+                    color = p.text,
+                    style = MaterialTheme.typography.titleMedium,
                 )
+                Surface(
+                    shape = PebbleDimens.pillShape,
+                    color = badgeBg,
+                ) {
+                    Text(
+                        text = event.outcome.ifBlank { event.action.ifBlank { "recorded" } }.uppercase(),
+                        color = badgeInk,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
             }
-        }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val clipClean = !event.clipboardTouched
-            Box(
-                modifier = Modifier
-                    .clip(PebbleDimens.pillShape)
-                    .background(if (clipClean) p.sage else p.pink)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = if (clipClean) "Clipboard: Untouched" else "Clipboard: Touched",
-                    color = if (clipClean) p.sageInk else p.pinkInk,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                val clipClean = !event.clipboardTouched
+                Surface(
+                    shape = PebbleDimens.pillShape,
+                    color = if (clipClean) p.sage else p.pink,
+                ) {
+                    Text(
+                        text = if (clipClean) "Clipboard Clean" else "Clipboard Touched",
+                        color = if (clipClean) p.sageInk else p.pinkInk,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+                if (event.resolvedTimestamp.isNotBlank()) {
+                    Text(
+                        text = event.resolvedTimestamp.take(19).replace("T", " "),
+                        color = p.mute,
+                        fontSize = 11.sp,
+                        fontFamily = MonoFont,
+                    )
+                }
             }
-            if (event.resolvedTimestamp.isNotBlank()) {
-                Text(
-                    text = event.resolvedTimestamp.take(19).replace("T", " "),
-                    color = p.mute,
-                    fontSize = 11.sp,
-                    fontFamily = MonoFont,
-                )
-            }
-        }
 
-        val detail = event.injectedFields.takeIf { it.isNotEmpty() }?.joinToString(", ")
-            ?: event.reason.ifBlank { event.itemId.take(16) }
-        if (detail.isNotBlank()) {
-            Text(detail, color = p.text2, fontSize = 12.sp)
+            val detail = event.injectedFields.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                ?: event.reason.ifBlank { event.itemId.take(16) }
+            if (detail.isNotBlank()) {
+                Text(
+                    text = detail,
+                    color = p.text2,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddCredentialDialog(
+private fun AddCredentialBottomSheet(
+    initialCategory: VaultCreateCategory,
     defaultNodeId: String,
     onDismiss: () -> Unit,
     onSave: (CreateVaultItemRequest) -> Unit,
 ) {
     val p = LocalPalette.current
-    var kind by remember { mutableStateOf("website_login") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var category by remember { mutableStateOf(initialCategory) }
     var title by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
     var hosts by remember { mutableStateOf("") }
     var totpSecret by remember { mutableStateOf("") }
 
-    AlertDialog(
+    val fieldShape = RoundedCornerShape(14.dp)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = p.brand,
+        unfocusedBorderColor = p.s2,
+        focusedLabelColor = p.brand,
+        unfocusedLabelColor = p.mute,
+        cursorColor = p.brand,
+    )
+
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = p.card,
-        titleContentColor = p.text,
-        title = { Text("Add Vault Credential", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentColor = p.text,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Add Credential",
+                style = MaterialTheme.typography.titleLarge,
+                color = p.text,
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("website_login" to "Website", "system_key" to "System", "ssh_key" to "SSH").forEach { (k, lbl) ->
-                        val active = kind == k
-                        Box(
-                            modifier = Modifier
-                                .clip(PebbleDimens.pillShape)
-                                .background(if (active) p.brand else p.s1)
-                                .clickable { kind = k }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(lbl, color = if (active) p.eye else p.text2, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title *") }, singleLine = true)
-                OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Username") }, singleLine = true)
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Password / Secret") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                )
-                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL") }, singleLine = true)
-                OutlinedTextField(value = hosts, onValueChange = { hosts = it }, label = { Text("Hosts (comma separated)") }, singleLine = true)
-                OutlinedTextField(value = totpSecret, onValueChange = { totpSecret = it }, label = { Text("TOTP Secret (optional)") }, singleLine = true)
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val hostList = hosts.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                    onSave(
-                        CreateVaultItemRequest(
-                            kind = kind,
-                            subtype = if (kind == "system_key") "os_password" else "",
-                            title = title.trim(),
-                            username = username.trim(),
-                            password = password.takeIf { it.isNotEmpty() },
-                            url = url.trim(),
-                            hosts = hostList,
-                            targetNodeId = defaultNodeId,
-                            totpSecret = totpSecret.trim().takeIf { it.isNotEmpty() },
+                VaultCreateCategory.entries.forEach { cat ->
+                    val selected = cat == category
+                    FilterChip(
+                        selected = selected,
+                        onClick = { category = cat },
+                        label = { Text(cat.label) },
+                        leadingIcon = if (selected) {
+                            {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.Check,
+                                    contentDescription = null,
+                                    tint = p.eye,
+                                    size = 16.dp,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = p.s1,
+                            labelColor = p.text2,
+                            selectedContainerColor = p.brand,
+                            selectedLabelColor = p.eye,
                         ),
                     )
+                }
+            }
+
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Title *") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (category != VaultCreateCategory.ApiEnv) {
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("Username / Email") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = {
+                    Text(if (category == VaultCreateCategory.ApiEnv) "Secret / Token Value" else "Password / Secret")
                 },
-                enabled = title.trim().isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
+                singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        PebbleIcon(
+                            iconRes = if (showPassword) PebbleIcons.VisibilityOff else PebbleIcons.Visibility,
+                            contentDescription = if (showPassword) "Hide secret" else "Show secret",
+                            tint = p.mute,
+                            size = 20.dp,
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (category == VaultCreateCategory.Website) {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("URL (https://...)") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (category != VaultCreateCategory.ApiEnv) {
+                OutlinedTextField(
+                    value = hosts,
+                    onValueChange = { hosts = it },
+                    label = { Text("Hosts (comma separated, optional)") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (category == VaultCreateCategory.Website) {
+                OutlinedTextField(
+                    value = totpSecret,
+                    onValueChange = { totpSecret = it },
+                    label = { Text("TOTP Secret (optional)") },
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Save", fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = p.text2)
+                }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        val hostList = hosts.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        onSave(
+                            CreateVaultItemRequest(
+                                kind = category.wireKind,
+                                subtype = category.wireSubtype,
+                                title = title.trim(),
+                                username = username.trim(),
+                                password = password.takeIf { it.isNotEmpty() },
+                                url = url.trim(),
+                                hosts = hostList,
+                                targetNodeId = defaultNodeId,
+                                totpSecret = totpSecret.trim().takeIf { it.isNotEmpty() },
+                            ),
+                        )
+                    },
+                    enabled = title.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
+                ) {
+                    Text("Save Credential", fontWeight = FontWeight.SemiBold)
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = p.text2)
-            }
-        },
-    )
+        }
+    }
 }
