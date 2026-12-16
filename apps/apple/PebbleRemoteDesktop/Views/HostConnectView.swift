@@ -16,6 +16,7 @@ struct ComputerTileItem: Identifiable, Hashable {
     let url: String
     let iconName: String
     let osBadgeLabel: String
+    let rawOS: String
     let isCurrentConfigured: Bool
     let isOnline: Bool
     let isDesktopReachable: Bool
@@ -95,6 +96,7 @@ struct HostConnectView: View {
                 url: configuredURL,
                 iconName: configuredPlatformHelper.iconName,
                 osBadgeLabel: configuredPlatformHelper.osBadgeLabel,
+                rawOS: configuredOS,
                 isCurrentConfigured: true,
                 isOnline: configuredOnline,
                 isDesktopReachable: configuredReachable,
@@ -154,6 +156,7 @@ struct HostConnectView: View {
                     url: normalizedPeerURL,
                     iconName: peer.iconName,
                     osBadgeLabel: peer.osBadgeLabel,
+                    rawOS: peer.os,
                     isCurrentConfigured: false,
                     isOnline: isOnline,
                     isDesktopReachable: desktopReachable,
@@ -230,15 +233,28 @@ struct HostConnectView: View {
     private func handleTileTap(_ item: ComputerTileItem) {
         if item.isCurrentConfigured {
             tileStatusBanner = nil
-            if !client.isConnected {
-                client.connect()
+            if client.activeDesktopTarget != nil || !client.isConnected {
+                client.selectDesktopTarget(target: nil, name: item.title, os: item.rawOS)
             }
             onOpenDesktop?()
             return
         }
 
+        if let target = item.desktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !target.isEmpty {
+            if item.isOnline {
+                tileStatusBanner = nil
+                client.selectDesktopTarget(target: target, name: item.title, os: item.rawOS)
+                onOpenDesktop?()
+            } else {
+                tileStatusBanner = "\(item.title) is currently offline on Pebble Mesh. Wake \(item.title) to connect."
+            }
+            return
+        }
+
+        // Direct hostURL fallback for non-Pebble standalone peers without a Mesh desktopTarget.
         guard !item.url.isEmpty else {
-            tileStatusBanner = "\(item.title) is on Pebble Mesh, but has no remote desktop address yet. Start Pebble Remote Desktop on \(item.title) to connect."
+            tileStatusBanner = "\(item.title) is on Pebble Mesh, but has no remote desktop target or address yet."
             return
         }
 
@@ -258,7 +274,7 @@ struct HostConnectView: View {
             } else {
                 let port = URL(string: item.url)?.port ?? 7890
                 if item.isOnline {
-                    tileStatusBanner = "\(item.title) is online on Pebble Mesh, but Pebble Remote Desktop isn't reachable on port \(port) yet. Start the Pebble Remote Desktop daemon on \(item.title) to stream its screen."
+                    tileStatusBanner = "\(item.title) is online, but Pebble Remote Desktop isn't reachable on port \(port) yet."
                 } else {
                     tileStatusBanner = "\(item.title) is currently offline. Wake \(item.title) and start Pebble Remote Desktop to connect."
                 }

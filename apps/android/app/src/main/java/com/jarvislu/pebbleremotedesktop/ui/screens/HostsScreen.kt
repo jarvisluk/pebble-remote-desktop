@@ -342,7 +342,9 @@ fun HostsScreen(
             isLoading = state.streamStatus == StreamStatus.Connecting,
             onClick = {
                 state.clearPeerSwitchStatus()
-                if (state.streamStatus != StreamStatus.Connected) {
+                if (state.activeDesktopTarget != null) {
+                    state.selectDesktopTarget(target = null, name = primaryName)
+                } else if (state.streamStatus != StreamStatus.Connected) {
                     state.refreshAllAndConnect()
                 }
                 onOpenDesktop()

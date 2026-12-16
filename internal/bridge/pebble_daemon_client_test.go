@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
 )
 
 func TestDiscoverPebbleAPITokenPrecedence(t *testing.T) {
@@ -257,7 +260,7 @@ func TestPebbleDaemonClientFetchDesktopFrameJPEG(t *testing.T) {
 	fakeJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0xff, 0xd9}
 	rawJPEG := []byte{0xff, 0xd8, 0xff, 0xe1, 'R', 'A', 'W', 0xff, 0xd9}
 
-	var gotTarget, gotMaxWidth, gotMaxDim, gotQuality string
+	var gotTarget, gotMaxWidth, gotMaxDim, gotQuality, gotHop string
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+wantToken {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -271,6 +274,7 @@ func TestPebbleDaemonClientFetchDesktopFrameJPEG(t *testing.T) {
 		gotMaxWidth = r.URL.Query().Get("maxWidth")
 		gotMaxDim = r.URL.Query().Get("maxDim")
 		gotQuality = r.URL.Query().Get("quality")
+		gotHop = r.Header.Get(DesktopProxyHopHeader)
 
 		switch gotTarget {
 		case "host:predator-a0c1":
@@ -308,8 +312,8 @@ func TestPebbleDaemonClientFetchDesktopFrameJPEG(t *testing.T) {
 	if !bytes.Equal(got, fakeJPEG) {
 		t.Fatalf("remote JPEG mismatch: got %x, want %x", got, fakeJPEG)
 	}
-	if gotTarget != "host:predator-a0c1" || gotMaxWidth != "1280" || gotMaxDim != "1280" || gotQuality != "80" {
-		t.Fatalf("unexpected query params: target=%q maxWidth=%q maxDim=%q quality=%q", gotTarget, gotMaxWidth, gotMaxDim, gotQuality)
+	if gotTarget != "host:predator-a0c1" || gotMaxWidth != "1280" || gotMaxDim != "1280" || gotQuality != "80" || gotHop != "1" {
+		t.Fatalf("unexpected query/hop: target=%q maxWidth=%q maxDim=%q quality=%q hop=%q", gotTarget, gotMaxWidth, gotMaxDim, gotQuality, gotHop)
 	}
 
 	// 2. Raw image/jpeg response
@@ -396,5 +400,176 @@ func TestPebbleDaemonClientDesktopPermissions(t *testing.T) {
 	}
 	if gotReqBody["target"] != "host:predator-a0c1" || gotReqBody["permission"] != "screen_recording" || gotReqBody["openSettings"] != true {
 		t.Fatalf("unexpected request payload: %+v", gotReqBody)
+	}
+}
+
+func TestPebbleDaemonClientProxyDesktopRequestHTTPAndWebSocket(t *testing.T) {
+	const wantToken = "desktop-proxy-tok"
+
+	type capturedReq struct {
+		Method string
+		Path   string
+		Query  string
+		Auth   string
+		Origin string
+		Host   string
+		Hop    string
+		Body   string
+	}
+	reqCh := make(chan capturedReq, 4)
+
+	var upstreamURL string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/desktop/input":
+			body, _ := io.ReadAll(r.Body)
+			reqCh <- capturedReq{
+				Method: r.Method,
+				Path:   r.URL.Path,
+				Query:  r.URL.RawQuery,
+				Auth:   r.Header.Get("Authorization"),
+				Origin: r.Header.Get("Origin"),
+				Host:   r.Host,
+				Hop:    r.Header.Get(DesktopProxyHopHeader),
+				Body:   string(body),
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true,"proxied":true}`))
+		case "/api/desktop/v2/video/ws":
+			reqCh <- capturedReq{
+				Method: r.Method,
+				Path:   r.URL.Path,
+				Query:  r.URL.RawQuery,
+				Auth:   r.Header.Get("Authorization"),
+				Origin: r.Header.Get("Origin"),
+				Host:   r.Host,
+				Hop:    r.Header.Get(DesktopProxyHopHeader),
+			}
+			// Default AcceptOptions enforces same-origin check (Origin must match Host).
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "done")
+
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+
+			// Send binary frame downstream, then echo one client text message.
+			if err := conn.Write(ctx, websocket.MessageBinary, []byte{0xde, 0xad, 0xbe, 0xef}); err != nil {
+				return
+			}
+			msgType, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			_ = conn.Write(ctx, msgType, append([]byte("echo:"), data...))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	upstreamURL = upstream.URL
+	wantHost := strings.TrimPrefix(upstreamURL, "http://")
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL:    upstreamURL,
+		Token:      wantToken,
+		HTTPClient: upstream.Client(),
+	})
+
+	// 1. HTTP POST /api/desktop/input proxying.
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/desktop/input":
+			_ = client.ProxyDesktopRequest(w, r, "/api/desktop/input")
+		case "/ws/desktop/v2":
+			_ = client.ProxyDesktopRequest(w, r, "/api/desktop/v2/video/ws")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer proxySrv.Close()
+
+	httpReq, err := http.NewRequest(http.MethodPost, proxySrv.URL+"/api/desktop/input?target=host:predator-a0c1", strings.NewReader(`{"kind":"click","x":120,"y":240}`))
+	if err != nil {
+		t.Fatalf("new input req: %v", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Origin", "http://192.168.31.100:7890")
+
+	resp, err := http.DefaultClient.Do(httpReq)
+	if err != nil {
+		t.Fatalf("POST /api/desktop/input failed: %v", err)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(respBody), `"proxied":true`) {
+		t.Fatalf("unexpected input proxy response: code=%d body=%s", resp.StatusCode, string(respBody))
+	}
+
+	gotHTTP := <-reqCh
+	if gotHTTP.Method != http.MethodPost || gotHTTP.Path != "/api/desktop/input" || gotHTTP.Query != "target=host:predator-a0c1" {
+		t.Fatalf("unexpected upstream HTTP request: %+v", gotHTTP)
+	}
+	if gotHTTP.Auth != "Bearer "+wantToken || gotHTTP.Origin != upstreamURL || gotHTTP.Host != wantHost || gotHTTP.Hop != "1" {
+		t.Fatalf("unexpected upstream HTTP headers: auth=%q origin=%q host=%q hop=%q (want host=%q)", gotHTTP.Auth, gotHTTP.Origin, gotHTTP.Host, gotHTTP.Hop, wantHost)
+	}
+	if gotHTTP.Body != `{"kind":"click","x":120,"y":240}` {
+		t.Fatalf("unexpected upstream HTTP body: %q", gotHTTP.Body)
+	}
+
+	// 2. WebSocket Upgrade proxying with LAN Origin rewritten to upstreamURL.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(proxySrv.URL, "http") + "/ws/desktop/v2?target=host:predator-a0c1&preset=smooth"
+	conn, wsResp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Origin": []string{"http://192.168.31.100:7890"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("websocket dial through proxy failed: %v", err)
+	}
+	if wsResp != nil && wsResp.Body != nil {
+		wsResp.Body.Close()
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	gotWS := <-reqCh
+	if gotWS.Path != "/api/desktop/v2/video/ws" || gotWS.Query != "target=host:predator-a0c1&preset=smooth" {
+		t.Fatalf("unexpected upstream WS request: %+v", gotWS)
+	}
+	if gotWS.Auth != "Bearer "+wantToken || gotWS.Origin != upstreamURL || gotWS.Host != wantHost || gotWS.Hop != "1" {
+		t.Fatalf("unexpected upstream WS headers: auth=%q origin=%q host=%q hop=%q", gotWS.Auth, gotWS.Origin, gotWS.Host, gotWS.Hop)
+	}
+
+	msgType, binData, err := conn.Read(ctx)
+	if err != nil || msgType != websocket.MessageBinary || !bytes.Equal(binData, []byte{0xde, 0xad, 0xbe, 0xef}) {
+		t.Fatalf("unexpected binary frame: type=%v data=%x err=%v", msgType, binData, err)
+	}
+	if err := conn.Write(ctx, websocket.MessageText, []byte("ping-mesh")); err != nil {
+		t.Fatalf("ws write failed: %v", err)
+	}
+	msgType, echoData, err := conn.Read(ctx)
+	if err != nil || msgType != websocket.MessageText || string(echoData) != "echo:ping-mesh" {
+		t.Fatalf("unexpected echo frame: type=%v data=%q err=%v", msgType, string(echoData), err)
+	}
+
+	// 3. Unreachable upstream returns ErrPebbleDaemonUnreachable and 502.
+	closedSrv := httptest.NewServer(http.NewServeMux())
+	closedURL := closedSrv.URL
+	closedSrv.Close()
+
+	deadClient := NewPebbleDaemonClient(PebbleDaemonConfig{BaseURL: closedURL, Token: wantToken})
+	rec := httptest.NewRecorder()
+	err = deadClient.ProxyDesktopRequest(rec, httptest.NewRequest(http.MethodPost, "/api/desktop/input", nil), "/api/desktop/input")
+	if !errors.Is(err, ErrPebbleDaemonUnreachable) {
+		t.Fatalf("expected ErrPebbleDaemonUnreachable, got %v", err)
+	}
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("dead proxy status = %d, want 502", rec.Code)
 	}
 }

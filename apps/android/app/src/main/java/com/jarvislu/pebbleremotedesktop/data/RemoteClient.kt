@@ -145,24 +145,51 @@ class RemoteClient(context: Context) {
         else -> "ws://$baseUrl"
     }
 
-    private fun buildV2VideoWsUrl(
+    private fun normalizeTargetParam(target: String?): String? {
+        val clean = target?.trim().orEmpty()
+        if (clean.isEmpty() || clean.equals("local", ignoreCase = true)) return null
+        return clean
+    }
+
+    internal fun buildV2VideoWsUrl(
         baseUrl: String,
         displayId: String,
         codec: String,
         quality: String,
         fps: Int,
+        target: String? = null,
     ): String {
         val wsBase = toWsBase(baseUrl)
         val encDisplay = URLEncoder.encode(displayId.ifBlank { "main" }, "UTF-8")
         val encCodec = URLEncoder.encode(codec.ifBlank { "auto" }, "UTF-8")
         val encQuality = URLEncoder.encode(quality.ifBlank { "auto" }, "UTF-8")
-        return "$wsBase/ws/desktop/v2?display=$encDisplay&codec=$encCodec&quality=$encQuality&fps=${fps.coerceIn(5, 60)}"
+        val base = "$wsBase/ws/desktop/v2?display=$encDisplay&codec=$encCodec&quality=$encQuality&fps=${fps.coerceIn(5, 60)}"
+        val cleanTarget = normalizeTargetParam(target) ?: return base
+        return "$base&target=${URLEncoder.encode(cleanTarget, "UTF-8")}"
     }
 
-    private fun buildV2ControlWsUrl(baseUrl: String, displayId: String): String {
+    internal fun buildV2ControlWsUrl(
+        baseUrl: String,
+        displayId: String,
+        target: String? = null,
+    ): String {
         val wsBase = toWsBase(baseUrl)
         val encDisplay = URLEncoder.encode(displayId.ifBlank { "main" }, "UTF-8")
-        return "$wsBase/ws/desktop/control?display=$encDisplay"
+        val base = "$wsBase/ws/desktop/control?display=$encDisplay"
+        val cleanTarget = normalizeTargetParam(target) ?: return base
+        return "$base&target=${URLEncoder.encode(cleanTarget, "UTF-8")}"
+    }
+
+    internal fun buildV2AudioWsUrl(
+        baseUrl: String,
+        displayId: String = "main",
+        target: String? = null,
+    ): String {
+        val wsBase = toWsBase(baseUrl)
+        val encDisplay = URLEncoder.encode(displayId.ifBlank { "main" }, "UTF-8")
+        val base = "$wsBase/ws/desktop/audio?display=$encDisplay"
+        val cleanTarget = normalizeTargetParam(target) ?: return base
+        return "$base&target=${URLEncoder.encode(cleanTarget, "UTF-8")}"
     }
 
     private suspend inline fun <reified T> requestJson(
@@ -323,6 +350,7 @@ class RemoteClient(context: Context) {
         codec: String = "auto",
         quality: String = "auto",
         fps: Int = 30,
+        target: String? = null,
         callbacks: V2StreamCallbacks,
     ) {
         disconnectDesktopStream()
@@ -330,10 +358,10 @@ class RemoteClient(context: Context) {
         val normalized = normalizeBaseUrl(baseUrl)
 
         val videoReq = Request.Builder()
-            .url(buildV2VideoWsUrl(normalized, displayId, codec, quality, fps))
+            .url(buildV2VideoWsUrl(normalized, displayId, codec, quality, fps, target))
             .build()
         val controlReq = Request.Builder()
-            .url(buildV2ControlWsUrl(normalized, displayId))
+            .url(buildV2ControlWsUrl(normalized, displayId, target))
             .build()
 
         // Open Video WS and Control WS in parallel with zero serial HTTP blocking

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -568,5 +569,426 @@ func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
 	_ = json.Unmarshal(recRemoteReq.Body.Bytes(), &remoteReqRes)
 	if !remoteReqRes.OK || !remoteReqRes.OpenedSettings || remoteReqRes.Item.ID != "accessibility" {
 		t.Fatalf("unexpected remote permission request result: %+v", remoteReqRes)
+	}
+}
+
+func TestShouldProxyDesktopToPebble(t *testing.T) {
+	plainReq := httptest.NewRequest(http.MethodGet, "/ws/desktop/v2", nil)
+	hopReq := httptest.NewRequest(http.MethodGet, "/ws/desktop/v2", nil)
+	hopReq.Header.Set(bridge.DesktopProxyHopHeader, "1")
+
+	// 1. Unlinked standalone server never proxies.
+	standalone := New(Config{Version: "0.1.0", NodeID: "mac-mini", Hostname: "mac-mini.local"})
+	if standalone.shouldProxyDesktopToPebble(plainReq, "", false) ||
+		standalone.shouldProxyDesktopToPebble(plainReq, "local", true) ||
+		standalone.shouldProxyDesktopToPebble(plainReq, "host:predator-a0c1", false) {
+		t.Fatalf("standalone server must never proxy to pebble")
+	}
+
+	client := bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL: "http://127.0.0.1:3789",
+		Token:   "tok",
+	})
+
+	// 2. Linked server with nil desktop engine proxies both remote and local targets,
+	// unless X-Pebble-Desktop-Hop is already present.
+	linkedNoDesktop := New(Config{
+		Version:      "0.1.0",
+		NodeID:       "mac-mini",
+		Hostname:     "mac-mini.local",
+		PebbleClient: client,
+	})
+	if !linkedNoDesktop.shouldProxyDesktopToPebble(plainReq, "host:predator-a0c1", false) {
+		t.Fatalf("expected remote target to proxy")
+	}
+	if !linkedNoDesktop.shouldProxyDesktopToPebble(plainReq, "host:luks-macbook-pro-local-4693", true) {
+		t.Fatalf("expected remote MacBook target to proxy")
+	}
+	if !linkedNoDesktop.shouldProxyDesktopToPebble(plainReq, "", false) || !linkedNoDesktop.shouldProxyDesktopToPebble(plainReq, "local", true) {
+		t.Fatalf("expected local target with nil desktop engine to proxy")
+	}
+	if linkedNoDesktop.shouldProxyDesktopToPebble(hopReq, "local", false) ||
+		linkedNoDesktop.shouldProxyDesktopToPebble(hopReq, "local", true) ||
+		linkedNoDesktop.shouldProxyDesktopToPebble(hopReq, "host:predator-a0c1", false) {
+		t.Fatalf("expected X-Pebble-Desktop-Hop header to block loopback proxying")
+	}
+
+	// 3. Linked server with non-nil desktop engine checks exact required permissions per endpoint.
+	linkedWithDesktop := New(Config{
+		Version:      "0.1.0",
+		NodeID:       "mac-mini",
+		Hostname:     "mac-mini.local",
+		Desktop:      &desktop.Engine{},
+		PebbleClient: client,
+	})
+
+	// Screen Recording denied, Accessibility granted -> both video/audio and control/input proxy.
+	linkedWithDesktop.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "denied"},
+				{ID: "accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+	if !linkedWithDesktop.shouldProxyDesktopToPebble(plainReq, "local", false) || !linkedWithDesktop.shouldProxyDesktopToPebble(plainReq, "", true) {
+		t.Fatalf("expected local target to proxy when local screen_recording is denied")
+	}
+	if linkedWithDesktop.shouldProxyDesktopToPebble(hopReq, "local", false) {
+		t.Fatalf("expected X-Pebble-Desktop-Hop to prevent proxy even when local screen_recording is denied")
+	}
+
+	// Screen Recording granted, Accessibility denied -> video/audio stays local, control/input proxies!
+	linkedWithDesktop.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "granted"},
+				{ID: "accessibility", Status: "denied"},
+			},
+		}, nil
+	}
+	if linkedWithDesktop.shouldProxyDesktopToPebble(plainReq, "local", false) {
+		t.Fatalf("expected video/audio local target NOT to proxy when screen_recording is granted")
+	}
+	if !linkedWithDesktop.shouldProxyDesktopToPebble(plainReq, "local", true) {
+		t.Fatalf("expected control/input local target to proxy when accessibility is denied")
+	}
+	if linkedWithDesktop.shouldProxyDesktopToPebble(hopReq, "local", true) {
+		t.Fatalf("expected X-Pebble-Desktop-Hop to prevent control/input loopback proxy")
+	}
+
+	// Both Screen Recording and Accessibility granted -> local targets stay local, remote still proxies.
+	linkedWithDesktop.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "granted"},
+				{ID: "accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+	if linkedWithDesktop.shouldProxyDesktopToPebble(plainReq, "local", false) || linkedWithDesktop.shouldProxyDesktopToPebble(plainReq, "", true) {
+		t.Fatalf("expected local target NOT to proxy when both permissions are granted")
+	}
+	if !linkedWithDesktop.shouldProxyDesktopToPebble(plainReq, "host:predator-a0c1", false) {
+		t.Fatalf("expected remote target to still proxy when local permissions are granted")
+	}
+}
+
+func TestDesktopProxyHopHeaderPreventsLoopback(t *testing.T) {
+	var daemonHits atomic.Int32
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		daemonHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockDaemon.Close()
+
+	var localInputCount atomic.Int32
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL:    mockDaemon.URL,
+			Token:      "tok",
+			HTTPClient: mockDaemon.Client(),
+		}),
+	})
+	srv.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
+		return "", errors.New("macOS Screen Recording permission is denied")
+	}
+	srv.sendInputFn = func(_ context.Context, _ desktop.UnifiedInput) error {
+		localInputCount.Add(1)
+		return nil
+	}
+	srv.desktopV2 = v2.NewHandler(v2.Options{
+		Target:          "mac-mini",
+		CanonicalTarget: "mac-mini",
+		SendInput: func(ctx context.Context, ev desktop.UnifiedInput) error {
+			return srv.dispatchInput(ctx, ev)
+		},
+		Permissions: func(_ context.Context) v2.PermissionsState {
+			return v2.PermissionsState{ScreenRecording: "denied", Accessibility: "denied"}
+		},
+	})
+	srv.mux = http.NewServeMux()
+	srv.registerRoutes()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. GET /api/desktop/frame with X-Pebble-Desktop-Hop: 1 must NOT fall back to Pebble daemon.
+	frameReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/desktop/frame", nil)
+	frameReq.Header.Set(bridge.DesktopProxyHopHeader, "1")
+	frameResp, err := http.DefaultClient.Do(frameReq)
+	if err != nil {
+		t.Fatalf("GET /api/desktop/frame: %v", err)
+	}
+	frameResp.Body.Close()
+	if frameResp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("frame with hop header status = %d, want 503 (no fallback loop)", frameResp.StatusCode)
+	}
+
+	// 2. POST /api/desktop/input with X-Pebble-Desktop-Hop: 1 must dispatch locally and NOT proxy to Pebble daemon.
+	inputReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/desktop/input", strings.NewReader(`{"kind":"click","x":10,"y":20}`))
+	inputReq.Header.Set("Content-Type", "application/json")
+	inputReq.Header.Set(bridge.DesktopProxyHopHeader, "1")
+	inputResp, err := http.DefaultClient.Do(inputReq)
+	if err != nil {
+		t.Fatalf("POST /api/desktop/input: %v", err)
+	}
+	inputResp.Body.Close()
+	if inputResp.StatusCode != http.StatusOK {
+		t.Fatalf("input with hop header status = %d, want 200", inputResp.StatusCode)
+	}
+	if localInputCount.Load() != 1 {
+		t.Fatalf("expected 1 local input dispatch, got %d", localInputCount.Load())
+	}
+
+	// 3. GET /ws/desktop/control with X-Pebble-Desktop-Hop: 1 must hit local desktopV2 instead of proxying to Pebble daemon.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/desktop/control"
+	conn, wsResp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			bridge.DesktopProxyHopHeader: []string{"1"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial control WS with hop header failed: %v", err)
+	}
+	if wsResp != nil && wsResp.Body != nil {
+		wsResp.Body.Close()
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	_, rawHello, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read local control hello failed: %v", err)
+	}
+	var hello v2.ControlHelloMsg
+	if err := json.Unmarshal(rawHello, &hello); err != nil || hello.Target != "mac-mini" {
+		t.Fatalf("expected local desktopV2 hello for mac-mini, got %s (err=%v)", string(rawHello), err)
+	}
+
+	if hits := daemonHits.Load(); hits != 0 {
+		t.Fatalf("expected 0 upstream Pebble daemon hits when %s is set, got %d", bridge.DesktopProxyHopHeader, hits)
+	}
+}
+
+func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
+	const wantToken = "mesh-v2-secret"
+
+	type upstreamHit struct {
+		Path   string
+		Query  string
+		Auth   string
+		Origin string
+		Body   string
+	}
+	hits := make(chan upstreamHit, 16)
+
+	var mockDaemonURL string
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+wantToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/desktop/v2/video/ws", "/api/desktop/v2/control/ws", "/api/desktop/v2/audio/ws":
+			hits <- upstreamHit{
+				Path:   r.URL.Path,
+				Query:  r.URL.RawQuery,
+				Auth:   r.Header.Get("Authorization"),
+				Origin: r.Header.Get("Origin"),
+			}
+			// Default websocket.Accept validates same-origin against Host.
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "done")
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+
+			payload := map[string]string{
+				"upstreamPath": r.URL.Path,
+				"target":       r.URL.Query().Get("target"),
+			}
+			raw, _ := json.Marshal(payload)
+			_ = conn.Write(ctx, websocket.MessageText, raw)
+			// Keep open briefly until client closes or sends a message.
+			_, _, _ = conn.Read(ctx)
+		case "/api/desktop/input":
+			body, _ := io.ReadAll(r.Body)
+			hits <- upstreamHit{
+				Path:   r.URL.Path,
+				Query:  r.URL.RawQuery,
+				Auth:   r.Header.Get("Authorization"),
+				Origin: r.Header.Get("Origin"),
+				Body:   string(body),
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true,"proxied":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockDaemon.Close()
+	mockDaemonURL = mockDaemon.URL
+
+	linked := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL:    mockDaemonURL,
+			Token:      wantToken,
+			HTTPClient: mockDaemon.Client(),
+		}),
+	})
+
+	ts := httptest.NewServer(linked.Handler())
+	defer ts.Close()
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	// 1. All 6 V2 WebSocket routes proxy to their exact Pebble daemon upstream paths.
+	wsCases := []struct {
+		clientRoute  string
+		wantUpstream string
+		wantTarget   string
+	}{
+		{"/ws/desktop/v2?target=host:predator-a0c1&preset=smooth", "/api/desktop/v2/video/ws", "host:predator-a0c1"},
+		{"/api/desktop/v2/video?target=host:luks-macbook-pro-local-4693&preset=sharp", "/api/desktop/v2/video/ws", "host:luks-macbook-pro-local-4693"},
+		{"/ws/desktop/control?target=host:predator-a0c1", "/api/desktop/v2/control/ws", "host:predator-a0c1"},
+		{"/api/desktop/v2/control?target=host:predator-a0c1", "/api/desktop/v2/control/ws", "host:predator-a0c1"},
+		{"/ws/desktop/audio?target=host:predator-a0c1", "/api/desktop/v2/audio/ws", "host:predator-a0c1"},
+		{"/api/desktop/v2/audio?target=local", "/api/desktop/v2/audio/ws", "local"},
+	}
+
+	for _, tc := range wsCases {
+		t.Run("ws_proxy "+tc.clientRoute, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			conn, resp, err := websocket.Dial(ctx, wsBase+tc.clientRoute, &websocket.DialOptions{
+				HTTPHeader: http.Header{
+					"Origin": []string{"http://192.168.31.50:7890"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("dial %s failed: %v", tc.clientRoute, err)
+			}
+			if resp != nil && resp.Body != nil {
+				resp.Body.Close()
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "done")
+
+			_, raw, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("read %s failed: %v", tc.clientRoute, err)
+			}
+			var got struct {
+				UpstreamPath string `json:"upstreamPath"`
+				Target       string `json:"target"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("unmarshal ws payload: %v", err)
+			}
+			if got.UpstreamPath != tc.wantUpstream || got.Target != tc.wantTarget {
+				t.Fatalf("got %+v, want path=%s target=%s", got, tc.wantUpstream, tc.wantTarget)
+			}
+
+			hit := <-hits
+			if hit.Path != tc.wantUpstream || hit.Auth != "Bearer "+wantToken || hit.Origin != mockDaemonURL {
+				t.Fatalf("unexpected upstream hit: %+v", hit)
+			}
+		})
+	}
+
+	// 2. POST /api/desktop/input proxies via query param target AND JSON body target.
+	for _, tc := range []struct {
+		name  string
+		path  string
+		body  string
+		query string
+	}{
+		{
+			name:  "query target",
+			path:  "/api/desktop/input?target=host:predator-a0c1",
+			body:  `{"kind":"click","x":300,"y":400}`,
+			query: "target=host:predator-a0c1",
+		},
+		{
+			name:  "body target",
+			path:  "/api/desktop/input",
+			body:  `{"target":"host:luks-macbook-pro-local-4693","kind":"type","text":"hello"}`,
+			query: "",
+		},
+	} {
+		t.Run("input_proxy "+tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, ts.URL+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatalf("new req: %v", err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", "http://192.168.31.50:7890")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("POST %s failed: %v", tc.path, err)
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"proxied":true`) {
+				t.Fatalf("unexpected response: status=%d body=%s", resp.StatusCode, string(raw))
+			}
+
+			hit := <-hits
+			if hit.Path != "/api/desktop/input" || hit.Query != tc.query || hit.Body != tc.body || hit.Origin != mockDaemonURL {
+				t.Fatalf("unexpected upstream input hit: %+v", hit)
+			}
+		})
+	}
+
+	// 3. Standalone (unlinked) server dispatches local POST /api/desktop/input and rejects remote targets with 503.
+	var localInput desktop.UnifiedInput
+	standalone := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+	})
+	standalone.sendInputFn = func(_ context.Context, ev desktop.UnifiedInput) error {
+		localInput = ev
+		return nil
+	}
+
+	recLocal := doJSON(t, standalone.Handler(), http.MethodPost, "/api/desktop/input", map[string]any{
+		"kind": "click",
+		"x":    150,
+		"y":    250,
+	})
+	if recLocal.Code != http.StatusOK {
+		t.Fatalf("standalone local input status = %d, body = %s", recLocal.Code, recLocal.Body.String())
+	}
+	if localInput.Kind != "click" || localInput.X == nil || *localInput.X != 150 || localInput.Y == nil || *localInput.Y != 250 {
+		t.Fatalf("unexpected local dispatched input: %+v", localInput)
+	}
+
+	recRemoteInput := doJSON(t, standalone.Handler(), http.MethodPost, "/api/desktop/input?target=host:predator-a0c1", map[string]any{
+		"kind": "click",
+		"x":    10,
+		"y":    20,
+	})
+	if recRemoteInput.Code != http.StatusServiceUnavailable {
+		t.Fatalf("standalone remote input status = %d, want 503", recRemoteInput.Code)
+	}
+
+	recRemoteWS := httptest.NewRecorder()
+	standalone.Handler().ServeHTTP(recRemoteWS, httptest.NewRequest(http.MethodGet, "/ws/desktop/v2?target=host:predator-a0c1", nil))
+	if recRemoteWS.Code != http.StatusServiceUnavailable {
+		t.Fatalf("standalone remote WS status = %d, want 503", recRemoteWS.Code)
 	}
 }

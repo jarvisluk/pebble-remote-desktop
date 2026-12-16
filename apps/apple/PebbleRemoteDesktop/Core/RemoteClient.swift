@@ -52,6 +52,8 @@ final class RemoteClient: ObservableObject {
     let lanBrowser = LANDiscoveryBrowser()
 
     @Published var hostURLString: String
+    @Published var activeDesktopTarget: String? = nil
+    @Published var activeComputerName: String? = nil
     @Published var hostInfo: HostInfo?
     @Published var displays: [DisplayInfo] = []
     @Published var selectedDisplayID: String = "main"
@@ -140,10 +142,47 @@ final class RemoteClient: ObservableObject {
     func setHostURL(_ raw: String) {
         let normalized = Self.normalizeBaseURL(raw)
         hostURLString = normalized
+        activeDesktopTarget = nil
+        activeComputerName = nil
         UserDefaults.standard.set(normalized, forKey: Self.hostURLDefaultsKey)
         if shouldStayConnected {
             connect()
         }
+    }
+
+    func selectDesktopTarget(target: String?, name: String? = nil, os: String? = nil) {
+        let trimmed = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty || trimmed.lowercased() == "local" {
+            activeDesktopTarget = nil
+        } else {
+            activeDesktopTarget = trimmed
+        }
+
+        if let name {
+            let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanName.isEmpty {
+                activeComputerName = cleanName
+            }
+        } else if activeDesktopTarget == nil {
+            activeComputerName = hostInfo?.hostname
+        }
+
+        if let os {
+            let cleanOS = os.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanOS.isEmpty {
+                desktopSession.remotePlatform = cleanOS
+            }
+        } else if activeDesktopTarget == nil, let localOS = hostInfo?.os, !localOS.isEmpty {
+            desktopSession.remotePlatform = localOS
+        }
+
+        connect()
+    }
+
+    func connectToMeshPeer(_ peer: MeshPeer) {
+        let rawTarget = peer.desktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let target: String? = (peer.isSelf == true || rawTarget.isEmpty) ? nil : rawTarget
+        selectDesktopTarget(target: target, name: peer.cleanDisplayName, os: peer.os)
     }
 
     /// Immediately opens V2 Video WS (`/ws/desktop/v2`) + Control WS (`/ws/desktop/control`) in parallel
@@ -162,10 +201,17 @@ final class RemoteClient: ObservableObject {
         }
 
         let token = UserDefaults.standard.string(forKey: Self.meshSessionTokenDefaultsKey)
+        let effectiveTarget: String? = {
+            let trimmed = activeDesktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty || trimmed.lowercased() == "local" {
+                return nil
+            }
+            return trimmed
+        }()
         let config = PebbleDesktopConnectionConfig(
             hostURL: baseURL,
             token: token,
-            target: nil,
+            target: effectiveTarget,
             preset: desktopSession.preset,
             viewOnly: desktopSession.viewOnly,
             videoPath: "/ws/desktop/v2",
@@ -196,7 +242,11 @@ final class RemoteClient: ObservableObject {
             let info: HostInfo = try await requestJSON(method: "GET", path: "/api/info")
             hostInfo = info
             displays = info.displays
-            if !info.os.isEmpty {
+            let isRemoteMeshTarget: Bool = {
+                let trimmed = activeDesktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return !trimmed.isEmpty && trimmed.lowercased() != "local"
+            }()
+            if !isRemoteMeshTarget && !info.os.isEmpty {
                 desktopSession.remotePlatform = info.os
             }
             if !displays.isEmpty && !displays.contains(where: { $0.id == selectedDisplayID }) {
@@ -391,6 +441,8 @@ final class RemoteClient: ObservableObject {
 
         let resolvedHost = Self.normalizeBaseURL(bootstrap.hostUrl.isEmpty ? parsed.hostUrl : bootstrap.hostUrl)
         hostURLString = resolvedHost
+        activeDesktopTarget = nil
+        activeComputerName = nil
         UserDefaults.standard.set(resolvedHost, forKey: Self.hostURLDefaultsKey)
         if !bootstrap.sessionToken.isEmpty {
             UserDefaults.standard.set(bootstrap.sessionToken, forKey: Self.meshSessionTokenDefaultsKey)

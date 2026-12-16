@@ -15,6 +15,7 @@
     peers: [],
     activePeer: null,
     activeTarget: 'local',
+    activeDesktopTarget: 'local',
     previewTimer: null,
 
     // macOS Permissions (GET /api/desktop/permissions)
@@ -24,8 +25,11 @@
       accessibility: 'unknown',
     },
 
-    // Transport
+    // Transport (Desktop V2 Video, Control, Audio WebSockets + HTTP Fallback)
     ws: null,
+    controlWs: null,
+    audioWs: null,
+    controlInputSeq: 0,
     transportMode: 'connecting', // 'ws' | 'http' | 'connecting' | 'offline'
     reconnectTimer: null,
     reconnectAttempts: 0,
@@ -406,9 +410,46 @@
     }
   }
 
+  function getActiveDesktopTarget() {
+    const raw = String(state.activeDesktopTarget || state.activeTarget || '').trim();
+    return raw || 'local';
+  }
+
+  function setActiveDesktopTarget(target) {
+    const resolved = String(target || '').trim() || 'local';
+    state.activeDesktopTarget = resolved;
+    state.activeTarget = resolved;
+    return resolved;
+  }
+
+  function buildDesktopWsUrl(path, extraParams = {}) {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const params = new URLSearchParams();
+    params.set('target', getActiveDesktopTarget());
+    if (state.selectedDisplay) params.set('display', state.selectedDisplay);
+    Object.entries(extraParams).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        params.set(key, String(value));
+      }
+    });
+    return `${proto}//${location.host}${path}?${params.toString()}`;
+  }
+
+  function buildDesktopFrameUrl(target, extraParams = {}) {
+    const resolvedTarget = String(target || getActiveDesktopTarget()).trim() || 'local';
+    const params = new URLSearchParams();
+    params.set('target', resolvedTarget);
+    Object.entries(extraParams).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        params.set(key, String(value));
+      }
+    });
+    return `/api/desktop/frame?${params.toString()}`;
+  }
+
   function showComputersHome() {
     state.activePeer = null;
-    state.activeTarget = 'local';
+    setActiveDesktopTarget('local');
     setView('computers');
     loadMeshPeers();
   }
@@ -416,8 +457,12 @@
   function openComputerSession(peer) {
     const target = getPeerTarget(peer);
     const name = getCleanPeerName(peer);
+    const targetChanged = target !== getActiveDesktopTarget();
     state.activePeer = peer;
-    state.activeTarget = target;
+    setActiveDesktopTarget(target);
+    if (targetChanged) {
+      state.selectedDisplay = '';
+    }
     state.hasReceivedFrame = false;
 
     el.hostBadge.textContent = name;
@@ -436,7 +481,8 @@
     const dt = String(peer.desktopTarget || '').trim();
     if (dt) return dt;
     const pid = String(peer.peerId || peer.id || '').trim();
-    return pid ? `host:${pid}` : 'local';
+    if (!pid) return 'local';
+    return pid.startsWith('host:') ? pid : `host:${pid}`;
   }
 
   function getCleanPeerName(peer) {
@@ -602,7 +648,7 @@
       const imgEl = card.querySelector('.computer-preview');
       if (!imgEl) return;
 
-      const url = `/api/desktop/frame?target=${encodeURIComponent(target)}&quality=65&t=${ts}`;
+      const url = buildDesktopFrameUrl(target, { quality: 65, t: ts });
       const loader = new Image();
       loader.onload = () => {
         if (!card.isConnected) return;
@@ -759,15 +805,27 @@
     renderPermissionsBanner();
   }
 
+  function normalizePermissionFlag(val) {
+    if (typeof val === 'boolean') return val;
+    if (typeof val === 'string') {
+      const lower = val.trim().toLowerCase();
+      if (lower === 'granted') return true;
+      if (lower === 'denied' || lower === 'restricted') return false;
+    }
+    return undefined;
+  }
+
   function updatePermissionsUI(perms) {
-    if (typeof perms.screenRecording === 'boolean') {
-      state.permissionsItems.screen_recording = perms.screenRecording ? 'granted' : 'denied';
+    if (!perms || typeof perms !== 'object') return;
+    const screenVal = normalizePermissionFlag(perms.screenRecording ?? perms.screen_recording);
+    if (typeof screenVal === 'boolean') {
+      state.permissionsItems.screen_recording = screenVal ? 'granted' : 'denied';
       setStatusPill(
         el.permScreenPill,
-        perms.screenRecording ? 'ok' : 'err',
-        perms.screenRecording ? 'Screen OK' : 'Screen Denied'
+        screenVal ? 'ok' : 'err',
+        screenVal ? 'Screen OK' : 'Screen Denied'
       );
-      if (!perms.screenRecording && state.view === 'desktop' && state.activeTarget === 'local') {
+      if (!screenVal && state.view === 'desktop' && getActiveDesktopTarget() === 'local') {
         state.screenPermissionBlocked = true;
         showOverlay(
           'Screen Recording Permission Required',
@@ -775,12 +833,13 @@
         );
       }
     }
-    if (typeof perms.accessibility === 'boolean') {
-      state.permissionsItems.accessibility = perms.accessibility ? 'granted' : 'denied';
+    const axVal = normalizePermissionFlag(perms.accessibility);
+    if (typeof axVal === 'boolean') {
+      state.permissionsItems.accessibility = axVal ? 'granted' : 'denied';
       setStatusPill(
         el.permAxPill,
-        perms.accessibility ? 'ok' : 'warn',
-        perms.accessibility ? 'AX OK' : 'AX Denied'
+        axVal ? 'ok' : 'warn',
+        axVal ? 'AX OK' : 'AX Denied'
       );
     }
     renderPermissionsBanner();
@@ -954,11 +1013,11 @@
       if (state.pollInFlight || state.transportMode === 'ws' || state.view !== 'desktop') return;
       state.pollInFlight = true;
       try {
-        const params = new URLSearchParams();
-        if (state.activeTarget) params.set('target', state.activeTarget);
-        if (state.selectedDisplay) params.set('display', state.selectedDisplay);
-        params.set('t', String(Date.now()));
-        const res = await fetch(`/api/desktop/frame?${params.toString()}`, { cache: 'no-store' });
+        const frameUrl = buildDesktopFrameUrl(getActiveDesktopTarget(), {
+          display: state.selectedDisplay,
+          t: Date.now(),
+        });
+        const res = await fetch(frameUrl, { cache: 'no-store' });
         if (res.status === 503) {
           let payload = {};
           try { payload = await res.json(); } catch {}
@@ -989,6 +1048,15 @@
     state.pollTimer = setInterval(fetchOnce, intervalMs);
   }
 
+  function closeSocketSafely(socket) {
+    if (!socket) return;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try { socket.close(); } catch {}
+  }
+
   function disconnectStream() {
     if (state.reconnectTimer) {
       clearTimeout(state.reconnectTimer);
@@ -998,12 +1066,107 @@
     if (state.ws) {
       const old = state.ws;
       state.ws = null;
-      old.onopen = null;
-      old.onmessage = null;
-      old.onerror = null;
-      old.onclose = null;
-      try { old.close(); } catch {}
+      closeSocketSafely(old);
     }
+    if (state.controlWs) {
+      const old = state.controlWs;
+      state.controlWs = null;
+      closeSocketSafely(old);
+    }
+    if (state.audioWs) {
+      const old = state.audioWs;
+      state.audioWs = null;
+      closeSocketSafely(old);
+    }
+  }
+
+  async function handleVideoBinaryMessage(data) {
+    let buf = data;
+    if (data instanceof Blob) {
+      buf = await data.arrayBuffer();
+    }
+    if (!(buf instanceof ArrayBuffer) || buf.byteLength === 0) return;
+
+    const bytes = new Uint8Array(buf);
+    // Desktop V2 36-byte big-endian FrameHeader:
+    // [0] version (0x02), [1] msgType (0x03=StillJPEG), [2] codec (0x03=JPEG), [20..23] payloadLen
+    if (bytes.byteLength >= 36 && bytes[0] === 0x02) {
+      const msgType = bytes[1];
+      const codec = bytes[2];
+      const view = new DataView(buf);
+      const payloadLen = view.getUint32(20, false);
+      const payloadEnd = Math.min(bytes.byteLength, 36 + payloadLen);
+      if ((msgType === 0x03 || codec === 0x03) && payloadEnd > 36) {
+        const jpegPayload = bytes.subarray(36, payloadEnd);
+        await renderFrameBlob(new Blob([jpegPayload], { type: 'image/jpeg' }));
+      }
+      return;
+    }
+
+    // Raw JPEG fallback (SOI marker 0xFF 0xD8)
+    if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+      await renderFrameBlob(new Blob([bytes], { type: 'image/jpeg' }));
+    }
+  }
+
+  function connectControlChannel() {
+    const controlWsUrl = buildDesktopWsUrl('/ws/desktop/control');
+    let controlWs;
+    try {
+      controlWs = new WebSocket(controlWsUrl);
+    } catch {
+      return;
+    }
+
+    state.controlWs = controlWs;
+
+    controlWs.onmessage = (event) => {
+      if (state.controlWs !== controlWs) return;
+      if (typeof event.data === 'string') {
+        handleWsStatusMessage(event.data);
+      }
+    };
+
+    controlWs.onerror = () => {
+      // Keep video stream running even if control socket encounters an error
+    };
+
+    controlWs.onclose = () => {
+      if (state.controlWs === controlWs) {
+        state.controlWs = null;
+      }
+    };
+  }
+
+  function connectAudioChannel() {
+    const audioWsUrl = buildDesktopWsUrl('/ws/desktop/audio');
+    let audioWs;
+    try {
+      audioWs = new WebSocket(audioWsUrl);
+    } catch {
+      return;
+    }
+
+    audioWs.binaryType = 'arraybuffer';
+    state.audioWs = audioWs;
+
+    audioWs.onmessage = (event) => {
+      if (state.audioWs !== audioWs) return;
+      if (typeof event.data === 'string') {
+        // Optional JSON audio status/pong messages
+        try { JSON.parse(event.data); } catch {}
+      }
+    };
+
+    audioWs.onerror = () => {
+      // Audio is optional; never disrupt video/control on audio errors
+    };
+
+    audioWs.onclose = () => {
+      if (state.audioWs === audioWs) {
+        state.audioWs = null;
+      }
+    };
   }
 
   function connectStream() {
@@ -1012,23 +1175,25 @@
     state.transportMode = 'connecting';
     setStatusPill(el.connPill, 'warn', 'Connecting');
 
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const params = new URLSearchParams();
-    if (state.activeTarget) params.set('target', state.activeTarget);
-    if (state.selectedDisplay) params.set('display', state.selectedDisplay);
-    params.set('fps', String(state.fps));
-    const wsUrl = `${proto}//${location.host}/ws/desktop?${params.toString()}`;
+    const videoWsUrl = buildDesktopWsUrl('/ws/desktop/v2', {
+      codec: 'jpeg',
+      fps: state.fps,
+    });
+
+    // Open V2 control and audio WebSockets in parallel with video, all carrying ?target=<activeDesktopTarget>
+    connectControlChannel();
+    connectAudioChannel();
 
     let ws;
     try {
-      ws = new WebSocket(wsUrl);
+      ws = new WebSocket(videoWsUrl);
     } catch {
       startHttpFallback();
       scheduleReconnect();
       return;
     }
 
-    ws.binaryType = 'blob';
+    ws.binaryType = 'arraybuffer';
     state.ws = ws;
 
     ws.onopen = () => {
@@ -1041,10 +1206,8 @@
 
     ws.onmessage = (event) => {
       if (state.ws !== ws) return;
-      if (event.data instanceof Blob) {
-        renderFrameBlob(event.data);
-      } else if (event.data instanceof ArrayBuffer) {
-        renderFrameBlob(new Blob([event.data], { type: 'image/jpeg' }));
+      if (event.data instanceof ArrayBuffer || event.data instanceof Blob) {
+        handleVideoBinaryMessage(event.data);
       } else if (typeof event.data === 'string') {
         handleWsStatusMessage(event.data);
       }
@@ -1073,15 +1236,16 @@
     if (msg.permissions) {
       updatePermissionsUI(msg.permissions);
     }
-    if (msg.permissionRequired) {
+    const errText = msg.message || msg.error || '';
+    if (msg.permissionRequired || msg.code === 'screen_recording_denied') {
       state.screenPermissionBlocked = true;
       setStatusPill(el.permScreenPill, 'err', 'Screen Denied');
       showOverlay(
         'Screen Recording Permission Required',
-        msg.error || 'Enable Screen Recording permission in macOS System Settings and click Reconnect.'
+        errText || 'Enable Screen Recording permission in macOS System Settings and click Reconnect.'
       );
-    } else if (msg.error && !state.hasReceivedFrame) {
-      showOverlay('Stream Status', msg.error);
+    } else if ((msg.type === 'error' || msg.error) && errText && !state.hasReceivedFrame) {
+      showOverlay('Stream Status', errText);
     }
   }
 
@@ -1098,12 +1262,14 @@
   }
 
   // ---------------------------------------------------------------------------
-  // HID Input Forwarding (Mouse & Keyboard)
+  // HID Input Forwarding (Mouse & Keyboard over /ws/desktop/control)
   // ---------------------------------------------------------------------------
   function sendHid(payload) {
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    if (!state.controlWs || state.controlWs.readyState !== WebSocket.OPEN) return;
     try {
-      state.ws.send(JSON.stringify(payload));
+      state.controlInputSeq += 1;
+      const msg = payload.id !== undefined ? payload : { id: state.controlInputSeq, ...payload };
+      state.controlWs.send(JSON.stringify(msg));
     } catch {
       // Ignore send errors on closing socket
     }
@@ -1160,7 +1326,7 @@
         state.mouseMoveRaf = requestAnimationFrame(() => {
           state.mouseMoveRaf = 0;
           if (state.pendingMouseMove) {
-            sendHid({ type: 'mouse_move', x: state.pendingMouseMove.x, y: state.pendingMouseMove.y });
+            sendHid({ type: 'mouse_move', nx: state.pendingMouseMove.x, ny: state.pendingMouseMove.y });
             state.pendingMouseMove = null;
           }
         });
@@ -1174,8 +1340,8 @@
       if (!coords) return;
       sendHid({
         type: 'mouse_down',
-        x: coords.x,
-        y: coords.y,
+        nx: coords.x,
+        ny: coords.y,
         button: mapMouseButton(e.button),
       });
     });
@@ -1185,8 +1351,8 @@
       if (!coords) return;
       sendHid({
         type: 'mouse_up',
-        x: coords.x,
-        y: coords.y,
+        nx: coords.x,
+        ny: coords.y,
         button: mapMouseButton(e.button),
       });
     });
@@ -1197,8 +1363,8 @@
       if (!coords) return;
       sendHid({
         type: 'mouse_wheel',
-        x: coords.x,
-        y: coords.y,
+        nx: coords.x,
+        ny: coords.y,
         deltaX: Math.round(e.deltaX),
         deltaY: Math.round(e.deltaY),
       });
@@ -1239,6 +1405,10 @@
         type: 'key_down',
         key: e.key,
         code: e.code,
+        shift: e.shiftKey,
+        ctrl: e.ctrlKey,
+        alt: e.altKey,
+        meta: e.metaKey,
         modifiers: getEventModifiers(e),
       });
     });
@@ -1252,6 +1422,10 @@
         type: 'key_up',
         key: e.key,
         code: e.code,
+        shift: e.shiftKey,
+        ctrl: e.ctrlKey,
+        alt: e.altKey,
+        meta: e.metaKey,
         modifiers: getEventModifiers(e),
       });
     });

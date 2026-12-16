@@ -52,6 +52,10 @@ class RemoteAppState(
 
     var hostUrl by mutableStateOf(client.getSavedHostUrl())
         private set
+    var activeDesktopTarget by mutableStateOf<String?>(null)
+        private set
+    var activeComputerName by mutableStateOf<String?>(null)
+        private set
 
     // Host Info & Displays
     var hostInfo by mutableStateOf<HostInfoResponse?>(null)
@@ -254,9 +258,20 @@ class RemoteAppState(
 
     fun updateHostUrl(newUrl: String) {
         peerSwitchStatusMessage = null
+        activeDesktopTarget = null
+        activeComputerName = null
         previewFrames.clear()
         hostUrl = client.saveHostUrl(newUrl)
         refreshAllAndConnect()
+    }
+
+    fun selectDesktopTarget(target: String?, name: String? = null) {
+        val clean = target?.trim().orEmpty()
+        activeDesktopTarget = if (clean.isEmpty() || clean.equals("local", ignoreCase = true)) null else clean
+        activeComputerName = name?.trim()?.takeIf { it.isNotBlank() }
+            ?: if (activeDesktopTarget == null) hostInfo?.hostname?.takeIf { it.isNotBlank() } else null
+        peerSwitchStatusMessage = null
+        connectStream()
     }
 
     fun refreshAllAndConnect() {
@@ -356,6 +371,7 @@ class RemoteAppState(
             codec = requestedCodec,
             quality = "auto",
             fps = targetFps,
+            target = activeDesktopTarget,
             callbacks = V2StreamCallbacks(
                 onVideoOpen = {
                     scope.launch(Dispatchers.Main) {
@@ -712,6 +728,8 @@ class RemoteAppState(
                 val bootstrap = client.joinViaPairingUri(parsed.rawUri)
                 lastBootstrap = bootstrap
                 val targetHost = bootstrap.hostUrl.ifBlank { parsed.hostUrl }
+                activeDesktopTarget = null
+                activeComputerName = null
                 hostUrl = client.saveHostUrl(targetHost)
                 if (bootstrap.peers.isNotEmpty()) {
                     meshPeers = bootstrap.peers
@@ -815,15 +833,35 @@ class RemoteAppState(
             (activeNode.isNotEmpty() && (peer.peerId.equals(activeNode, ignoreCase = true) || peer.id.equals(activeNode, ignoreCase = true)))
 
         if (isActivePeer) {
-            if (streamStatus != StreamStatus.Connected) {
+            if (activeDesktopTarget != null) {
+                selectDesktopTarget(target = null, name = peer.displayName)
+            } else if (streamStatus != StreamStatus.Connected) {
                 refreshAllAndConnect()
             }
             onOpenDesktop()
             return
         }
 
+        // Route online Pebble Mesh computers directly through the connected Mesh gateway proxy
+        // using ?target=<desktopTarget> — no standalone :7890 daemon required on the remote computer.
+        val meshTarget = peer.resolvedDesktopTarget
+        if (peer.online && meshTarget.isNotBlank()) {
+            selectDesktopTarget(target = meshTarget, name = peer.displayName)
+            onOpenDesktop()
+            return
+        }
+
+        if (!peer.online && peer.desktopTarget.isNotBlank()) {
+            peerSwitchStatusMessage = "${peer.displayName} is currently offline on Pebble Mesh. Wake ${peer.displayName} to connect."
+            return
+        }
+
         if (targetUrl.isBlank()) {
-            peerSwitchStatusMessage = "${peer.displayName}: remote desktop daemon (:7890) endpoint is not available yet."
+            peerSwitchStatusMessage = if (peer.online) {
+                "${peer.displayName}: remote desktop target is not available yet."
+            } else {
+                "${peer.displayName} is currently offline on Pebble Mesh. Wake ${peer.displayName} to connect."
+            }
             return
         }
 
@@ -835,6 +873,8 @@ class RemoteAppState(
             try {
                 val info = client.getInfo(targetUrl)
                 previewFrames.clear()
+                activeDesktopTarget = null
+                activeComputerName = null
                 hostUrl = client.saveHostUrl(targetUrl)
                 hostInfo = info
                 peerSwitchStatusMessage = null

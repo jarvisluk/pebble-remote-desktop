@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,6 +28,10 @@ const (
 	// DefaultRemoteDesktopPort is the default port used when constructing
 	// remote host URLs for Pebble Mesh peers.
 	DefaultRemoteDesktopPort = "7890"
+
+	// DesktopProxyHopHeader is set on proxied desktop requests to prevent infinite
+	// bidirectional fallback loops between pebble-remote-desktop and Pebble host-daemon.
+	DesktopProxyHopHeader = "X-Pebble-Desktop-Hop"
 
 	defaultPebbleHTTPTimeout = 5 * time.Second
 	maxVaultProxyBodyBytes   = 4 << 20  // 4 MiB
@@ -510,6 +515,83 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 	return nil
 }
 
+// ProxyDesktopRequest reverse-proxies a desktop HTTP or WebSocket upgrade
+// request (e.g. V2 video/control/audio streams or POST /api/desktop/input)
+// to upstreamPath on the linked local Pebble host-daemon.
+//
+// It preserves query parameters, sets Authorization: Bearer <token> when
+// configured, rewrites Host and Origin to the local Pebble daemon URL so
+// bot-hub's same-origin WebSocket check succeeds for LAN/mobile clients, and
+// uses FlushInterval: -1 for zero-latency streaming.
+func (c *PebbleDaemonClient) ProxyDesktopRequest(w http.ResponseWriter, r *http.Request, upstreamPath string) error {
+	if c == nil || c.baseURL == "" {
+		return ErrPebbleDaemonUnreachable
+	}
+
+	targetURL, err := url.Parse(c.baseURL)
+	if err != nil || targetURL.Scheme == "" || targetURL.Host == "" {
+		return fmt.Errorf("%w: invalid pebble daemon base URL %q", ErrPebbleDaemonUnreachable, c.baseURL)
+	}
+
+	path := strings.TrimSpace(upstreamPath)
+	if path == "" {
+		path = r.URL.Path
+	} else if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+
+	var proxyErr error
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = targetURL.Scheme
+			pr.Out.URL.Host = targetURL.Host
+			pr.Out.Host = targetURL.Host
+			pr.Out.URL.Path = path
+			pr.Out.URL.RawPath = ""
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
+
+			if c.token != "" {
+				pr.Out.Header.Set("Authorization", "Bearer "+c.token)
+			}
+			// Mark proxied hop to prevent bidirectional fallback loops.
+			pr.Out.Header.Set(DesktopProxyHopHeader, "1")
+			// Rewrite Origin to the local Pebble daemon base URL so bot-hub's
+			// WebSocket origin check accepts LAN/mobile/web clients.
+			pr.Out.Header.Set("Origin", c.baseURL)
+		},
+		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			// Avoid duplicating CORS headers when lanCORSMiddleware already set them.
+			if w.Header().Get("Access-Control-Allow-Origin") != "" {
+				resp.Header.Del("Access-Control-Allow-Origin")
+				resp.Header.Del("Access-Control-Allow-Methods")
+				resp.Header.Del("Access-Control-Allow-Headers")
+				resp.Header.Del("Access-Control-Allow-Credentials")
+			}
+			return nil
+		},
+		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, err error) {
+			proxyErr = err
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			http.Error(rw, fmt.Sprintf("pebble daemon proxy error: %v", err), http.StatusBadGateway)
+		},
+	}
+	if c.httpClient != nil && c.httpClient.Transport != nil {
+		proxy.Transport = c.httpClient.Transport
+	}
+
+	proxy.ServeHTTP(w, r)
+	if proxyErr != nil {
+		if errors.Is(proxyErr, context.Canceled) {
+			return proxyErr
+		}
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, proxyErr)
+	}
+	return nil
+}
+
 // RevealVaultItem calls POST /api/vault/items/{id}/reveal on the linked Pebble daemon.
 func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (map[string]any, int, error) {
 	if c == nil || c.baseURL == "" {
@@ -566,6 +648,7 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
 	req.Header.Set("Accept", "application/json, image/jpeg")
+	req.Header.Set(DesktopProxyHopHeader, "1")
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}

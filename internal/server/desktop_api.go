@@ -1,14 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
@@ -110,6 +114,114 @@ func isRemoteDesktopTarget(target string) bool {
 	return t != "" && !strings.EqualFold(t, "local")
 }
 
+func isRemoteMeshTarget(target string) bool {
+	return isRemoteDesktopTarget(target)
+}
+
+func hasDesktopProxyHop(r *http.Request) bool {
+	return r != nil && strings.TrimSpace(r.Header.Get(bridge.DesktopProxyHopHeader)) != ""
+}
+
+func (s *Server) shouldProxyDesktopToPebble(r *http.Request, target string, requireAccessibility bool) bool {
+	if s.pebbleClient == nil {
+		return false
+	}
+	if hasDesktopProxyHop(r) {
+		return false
+	}
+	if isRemoteMeshTarget(target) {
+		return true
+	}
+	if s.desktop == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	resp, err := s.inspectLocalPermissions(ctx)
+	if err != nil || resp == nil {
+		return true
+	}
+	perms := permissionsSummaryFromResponse(resp)
+	if requireAccessibility {
+		return !perms.Accessibility || !perms.ScreenRecording
+	}
+	return !perms.ScreenRecording
+}
+
+func (s *Server) handleDesktopVideoWS(w http.ResponseWriter, r *http.Request) {
+	s.serveDesktopV2Stream(w, r, "/api/desktop/v2/video/ws", false, s.desktopV2.ServeVideoWS)
+}
+
+func (s *Server) handleDesktopControlWS(w http.ResponseWriter, r *http.Request) {
+	s.serveDesktopV2Stream(w, r, "/api/desktop/v2/control/ws", true, s.desktopV2.ServeControlWS)
+}
+
+func (s *Server) handleDesktopAudioWS(w http.ResponseWriter, r *http.Request) {
+	s.serveDesktopV2Stream(w, r, "/api/desktop/v2/audio/ws", false, s.desktopV2.ServeAudioWS)
+}
+
+func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, upstreamPath string, requireAccessibility bool, localHandler http.HandlerFunc) {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if s.shouldProxyDesktopToPebble(r, target, requireAccessibility) {
+		_ = s.pebbleClient.ProxyDesktopRequest(w, r, upstreamPath)
+		return
+	}
+	if isRemoteMeshTarget(target) {
+		writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
+		return
+	}
+	localHandler(w, r)
+}
+
+func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
+	var bodyBytes []byte
+	if r.Body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		_ = r.Body.Close()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "failed to read request body")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		r.ContentLength = int64(len(bodyBytes))
+	}
+
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if target == "" && len(bodyBytes) > 0 {
+		var envelope struct {
+			Target string `json:"target"`
+		}
+		if err := json.Unmarshal(bodyBytes, &envelope); err == nil {
+			target = strings.TrimSpace(envelope.Target)
+		}
+	}
+
+	if s.shouldProxyDesktopToPebble(r, target, true) {
+		_ = s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/input")
+		return
+	}
+	if isRemoteMeshTarget(target) {
+		writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
+		return
+	}
+
+	var ev desktop.UnifiedInput
+	if err := json.Unmarshal(bodyBytes, &ev); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if strings.TrimSpace(ev.Kind) == "" {
+		writeError(w, http.StatusBadRequest, "input kind is required")
+		return
+	}
+	if err := s.dispatchInput(r.Context(), ev); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func parseMaxWidthParam(r *http.Request, defaultVal int) int {
 	raw := strings.TrimSpace(r.URL.Query().Get("maxWidth"))
 	if raw == "" {
@@ -190,7 +302,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 
 	// Remote Mesh target: proxy directly via linked Pebble host-daemon.
 	if isRemoteDesktopTarget(target) {
-		if s.pebbleClient == nil {
+		if s.pebbleClient == nil || hasDesktopProxyHop(r) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"error":              "pebble host-daemon is not linked for remote target",
 				"permissionRequired": false,
@@ -233,7 +345,8 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 
 	// Automatic fallback to linked local Pebble host-daemon when local capture fails
 	// (e.g., unsigned CLI binary lacks macOS Screen Recording TCC grant) or is unavailable.
-	if s.pebbleClient != nil {
+	// Skip fallback if X-Pebble-Desktop-Hop is already present to prevent proxy loops.
+	if s.pebbleClient != nil && !hasDesktopProxyHop(r) {
 		if imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(r.Context(), "local", maxWidth, quality); proxyErr == nil && len(imgBytes) > 0 {
 			writeJPEGFrame(w, imgBytes)
 			return
