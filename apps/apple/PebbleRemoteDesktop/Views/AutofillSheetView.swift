@@ -566,7 +566,7 @@ struct AutofillSheetView: View {
         errorMessage = nil
         defer { isExecuting = false }
 
-        if client.remoteSettings.requireBiometricAutofill {
+        if client.biometricLockEnabled {
             let authenticated = await BiometricGuard.authenticate(
                 reason: "Confirm zero-clipboard autofill injection"
             )

@@ -33,6 +33,18 @@ struct RootView: View {
     @State private var isDesktopFullscreen = true
     @State private var showAutofillSheet = false
     @State private var showAddDeviceSheet = false
+    @State private var addDeviceStartScan = false
+
+    private var hasExplicitTabLaunchArg: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("--tab-vault") || args.contains("--tab-settings")
+    }
+
+    private var shouldShowOnboardingGate: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--onboarding") { return true }
+        return !client.hasConfiguredHost && !hasExplicitTabLaunchArg
+    }
 
     @State private var selectedTab: RootDestination = {
         let args = ProcessInfo.processInfo.arguments
@@ -50,17 +62,25 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if horizontalSizeClass == .regular {
+            if shouldShowOnboardingGate {
+                PairingOnboardingView(isGate: true)
+            } else if horizontalSizeClass == .regular {
                 iPadSidebarLayout
             } else {
                 compactTabLayout
             }
         }
         .tint(PebbleTheme.accent)
-        .sheet(isPresented: $showAddDeviceSheet) {
-            AddDeviceSheetView(onConnected: {
-                isSessionPresented = true
-            })
+        .sheet(isPresented: $showAddDeviceSheet, onDismiss: {
+            addDeviceStartScan = false
+        }) {
+            PairingOnboardingView(
+                isGate: false,
+                startScan: addDeviceStartScan,
+                onConnected: {
+                    showAddDeviceSheet = false
+                }
+            )
             .environmentObject(client)
         }
         .fullScreenCover(isPresented: $isSessionPresented) {
@@ -191,6 +211,11 @@ struct RootView: View {
                 isSessionPresented = true
             },
             onOpenAddDevice: {
+                addDeviceStartScan = false
+                showAddDeviceSheet = true
+            },
+            onRePairScan: {
+                addDeviceStartScan = true
                 showAddDeviceSheet = true
             },
             onOpenHostSettings: {
@@ -201,15 +226,9 @@ struct RootView: View {
         .navigationTitle("Computers")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                PebbleMascotView(
-                    size: 26,
-                    mood: client.isConnected ? .connected : (client.connectionError != nil ? .error : .idle)
-                )
-                .frame(width: 26, height: 26)
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    addDeviceStartScan = false
                     showAddDeviceSheet = true
                 } label: {
                     Image(systemName: "plus")
