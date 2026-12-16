@@ -1,0 +1,295 @@
+/**
+ * Desktop V2 Binary Wire Protocol Parser & WebCodecs Hardware Decoder (H.264 / HEVC)
+ * Byte-for-byte compatible with pebble-kit/desktop/v2/wire.go.
+ */
+
+export const V2_WIRE_VERSION = 0x02;
+export const V2_HEADER_LEN = 36;
+
+export const MSG_CODEC_CONFIG = 0x01;
+export const MSG_VIDEO_FRAME = 0x02;
+export const MSG_STILL_JPEG = 0x03;
+
+export const CODEC_H264 = 0x01;
+export const CODEC_HEVC = 0x02;
+export const CODEC_JPEG = 0x03;
+
+export const FLAG_KEY = 0x01;
+export const FLAG_CONFIG_CHANGED = 0x02;
+export const FLAG_DISCONTINUITY = 0x04;
+export const FLAG_REMOTE_FALLBACK = 0x08;
+export const FLAG_IDLE_HEARTBEAT = 0x10;
+
+export type PreferredCodec = 'hevc' | 'h264' | 'jpeg';
+
+export interface V2FrameHeader {
+  version: number;
+  msgType: number;
+  codec: number;
+  flags: number;
+  streamEpoch: number;
+  ptsUs: number;
+  seq: number;
+  payloadLen: number;
+  width: number;
+  height: number;
+  logicalW: number;
+  logicalH: number;
+  logicalX: number;
+  logicalY: number;
+}
+
+export interface V2CodecConfig {
+  codecStr: string;
+  description: Uint8Array;
+}
+
+export function parseV2Frame(buf: ArrayBuffer): { header: V2FrameHeader; payload: Uint8Array } | null {
+  if (buf.byteLength < V2_HEADER_LEN) return null;
+  const view = new DataView(buf);
+  const version = view.getUint8(0);
+  if (version !== V2_WIRE_VERSION) return null;
+
+  const msgType = view.getUint8(1);
+  const codec = view.getUint8(2);
+  const flags = view.getUint8(3);
+  const streamEpoch = view.getUint16(4, false);
+  // [6..7] reserved
+  const ptsHi = view.getUint32(8, false);
+  const ptsLo = view.getUint32(12, false);
+  const ptsUs = ptsHi * 4294967296 + ptsLo;
+  const seq = view.getUint32(16, false);
+  const payloadLen = view.getUint32(20, false);
+  const width = view.getUint16(24, false);
+  const height = view.getUint16(26, false);
+  const logicalW = view.getUint16(28, false);
+  const logicalH = view.getUint16(30, false);
+  const logicalX = view.getInt16(32, false);
+  const logicalY = view.getInt16(34, false);
+
+  const payloadEnd = Math.min(buf.byteLength, V2_HEADER_LEN + payloadLen);
+  const payload = new Uint8Array(buf, V2_HEADER_LEN, Math.max(0, payloadEnd - V2_HEADER_LEN));
+
+  return {
+    header: {
+      version,
+      msgType,
+      codec,
+      flags,
+      streamEpoch,
+      ptsUs,
+      seq,
+      payloadLen,
+      width,
+      height,
+      logicalW,
+      logicalH,
+      logicalX,
+      logicalY,
+    },
+    payload,
+  };
+}
+
+export function parseV2CodecConfig(payload: Uint8Array): V2CodecConfig | null {
+  if (payload.byteLength < 4) return null;
+  let off = 0;
+  const codecStrLen = payload[off++];
+  if (codecStrLen === 0 || off + codecStrLen + 2 > payload.byteLength) return null;
+
+  const codecStr = new TextDecoder().decode(payload.subarray(off, off + codecStrLen));
+  off += codecStrLen;
+
+  const descLen = (payload[off] << 8) | payload[off + 1];
+  off += 2;
+  if (off + descLen > payload.byteLength) return null;
+
+  const description = payload.slice(off, off + descLen);
+  return { codecStr, description };
+}
+
+/**
+ * Probes browser WebCodecs VideoDecoder support and chooses the best codec
+ * given host capabilities (hevc -> h264 -> jpeg).
+ */
+export async function probeBestWebCodec(hostSupportsHevc: boolean): Promise<PreferredCodec> {
+  if (typeof window === 'undefined' || typeof VideoDecoder === 'undefined') {
+    return 'jpeg';
+  }
+
+  const check = async (codec: string): Promise<boolean> => {
+    try {
+      const support = await VideoDecoder.isConfigSupported({
+        codec,
+        optimizeForLatency: true,
+        hardwareAcceleration: 'prefer-hardware',
+      });
+      if (support.supported) return true;
+      const fallback = await VideoDecoder.isConfigSupported({
+        codec,
+        optimizeForLatency: true,
+      });
+      return Boolean(fallback.supported);
+    } catch {
+      return false;
+    }
+  };
+
+  if (hostSupportsHevc) {
+    if (await check('hvc1.1.6.L120.90')) return 'hevc';
+  }
+  if (await check('avc1.640028')) return 'h264';
+  if (await check('avc1.42E01F')) return 'h264';
+  return 'jpeg';
+}
+
+export interface WebCodecsCallbacks {
+  onFrame: (frame: VideoFrame) => void;
+  onError: (reason: string) => void;
+}
+
+/**
+ * Manages a WebCodecs VideoDecoder lifecycle for Desktop V2 H.264/HEVC streams.
+ * Automatically awaits a keyframe after configure() or discontinuity and reports
+ * any decode/configuration failure so the caller can smoothly downgrade to JPEG.
+ */
+export class V2WebCodecsDecoder {
+  private decoder: VideoDecoder | null = null;
+  private configured = false;
+  private waitingForKey = true;
+  private lastEpoch = -1;
+  private closed = false;
+  private callbacks: WebCodecsCallbacks;
+
+  constructor(callbacks: WebCodecsCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  private ensureDecoder(): VideoDecoder | null {
+    if (this.closed || typeof VideoDecoder === 'undefined') return null;
+    if (this.decoder && this.decoder.state !== 'closed') {
+      return this.decoder;
+    }
+    try {
+      this.decoder = new VideoDecoder({
+        output: (frame: VideoFrame) => {
+          if (this.closed) {
+            frame.close();
+            return;
+          }
+          this.callbacks.onFrame(frame);
+        },
+        error: (err: DOMException) => {
+          if (!this.closed) {
+            this.callbacks.onError(err?.message || 'VideoDecoder runtime error');
+          }
+        },
+      });
+      return this.decoder;
+    } catch (err) {
+      this.callbacks.onError(err instanceof Error ? err.message : 'Failed to initialize VideoDecoder');
+      return null;
+    }
+  }
+
+  async configure(header: V2FrameHeader, payload: Uint8Array): Promise<boolean> {
+    if (this.closed) return false;
+    const cfg = parseV2CodecConfig(payload);
+    if (!cfg) {
+      this.callbacks.onError('Malformed V2 codec config payload');
+      return false;
+    }
+
+    const decoder = this.ensureDecoder();
+    if (!decoder) return false;
+
+    const baseConfig: VideoDecoderConfig = {
+      codec: cfg.codecStr,
+      codedWidth: header.width,
+      codedHeight: header.height,
+      optimizeForLatency: true,
+      hardwareAcceleration: 'prefer-hardware',
+    };
+    if (cfg.description.byteLength > 0) {
+      baseConfig.description = cfg.description;
+    }
+
+    try {
+      let chosenConfig = baseConfig;
+      const hwCheck = await VideoDecoder.isConfigSupported(baseConfig);
+      if (!hwCheck.supported) {
+        const swConfig: VideoDecoderConfig = {
+          ...baseConfig,
+          hardwareAcceleration: 'no-preference',
+        };
+        const swCheck = await VideoDecoder.isConfigSupported(swConfig);
+        if (!swCheck.supported) {
+          this.callbacks.onError(`Unsupported WebCodecs config: ${cfg.codecStr}`);
+          return false;
+        }
+        chosenConfig = swConfig;
+      }
+
+      if (this.closed) return false;
+      decoder.configure(chosenConfig);
+      this.configured = true;
+      this.waitingForKey = true;
+      this.lastEpoch = header.streamEpoch;
+      return true;
+    } catch (err) {
+      this.callbacks.onError(err instanceof Error ? err.message : 'VideoDecoder configure failed');
+      return false;
+    }
+  }
+
+  decode(header: V2FrameHeader, payload: Uint8Array): void {
+    if (this.closed || !this.configured || !this.decoder || this.decoder.state !== 'configured') {
+      return;
+    }
+    if (payload.byteLength === 0) return;
+
+    const isKey = (header.flags & FLAG_KEY) !== 0;
+    const isDiscontinuity = (header.flags & FLAG_DISCONTINUITY) !== 0;
+
+    if (header.streamEpoch !== this.lastEpoch || isDiscontinuity) {
+      this.lastEpoch = header.streamEpoch;
+      this.waitingForKey = true;
+    }
+
+    if (this.waitingForKey) {
+      if (!isKey) return;
+      this.waitingForKey = false;
+    }
+
+    // Drop delta frames if decode queue backs up to keep interactive latency minimal
+    if (!isKey && this.decoder.decodeQueueSize > 3) {
+      return;
+    }
+
+    try {
+      const chunk = new EncodedVideoChunk({
+        type: isKey ? 'key' : 'delta',
+        timestamp: header.ptsUs,
+        data: payload,
+      });
+      this.decoder.decode(chunk);
+    } catch (err) {
+      this.callbacks.onError(err instanceof Error ? err.message : 'VideoDecoder decode failed');
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.configured = false;
+    if (this.decoder) {
+      try {
+        if (this.decoder.state !== 'closed') {
+          this.decoder.close();
+        }
+      } catch {
+        // ignore close errors
+      }
+      this.decoder = null;
+    }
+  }
+}
