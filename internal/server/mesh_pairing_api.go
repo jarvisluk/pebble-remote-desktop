@@ -240,6 +240,20 @@ func (st *meshPairingStore) snapshotPeersLocked() []MeshPeer {
 	return out
 }
 
+func (st *meshPairingStore) hasEnforcedTokens() bool {
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, p := range st.peers {
+		if p != nil && strings.TrimSpace(p.SessionTokenHash) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (st *meshPairingStore) validateSessionToken(token string) bool {
 	candidate := hashSessionToken(token)
 	if candidate == "" {

@@ -1,0 +1,1013 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MessageKey } from '../i18n/messages';
+import { apiJson, buildWsUrl, getSessionToken } from '../lib/api';
+import {
+  CODEC_JPEG,
+  MSG_CODEC_CONFIG,
+  MSG_STILL_JPEG,
+  MSG_VIDEO_FRAME,
+  parseV2Frame,
+  probeBestWebCodec,
+  V2WebCodecsDecoder,
+  type PreferredCodec,
+} from '../lib/desktopV2';
+import type {
+  AuditEvent,
+  AutofillCandidate,
+  AutofillChallenge,
+  AutofillMatchResponse,
+  DisplayInfo,
+  HostCapabilities,
+  HostSettings,
+} from '../types/api';
+import {
+  IconClose,
+  IconFullscreen,
+  IconKey,
+  IconKeyboard,
+  IconRefresh,
+} from './Icons';
+
+interface DesktopViewProps {
+  t: (k: MessageKey) => string;
+  target: string;
+  targetLabel: string;
+  displays: DisplayInfo[];
+  capabilities: HostCapabilities | null;
+  settings: HostSettings | null;
+  onDisconnect: () => void;
+  onToast: (title: string, body?: string, variant?: 'ok' | 'error' | 'info') => void;
+}
+
+type StreamStatus = 'connecting' | 'live' | 'http' | 'disconnected' | 'error';
+
+export function DesktopView({
+  t,
+  target,
+  targetLabel,
+  displays,
+  capabilities,
+  settings,
+  onDisconnect,
+  onToast,
+}: DesktopViewProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const controlWsRef = useRef<WebSocket | null>(null);
+  const decoderRef = useRef<V2WebCodecsDecoder | null>(null);
+  const inputSeqRef = useRef(0);
+  const mouseRafRef = useRef(0);
+  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
+  const frameCounterRef = useRef({ count: 0, lastTick: performance.now() });
+  const httpPollRef = useRef<number | null>(null);
+  const httpInFlightRef = useRef(false);
+  const hasFrameRef = useRef(false);
+
+  const [selectedDisplay, setSelectedDisplay] = useState<string>(() => {
+    const primary = displays.find((d) => d.primary) || displays[0];
+    return primary?.id || '';
+  });
+  const [fps, setFps] = useState<number>(settings?.defaultFps || 30);
+  const [preset, setPreset] = useState<string>(settings?.defaultPreset || 'auto');
+  const [activeCodec, setActiveCodec] = useState<PreferredCodec>('h264');
+  const [forcedJpeg, setForcedJpeg] = useState(false);
+  const [status, setStatus] = useState<StreamStatus>('connecting');
+  const [errorText, setErrorText] = useState('');
+  const [measuredFps, setMeasuredFps] = useState(0);
+  const [resolution, setResolution] = useState('');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+
+  // Popovers & Drawers
+  const [showKeysPopover, setShowKeysPopover] = useState(false);
+  const [clipboardText, setClipboardText] = useState('');
+  const [showAutofill, setShowAutofill] = useState(false);
+
+  // Autofill state
+  const [probing, setProbing] = useState(false);
+  const [matchData, setMatchData] = useState<AutofillMatchResponse | null>(null);
+  const [fillMode, setFillMode] = useState('user_pass');
+  const [autoSubmit, setAutoSubmit] = useState(false);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [pendingChallenge, setPendingChallenge] = useState<{
+    challenge: AutofillChallenge;
+    candidate: AutofillCandidate;
+  } | null>(null);
+  const [executingFill, setExecutingFill] = useState(false);
+
+  useEffect(() => {
+    if (displays.length > 0 && !displays.some((d) => d.id === selectedDisplay)) {
+      const primary = displays.find((d) => d.primary) || displays[0];
+      setSelectedDisplay(primary.id);
+    }
+  }, [displays, selectedDisplay]);
+
+  const drawSourceToCanvas = useCallback((source: CanvasImageSource, width: number, height: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !width || !height) return;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+      setResolution(`${width}×${height}`);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(source, 0, 0, width, height);
+
+    if (!hasFrameRef.current) {
+      hasFrameRef.current = true;
+      setStatus('live');
+      setErrorText('');
+    }
+
+    const fc = frameCounterRef.current;
+    fc.count += 1;
+    const now = performance.now();
+    if (now - fc.lastTick >= 1000) {
+      setMeasuredFps(Math.round((fc.count * 1000) / (now - fc.lastTick)));
+      fc.count = 0;
+      fc.lastTick = now;
+    }
+  }, []);
+
+  const renderJpegBytes = useCallback(
+    async (bytes: Uint8Array) => {
+      if (bytes.byteLength === 0) return;
+      try {
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        const blob = new Blob([copy], { type: 'image/jpeg' });
+        if (typeof createImageBitmap === 'function') {
+          const bmp = await createImageBitmap(blob);
+          drawSourceToCanvas(bmp, bmp.width, bmp.height);
+          bmp.close();
+        } else {
+          const url = URL.createObjectURL(blob);
+          try {
+            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = reject;
+              el.src = url;
+            });
+            drawSourceToCanvas(img, img.naturalWidth, img.naturalHeight);
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        }
+      } catch {
+        // Ignore corrupt frame
+      }
+    },
+    [drawSourceToCanvas]
+  );
+
+  const stopHttpFallback = useCallback(() => {
+    if (httpPollRef.current !== null) {
+      window.clearInterval(httpPollRef.current);
+      httpPollRef.current = null;
+    }
+    httpInFlightRef.current = false;
+  }, []);
+
+  const startHttpFallback = useCallback(() => {
+    if (httpPollRef.current !== null) return;
+    setStatus('http');
+    const intervalMs = Math.max(160, Math.round(1000 / Math.min(fps, 8)));
+
+    const pollOnce = async () => {
+      if (httpInFlightRef.current) return;
+      httpInFlightRef.current = true;
+      try {
+        const params = new URLSearchParams();
+        if (target && target !== 'local') params.set('target', target);
+        if (selectedDisplay) params.set('display', selectedDisplay);
+        params.set('t', String(Date.now()));
+        const token = getSessionToken();
+        const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
+        const res = await fetch(`/api/desktop/frame?${params.toString()}`, {
+          cache: 'no-store',
+          headers,
+        });
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          await renderJpegBytes(new Uint8Array(buf));
+        } else if (res.status === 503) {
+          const payload = (await res.json().catch(() => ({}))) as { error?: string };
+          if (!hasFrameRef.current) {
+            setStatus('error');
+            setErrorText(payload.error || 'Capture unavailable');
+          }
+        }
+      } catch {
+        // keep polling
+      } finally {
+        httpInFlightRef.current = false;
+      }
+    };
+
+    pollOnce();
+    httpPollRef.current = window.setInterval(pollOnce, intervalMs);
+  }, [fps, renderJpegBytes, selectedDisplay, target]);
+
+  // Connect Video + Control WebSockets with WebCodecs -> JPEG automatic downgrade
+  useEffect(() => {
+    let cancelled = false;
+    hasFrameRef.current = false;
+    setStatus('connecting');
+    setErrorText('');
+    setMeasuredFps(0);
+
+    const cleanupSockets = () => {
+      stopHttpFallback();
+      if (wsRef.current) {
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onerror = null;
+        wsRef.current.onclose = null;
+        try {
+          wsRef.current.close();
+        } catch {
+          // ignore
+        }
+        wsRef.current = null;
+      }
+      if (controlWsRef.current) {
+        controlWsRef.current.onopen = null;
+        controlWsRef.current.onmessage = null;
+        controlWsRef.current.onerror = null;
+        controlWsRef.current.onclose = null;
+        try {
+          controlWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        controlWsRef.current = null;
+      }
+      if (decoderRef.current) {
+        decoderRef.current.close();
+        decoderRef.current = null;
+      }
+    };
+
+    const downgradeToJpeg = (reason: string) => {
+      if (cancelled) return;
+      if (!forcedJpeg) {
+        onToast(t('deskCodecDowngraded'), reason, 'info');
+        setForcedJpeg(true);
+      }
+    };
+
+    const connect = async () => {
+      const chosenCodec: PreferredCodec = forcedJpeg
+        ? 'jpeg'
+        : await probeBestWebCodec(Boolean(capabilities?.hevc));
+      if (cancelled) return;
+      setActiveCodec(chosenCodec);
+
+      // Control WebSocket
+      try {
+        const ctrlUrl = buildWsUrl('/ws/desktop/control', {
+          target: target !== 'local' ? target : undefined,
+        });
+        const cws = new WebSocket(ctrlUrl);
+        controlWsRef.current = cws;
+        cws.onmessage = (ev) => {
+          if (typeof ev.data !== 'string') return;
+          try {
+            const msg = JSON.parse(ev.data) as { type?: string; text?: string; error?: string };
+            if (msg.type === 'clipboard_data' && typeof msg.text === 'string') {
+              setClipboardText(msg.text);
+            }
+          } catch {
+            // ignore
+          }
+        };
+      } catch {
+        // control channel optional if unavailable
+      }
+
+      // WebCodecs hardware decoder (only when not JPEG)
+      if (chosenCodec !== 'jpeg') {
+        decoderRef.current = new V2WebCodecsDecoder({
+          onFrame: (frame) => {
+            drawSourceToCanvas(frame, frame.displayWidth || frame.codedWidth, frame.displayHeight || frame.codedHeight);
+            frame.close();
+          },
+          onError: (reason) => {
+            downgradeToJpeg(reason);
+          },
+        });
+      }
+
+      const videoUrl = buildWsUrl('/ws/desktop/v2', {
+        codec: chosenCodec,
+        fps,
+        preset,
+        display: selectedDisplay || undefined,
+        target: target !== 'local' ? target : undefined,
+      });
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(videoUrl);
+      } catch {
+        startHttpFallback();
+        return;
+      }
+      ws.binaryType = 'arraybuffer';
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled || wsRef.current !== ws) return;
+        stopHttpFallback();
+      };
+
+      ws.onmessage = async (ev) => {
+        if (cancelled || wsRef.current !== ws) return;
+        if (typeof ev.data === 'string') {
+          try {
+            const msg = JSON.parse(ev.data) as {
+              type?: string;
+              codec?: string;
+              error?: string;
+              code?: string;
+            };
+            if (msg.type === 'ready' && msg.codec) {
+              const c = msg.codec.toLowerCase();
+              if (c === 'hevc' || c === 'h264' || c === 'jpeg') {
+                setActiveCodec(c);
+              }
+            } else if (msg.type === 'error' && msg.error) {
+              if (!hasFrameRef.current) {
+                setStatus('error');
+                setErrorText(msg.error);
+              }
+            }
+          } catch {
+            // ignore
+          }
+          return;
+        }
+
+        const buf = ev.data instanceof Blob ? await ev.data.arrayBuffer() : (ev.data as ArrayBuffer);
+        if (!(buf instanceof ArrayBuffer) || buf.byteLength === 0) return;
+
+        const parsed = parseV2Frame(buf);
+        if (parsed) {
+          const { header, payload } = parsed;
+          if (header.msgType === MSG_STILL_JPEG || header.codec === CODEC_JPEG) {
+            await renderJpegBytes(payload);
+          } else if (header.msgType === MSG_CODEC_CONFIG) {
+            if (decoderRef.current) {
+              const ok = await decoderRef.current.configure(header, payload);
+              if (!ok) {
+                downgradeToJpeg('Codec configuration unsupported');
+              }
+            }
+          } else if (header.msgType === MSG_VIDEO_FRAME) {
+            decoderRef.current?.decode(header, payload);
+          }
+          return;
+        }
+
+        // Raw JPEG SOI fallback
+        const bytes = new Uint8Array(buf);
+        if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+          await renderJpegBytes(bytes);
+        }
+      };
+
+      ws.onerror = () => {
+        if (cancelled || wsRef.current !== ws) return;
+        if (chosenCodec !== 'jpeg' && !hasFrameRef.current) {
+          downgradeToJpeg('WebSocket hardware stream error');
+        } else {
+          startHttpFallback();
+        }
+      };
+
+      ws.onclose = () => {
+        if (cancelled || wsRef.current !== ws) return;
+        wsRef.current = null;
+        startHttpFallback();
+      };
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      cleanupSockets();
+    };
+  }, [
+    capabilities?.hevc,
+    drawSourceToCanvas,
+    forcedJpeg,
+    fps,
+    onToast,
+    preset,
+    reconnectNonce,
+    renderJpegBytes,
+    selectedDisplay,
+    startHttpFallback,
+    stopHttpFallback,
+    t,
+    target,
+  ]);
+
+  // Fullscreen listener
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const sendControl = useCallback((msg: Record<string, unknown>) => {
+    const ws = controlWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    inputSeqRef.current += 1;
+    try {
+      ws.send(JSON.stringify({ id: inputSeqRef.current, ...msg }));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const getNormCoords = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const x = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    const y = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+    return { x: Number(x.toFixed(5)), y: Number(y.toFixed(5)) };
+  };
+
+  const mapButton = (b: number) => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left');
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const coords = getNormCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    pendingMoveRef.current = coords;
+    if (!mouseRafRef.current) {
+      mouseRafRef.current = requestAnimationFrame(() => {
+        mouseRafRef.current = 0;
+        const p = pendingMoveRef.current;
+        if (p) {
+          sendControl({ type: 'mouse_move', nx: p.x, ny: p.y });
+          pendingMoveRef.current = null;
+        }
+      });
+    }
+  };
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    canvasRef.current?.focus();
+    const coords = getNormCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    sendControl({ type: 'mouse_down', nx: coords.x, ny: coords.y, button: mapButton(e.button) });
+  };
+
+  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const coords = getNormCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    sendControl({ type: 'mouse_up', nx: coords.x, ny: coords.y, button: mapButton(e.button) });
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const coords = getNormCoords(e.clientX, e.clientY);
+    sendControl({
+      type: 'mouse_wheel',
+      nx: coords?.x,
+      ny: coords?.y,
+      deltaX: Math.round(e.deltaX),
+      deltaY: Math.round(e.deltaY),
+      scrollUnit: 'pixel',
+    });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    sendControl({
+      type: 'key_down',
+      key: e.key,
+      code: e.code,
+      shift: e.shiftKey,
+      ctrl: e.ctrlKey,
+      alt: e.altKey,
+      meta: e.metaKey,
+    });
+  };
+
+  const handleKeyUp = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    sendControl({
+      type: 'key_up',
+      key: e.key,
+      code: e.code,
+      shift: e.shiftKey,
+      ctrl: e.ctrlKey,
+      alt: e.altKey,
+      meta: e.metaKey,
+    });
+  };
+
+  const sendShortcut = (key: string, mods: { meta?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } = {}) => {
+    sendControl({
+      type: 'shortcut',
+      key,
+      ...mods,
+    });
+    setShowKeysPopover(false);
+  };
+
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (stageRef.current?.requestFullscreen) {
+        await stageRef.current.requestFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  // Autofill helpers
+  const loadAutofillAudit = useCallback(async () => {
+    try {
+      const q = target && target !== 'local' ? `?target=${encodeURIComponent(target)}` : '';
+      const res = await apiJson<{ events?: AuditEvent[] }>(`/api/autofill/audit${q}`);
+      setAuditEvents(Array.isArray(res.events) ? res.events.slice(0, 6) : []);
+    } catch {
+      // ignore
+    }
+  }, [target]);
+
+  const handleProbeAutofill = async () => {
+    setProbing(true);
+    try {
+      const q = target && target !== 'local' ? `?target=${encodeURIComponent(target)}` : '';
+      const res = await apiJson<AutofillMatchResponse>(`/api/autofill/match${q}`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setMatchData(res);
+      await loadAutofillAudit();
+    } catch (err) {
+      onToast(t('afTitle'), err instanceof Error ? err.message : 'Probe failed', 'error');
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleIssueChallenge = async (candidate: AutofillCandidate) => {
+    if (!matchData?.focus) return;
+    try {
+      const q = target && target !== 'local' ? `?target=${encodeURIComponent(target)}` : '';
+      const res = await apiJson<{ challenge: AutofillChallenge }>(`/api/autofill/challenge${q}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          itemId: candidate.itemId,
+          mode: fillMode,
+          focus: matchData.focus,
+        }),
+      });
+      if (res.challenge) {
+        setPendingChallenge({ challenge: res.challenge, candidate });
+      }
+    } catch (err) {
+      onToast(t('afTitle'), err instanceof Error ? err.message : 'Challenge failed', 'error');
+    }
+  };
+
+  const handleExecuteFill = async () => {
+    if (!pendingChallenge) return;
+    setExecutingFill(true);
+    try {
+      const q = target && target !== 'local' ? `?target=${encodeURIComponent(target)}` : '';
+      const res = await apiJson<{ result?: { ok?: boolean; error?: string } }>(`/api/autofill/execute${q}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: pendingChallenge.challenge.challengeId,
+          nonce: pendingChallenge.challenge.nonce,
+          itemId: pendingChallenge.candidate.itemId,
+          mode: fillMode,
+          confirmedBy: 'web-user',
+          submit: autoSubmit,
+        }),
+      });
+      if (res.result?.ok === false) {
+        onToast(t('afTitle'), res.result.error || 'Autofill rejected', 'error');
+      } else {
+        onToast(t('afTitle'), t('afFilledOk'), 'ok');
+      }
+      setPendingChallenge(null);
+      await loadAutofillAudit();
+    } catch (err) {
+      onToast(t('afTitle'), err instanceof Error ? err.message : 'Execute failed', 'error');
+    } finally {
+      setExecutingFill(false);
+    }
+  };
+
+  const codecLabel =
+    status === 'http'
+      ? 'HTTP'
+      : activeCodec === 'hevc'
+      ? 'HEVC'
+      : activeCodec === 'h264'
+      ? 'H.264'
+      : 'JPEG';
+
+  return (
+    <div className="desktop-workspace" ref={stageRef}>
+      {/* Floating minimal control bar */}
+      <div className="desktop-bar" role="toolbar" aria-label="Remote desktop controls">
+        <span className="stage-stat" style={{ color: 'var(--stage-text)', fontWeight: 600 }}>
+          {targetLabel}
+        </span>
+
+        <span className="desktop-bar-sep" />
+
+        {displays.length > 0 && (
+          <select
+            className="stage-select"
+            aria-label={t('deskDisplay')}
+            value={selectedDisplay}
+            onChange={(e) => {
+              setSelectedDisplay(e.target.value);
+              sendControl({ type: 'switch_display', displayId: e.target.value });
+            }}
+          >
+            {displays.map((d, idx) => (
+              <option key={d.id} value={d.id}>
+                {d.name || `Display ${idx + 1}`}
+              </option>
+            ))}
+          </select>
+        )}
+
+        <select
+          className="stage-select"
+          aria-label={t('deskQuality')}
+          value={preset}
+          onChange={(e) => setPreset(e.target.value)}
+        >
+          <option value="auto">Auto</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="ultra">Ultra</option>
+        </select>
+
+        <select
+          className="stage-select"
+          aria-label={t('deskFps')}
+          value={fps}
+          onChange={(e) => setFps(Number(e.target.value))}
+        >
+          <option value={15}>15 fps</option>
+          <option value={30}>30 fps</option>
+          <option value={60}>60 fps</option>
+        </select>
+
+        <span className="stage-stat mono">
+          {codecLabel}
+          {measuredFps > 0 ? ` · ${measuredFps}fps` : ''}
+          {resolution ? ` · ${resolution}` : ''}
+        </span>
+
+        <span className="desktop-bar-sep" />
+
+        <button
+          type="button"
+          className="stage-btn"
+          onClick={() => {
+            setShowKeysPopover((v) => !v);
+            setShowAutofill(false);
+          }}
+        >
+          <IconKeyboard size={14} />
+          <span>{t('deskKeys')}</span>
+        </button>
+
+        <button
+          type="button"
+          className="stage-btn"
+          onClick={() => {
+            const next = !showAutofill;
+            setShowAutofill(next);
+            setShowKeysPopover(false);
+            if (next) {
+              handleProbeAutofill();
+            }
+          }}
+        >
+          <IconKey size={14} />
+          <span>{t('deskAutofill')}</span>
+        </button>
+
+        <button type="button" className="stage-btn" onClick={toggleFullscreen}>
+          <IconFullscreen size={14} />
+          <span>{isFullscreen ? t('deskExitFullscreen') : t('deskFullscreen')}</span>
+        </button>
+
+        <button type="button" className="stage-btn stage-btn-danger" onClick={onDisconnect}>
+          {t('disconnect')}
+        </button>
+      </div>
+
+      {/* Quick Keys & Clipboard Popover */}
+      {showKeysPopover && (
+        <div className="stage-popover" role="dialog" aria-label={t('deskKeys')}>
+          <div className="modal-header">
+            <span className="section-title">{t('deskQuickKeysTitle')}</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon btn-sm"
+              aria-label={t('close')}
+              onClick={() => setShowKeysPopover(false)}
+            >
+              <IconClose size={15} />
+            </button>
+          </div>
+          <div className="quick-keys-grid">
+            <button type="button" className="btn btn-sm" onClick={() => sendShortcut('Escape')}>
+              Esc
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => sendShortcut('Tab')}>
+              Tab
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => sendShortcut('c', { meta: true })}>
+              Cmd+C
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => sendShortcut('v', { meta: true })}>
+              Cmd+V
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => sendShortcut('Space', { meta: true })}>
+              Spotlight
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => sendControl({ type: 'lock_screen' })}>
+              Lock
+            </button>
+          </div>
+
+          <div className="field">
+            <span className="field-label">{t('deskClipboardTitle')}</span>
+            <textarea
+              className="textarea"
+              rows={3}
+              value={clipboardText}
+              onChange={(e) => setClipboardText(e.target.value)}
+              placeholder={t('deskClipboardPlaceholder')}
+            />
+            <div className="page-actions">
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  sendControl({ type: 'clipboard_set', text: clipboardText });
+                  onToast(t('deskClipboardTitle'), t('deskClipboardSend'), 'ok');
+                }}
+              >
+                {t('deskClipboardSend')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => sendControl({ type: 'clipboard_get' })}
+              >
+                {t('deskClipboardPull')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Autofill Drawer */}
+      {showAutofill && (
+        <aside className="autofill-drawer" aria-label={t('afTitle')}>
+          <div className="autofill-drawer-header">
+            <span className="section-title">{t('afTitle')}</span>
+            <div className="page-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleProbeAutofill}
+                disabled={probing}
+              >
+                <IconRefresh size={14} />
+                <span>{t('afProbe')}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon btn-sm"
+                aria-label={t('close')}
+                onClick={() => setShowAutofill(false)}
+              >
+                <IconClose size={15} />
+              </button>
+            </div>
+          </div>
+
+          <div className="autofill-drawer-body">
+            {matchData?.focus ? (
+              <div className="card">
+                <div className="section-header" style={{ marginBottom: 8 }}>
+                  <span className="setting-label">{matchData.focus.app || 'Active Window'}</span>
+                  <span className={`badge ${matchData.isSecureField ? 'badge-ok' : 'badge-warn'}`}>
+                    {matchData.isSecureField ? t('afSecureField') : t('afNonSecureField')}
+                  </span>
+                </div>
+                <div className="setting-desc">
+                  {matchData.focus.windowTitle || matchData.focus.url || '—'}
+                </div>
+              </div>
+            ) : (
+              <p className="page-subtitle">{t('afNoFocus')}</p>
+            )}
+
+            <label className="field">
+              <span className="field-label">{t('afModeLabel')}</span>
+              <select
+                className="select select-sm"
+                value={fillMode}
+                onChange={(e) => setFillMode(e.target.value)}
+              >
+                <option value="password_only">{t('afModePasswordOnly')}</option>
+                <option value="user_pass">{t('afModeUserPass')}</option>
+                <option value="user_pass_totp">{t('afModeUserPassTotp')}</option>
+                <option value="totp_only">{t('afModeTotpOnly')}</option>
+              </select>
+            </label>
+
+            <div className="setting-row" style={{ padding: 0, border: 'none' }}>
+              <span className="setting-label">{t('afAutoSubmit')}</span>
+              <button
+                type="button"
+                role="switch"
+                className="switch"
+                aria-checked={autoSubmit}
+                onClick={() => setAutoSubmit((v) => !v)}
+              >
+                <span className="switch-thumb" />
+              </button>
+            </div>
+
+            <div>
+              <div className="section-header">
+                <span className="section-title">{t('afCandidates')}</span>
+              </div>
+              {matchData?.match?.candidates?.length ? (
+                <div className="vault-list">
+                  {matchData.match.candidates.map((cand) => (
+                    <div key={cand.itemId} className="vault-kv-row">
+                      <div className="vault-kv-info">
+                        <span className="vault-row-title">{cand.title}</span>
+                        <span className="vault-row-sub">{cand.username || cand.reason || '—'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => handleIssueChallenge(cand)}
+                      >
+                        {t('afFillBtn')}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="page-subtitle">{t('afNoCandidates')}</p>
+              )}
+            </div>
+
+            <div>
+              <div className="section-header">
+                <span className="section-title">{t('afAuditTitle')}</span>
+              </div>
+              {auditEvents.length === 0 ? (
+                <p className="page-subtitle">{t('afNoAudit')}</p>
+              ) : (
+                <div className="vault-list">
+                  {auditEvents.map((ev, idx) => (
+                    <div key={idx} className="vault-kv-row">
+                      <div className="vault-kv-info">
+                        <span className="vault-row-title">{ev.itemTitle || ev.action || 'Autofill'}</span>
+                        <span className="vault-row-sub">
+                          {ev.outcome || '—'} · {ev.mode || '—'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {/* Remote Desktop Canvas Stage */}
+      <div className="desktop-stage">
+        <canvas
+          ref={canvasRef}
+          className="desktop-canvas"
+          tabIndex={0}
+          onContextMenu={(e) => e.preventDefault()}
+          onMouseMove={handleMouseMove}
+          onMouseDown={handleMouseDown}
+          onMouseUp={handleMouseUp}
+          onWheel={handleWheel}
+          onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
+          onBlur={() => sendControl({ type: 'release_all' })}
+        />
+
+        {status !== 'live' && status !== 'http' && (
+          <div className="desktop-overlay">
+            <div className="desktop-overlay-title">
+              {status === 'connecting'
+                ? t('deskConnecting')
+                : status === 'error'
+                ? errorText || t('deskDisconnected')
+                : t('deskWaitingFrame')}
+            </div>
+            <div className="desktop-overlay-desc">
+              {status === 'connecting' ? t('deskWaitingFrame') : targetLabel}
+            </div>
+            <div className="page-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setReconnectNonce((n) => n + 1)}
+              >
+                <IconRefresh size={14} />
+                <span>{t('deskReconnect')}</span>
+              </button>
+              <button type="button" className="btn btn-sm" onClick={onDisconnect}>
+                {t('disconnect')}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Autofill Challenge Confirmation Modal */}
+      {pendingChallenge && (
+        <div className="modal-backdrop" onClick={() => setPendingChallenge(null)}>
+          <div
+            className="modal-panel"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('afConfirmTitle')}
+          >
+            <div className="modal-header">
+              <h2 className="modal-title">{t('afConfirmTitle')}</h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon btn-sm"
+                aria-label={t('close')}
+                onClick={() => setPendingChallenge(null)}
+              >
+                <IconClose size={16} />
+              </button>
+            </div>
+            <p className="page-subtitle">{t('afConfirmDesc')}</p>
+            <div className="vault-kv-list">
+              <div className="vault-kv-row">
+                <div className="vault-kv-info">
+                  <span className="vault-kv-label">{t('vaultFieldTitle')}</span>
+                  <span className="vault-kv-value">{pendingChallenge.candidate.title}</span>
+                </div>
+              </div>
+              <div className="vault-kv-row">
+                <div className="vault-kv-info">
+                  <span className="vault-kv-label">{t('afModeLabel')}</span>
+                  <span className="vault-kv-value mono">{fillMode}</span>
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn" onClick={() => setPendingChallenge(null)}>
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleExecuteFill}
+                disabled={executingFill}
+              >
+                {t('afConfirmExecute')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

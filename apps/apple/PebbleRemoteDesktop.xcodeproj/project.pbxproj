@@ -27,6 +27,7 @@
 		A10000172C00000100000001 /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000172C00000100000001 /* DiagnosticsView.swift */; };
 		A10000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
 		A10000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
+		A100001A2C00000100000001 /* PairingOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001A2C00000100000001 /* PairingOnboardingView.swift */; };
 		A100000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000012C00000100000001 /* PebbleDesktopKit */; };
@@ -50,6 +51,7 @@
 		A20000172C00000100000001 /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000172C00000100000001 /* DiagnosticsView.swift */; };
 		A20000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
 		A20000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
+		A200001A2C00000100000001 /* PairingOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001A2C00000100000001 /* PairingOnboardingView.swift */; };
 		A200000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A20000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000022C00000100000001 /* PebbleDesktopKit */; };
@@ -76,6 +78,7 @@
 		B10000172C00000100000001 /* DiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsView.swift; sourceTree = "<group>"; };
 		B10000182C00000100000001 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
 		B10000192C00000100000001 /* MacHostRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHostRuntime.swift; sourceTree = "<group>"; };
+		B100001A2C00000100000001 /* PairingOnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingOnboardingView.swift; sourceTree = "<group>"; };
 		B100000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B100000D2C00000100000001 /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
 		B100000E2C00000100000001 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
@@ -158,6 +161,7 @@
 				B10000072C00000100000001 /* RootView.swift */,
 				B10000082C00000100000001 /* HostConnectView.swift */,
 				B10000102C00000100000001 /* QRPairingView.swift */,
+				B100001A2C00000100000001 /* PairingOnboardingView.swift */,
 				B10000092C00000100000001 /* RemoteDesktopView.swift */,
 				B100000A2C00000100000001 /* AutofillSheetView.swift */,
 				B100000B2C00000100000001 /* VaultView.swift */,
@@ -305,6 +309,7 @@
 				A100000B2C00000100000001 /* VaultView.swift in Sources */,
 				A10000162C00000100000001 /* SettingsView.swift in Sources */,
 				A10000172C00000100000001 /* DiagnosticsView.swift in Sources */,
+				A100001A2C00000100000001 /* PairingOnboardingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -332,6 +337,7 @@
 				A200000B2C00000100000001 /* VaultView.swift in Sources */,
 				A20000162C00000100000001 /* SettingsView.swift in Sources */,
 				A20000172C00000100000001 /* DiagnosticsView.swift in Sources */,
+				A200001A2C00000100000001 /* PairingOnboardingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

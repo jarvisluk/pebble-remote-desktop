@@ -17,17 +17,42 @@ func hashSessionToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func isLoopbackRemoteAddr(remoteAddr string) bool {
+func parseRemoteIP(remoteAddr string) net.IP {
 	addr := strings.TrimSpace(remoteAddr)
 	if addr == "" {
-		return false
+		return nil
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		host = strings.Trim(addr, "[]")
 	}
-	ip := net.ParseIP(strings.TrimSpace(host))
+	// Strip IPv6 zone identifier if present (e.g., fe80::1%en0).
+	if idx := strings.IndexByte(host, '%'); idx >= 0 {
+		host = host[:idx]
+	}
+	return net.ParseIP(strings.TrimSpace(host))
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	ip := parseRemoteIP(remoteAddr)
 	return ip != nil && ip.IsLoopback()
+}
+
+func isPrivateLANRemoteAddr(remoteAddr string) bool {
+	ip := parseRemoteIP(remoteAddr)
+	if ip == nil {
+		return false
+	}
+	// Covers RFC1918 (10/8, 172.16/12, 192.168/16), IPv6 ULA (fc00::/7),
+	// and Link-Local unicast (169.254/16, fe80::/10).
+	if ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// RFC6598 Shared Address Space (100.64.0.0/10), e.g., CGNAT/Tailscale.
+		return ip4[0] == 100 && ip4[1]&0xc0 == 64
+	}
+	return false
 }
 
 func isAuthWhitelistedRequest(r *http.Request) bool {
@@ -84,6 +109,10 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		if isAuthWhitelistedRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !s.meshPairing.hasEnforcedTokens() && isPrivateLANRemoteAddr(r.RemoteAddr) {
 			next.ServeHTTP(w, r)
 			return
 		}

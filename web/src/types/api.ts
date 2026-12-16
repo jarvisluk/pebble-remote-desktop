@@ -1,0 +1,213 @@
+export type NavRoute = 'hosts' | 'desktop' | 'vault' | 'settings';
+export type ThemeMode = 'system' | 'light' | 'dark';
+export type Locale = 'en' | 'zh-CN';
+
+export interface PermissionsSummary {
+  screenRecording: boolean;
+  accessibility: boolean;
+}
+
+export interface DisplayInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
+export interface HostInfo {
+  hostname: string;
+  os: string;
+  arch: string;
+  nodeId: string;
+  permissions: PermissionsSummary;
+  displays: DisplayInfo[];
+  pebbleLinked?: boolean;
+}
+
+export interface HostCapabilities {
+  hevc: boolean;
+  h264: boolean;
+  audio: boolean;
+  files: boolean;
+  curtain: boolean;
+  autofill: boolean;
+  pebbleLinked: boolean;
+}
+
+export interface HostSettings {
+  defaultPreset: 'auto' | 'low' | 'medium' | 'high' | 'ultra';
+  defaultFps: 15 | 30 | 60;
+  audioEnabled: boolean;
+  curtainEnabled: boolean;
+  allowPeerView: boolean;
+  allowPeerControl: boolean;
+  requireBiometricAutofill: boolean;
+  clipboardClearSeconds: number;
+}
+
+export interface MeshPeer {
+  id: string;
+  peerId: string;
+  deviceName: string;
+  os?: string;
+  arch?: string;
+  joinedAt: string;
+  lastSeenAt: string;
+  online?: boolean;
+  isSelf?: boolean;
+  hostUrl?: string;
+  desktopTarget?: string;
+  source?: string;
+  allowPeerView?: boolean;
+  allowPeerControl?: boolean;
+}
+
+export interface MeshInvite {
+  id: string;
+  uri: string;
+  hostUrl: string;
+  peerId: string;
+  hostname: string;
+  createdAt: string;
+  expiresAt: string;
+  ttlSeconds: number;
+  maxUses: number;
+  usedCount: number;
+}
+
+export interface MeshBootstrap {
+  meshId: string;
+  inviterPeerId: string;
+  inviterName: string;
+  hostUrl: string;
+  sessionToken: string;
+  role: string;
+  peers: MeshPeer[];
+}
+
+export interface VaultStatus {
+  unlocked?: boolean;
+  totalItems?: number;
+}
+
+export interface BootstrapResponse {
+  info: HostInfo;
+  capabilities: HostCapabilities;
+  permissions: PermissionsSummary;
+  peers: MeshPeer[];
+  vaultStatus: VaultStatus;
+  settings: HostSettings;
+}
+
+export interface DiagnosticsResponse {
+  app: string;
+  version: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  uptimeSeconds: number;
+  pebbleLinked: boolean;
+  pebbleDaemonReachable: boolean;
+  pairedPeerCount: number;
+  activeInviteCount: number;
+  vaultItemCount: number;
+  auditEventCount: number;
+}
+
+export interface VaultItemDTO {
+  id: string;
+  kind: 'website_login' | 'ssh_key' | 'system_key' | string;
+  subtype?: string;
+  subkind?: string;
+  title: string;
+  username: string;
+  url: string;
+  hosts: string[];
+  targetNodeId: string;
+  hasTotp: boolean;
+  hasNote?: boolean;
+  tags?: string[];
+  sshHost?: string;
+  sshPort?: number;
+  envKeys?: string[];
+  note?: string;
+  updatedAt: string;
+}
+
+export interface VaultRevealedResponse {
+  item?: VaultItemDTO;
+  secret?: {
+    password?: string;
+    totpSecret?: string;
+    privateKey?: string;
+    passphrase?: string;
+    note?: string;
+    env?: Record<string, string>;
+  };
+  password?: string;
+  note?: string;
+}
+
+export interface TOTPResponse {
+  code: string;
+  remainingSec: number;
+  period: number;
+}
+
+export interface AutofillFocus {
+  targetNodeId?: string;
+  app?: string;
+  bundleId?: string;
+  windowTitle?: string;
+  url?: string;
+  fieldRole?: string;
+  isSecureField?: boolean;
+  probedAt?: string;
+}
+
+export interface AutofillCandidate {
+  itemId: string;
+  title: string;
+  username?: string;
+  kind?: string;
+  score?: number;
+  reason?: string;
+  hasTotp?: boolean;
+}
+
+export interface AutofillMatchResponse {
+  focus: AutofillFocus;
+  isSecureField: boolean;
+  match: {
+    candidates: AutofillCandidate[];
+    ambiguous?: boolean;
+  };
+}
+
+export interface AutofillChallenge {
+  challengeId: string;
+  nonce: string;
+  itemId: string;
+  mode: string;
+  focusHash?: string;
+  expiresAt?: string;
+}
+
+export interface AutofillExecuteResult {
+  ok?: boolean;
+  status?: string;
+  error?: string;
+  filledFields?: string[];
+}
+
+export interface AuditEvent {
+  timestamp?: string;
+  action?: string;
+  itemId?: string;
+  itemTitle?: string;
+  targetNodeId?: string;
+  mode?: string;
+  outcome?: string;
+  reason?: string;
+}

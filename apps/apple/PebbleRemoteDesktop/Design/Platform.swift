@@ -237,6 +237,26 @@ func platformOpenAppSettings() {
     #endif
 }
 
+var platformAppWillResignActiveNotification: Notification.Name {
+    #if canImport(UIKit)
+    return UIApplication.willResignActiveNotification
+    #elseif canImport(AppKit)
+    return NSApplication.willResignActiveNotification
+    #else
+    return Notification.Name("PebbleAppWillResignActive")
+    #endif
+}
+
+var platformAppDidEnterBackgroundNotification: Notification.Name {
+    #if canImport(UIKit)
+    return UIApplication.didEnterBackgroundNotification
+    #elseif canImport(AppKit)
+    return NSApplication.didHideNotification
+    #else
+    return Notification.Name("PebbleAppDidEnterBackground")
+    #endif
+}
+
 func platformConfigureAudioSessionForPlayback() {
     #if os(iOS)
     do {

@@ -503,7 +503,12 @@ class RemoteClient(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     if (connectionGen.get() != gen) return
-                    callbacks.onError(t.message ?: "V2 video WebSocket connection failed")
+                    val msg = if (response?.code == 401) {
+                        "HTTP 401: Unauthorized — please re-pair via QR code"
+                    } else {
+                        t.message ?: "V2 video WebSocket connection failed"
+                    }
+                    callbacks.onError(msg)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

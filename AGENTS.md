@@ -1,22 +1,34 @@
 # 工作区规则（pebble-remote-desktop）
 
-通用工程准则、测试稳定性、安全边界、并发协作、模拟器常驻策略与改动验证矩阵统一遵循 **[Pebble 生态通用仓库维护规范](../pebble-kit/docs/PEBBLE_SHARED_AGENTS.md)**（与主仓 `bot-hub/AGENTS.md` 全面对齐）。
+**你是这个仓库的主人**，对它的架构质量、代码健康与最终交付负全责。通用工程准则、测试稳定性、安全边界、并发协作与发版纪律遵循 **[Pebble 生态通用仓库维护规范](../pebble-kit/docs/PEBBLE_SHARED_AGENTS.md)**（与 `pebble-standards` 对齐）；视觉 Token、排版标尺与原生边界见 `DESIGN.md`。
 
-## 平台架构与维护边界
+## 路线 B 平台架构与维护边界
 
-- **桌面端与网页端统一（`ui/static/`）**：macOS、Windows、Linux 桌面端与浏览器**统一维护 `ui/static/` 这一套前端**（由 Go 守护进程内嵌提供服务），**不再单独维护原生 macOS SwiftUI 桌面界面**。
-- **移动端保持双端原生**：
-  - 原生 iOS：`apps/apple/`（SwiftUI + `PebbleDesktopKit`）
-  - 原生 Android：`apps/android/`（Jetpack Compose）
-- **核心能力一律复用 `pebble-kit`**：
-  - 桌面采集、V2 视频流、输入控制、**macOS 录屏与辅助功能授权流程（`pebble-kit/desktop/permissions_darwin.go`）**、Mesh 与 Vault 协议统一由 `../pebble-kit` 提供，禁止在 `internal/server/` 或客户端重复造轮子。
-  - 当通过 `--link-pebble` 关联本机 Pebble `host-daemon` 时，直接桥接本机 Pebble 的 Mesh 节点、Vault 凭据、桌面画面预览与权限接口，不维护割裂的孤岛状态。
+- **Apple 三端单源原生（`apps/apple/`）**：iOS、iPadOS、macOS 共享同一套 SwiftUI 代码库（`PebbleDesktopKit` + `PebbleRemoteDesktop`），**业务视图零 `#if os(...)` 分支**，仅按 `horizontalSizeClass` / 视口宽度适配布局；平台差异严格隔离在 `Core/` 或 `Design/` 适配原语层。macOS 主应用通过 `make app` 构建真正原生 `PebbleRemoteDesktop.app` 并内嵌 Go sidecar 二进制，禁止退回 bash 浏览器启动器。
+- **Android 原生（`apps/android/`）**：Jetpack Compose + Material 3，与 Apple 端共享同构信息架构与状态机。
+- **Windows / Linux 桌面与浏览器端（`cmd/pebble-remote-desktop-wails/` + `web/`）**：采用 Wails v3 轻壳包裹 `web/` 前端（Vite + React 19 + TypeScript + 四层 CSS + WebCodecs 硬件解码），不再为 Windows/Linux 维护独立重型桌面 UI。
+- **核心能力上游单源（`../pebble-kit`）**：桌面采集、V2 视频流、输入控制、macOS 录屏与辅助功能授权（`pebble-kit/desktop/permissions_darwin.go`）、Mesh 与 Vault 协议统一由 `pebble-kit` 提供，禁止在 `internal/server/` 或客户端重复造轮子；`--link-pebble` 桥接本机 Pebble `host-daemon` 时不维护孤岛状态。
+- **三处单一事实源（SSOT）**：
+  - **版本**：根目录 `version.json`（通过 `scripts/version.py` 同步多端，Bundle ID 统一 `com.jarvislu.pebble-remote-desktop`）。
+  - **双语词典**：根目录 `i18n/en.json` 与 `i18n/zh-CN.json`（经 `scripts/sync_i18n.py` 校验/同步）；Go 后端（`cmd/`、`internal/`）禁止硬编码面向用户的中文文案，统一输出规范英文与结构化错误 `code`。
+  - **设计规范**：根目录 `DESIGN.md`，调整视觉方向前先改规范再改代码。
 
-## 交互安全与体验底线
+## 交互安全与工程底线
 
-- **高危操作二次确认**：Vault 删除凭据、撤销配对设备等破坏性操作禁止直接暴露醒目删除按钮，须收纳进次级菜单（如 `•••`）并弹出明确包含目标名称的二次确认对话框后方可执行。
-- **纯对等 Mesh 语义**：面向用户的界面只展示清晰的设备名称、系统类型与在线状态，不透出 `host:...`、`This Host` 等内部实现术语。
-- **视觉自审必做**：凡改动 `ui/static/`、`apps/apple/` 或 `apps/android/` 的 UI，必须通过真实渲染截图自审（iOS 使用 `iPhone Air` 模拟器并按需装机验证），命令中串联管道构建时必须使用 `set -o pipefail`。
+- **高危操作二次确认**：Vault 删除凭据、撤销配对设备等破坏性操作禁止直接暴露醒目删除按钮，须收纳进次级菜单（`•••`）并弹出包含目标名称的二次确认对话框。
+- **纯对等 Mesh 语义**：面向用户的界面只展示清晰设备名、系统类型与在线状态，不透出 `host:...`、`This Host` 等内部术语。
+- **优先原生写法**：遵循 `DESIGN.md` 原生控件边界，禁止手绘假表单、假顶栏、假按钮；不削弱鉴权、来源校验与密钥保护，不打印明文密钥。
+- **并发与测试纪律**：所有并发开发在隔离 `git worktree` 进行；异步/并发测试禁止用短 `time.Sleep` 后直接断言，改用 channel 或带超时条件轮询，并用 `go test -race` 验证。
+
+## 改动范围与验证矩阵
+
+| 改动范围 | 必做验证 | 明确免除项 |
+|---|---|---|
+| **纯文档 / 规则**（`*.md`） | 核对引用路径、链接与命令准确性 | 不编包、不跑单测、不做视觉回归 |
+| **Go 后端 / 协议 / Wails 壳 / 构建脚本**（`cmd/`、`internal/`、`Makefile`、`scripts/`） | `go vet ./...`、`make test`、`make check-arch`、`make check-i18n` | 不做视觉回归、不截屏、不启模拟器 |
+| **Web 前端 UI / 交互**（`web/`） | `make check-web && make check-i18n && make web`；对改动页面做浅/深色 + 宽/窄屏真实截图自审 | 未改动页面不截屏；不启移动模拟器 |
+| **原生客户端非 UI 底层改动**（`apps/apple/`、`apps/android/` 零布局样式变动） | 仅编译与单测受影响平台 | 不做视觉回归、不强绑另一端同步 |
+| **原生客户端 UI / 布局 / 视觉 / 导航**（`apps/apple/`、`apps/android/`） | 同步受影响端 + `make check-ui`（`check-native` + `check-web` + `check-i18n`）+ 真实渲染截图自审（浅/深色） | 未改动页面不截屏 |
 
 ## 上游同步检查
 

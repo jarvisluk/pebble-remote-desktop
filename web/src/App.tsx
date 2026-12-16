@@ -1,0 +1,396 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AuthGate } from './components/AuthGate';
+import { DesktopView } from './components/DesktopView';
+import { HostsView } from './components/HostsView';
+import {
+  IconDevices,
+  IconMonitor,
+  IconPebbleMark,
+  IconSettings,
+  IconVault,
+} from './components/Icons';
+import { SettingsView } from './components/SettingsView';
+import { VaultView } from './components/VaultView';
+import { detectInitialLocale, dictionaries, type MessageKey } from './i18n/messages';
+import {
+  ApiError,
+  apiJson,
+  buildEventSourceUrl,
+  cleanPeerName,
+  setUnauthorizedHandler,
+} from './lib/api';
+import type {
+  BootstrapResponse,
+  DisplayInfo,
+  HostCapabilities,
+  HostInfo,
+  HostSettings,
+  Locale,
+  MeshPeer,
+  NavRoute,
+  PermissionsSummary,
+  ThemeMode,
+} from './types/api';
+
+interface ToastItem {
+  id: number;
+  title: string;
+  body?: string;
+  variant: 'ok' | 'error' | 'info';
+}
+
+function routeFromPath(pathname: string): NavRoute {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/desktop') return 'desktop';
+  if (clean === '/vault') return 'vault';
+  if (clean === '/settings') return 'settings';
+  return 'hosts';
+}
+
+function detectInitialTheme(): ThemeMode {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const qTheme = params.get('theme');
+    if (qTheme === 'light' || qTheme === 'dark' || qTheme === 'system') return qTheme;
+    const saved = localStorage.getItem('pebble.theme');
+    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+  } catch {
+    // ignore
+  }
+  return 'system';
+}
+
+export function App() {
+  const [route, setRoute] = useState<NavRoute>(() => routeFromPath(window.location.pathname));
+  const [theme, setTheme] = useState<ThemeMode>(detectInitialTheme);
+  const [locale, setLocale] = useState<Locale>(detectInitialLocale);
+  const [authRequired, setAuthRequired] = useState(false);
+
+  const [info, setInfo] = useState<HostInfo | null>(null);
+  const [capabilities, setCapabilities] = useState<HostCapabilities | null>(null);
+  const [permissions, setPermissions] = useState<PermissionsSummary>({
+    screenRecording: true,
+    accessibility: true,
+  });
+  const [displays, setDisplays] = useState<DisplayInfo[]>([]);
+  const [peers, setPeers] = useState<MeshPeer[]>([]);
+  const [settings, setSettings] = useState<HostSettings | null>(null);
+  const [vaultItemCount, setVaultItemCount] = useState<number>(0);
+  const [vaultRefreshSignal, setVaultRefreshSignal] = useState(0);
+
+  const [desktopTarget, setDesktopTarget] = useState('local');
+  const [desktopLabel, setDesktopLabel] = useState('Local Device');
+
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastSeqRef = useRef(0);
+
+  const t = useCallback(
+    (key: MessageKey): string => dictionaries[locale][key] || dictionaries.en[key],
+    [locale]
+  );
+
+  const pushToast = useCallback(
+    (title: string, body?: string, variant: 'ok' | 'error' | 'info' = 'info') => {
+      const id = ++toastSeqRef.current;
+      setToasts((prev) => [...prev.slice(-3), { id, title, body, variant }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 3600);
+    },
+    []
+  );
+
+  const navigate = useCallback((next: NavRoute) => {
+    setRoute(next);
+    const targetPath = next === 'hosts' ? '/' : `/${next}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', targetPath + window.location.search);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setRoute(routeFromPath(window.location.pathname));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // Apply theme attribute
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'system') {
+      root.removeAttribute('data-theme');
+    } else {
+      root.setAttribute('data-theme', theme);
+    }
+    try {
+      localStorage.setItem('pebble.theme', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  // Persist locale
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    try {
+      localStorage.setItem('pebble.locale', locale);
+    } catch {
+      // ignore
+    }
+  }, [locale]);
+
+  // Register 401 handler
+  useEffect(() => {
+    setUnauthorizedHandler(() => setAuthRequired(true));
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  const loadBootstrap = useCallback(async () => {
+    try {
+      const data = await apiJson<BootstrapResponse>('/api/bootstrap');
+      setAuthRequired(false);
+      if (data.info) {
+        setInfo(data.info);
+        if (Array.isArray(data.info.displays)) {
+          setDisplays(data.info.displays);
+        }
+        setDesktopLabel((cur) =>
+          cur === 'Local Device' ? cleanPeerName(data.info.hostname, 'Local Device') : cur
+        );
+      }
+      if (data.capabilities) setCapabilities(data.capabilities);
+      if (data.permissions) setPermissions(data.permissions);
+      if (Array.isArray(data.peers)) setPeers(data.peers);
+      if (data.settings) setSettings(data.settings);
+      if (typeof data.vaultStatus?.totalItems === 'number') {
+        setVaultItemCount(data.vaultStatus.totalItems);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthRequired(true);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    loadBootstrap();
+  }, [loadBootstrap]);
+
+  // Subscribe to SSE events for live peer / vault / settings sync
+  useEffect(() => {
+    if (authRequired) return;
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(buildEventSourceUrl());
+      es.addEventListener('peers_updated', () => {
+        loadBootstrap();
+      });
+      es.addEventListener('vault_changed', () => {
+        setVaultRefreshSignal((n) => n + 1);
+        loadBootstrap();
+      });
+      es.addEventListener('settings_changed', (ev) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as HostSettings;
+          setSettings(parsed);
+        } catch {
+          loadBootstrap();
+        }
+      });
+    } catch {
+      // SSE optional
+    }
+    return () => {
+      es?.close();
+    };
+  }, [authRequired, loadBootstrap]);
+
+  const handleRequestPermissions = useCallback(async () => {
+    const missing: string[] = [];
+    if (!permissions.screenRecording) missing.push('screen_recording');
+    if (!permissions.accessibility) missing.push('accessibility');
+    if (missing.length === 0) {
+      await loadBootstrap();
+      return;
+    }
+    try {
+      for (const permId of missing) {
+        await apiJson('/api/desktop/permissions/request', {
+          method: 'POST',
+          body: JSON.stringify({ id: permId, permission: permId, openSettings: true }),
+        });
+      }
+      pushToast(t('permBannerTitle'), t('permRequestedToast'), 'info');
+      window.setTimeout(() => loadBootstrap(), 1500);
+    } catch (err) {
+      pushToast(t('permBannerTitle'), err instanceof Error ? err.message : 'Failed', 'error');
+    }
+  }, [loadBootstrap, permissions.accessibility, permissions.screenRecording, pushToast, t]);
+
+  const handleConnectPeer = useCallback(
+    (target: string, label: string) => {
+      setDesktopTarget(target);
+      setDesktopLabel(label);
+      navigate('desktop');
+    },
+    [navigate]
+  );
+
+  if (authRequired) {
+    return (
+      <AuthGate
+        t={t}
+        onUnlocked={() => {
+          setAuthRequired(false);
+          loadBootstrap();
+        }}
+      />
+    );
+  }
+
+  const navItems: { id: NavRoute; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: 'hosts', label: t('navHosts'), icon: <IconDevices size={17} />, badge: Math.max(1, peers.length) },
+    { id: 'desktop', label: t('navDesktop'), icon: <IconMonitor size={17} /> },
+    { id: 'vault', label: t('navVault'), icon: <IconVault size={17} />, badge: vaultItemCount || undefined },
+    { id: 'settings', label: t('navSettings'), icon: <IconSettings size={17} /> },
+  ];
+
+  const hostDisplayName = cleanPeerName(info?.hostname, t('currentDevice'));
+
+  return (
+    <div className="app-shell">
+      {/* Wide-screen left sidebar */}
+      <aside className="sidebar" aria-label="Primary navigation">
+        <div className="sidebar-brand">
+          <div className="sidebar-brand-mark">
+            <IconPebbleMark size={16} />
+          </div>
+          <div className="sidebar-brand-text">
+            <span className="sidebar-brand-title">{t('appTitle')}</span>
+            <span className="sidebar-brand-sub">{t('appSubtitle')}</span>
+          </div>
+        </div>
+
+        <nav className="sidebar-nav">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="nav-item"
+              aria-current={route === item.id ? 'page' : undefined}
+              onClick={() => navigate(item.id)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+              {item.badge !== undefined && <span className="nav-item-badge">{item.badge}</span>}
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="sidebar-host-status">
+            <span className="sidebar-host-name" title={hostDisplayName}>
+              {hostDisplayName}
+            </span>
+            <span className="status-dot ok" title={t('online')} />
+          </div>
+        </div>
+      </aside>
+
+      {/* Main workspace */}
+      <main className="workspace">
+        {/* Narrow-screen top bar */}
+        <header className="mobile-header">
+          <div className="mobile-header-title">
+            <div className="sidebar-brand-mark" style={{ width: 24, height: 24 }}>
+              <IconPebbleMark size={14} />
+            </div>
+            <span>{t('appTitle')}</span>
+          </div>
+          <span className="badge badge-ok">
+            <span className="status-dot ok" />
+            <span>{hostDisplayName}</span>
+          </span>
+        </header>
+
+        {route === 'hosts' && (
+          <HostsView
+            t={t}
+            info={info}
+            permissions={permissions}
+            peers={peers}
+            onRefresh={loadBootstrap}
+            onConnectPeer={handleConnectPeer}
+            onRequestPermissions={handleRequestPermissions}
+            onToast={pushToast}
+          />
+        )}
+
+        {route === 'desktop' && (
+          <DesktopView
+            t={t}
+            target={desktopTarget}
+            targetLabel={desktopLabel}
+            displays={displays}
+            capabilities={capabilities}
+            settings={settings}
+            onDisconnect={() => navigate('hosts')}
+            onToast={pushToast}
+          />
+        )}
+
+        {route === 'vault' && (
+          <VaultView
+            t={t}
+            refreshSignal={vaultRefreshSignal}
+            onToast={pushToast}
+          />
+        )}
+
+        {route === 'settings' && (
+          <SettingsView
+            t={t}
+            theme={theme}
+            locale={locale}
+            settings={settings}
+            permissions={permissions}
+            onChangeTheme={setTheme}
+            onChangeLocale={setLocale}
+            onSettingsUpdated={setSettings}
+            onRequestPermissions={handleRequestPermissions}
+            onRefreshAll={loadBootstrap}
+            onToast={pushToast}
+          />
+        )}
+      </main>
+
+      {/* Narrow-screen bottom navigation */}
+      <nav className="mobile-nav" aria-label="Mobile navigation">
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="mobile-nav-btn"
+            aria-current={route === item.id ? 'page' : undefined}
+            onClick={() => navigate(item.id)}
+          >
+            {item.icon}
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </nav>
+
+      {/* Toasts */}
+      {toasts.length > 0 && (
+        <div className="toast-stack" role="status" aria-live="polite">
+          {toasts.map((item) => (
+            <div key={item.id} className={`toast toast-${item.variant}`}>
+              <div className="toast-title">{item.title}</div>
+              {item.body && <div className="toast-body">{item.body}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

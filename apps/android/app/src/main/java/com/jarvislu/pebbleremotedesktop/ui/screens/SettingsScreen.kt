@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jarvislu.pebbleremotedesktop.BuildConfig
+import com.jarvislu.pebbleremotedesktop.data.BiometricSessionCache
 import com.jarvislu.pebbleremotedesktop.data.MeshPeer
 import com.jarvislu.pebbleremotedesktop.data.QualityPreset
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
@@ -575,7 +576,7 @@ fun SettingsScreen(
                 SettingsCard {
                     ListItem(
                         headlineContent = { Text("Biometric Lock") },
-                        supportingContent = { Text("Require biometric or device credential for Vault reveal & Autofill") },
+                        supportingContent = { Text("This device only · Require biometrics or PIN for Vault & Autofill (5 min session)") },
                         leadingContent = {
                             PebbleIcon(iconRes = PebbleIcons.VpnKey, contentDescription = null, tint = cs.onSurfaceVariant)
                         },
@@ -583,7 +584,8 @@ fun SettingsScreen(
                             Switch(
                                 checked = state.requireBiometricLock,
                                 onCheckedChange = { enabled ->
-                                    state.updateSettings(syncToHost = true) { it.copy(requireBiometricLock = enabled) }
+                                    BiometricSessionCache.invalidate()
+                                    state.updateSettings(syncToHost = false) { it.copy(requireBiometricLock = enabled) }
                                 },
                             )
                         },
