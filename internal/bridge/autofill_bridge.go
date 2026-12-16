@@ -109,7 +109,7 @@ func (p *DesktopContextProber) ProbeFocus(ctx context.Context, req autofill.Cont
 	}
 
 	if req.IncludeAXFocus || req.IncludeURL {
-		snap, sErr := snapshot(ctx, "pebble-remote-autofill", desktop.AXSnapshotOptions{
+		snap, sErr := snapshot(ctx, "pebble-remote-desktop-autofill", desktop.AXSnapshotOptions{
 			App:      fc.App,
 			PID:      fc.PID,
 			WindowID: fc.WindowID,
@@ -183,7 +183,7 @@ func (inj *DesktopKeystrokeInjector) TypeText(ctx context.Context, text []byte) 
 			Text: string(text),
 		})
 	}
-	return desktop.AXTypeText(ctx, "", "pebble-remote-autofill", "", string(text))
+	return desktop.AXTypeText(ctx, "", "pebble-remote-desktop-autofill", "", string(text))
 }
 
 // PressKey synthesizes a single key press (e.g., "Tab", "Enter") via native HID injection.

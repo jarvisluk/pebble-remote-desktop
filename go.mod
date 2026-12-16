@@ -1,4 +1,4 @@
-module github.com/jarvisluk/pebble-remote
+module github.com/jarvisluk/pebble-remote-desktop
 
 go 1.27.1
 

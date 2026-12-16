@@ -21,9 +21,9 @@ import (
 	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/vault"
-	"github.com/jarvisluk/pebble-remote/internal/bridge"
-	"github.com/jarvisluk/pebble-remote/internal/server"
-	"github.com/jarvisluk/pebble-remote/ui"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/server"
+	"github.com/jarvisluk/pebble-remote-desktop/ui"
 )
 
 var version = server.DefaultVersion
@@ -31,9 +31,9 @@ var version = server.DefaultVersion
 func defaultDataDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
-		return ".pebble-remote"
+		return ".pebble-remote-desktop"
 	}
-	return filepath.Join(home, ".pebble-remote")
+	return filepath.Join(home, ".pebble-remote-desktop")
 }
 
 func expandHome(p string) string {
@@ -66,12 +66,12 @@ func openBrowser(rawURL string) {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7890", "HTTP listen address")
 	dataDir := flag.String("data-dir", defaultDataDir(), "Directory for encrypted vault and mesh identity")
-	openUI := flag.Bool("open", false, "Open the Pebble Remote web UI in the default browser")
+	openUI := flag.Bool("open", false, "Open the Pebble Remote Desktop web UI in the default browser")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("pebble-remote %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("pebble-remote-desktop %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 		return
 	}
 
@@ -152,7 +152,7 @@ func main() {
 	}
 
 	uiURL := "http://" + ln.Addr().String()
-	log.Printf("pebble-remote %s listening on %s (node=%s, data=%s)", version, uiURL, nodeID, stateDir)
+	log.Printf("pebble-remote-desktop %s listening on %s (node=%s, data=%s)", version, uiURL, nodeID, stateDir)
 
 	if *openUI {
 		go func() {

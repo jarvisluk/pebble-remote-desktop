@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
-	"github.com/jarvisluk/pebble-remote/internal/bridge"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func (s *Server) handleAutofillProbe(w http.ResponseWriter, r *http.Request) {

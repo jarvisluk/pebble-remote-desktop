@@ -1,10 +1,10 @@
-# Pebble Remote
+# Pebble Remote Desktop
 
 Standalone remote desktop, encrypted credential vault, and zero-clipboard autofill application powered by [`github.com/jarvisluk/pebble-kit`](https://github.com/jarvisluk/pebble-kit).
 
 ## Architecture
 
-`pebble-remote` imports `pebble-kit` directly as a Go module dependency (mapped locally via `replace github.com/jarvisluk/pebble-kit => ../pebble-kit` during development):
+`pebble-remote-desktop` imports `pebble-kit` directly as a Go module dependency (mapped locally via `replace github.com/jarvisluk/pebble-kit => ../pebble-kit` during development):
 
 - **`pebble-kit/desktop`** — Live screen capture, display metrics, macOS privacy permission checks, Accessibility inspection, and native HID mouse/keyboard injection.
 - **`pebble-kit/vault`** — Post-quantum hybrid encrypted credential storage (`website_login`, `system_key` with `os_password`/`api_env`, `ssh_key`) and RFC 6238 TOTP generation.
@@ -16,7 +16,7 @@ Standalone remote desktop, encrypted credential vault, and zero-clipboard autofi
 - `internal/bridge/` — Adapters connecting `pebble-kit/desktop`, `pebble-kit/vault`, and `pebble-kit/autofill` (`DesktopContextProber`, `DesktopKeystrokeInjector`, `VaultSecretProvider`, `RingAuditSink`, `FileVaultStore`).
 - `internal/server/` — Go 1.22+ `http.ServeMux` REST API, `github.com/coder/websocket` desktop streaming + HID endpoint, localhost CORS middleware, and embedded UI hosting.
 - `ui/` — Embedded static web frontend (`ui.Assets`).
-- `cmd/pebble-remote/` — Standalone CLI and daemon entrypoint.
+- `cmd/pebble-remote-desktop/` — Standalone CLI and daemon entrypoint.
 
 ## Quick Start
 
@@ -24,13 +24,13 @@ Standalone remote desktop, encrypted credential vault, and zero-clipboard autofi
 # Run all tests with race detector
 make test
 
-# Build the standalone CLI binary (dist/pebble-remote)
+# Build the standalone CLI binary (dist/pebble-remote-desktop)
 make build
 
 # Run the local server and open the web UI
-./dist/pebble-remote --addr 127.0.0.1:7890 --open
+./dist/pebble-remote-desktop --addr 127.0.0.1:7890 --open
 
-# Package a clickable macOS app bundle (dist/Pebble Remote.app)
+# Package a clickable macOS app bundle (dist/Pebble Remote Desktop.app)
 make app
 ```
 
@@ -39,7 +39,7 @@ make app
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--addr` | `127.0.0.1:7890` | HTTP/WebSocket listen address |
-| `--data-dir` | `~/.pebble-remote` | Directory for encrypted vault store and mesh identity |
+| `--data-dir` | `~/.pebble-remote-desktop` | Directory for encrypted vault store and mesh identity |
 | `--open` | `false` | Automatically open the web UI in the default browser |
 | `--version` | `false` | Print version information and exit |
 

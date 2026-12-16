@@ -15,11 +15,11 @@ import (
 	"github.com/jarvisluk/pebble-kit/autofill"
 	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-kit/vault"
-	"github.com/jarvisluk/pebble-remote/internal/bridge"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 const (
-	AppName        = "pebble-remote"
+	AppName        = "pebble-remote-desktop"
 	DefaultVersion = "0.1.0"
 )
 
@@ -38,7 +38,7 @@ type DisplayInfo struct {
 	Primary bool   `json:"primary"`
 }
 
-// Config configures the pebble-remote HTTP/WebSocket server.
+// Config configures the pebble-remote-desktop HTTP/WebSocket server.
 type Config struct {
 	Version  string
 	NodeID   string
@@ -55,7 +55,7 @@ type Config struct {
 	DisplaysFn    func(ctx context.Context) []DisplayInfo
 }
 
-// Server serves the pebble-remote REST API, desktop WebSocket stream, and embedded UI.
+// Server serves the pebble-remote-desktop REST API, desktop WebSocket stream, and embedded UI.
 type Server struct {
 	version       string
 	nodeID        string

@@ -14,7 +14,7 @@ import (
 
 	"github.com/jarvisluk/pebble-kit/autofill"
 	"github.com/jarvisluk/pebble-kit/vault"
-	"github.com/jarvisluk/pebble-remote/internal/bridge"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 type testProber struct {
@@ -127,7 +127,7 @@ func TestHealthAndInfoEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
 		t.Fatalf("unmarshal health: %v", err)
 	}
-	if health["ok"] != true || health["app"] != "pebble-remote" || health["version"] != "0.1.0" {
+	if health["ok"] != true || health["app"] != "pebble-remote-desktop" || health["version"] != "0.1.0" {
 		t.Fatalf("unexpected health payload: %+v", health)
 	}
 	if rec.Header().Get("Access-Control-Allow-Origin") != "http://127.0.0.1:7890" {

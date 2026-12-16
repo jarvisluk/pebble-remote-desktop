@@ -329,7 +329,7 @@
         state.screenPermissionBlocked = true;
         showOverlay(
           'Screen Recording Permission Required',
-          'Grant Screen Recording access to Pebble Remote in System Settings → Privacy & Security → Screen Recording, then reconnect.',
+          'Grant Screen Recording access to Pebble Remote Desktop in System Settings → Privacy & Security → Screen Recording, then reconnect.',
           true
         );
       }
@@ -443,7 +443,7 @@
             setStatusPill(el.permScreenPill, 'err', 'Screen Denied');
             showOverlay(
               'Screen Recording Permission Required',
-              payload.error || 'Enable Screen Recording permission for Pebble Remote in macOS System Settings.',
+              payload.error || 'Enable Screen Recording permission for Pebble Remote Desktop in macOS System Settings.',
               true
             );
           } else {
