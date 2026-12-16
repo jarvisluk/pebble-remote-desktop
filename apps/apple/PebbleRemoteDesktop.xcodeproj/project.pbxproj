@@ -21,6 +21,7 @@
 		A100000F2C00000100000001 /* MeshPairingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000F2C00000100000001 /* MeshPairingModels.swift */; };
 		A10000102C00000100000001 /* QRPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000102C00000100000001 /* QRPairingView.swift */; };
 		A100000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
+		A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000012C00000100000001 /* PebbleDesktopKit */; };
 
 		A20000012C00000100000001 /* PebbleRemoteDesktopApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000012C00000100000001 /* PebbleRemoteDesktopApp.swift */; };
@@ -37,6 +38,7 @@
 		A200000F2C00000100000001 /* MeshPairingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000F2C00000100000001 /* MeshPairingModels.swift */; };
 		A20000102C00000100000001 /* QRPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000102C00000100000001 /* QRPairingView.swift */; };
 		A200000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
+		A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A20000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P20000012C00000100000001 /* PebbleDesktopKit */; };
 /* End PBXBuildFile section */
 
@@ -57,6 +59,7 @@
 		B100000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B100000D2C00000100000001 /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
 		B100000E2C00000100000001 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
+		B10000112C00000100000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B20000012C00000100000001 /* PebbleRemoteDesktop.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PebbleRemoteDesktop.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000022C00000100000001 /* Pebble Remote Desktop.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Pebble Remote Desktop.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -99,6 +102,7 @@
 				B100000C2C00000100000001 /* Assets.xcassets */,
 				B100000D2C00000100000001 /* Info-iOS.plist */,
 				B100000E2C00000100000001 /* Info-macOS.plist */,
+				B10000112C00000100000001 /* PrivacyInfo.xcprivacy */,
 			);
 			path = PebbleRemoteDesktop;
 			sourceTree = "<group>";
@@ -234,6 +238,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A100000C2C00000100000001 /* Assets.xcassets in Resources */,
+				A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -242,6 +247,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A200000C2C00000100000001 /* Assets.xcassets in Resources */,
+				A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

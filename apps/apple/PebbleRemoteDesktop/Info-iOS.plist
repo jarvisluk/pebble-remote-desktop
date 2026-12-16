@@ -20,6 +20,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
@@ -33,6 +35,7 @@
 	<array>
 		<string>_http._tcp</string>
 		<string>_pebble._tcp</string>
+		<string>_pebble-remote._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Pebble Remote Desktop uses the camera to scan Pebble Mesh pairing QR codes.</string>

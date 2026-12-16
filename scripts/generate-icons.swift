@@ -2,6 +2,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 struct RGB {
     let r: CGFloat
@@ -398,9 +400,37 @@ func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
     return rep
 }
 
-func savePNG(_ rep: NSBitmapImageRep, to path: String) throws {
+func savePNG(_ rep: NSBitmapImageRep, to path: String, stripAlpha: Bool = false) throws {
     let url = URL(fileURLWithPath: path)
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+    if stripAlpha, let srcCG = rep.cgImage {
+        let width = srcCG.width
+        let height = srcCG.height
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let opaqueCtx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            fatalError("Failed to create opaque RGB context for: \(path)")
+        }
+        opaqueCtx.draw(srcCG, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let opaqueCG = opaqueCtx.makeImage(),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            fatalError("Failed to create PNG destination: \(path)")
+        }
+        CGImageDestinationAddImage(dest, opaqueCG, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            fatalError("Failed to finalize opaque PNG: \(path)")
+        }
+        return
+    }
+
     guard let data = rep.representation(using: .png, properties: [:]) else {
         fatalError("Failed to encode PNG: \(path)")
     }
@@ -477,9 +507,9 @@ let root = FileManager.default.currentDirectoryPath
 let appleIconDir = "\(root)/apps/apple/PebbleRemoteDesktop/Assets.xcassets/AppIcon.appiconset"
 let androidFgPath = "\(root)/apps/android/app/src/main/res/drawable/ic_launcher_foreground.xml"
 
-try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .light), to: "\(appleIconDir)/icon.png")
-try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png")
-try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png")
+try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .light), to: "\(appleIconDir)/icon.png", stripAlpha: true)
+try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png", stripAlpha: true)
+try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png", stripAlpha: true)
 try writeAndroidVectorForeground(to: androidFgPath)
 
 print("Generated Variant 3 icons (Light=dark screen, Dark=white screen, Tinted + Android) successfully.")

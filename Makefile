@@ -12,7 +12,7 @@ IOS_DERIVED := $(DIST_DIR)/ios-derived
 MACOS_DERIVED := $(DIST_DIR)/macos-derived
 IOS_DEVICE ?=
 
-.PHONY: build app test clean ios-install macos-native android-apk
+.PHONY: build app test clean ios-install ios-archive ios-export ios-testflight macos-native android-apk
 
 build:
 	@mkdir -p $(DIST_DIR)
@@ -100,6 +100,15 @@ ios-install:
 	fi; \
 	echo "Installing $${APP_PATH} onto $${DEVICE_ID}..."; \
 	xcrun devicectl device install app --device "$${DEVICE_ID}" "$${APP_PATH}"
+
+ios-archive:
+	./scripts/release/archive-ios.sh
+
+ios-export:
+	./scripts/release/archive-ios.sh --export
+
+ios-testflight:
+	./scripts/release/archive-ios.sh --upload
 
 macos-native:
 	xcodebuild -project "$(APPLE_PROJ)" -scheme "$(MACOS_SCHEME)" -configuration Release -derivedDataPath "$(MACOS_DERIVED)" build
