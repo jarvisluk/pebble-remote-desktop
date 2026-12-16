@@ -63,6 +63,9 @@ struct SettingsView: View {
 
             // MARK: - Section 5: Appearance, Diagnostics & About
             appearanceDiagnosticsAboutSection
+
+            // MARK: - Section 6: macOS Host & Menu Bar (EmptyView on iOS)
+            PlatformMacHostSettingsSection()
         }
         .formStyle(.grouped)
         .refreshable {
@@ -261,7 +264,7 @@ struct SettingsView: View {
                 ForEach(client.pairedPeers) { peer in
                     HStack(spacing: 12) {
                         Image(systemName: peer.iconName)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(AppFont.font(.cardTitle, weight: .semibold))
                             .foregroundStyle(PebbleTheme.accent)
                             .frame(width: 28, height: 28)
                             .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -294,9 +297,10 @@ struct SettingsView: View {
                                 }
                             } label: {
                                 Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 18))
+                                    .font(AppFont.font(.title))
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 32, height: 32)
+                                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                    .contentShape(Rectangle())
                             }
                             .accessibilityLabel("Actions for \(peer.cleanDisplayName)")
                         }

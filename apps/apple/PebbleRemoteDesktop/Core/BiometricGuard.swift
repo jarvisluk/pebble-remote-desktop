@@ -1,6 +1,5 @@
 import Foundation
 import LocalAuthentication
-import UIKit
 
 /// Face ID / Touch ID / device passcode gate for Vault secret reveals and Autofill confirmation.
 /// Caches biometry availability once at startup and maintains a 5-minute in-memory unlock session
@@ -68,7 +67,7 @@ enum BiometricGuard {
 
         let center = NotificationCenter.default
         center.addObserver(
-            forName: UIApplication.willResignActiveNotification,
+            forName: platformAppWillResignActiveNotification,
             object: nil,
             queue: .main
         ) { _ in
@@ -77,7 +76,7 @@ enum BiometricGuard {
             }
         }
         center.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
+            forName: platformAppDidEnterBackgroundNotification,
             object: nil,
             queue: .main
         ) { _ in

@@ -1,6 +1,5 @@
 import PebbleDesktopKit
 import SwiftUI
-import UIKit
 
 /// Pebble-aligned pairing & onboarding experience.
 /// Serves both as the full-screen Hero onboarding gate (`isGate == true`) when no host is configured
@@ -107,7 +106,7 @@ struct PairingOnboardingView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(PebbleTheme.bgPrimary.ignoresSafeArea())
                     .navigationTitle("Add Computer")
-                    .navigationBarTitleDisplayMode(.inline)
+                    .pebbleNavTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Close") {
@@ -135,7 +134,7 @@ struct PairingOnboardingView: View {
                             .frame(width: 96, height: 96)
 
                             Text("Pebble Remote Desktop")
-                                .font(.system(size: 26, weight: .bold, design: .rounded))
+                                .font(PebbleTheme.heroFont(.bold))
                                 .foregroundStyle(PebbleTheme.textPrimary)
                                 .multilineTextAlignment(.center)
 
@@ -186,10 +185,11 @@ struct PairingOnboardingView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: scanning ? "chevron.up" : "qrcode.viewfinder")
-                                        .font(.system(size: 16, weight: .semibold))
+                                        .font(AppFont.font(.body, weight: .semibold))
                                     Text(scanning ? "Hide Scanner" : "Scan QR Code")
                                         .font(.body.weight(.semibold))
                                 }
+                                .foregroundStyle(PebbleTheme.onAccent)
                                 .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
@@ -427,10 +427,8 @@ struct PairingOnboardingView: View {
                         prompt: Text("http://192.168.x.x:7890 or pebble://pair?..."),
                         axis: .vertical
                     )
-                    .font(.body.monospaced())
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled(true)
+                    .font(AppFont.mono(.body))
+                    .pebbleURLInputSemantics()
                     .lineLimit(2...5)
 
                     Button {
@@ -444,8 +442,7 @@ struct PairingOnboardingView: View {
                             .autocorrectionDisabled(true)
 
                         SecureField("Session Token (optional)", text: $tokenDraft)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
+                            .pebbleNoAutocap()
                     }
                 } header: {
                     Text("Manual Setup")
@@ -508,7 +505,7 @@ struct PairingOnboardingView: View {
             }
             .formStyle(.grouped)
             .navigationTitle("Manual Setup")
-            .navigationBarTitleDisplayMode(.inline)
+            .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Back") {
@@ -537,7 +534,7 @@ struct PairingOnboardingView: View {
             errorMessage = "Not a valid Pebble pairing QR code."
             return
         }
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        platformHapticNotification(.success)
         errorMessage = ""
         infoHint = ""
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
@@ -548,10 +545,10 @@ struct PairingOnboardingView: View {
 
     private func pastePairingLink() {
         errorMessage = ""
-        guard let raw = UIPasteboard.general.string?
+        let raw = platformReadClipboardString()
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "[\\r\\n]+", with: "", options: .regularExpression),
-            !raw.isEmpty else {
+            .replacingOccurrences(of: "[\\r\\n]+", with: "", options: .regularExpression)
+        guard !raw.isEmpty else {
             infoHint = "Clipboard is empty."
             return
         }
@@ -591,7 +588,7 @@ struct PairingOnboardingView: View {
             do {
                 _ = try await client.joinViaPairingURI(uri)
                 guard !Task.isCancelled else { return }
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                platformHapticNotification(.success)
                 isSubmitting = false
                 pairingFromScan = false
                 pairingTask = nil
@@ -601,7 +598,7 @@ struct PairingOnboardingView: View {
                 onConnected?()
             } catch {
                 guard !Task.isCancelled else { return }
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                platformHapticNotification(.error)
                 isSubmitting = false
                 pairingFromScan = false
                 pairingTask = nil

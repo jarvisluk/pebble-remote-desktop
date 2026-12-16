@@ -3,7 +3,6 @@ import Combine
 import CoreGraphics
 import Foundation
 import PebbleDesktopKit
-import UIKit
 
 enum RemoteClientError: LocalizedError {
     case invalidURL(String)
@@ -160,7 +159,14 @@ final class RemoteClient: ObservableObject {
 
         // Load local appearance & input preferences
         let rawAppearance = UserDefaults.standard.string(forKey: Self.appearanceDefaultsKey) ?? AppAppearance.system.rawValue
-        self.appAppearance = AppAppearance(rawValue: rawAppearance) ?? .system
+        let launchArgs = ProcessInfo.processInfo.arguments
+        if launchArgs.contains("--appearance-light") {
+            self.appAppearance = .light
+        } else if launchArgs.contains("--appearance-dark") {
+            self.appAppearance = .dark
+        } else {
+            self.appAppearance = AppAppearance(rawValue: rawAppearance) ?? .system
+        }
 
         let rawPointer = UserDefaults.standard.string(forKey: Self.pointerModeDefaultsKey) ?? DesktopPointerMode.directTouch.rawValue
         self.defaultPointerMode = DesktopPointerMode(rawValue: rawPointer) ?? .directTouch
@@ -421,16 +427,10 @@ final class RemoteClient: ObservableObject {
         currentFPS = 0
     }
 
-    /// Configures `AVAudioSession` for playback before toggling remote desktop audio on iOS/iPadOS.
+    /// Configures audio playback before toggling remote desktop audio on touch platforms.
     func setRemoteAudioEnabled(_ enabled: Bool) {
         if enabled {
-            do {
-                let audioSession = AVAudioSession.sharedInstance()
-                try audioSession.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                try audioSession.setActive(true)
-            } catch {
-                // Continue even if AVAudioSession throws on simulator.
-            }
+            platformConfigureAudioSessionForPlayback()
         }
         desktopSession.setAudioEnabled(enabled)
     }
@@ -1006,11 +1006,11 @@ final class RemoteClient: ObservableObject {
     }
 
     private static func localDeviceName() -> String {
-        UIDevice.current.name
+        platformDeviceName
     }
 
     private static func localOSName() -> String {
-        UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        platformOSName
     }
 
     private static func localArchName() -> String {

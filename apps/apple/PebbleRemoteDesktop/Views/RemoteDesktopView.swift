@@ -51,7 +51,9 @@ private struct RemoteDesktopStageContent: View {
         return raw.hasSuffix(".local") ? String(raw.dropLast(6)) : raw
     }
 
-    private let controlButtonSize: CGFloat = 44
+    private var controlButtonSize: CGFloat {
+        platformMinHitTarget
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -93,18 +95,17 @@ private struct RemoteDesktopStageContent: View {
                     }
                 }
             }
-            .persistentSystemOverlays(.hidden)
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showKeyboardBar)
-            .animation(.easeOut(duration: 0.2), value: isControlsCollapsed)
-            .animation(.easeOut(duration: 0.2), value: session.viewport.isZoomed)
-            .sheet(isPresented: $showDiagnosticsSheet) {
-                NavigationStack {
-                    DiagnosticsView(isModal: true)
-                        .environmentObject(client)
-                }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+        }
+        .pebbleHideSystemOverlays()
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showKeyboardBar)
+        .animation(.easeOut(duration: 0.2), value: isControlsCollapsed)
+        .animation(.easeOut(duration: 0.2), value: session.viewport.isZoomed)
+        .sheet(isPresented: $showDiagnosticsSheet) {
+            NavigationStack {
+                DiagnosticsView(isModal: true)
+                    .environmentObject(client)
             }
+            .pebbleSheetDetentsMediumLarge()
         }
     }
 
@@ -118,14 +119,14 @@ private struct RemoteDesktopStageContent: View {
                 } label: {
                     if isCompact {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(AppFont.font(.body, weight: .semibold))
                             .foregroundStyle(hudInk)
                             .frame(width: controlButtonSize, height: controlButtonSize)
                             .stageGlassCircle()
                     } else {
                         HStack(spacing: 5) {
                             Image(systemName: "chevron.left")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                             Text("Computers")
                                 .font(PebbleTheme.captionFont(.semibold))
                         }
@@ -149,20 +150,20 @@ private struct RemoteDesktopStageContent: View {
                         .fill(session.isConnected ? PebbleTheme.success : PebbleTheme.warning)
                         .frame(width: 7, height: 7)
                     Text(shortHostName)
-                        .font(PebbleTheme.captionFont(.semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(hudInk)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if session.isConnected {
                         Text(telemetryCompact)
-                            .font(PebbleTheme.monoFont(10, weight: .semibold))
+                            .font(AppFont.mono(.caption, weight: .semibold))
                             .foregroundStyle(stageAccent)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     if session.viewOnly {
                         Image(systemName: "eye")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(PebbleTheme.warning)
                     }
                 }
@@ -180,7 +181,7 @@ private struct RemoteDesktopStageContent: View {
                     session.resetZoom()
                 } label: {
                     Text(String(format: "%.1f×", session.viewport.scale))
-                        .font(PebbleTheme.monoFont(12, weight: .semibold))
+                        .font(AppFont.mono(.caption, weight: .semibold))
                         .foregroundStyle(stageAccent)
                         .padding(.horizontal, 12)
                         .frame(minHeight: controlButtonSize)
@@ -193,7 +194,7 @@ private struct RemoteDesktopStageContent: View {
                     isControlsCollapsed.toggle()
                 } label: {
                     Image(systemName: isControlsCollapsed ? "chevron.down" : "chevron.up")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(hudInk)
                         .frame(width: controlButtonSize, height: controlButtonSize)
                         .stageGlassCircle()
@@ -217,10 +218,10 @@ private struct RemoteDesktopStageContent: View {
     private var connectingBannerOverlay: some View {
         HStack(spacing: 10) {
             ProgressView()
-                .controlSize(.small)
+                .controlSize(platformInlineProgressControlSize)
                 .tint(stageAccent)
             Text("Streaming \(session.codecLabel)…")
-                .font(PebbleTheme.captionFont(.semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(hudInk)
         }
         .padding(.horizontal, 16)
@@ -253,33 +254,19 @@ private struct RemoteDesktopStageContent: View {
             }
 
             HStack(spacing: 10) {
-                Button {
+                PebblePrimaryButton("Reconnect", systemImage: "arrow.clockwise", tint: stageAccent) {
                     client.connect()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.clockwise")
-                        Text("Reconnect")
-                            .font(PebbleTheme.bodyFont(.semibold))
-                    }
-                    .foregroundStyle(Color(hex: "#111110"))
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 44)
-                    .background(stageAccent, in: Capsule())
                 }
-                .buttonStyle(.plain)
 
                 if let onExitSession {
-                    Button {
+                    Button("Back to Computers") {
                         onExitSession()
-                    } label: {
-                        Text("Back to Computers")
-                            .font(PebbleTheme.bodyFont(.semibold))
-                            .foregroundStyle(hudInk)
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: 44)
-                            .stageGlassCapsule()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(platformControlSize)
+                    .tint(hudInk)
+                    .frame(minHeight: platformMinHitTarget)
                 }
             }
         }
@@ -318,7 +305,7 @@ private struct RemoteDesktopStageContent: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Toggle Keyboard Input")
 
-            // Remote Audio Toggle (AVAudioSession-backed on iOS/iPadOS)
+            // Remote Audio Toggle
             Button {
                 client.setRemoteAudioEnabled(!session.audioEnabled)
             } label: {
@@ -451,14 +438,14 @@ private struct RemoteDesktopStageContent: View {
             } label: {
                 if isCompact {
                     Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(Color(hex: "#111110"))
                         .frame(width: controlButtonSize, height: controlButtonSize)
                         .background(stageAccent, in: Circle())
                 } else {
                     HStack(spacing: 5) {
                         Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(AppFont.font(.caption, weight: .bold))
                         Text("Autofill")
                             .font(PebbleTheme.captionFont(.bold))
                             .lineLimit(1)
@@ -480,7 +467,7 @@ private struct RemoteDesktopStageContent: View {
 
     private func barIcon(systemName: String, active: Bool) -> some View {
         Image(systemName: systemName)
-            .font(.system(size: 16, weight: .semibold))
+            .font(AppFont.font(.body, weight: .semibold))
             .foregroundStyle(active ? stageAccent : hudInk)
             .frame(width: controlButtonSize, height: controlButtonSize)
             .background(

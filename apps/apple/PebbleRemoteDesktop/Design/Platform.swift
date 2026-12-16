@@ -1,0 +1,669 @@
+import AVFoundation
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+typealias PlatformImage = UIImage
+typealias PlatformColor = UIColor
+#elseif canImport(AppKit)
+import AppKit
+typealias PlatformImage = NSImage
+typealias PlatformColor = NSColor
+#endif
+
+// MARK: - 6-Tier Dynamic Typography Scale (iOS/iPadOS Dynamic Type + macOS HIG Compact Scale)
+
+enum AppFont {
+    enum Role {
+        case caption
+        case secondary
+        case body
+        case cardTitle
+        case title
+        case hero
+    }
+
+    #if os(macOS)
+    static let caption: CGFloat = 11
+    static let secondary: CGFloat = 12
+    static let body: CGFloat = 13
+    static let cardTitle: CGFloat = 13
+    static let title: CGFloat = 15
+    static let hero: CGFloat = 17
+    #else
+    static let caption: CGFloat = 12
+    static let secondary: CGFloat = 15
+    static let body: CGFloat = 17
+    static let cardTitle: CGFloat = 17
+    static let title: CGFloat = 20
+    static let hero: CGFloat = 22
+    #endif
+
+    static func pointSize(for role: Role) -> CGFloat {
+        switch role {
+        case .caption: return caption
+        case .secondary: return secondary
+        case .body: return body
+        case .cardTitle: return cardTitle
+        case .title: return title
+        case .hero: return hero
+        }
+    }
+
+    #if !os(macOS)
+    static func textStyle(for role: Role) -> Font.TextStyle {
+        switch role {
+        case .caption: return .caption
+        case .secondary: return .subheadline
+        case .body: return .body
+        case .cardTitle: return .headline
+        case .title: return .title3
+        case .hero: return .title2
+        }
+    }
+    #endif
+
+    static func font(_ role: Role, weight: Font.Weight? = nil, design: Font.Design? = nil) -> Font {
+        #if os(macOS)
+        return .system(size: pointSize(for: role), weight: weight ?? .regular, design: design ?? .default)
+        #else
+        return .system(textStyle(for: role), design: design, weight: weight ?? .regular)
+        #endif
+    }
+
+    static func mono(_ role: Role = .secondary, weight: Font.Weight? = nil) -> Font {
+        font(role, weight: weight, design: .monospaced)
+    }
+
+    static var sectionHeader: Font {
+        #if os(macOS)
+        return .system(size: secondary, weight: .semibold)
+        #else
+        return .system(.footnote, weight: .semibold)
+        #endif
+    }
+}
+
+// MARK: - Platform Metrics & Capabilities
+
+var platformIsTouch: Bool {
+    #if os(iOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+var platformDefaultWideLayout: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+var platformMinHitTarget: CGFloat {
+    #if os(macOS)
+    return 28
+    #else
+    return 44
+    #endif
+}
+
+var platformControlSize: ControlSize {
+    #if os(macOS)
+    return .small
+    #else
+    return .regular
+    #endif
+}
+
+var platformInlineProgressControlSize: ControlSize {
+    #if os(macOS)
+    return .mini
+    #else
+    return .small
+    #endif
+}
+
+var platformToolbarLeadingPlacement: ToolbarItemPlacement {
+    #if os(iOS)
+    return .topBarLeading
+    #else
+    return .navigation
+    #endif
+}
+
+var platformToolbarTrailingPlacement: ToolbarItemPlacement {
+    #if os(iOS)
+    return .topBarTrailing
+    #else
+    return .primaryAction
+    #endif
+}
+
+var platformDeviceName: String {
+    #if os(iOS)
+    return UIDevice.current.name
+    #elseif os(macOS)
+    return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+    #else
+    return "Apple Device"
+    #endif
+}
+
+var platformOSName: String {
+    #if os(iOS)
+    return UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+    #elseif os(macOS)
+    return "macos"
+    #else
+    return "apple"
+    #endif
+}
+
+func platformClientDescription(version: String, build: String) -> String {
+    #if os(iOS)
+    return "iOS/iPadOS \(UIDevice.current.systemVersion) (\(UIDevice.current.model)) v\(version) (\(build))"
+    #elseif os(macOS)
+    let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+    return "macOS \(osVer) v\(version) (\(build))"
+    #else
+    return "Apple v\(version) (\(build))"
+    #endif
+}
+
+// MARK: - Image, Clipboard, Haptics, Audio & Settings Bridges
+
+extension Image {
+    init(platform img: PlatformImage) {
+        #if canImport(UIKit)
+        self.init(uiImage: img)
+        #elseif canImport(AppKit)
+        self.init(nsImage: img)
+        #endif
+    }
+}
+
+func decodePlatformImage(from data: Data) -> Image? {
+    #if canImport(UIKit)
+    guard let img = UIImage(data: data) else { return nil }
+    return Image(uiImage: img)
+    #elseif canImport(AppKit)
+    guard let img = NSImage(data: data) else { return nil }
+    return Image(nsImage: img)
+    #else
+    return nil
+    #endif
+}
+
+func platformReadClipboardString() -> String {
+    #if canImport(UIKit)
+    return UIPasteboard.general.string ?? ""
+    #elseif canImport(AppKit)
+    return NSPasteboard.general.string(forType: .string) ?? ""
+    #else
+    return ""
+    #endif
+}
+
+enum PlatformHapticKind {
+    case success
+    case error
+}
+
+@MainActor
+func platformHapticNotification(_ kind: PlatformHapticKind) {
+    #if canImport(UIKit)
+    let generator = UINotificationFeedbackGenerator()
+    switch kind {
+    case .success:
+        generator.notificationOccurred(.success)
+    case .error:
+        generator.notificationOccurred(.error)
+    }
+    #endif
+}
+
+@MainActor
+func platformOpenAppSettings() {
+    #if canImport(UIKit)
+    if let url = URL(string: UIApplication.openSettingsURLString) {
+        UIApplication.shared.open(url)
+    }
+    #elseif canImport(AppKit)
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+        NSWorkspace.shared.open(url)
+    }
+    #endif
+}
+
+var platformAppWillResignActiveNotification: Notification.Name {
+    #if canImport(UIKit)
+    return UIApplication.willResignActiveNotification
+    #elseif canImport(AppKit)
+    return NSApplication.willResignActiveNotification
+    #else
+    return Notification.Name("PebbleAppWillResignActive")
+    #endif
+}
+
+var platformAppDidEnterBackgroundNotification: Notification.Name {
+    #if canImport(UIKit)
+    return UIApplication.didEnterBackgroundNotification
+    #elseif canImport(AppKit)
+    return NSApplication.didHideNotification
+    #else
+    return Notification.Name("PebbleAppDidEnterBackground")
+    #endif
+}
+
+func platformConfigureAudioSessionForPlayback() {
+    #if os(iOS)
+    do {
+        let audioSession = AVAudioSession.sharedInstance()
+        try audioSession.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try audioSession.setActive(true)
+    } catch {
+        // Continue even if AVAudioSession throws on simulator.
+    }
+    #endif
+}
+
+// MARK: - Cross-Platform View Modifiers (Zero #if os(...) in Business Views)
+
+enum PebbleTitleDisplayMode {
+    case inline
+    case large
+}
+
+extension View {
+    @ViewBuilder
+    func pebbleNavTitleDisplayMode(_ mode: PebbleTitleDisplayMode) -> some View {
+        #if os(iOS)
+        switch mode {
+        case .inline:
+            self.navigationBarTitleDisplayMode(.inline)
+        case .large:
+            self.navigationBarTitleDisplayMode(.large)
+        }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleGroupedListStyle() -> some View {
+        #if os(iOS)
+        self.listStyle(.insetGrouped)
+        #else
+        self.listStyle(.inset)
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleURLInputSemantics() -> some View {
+        #if os(iOS)
+        self
+            .keyboardType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+        #else
+        self.autocorrectionDisabled(true)
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleNoAutocap() -> some View {
+        #if os(iOS)
+        self
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+        #else
+        self.autocorrectionDisabled(true)
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleSearchable(text: Binding<String>, prompt: String) -> some View {
+        #if os(iOS)
+        self.searchable(
+            text: text,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: prompt
+        )
+        #else
+        self.searchable(text: text, prompt: prompt)
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleHideSystemOverlays() -> some View {
+        #if os(iOS)
+        self.persistentSystemOverlays(.hidden)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleSheetDetentsMediumLarge() -> some View {
+        #if os(iOS)
+        self
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        #else
+        self.frame(minWidth: 460, minHeight: 520)
+        #endif
+    }
+
+    @ViewBuilder
+    func pebblePresentationDragIndicatorVisible() -> some View {
+        #if os(iOS)
+        self.presentationDragIndicator(.visible)
+        #else
+        self.frame(minWidth: 480, minHeight: 540)
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleSessionPresentation<SessionContent: View>(
+        isPresented: Binding<Bool>,
+        @ViewBuilder content: @escaping () -> SessionContent
+    ) -> some View {
+        #if os(iOS)
+        self.fullScreenCover(isPresented: isPresented) {
+            content()
+                .statusBarHidden(true)
+        }
+        #else
+        ZStack {
+            self
+            if isPresented.wrappedValue {
+                content()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleApplyAppearance(_ appearance: AppAppearance) -> some View {
+        #if os(macOS)
+        self
+            .preferredColorScheme(appearance.colorScheme)
+            .onChange(of: appearance, initial: true) { _, next in
+                switch next {
+                case .system:
+                    NSApp?.appearance = nil
+                case .light:
+                    NSApp?.appearance = NSAppearance(named: .aqua)
+                case .dark:
+                    NSApp?.appearance = NSAppearance(named: .darkAqua)
+                }
+            }
+        #else
+        self.preferredColorScheme(appearance.colorScheme)
+        #endif
+    }
+}
+
+// MARK: - Platform Settings Section Bridge (macOS Local Host Daemon & Menu Bar)
+
+struct PlatformMacHostSettingsSection: View {
+    var body: some View {
+        #if os(macOS)
+        MacHostSettingsSectionView()
+        #else
+        EmptyView()
+        #endif
+    }
+}
+
+// MARK: - Camera QR Scanner Bridge (AVFoundation on iOS, Manual Fallback on macOS)
+
+func platformHasScannerCameraHardware() -> Bool {
+    #if os(iOS)
+    return selectPebbleScannerCamera() != nil
+    #else
+    return false
+    #endif
+}
+
+#if os(iOS)
+private func selectPebbleScannerCamera() -> AVCaptureDevice? {
+    let discovery = AVCaptureDevice.DiscoverySession(
+        deviceTypes: [
+            .builtInTripleCamera,
+            .builtInDualWideCamera,
+            .builtInDualCamera,
+            .builtInWideAngleCamera
+        ],
+        mediaType: .video,
+        position: .back
+    )
+    return discovery.devices.first ?? AVCaptureDevice.default(for: .video)
+}
+#endif
+
+struct PlatformQRCameraPreview: View {
+    var torchOn: Bool
+    var onHasTorch: (Bool) -> Void
+    var onCode: (String) -> Void
+    var onInvalidCode: (String) -> Void
+
+    var body: some View {
+        #if os(iOS)
+        PebbleIOSQRCameraPreview(
+            torchOn: torchOn,
+            onHasTorch: onHasTorch,
+            onCode: onCode,
+            onInvalidCode: onInvalidCode
+        )
+        #else
+        EmptyView()
+        #endif
+    }
+}
+
+#if os(iOS)
+private struct PebbleIOSQRCameraPreview: UIViewRepresentable {
+    var torchOn: Bool
+    var onHasTorch: (Bool) -> Void
+    var onCode: (String) -> Void
+    var onInvalidCode: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onHasTorch: onHasTorch, onCode: onCode, onInvalidCode: onInvalidCode)
+    }
+
+    func makeUIView(context: Context) -> PreviewView {
+        let view = PreviewView()
+        view.backgroundColor = .black
+        let coordinator = context.coordinator
+        view.previewLayer.session = coordinator.session
+        view.previewLayer.videoGravity = .resizeAspectFill
+        coordinator.previewLayer = view.previewLayer
+
+        if let device = selectPebbleScannerCamera() {
+            coordinator.device = device
+            let hasTorch = device.hasTorch
+            DispatchQueue.main.async {
+                coordinator.onHasTorch(hasTorch)
+            }
+
+            let rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: view.previewLayer)
+            coordinator.rotationCoordinator = rotationCoordinator
+            coordinator.rotationObs = rotationCoordinator.observe(
+                \.videoRotationAngleForHorizonLevelPreview,
+                options: [.initial, .new]
+            ) { [weak layer = view.previewLayer] _, change in
+                guard let angle = change.newValue else { return }
+                DispatchQueue.main.async {
+                    if let conn = layer?.connection, conn.isVideoRotationAngleSupported(angle) {
+                        conn.videoRotationAngle = angle
+                    }
+                }
+            }
+
+            coordinator.sessionQueue.async {
+                guard !coordinator.disposed else { return }
+                let session = coordinator.session
+                session.beginConfiguration()
+                if session.canSetSessionPreset(.high) {
+                    session.sessionPreset = .high
+                }
+                if let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) {
+                    session.addInput(input)
+                }
+                let output = AVCaptureMetadataOutput()
+                if session.canAddOutput(output) {
+                    session.addOutput(output)
+                    output.setMetadataObjectsDelegate(coordinator, queue: .main)
+                    if output.availableMetadataObjectTypes.contains(.qr) {
+                        output.metadataObjectTypes = [.qr]
+                    }
+                }
+                session.commitConfiguration()
+
+                if (try? device.lockForConfiguration()) != nil {
+                    if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                    if device.isAutoFocusRangeRestrictionSupported {
+                        device.autoFocusRangeRestriction = .near
+                    }
+                    device.unlockForConfiguration()
+                }
+
+                if !coordinator.disposed && !session.isRunning {
+                    session.startRunning()
+                }
+            }
+        } else {
+            DispatchQueue.main.async {
+                coordinator.onHasTorch(false)
+            }
+        }
+
+        return view
+    }
+
+    func updateUIView(_ uiView: PreviewView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onHasTorch = onHasTorch
+        coordinator.onCode = onCode
+        coordinator.onInvalidCode = onInvalidCode
+        if coordinator.lastAppliedTorch != torchOn {
+            coordinator.lastAppliedTorch = torchOn
+            coordinator.setTorch(torchOn)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: PreviewView, coordinator: Coordinator) {
+        coordinator.disposed = true
+        coordinator.rotationObs?.invalidate()
+        coordinator.rotationObs = nil
+        coordinator.rotationCoordinator = nil
+        let session = coordinator.session
+        let device = coordinator.device
+        coordinator.sessionQueue.async {
+            if let device, device.hasTorch, device.torchMode != .off {
+                if (try? device.lockForConfiguration()) != nil {
+                    device.torchMode = .off
+                    device.unlockForConfiguration()
+                }
+            }
+            if session.isRunning {
+                session.stopRunning()
+            }
+        }
+    }
+
+    final class PreviewView: UIView {
+        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+    }
+
+    final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
+        var onHasTorch: (Bool) -> Void
+        var onCode: (String) -> Void
+        var onInvalidCode: (String) -> Void
+
+        let sessionQueue = DispatchQueue(label: "ai.pebble.remotedesktop.qrscanner", qos: .userInitiated)
+        let session = AVCaptureSession()
+        weak var previewLayer: AVCaptureVideoPreviewLayer?
+        var device: AVCaptureDevice?
+        var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+        var rotationObs: NSKeyValueObservation?
+
+        var locked = false
+        var disposed = false
+        var lastAppliedTorch = false
+        private var lastInvalidTime = Date.distantPast
+
+        init(
+            onHasTorch: @escaping (Bool) -> Void,
+            onCode: @escaping (String) -> Void,
+            onInvalidCode: @escaping (String) -> Void
+        ) {
+            self.onHasTorch = onHasTorch
+            self.onCode = onCode
+            self.onInvalidCode = onInvalidCode
+        }
+
+        func setTorch(_ on: Bool) {
+            let device = self.device
+            sessionQueue.async { [weak self] in
+                guard let self, !self.disposed, let device, device.hasTorch else { return }
+                guard (try? device.lockForConfiguration()) != nil else { return }
+                defer { device.unlockForConfiguration() }
+                if on && device.isTorchModeSupported(.on) {
+                    device.torchMode = .on
+                } else if device.isTorchModeSupported(.off) {
+                    device.torchMode = .off
+                }
+            }
+        }
+
+        func metadataOutput(
+            _ output: AVCaptureMetadataOutput,
+            didOutput metadataObjects: [AVMetadataObject],
+            from connection: AVCaptureConnection
+        ) {
+            guard !locked, !disposed else { return }
+            guard let raw = (metadataObjects.first as? AVMetadataMachineReadableCodeObject)?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !raw.isEmpty else {
+                return
+            }
+
+            if ParsedPairingURI.isValid(raw) {
+                locked = true
+                lastAppliedTorch = false
+                let session = self.session
+                let device = self.device
+                sessionQueue.async {
+                    if let device, device.hasTorch, device.torchMode != .off {
+                        if (try? device.lockForConfiguration()) != nil {
+                            device.torchMode = .off
+                            device.unlockForConfiguration()
+                        }
+                    }
+                    if session.isRunning {
+                        session.stopRunning()
+                    }
+                }
+                onCode(raw)
+            } else {
+                let now = Date()
+                if now.timeIntervalSince(lastInvalidTime) >= 1.2 {
+                    lastInvalidTime = now
+                    onInvalidCode("Unrecognized QR code. Scan a Pebble Mesh pairing QR.")
+                }
+            }
+        }
+    }
+}
+#endif
