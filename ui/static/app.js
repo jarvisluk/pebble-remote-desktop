@@ -5,10 +5,24 @@
   // State
   // ---------------------------------------------------------------------------
   const state = {
+    view: 'computers', // 'computers' | 'desktop'
     info: null,
     displays: [],
     selectedDisplay: '',
     fps: 30,
+
+    // Pebble Mesh Computers
+    peers: [],
+    activePeer: null,
+    activeTarget: 'local',
+    previewTimer: null,
+
+    // macOS Permissions (GET /api/desktop/permissions)
+    permissionsPlatform: '',
+    permissionsItems: {
+      screen_recording: 'unknown',
+      accessibility: 'unknown',
+    },
 
     // Transport
     ws: null,
@@ -36,16 +50,18 @@
     focusHash: '',
     matchResult: { candidates: [], ambiguous: false },
 
-    // Confirmation Modal
+    // Confirmation Modal (Autofill)
     activeChallenge: null,
     activeCandidate: null,
     challengeTimer: null,
     challengeTotalMs: 30000,
 
-    // Vault & TOTP
+    // Vault & TOTP & Two-Step Delete
     vaultItems: [],
     totpCache: new Map(), // itemId -> { code, remainingSec, period, fetchedAt }
     totpTickTimer: null,
+    openOverflowItemId: null,
+    pendingDeleteItem: null,
 
     // Audit
     auditEvents: [],
@@ -55,7 +71,11 @@
   // DOM References
   // ---------------------------------------------------------------------------
   const el = {
+    btnNavComputers: document.getElementById('btn-nav-computers'),
+    navBreadcrumbSep: document.getElementById('nav-breadcrumb-sep'),
+    btnBackComputers: document.getElementById('btn-back-computers'),
     hostBadge: document.getElementById('host-badge'),
+    sessionControls: document.getElementById('session-controls'),
     displaySelect: document.getElementById('display-select'),
     fpsSelect: document.getElementById('fps-select'),
     connPill: document.getElementById('conn-pill'),
@@ -67,12 +87,29 @@
     btnToggleDrawer: document.getElementById('btn-toggle-drawer'),
     btnCloseDrawer: document.getElementById('btn-close-drawer'),
     btnFullscreen: document.getElementById('btn-fullscreen'),
+    btnOverlayBack: document.getElementById('btn-overlay-back'),
     btnOverlayRetry: document.getElementById('btn-overlay-retry'),
 
+    // Permissions Banner
+    permissionsBanner: document.getElementById('permissions-banner'),
+    permBannerTitle: document.getElementById('perm-banner-title'),
+    permBannerDesc: document.getElementById('perm-banner-desc'),
+    permChipScreen: document.getElementById('perm-chip-screen'),
+    permChipAx: document.getElementById('perm-chip-ax'),
+    btnPermRequest: document.getElementById('btn-perm-request'),
+    btnPermRefresh: document.getElementById('btn-perm-refresh'),
+
+    // Computers Home
+    computersHome: document.getElementById('computers-home'),
+    computersSubtitle: document.getElementById('computers-subtitle'),
+    btnRefreshPeers: document.getElementById('btn-refresh-peers'),
+    computersGrid: document.getElementById('computers-grid'),
+
+    // Remote Desktop Viewport
     viewportPane: document.getElementById('viewport-pane'),
     canvas: document.getElementById('desktop-canvas'),
     overlay: document.getElementById('viewport-overlay'),
-    overlayIcon: document.getElementById('overlay-icon'),
+    overlayPebbleStage: document.getElementById('overlay-pebble-stage'),
     overlayTitle: document.getElementById('overlay-title'),
     overlayDesc: document.getElementById('overlay-desc'),
     hudResolution: document.getElementById('hud-resolution'),
@@ -123,7 +160,7 @@
     btnRefreshAudit: document.getElementById('btn-refresh-audit'),
     auditList: document.getElementById('audit-list'),
 
-    // Confirmation modal
+    // Autofill Confirmation modal
     confirmModal: document.getElementById('confirm-modal'),
     confirmNonSecureWarning: document.getElementById('confirm-nonsecure-warning'),
     confirmItemTitle: document.getElementById('confirm-item-title'),
@@ -137,6 +174,13 @@
     btnConfirmCancel: document.getElementById('btn-confirm-cancel'),
     btnConfirmReissue: document.getElementById('btn-confirm-reissue'),
     btnConfirmExecute: document.getElementById('btn-confirm-execute'),
+
+    // Vault Two-Step Delete Confirmation modal
+    deleteConfirmModal: document.getElementById('delete-confirm-modal'),
+    deleteModalItemTitle: document.getElementById('delete-modal-item-title'),
+    deleteModalItemSub: document.getElementById('delete-modal-item-sub'),
+    btnDeleteCancel: document.getElementById('btn-delete-cancel'),
+    btnDeleteConfirm: document.getElementById('btn-delete-confirm'),
 
     toastContainer: document.getElementById('toast-container'),
   };
@@ -212,6 +256,17 @@
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   }
 
+  function formatOSLabel(osRaw) {
+    const os = String(osRaw || '').trim().toLowerCase();
+    if (!os) return 'Computer';
+    if (os === 'darwin' || os === 'macos' || os === 'osx') return 'macOS';
+    if (os === 'windows' || os === 'win32' || os === 'win') return 'Windows';
+    if (os === 'linux') return 'Linux';
+    if (os === 'ios') return 'iOS';
+    if (os === 'android') return 'Android';
+    return os.charAt(0).toUpperCase() + os.slice(1);
+  }
+
   function formatFillMode(mode) {
     const map = {
       password_only: 'Password Only',
@@ -233,8 +288,16 @@
     return { label: kind || 'Secret', cls: 'badge-muted' };
   }
 
-  function isModalOpen() {
+  function isAutofillModalOpen() {
     return !el.confirmModal.classList.contains('hidden');
+  }
+
+  function isDeleteModalOpen() {
+    return !el.deleteConfirmModal.classList.contains('hidden');
+  }
+
+  function isAnyModalOpen() {
+    return isAutofillModalOpen() || isDeleteModalOpen();
   }
 
   function isEditableElement(target) {
@@ -245,21 +308,350 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Host Info & Displays
+  // Canonical Multi-Pebble Stage (Warm Obsidian + 2–3 Larger Hopping Pebbles)
+  // ---------------------------------------------------------------------------
+  const PEBBLE_PALETTES = [
+    { body: '#7AAA98', hi: '#92BFAD', stroke: 'rgba(255,255,255,0.16)', eye: '#141413' },
+    { body: '#C6BBB0', hi: '#D8CFC6', stroke: 'rgba(255,255,255,0.18)', eye: '#141413' },
+    { body: '#D4B494', hi: '#E4C8AB', stroke: 'rgba(255,255,255,0.18)', eye: '#141413' },
+  ];
+
+  function createCanonicalPebbleSvg(palette, uid) {
+    // Canonical Pebble: rounded-square body rotated -8deg, two -14deg capsule eyes, NO mouth.
+    return `
+      <svg class="pebble-svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="pg-${uid}" x1="12" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="${palette.hi}" />
+            <stop offset="100%" stop-color="${palette.body}" />
+          </linearGradient>
+        </defs>
+        <g transform="rotate(-8 32 32)">
+          <rect x="8" y="8" width="48" height="48" rx="15" fill="url(#pg-${uid})" stroke="${palette.stroke}" stroke-width="1.5" />
+          <g transform="rotate(-14 32 31)">
+            <rect x="21.5" y="24.5" width="5.6" height="11.4" rx="2.8" fill="${palette.eye}" />
+            <rect x="36.5" y="24.5" width="5.6" height="11.4" rx="2.8" fill="${palette.eye}" />
+          </g>
+        </g>
+      </svg>
+    `;
+  }
+
+  function populateMultiPebbleStage(stageEl, options = {}) {
+    if (!stageEl) return;
+    stageEl.innerHTML = '';
+
+    // Always 2 to 3 noticeably larger Pebbles (48-60px), never just 1 tiny bot.
+    const count = options.count || (Math.random() < 0.55 ? 3 : 2);
+    const laneCenters = count === 3 ? [26, 51, 76] : [35, 66];
+    const shuffledPalettes = [...PEBBLE_PALETTES].sort(() => Math.random() - 0.5);
+
+    for (let i = 0; i < count; i += 1) {
+      const palette = shuffledPalettes[i % shuffledPalettes.length];
+      const size = Math.round(48 + Math.random() * 12); // 48px to 60px
+      const jitterX = (Math.random() - 0.5) * 10;
+      const xPct = Math.max(16, Math.min(84, laneCenters[i] + jitterX));
+      const floorPct = Math.round(14 + Math.random() * 12); // 14% to 26%
+      const dur = (1.95 + Math.random() * 1.25).toFixed(2); // 1.95s to 3.20s
+      const delay = (-Math.random() * 2.8).toFixed(2); // immediately mid-motion, out of phase
+      const hopY = -Math.round(22 + Math.random() * 18); // -22px to -40px
+      const hopX = Math.round((Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 12));
+      const tiltA = `${(Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 3).toFixed(1)}deg`;
+      const tiltB = `${(Math.random() < 0.5 ? 1 : -1) * (3 + Math.random() * 4).toFixed(1)}deg`;
+      const uid = `${Date.now().toString(36)}-${i}-${Math.floor(Math.random() * 10000)}`;
+
+      const actor = document.createElement('div');
+      actor.className = 'pebble-actor';
+      actor.style.setProperty('--x', `${xPct.toFixed(1)}%`);
+      actor.style.setProperty('--floor', `${floorPct}%`);
+      actor.style.setProperty('--size', `${size}px`);
+      actor.style.setProperty('--dur', `${dur}s`);
+      actor.style.setProperty('--delay', `${delay}s`);
+      actor.style.setProperty('--hop-y', `${hopY}px`);
+      actor.style.setProperty('--hop-x', `${hopX}px`);
+      actor.style.setProperty('--tilt-a', tiltA);
+      actor.style.setProperty('--tilt-b', tiltB);
+
+      actor.innerHTML = `
+        <div class="pebble-shadow"></div>
+        <div class="pebble-body-wrap">
+          ${createCanonicalPebbleSvg(palette, uid)}
+        </div>
+      `;
+      stageEl.appendChild(actor);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // View Navigation (Computers Home <-> Remote Desktop Viewport)
+  // ---------------------------------------------------------------------------
+  function setView(nextView) {
+    state.view = nextView === 'desktop' ? 'desktop' : 'computers';
+    const isDesktop = state.view === 'desktop';
+
+    el.computersHome.classList.toggle('hidden', isDesktop);
+    el.viewportPane.classList.toggle('hidden', !isDesktop);
+    el.navBreadcrumbSep.classList.toggle('hidden', !isDesktop);
+    el.btnBackComputers.classList.toggle('hidden', !isDesktop);
+    el.hostBadge.classList.toggle('hidden', !isDesktop);
+    el.sessionControls.classList.toggle('hidden', !isDesktop);
+    el.btnSmartAutofill.classList.toggle('hidden', !isDesktop);
+    el.btnFullscreen.classList.toggle('hidden', !isDesktop);
+
+    if (isDesktop) {
+      stopPreviewPolling();
+    } else {
+      disconnectStream();
+      startPreviewPolling();
+    }
+  }
+
+  function showComputersHome() {
+    state.activePeer = null;
+    state.activeTarget = 'local';
+    setView('computers');
+    loadMeshPeers();
+  }
+
+  function openComputerSession(peer) {
+    const target = getPeerTarget(peer);
+    const name = getCleanPeerName(peer);
+    state.activePeer = peer;
+    state.activeTarget = target;
+    state.hasReceivedFrame = false;
+
+    el.hostBadge.textContent = name;
+    el.hostBadge.title = name;
+
+    setView('desktop');
+    showOverlay(`Connecting to ${name}…`, 'Establishing live display stream.');
+    connectStream();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Synced Pebble Mesh Computers & Live Previews
+  // ---------------------------------------------------------------------------
+  function getPeerTarget(peer) {
+    if (!peer || peer.isSelf) return 'local';
+    const dt = String(peer.desktopTarget || '').trim();
+    if (dt) return dt;
+    const pid = String(peer.peerId || peer.id || '').trim();
+    return pid ? `host:${pid}` : 'local';
+  }
+
+  function getCleanPeerName(peer) {
+    const raw = String(peer?.deviceName || peer?.hostname || peer?.name || '').trim();
+    if (raw && !raw.toLowerCase().startsWith('host:') && raw.toLowerCase() !== 'this host') {
+      return raw;
+    }
+    if (peer?.isSelf && state.info?.hostname) {
+      return state.info.hostname;
+    }
+    return raw.replace(/^host:/i, '') || 'Computer';
+  }
+
+  function isPeerOnline(peer) {
+    if (typeof peer?.online === 'boolean') return peer.online;
+    return Boolean(peer?.isSelf);
+  }
+
+  function isComputerPeer(peer) {
+    if (!peer) return false;
+    const os = String(peer.os || '').trim().toLowerCase();
+    // Keep all Pebble Mesh hosts and desktop devices; skip paired mobile client-only records without desktopTarget
+    if (peer.source === 'pebble-mesh' || peer.isSelf || peer.desktopTarget) return true;
+    return os !== 'ios' && os !== 'android';
+  }
+
+  async function loadMeshPeers() {
+    try {
+      const data = await apiJson('/api/mesh/peers');
+      const rawPeers = Array.isArray(data?.peers) ? data.peers : [];
+      const computers = rawPeers.filter(isComputerPeer);
+
+      if (computers.length > 0) {
+        // Put online computers first, keeping self near the front cleanly without jargon
+        computers.sort((a, b) => {
+          const ao = isPeerOnline(a) ? 1 : 0;
+          const bo = isPeerOnline(b) ? 1 : 0;
+          if (ao !== bo) return bo - ao;
+          if (Boolean(a.isSelf) !== Boolean(b.isSelf)) return a.isSelf ? -1 : 1;
+          return getCleanPeerName(a).localeCompare(getCleanPeerName(b));
+        });
+        state.peers = computers;
+      } else if (state.info) {
+        state.peers = [{
+          id: state.info.nodeId || 'local',
+          peerId: state.info.nodeId || 'local',
+          deviceName: state.info.hostname || 'Mac',
+          os: state.info.os || '',
+          arch: state.info.arch || '',
+          online: true,
+          isSelf: true,
+          desktopTarget: 'local',
+        }];
+      } else {
+        state.peers = [];
+      }
+
+      renderComputersGrid();
+      refreshComputerPreviews();
+    } catch (err) {
+      if (state.info && state.peers.length === 0) {
+        state.peers = [{
+          id: state.info.nodeId || 'local',
+          peerId: state.info.nodeId || 'local',
+          deviceName: state.info.hostname || 'Mac',
+          os: state.info.os || '',
+          arch: state.info.arch || '',
+          online: true,
+          isSelf: true,
+          desktopTarget: 'local',
+        }];
+        renderComputersGrid();
+        refreshComputerPreviews();
+      } else {
+        el.computersSubtitle.textContent = err.message || 'Unable to load synced computers.';
+      }
+    }
+  }
+
+  function renderComputersGrid() {
+    const peers = state.peers;
+    const onlineCount = peers.filter(isPeerOnline).length;
+    el.computersSubtitle.textContent = peers.length === 0
+      ? 'No synced computers found in your Pebble Mesh.'
+      : `${peers.length} ${peers.length === 1 ? 'computer' : 'computers'} · ${onlineCount} online`;
+
+    el.computersGrid.innerHTML = '';
+
+    if (peers.length === 0) {
+      const emptyCard = document.createElement('div');
+      emptyCard.className = 'computer-card is-offline';
+      emptyCard.style.cursor = 'default';
+      emptyCard.innerHTML = `
+        <div class="computer-stage">
+          <div class="pebble-stage"></div>
+        </div>
+        <div class="computer-meta">
+          <div class="computer-identity">
+            <div class="computer-name">Waiting for Pebble Mesh</div>
+            <div class="computer-os">No synced computers yet</div>
+          </div>
+          <span class="computer-status">
+            <span class="computer-status-dot"></span>
+            <span>Offline</span>
+          </span>
+        </div>
+      `;
+      populateMultiPebbleStage(emptyCard.querySelector('.pebble-stage'));
+      el.computersGrid.appendChild(emptyCard);
+      return;
+    }
+
+    peers.forEach((peer) => {
+      const online = isPeerOnline(peer);
+      const name = getCleanPeerName(peer);
+      const osLabel = formatOSLabel(peer.os);
+      const target = getPeerTarget(peer);
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `computer-card ${online ? 'is-online' : 'is-offline'}`;
+      card.dataset.target = target;
+      card.dataset.online = String(online);
+
+      card.innerHTML = `
+        <div class="computer-stage">
+          <div class="pebble-stage"></div>
+          ${online ? '<img class="computer-preview" alt="" decoding="async" />' : ''}
+        </div>
+        <div class="computer-meta">
+          <div class="computer-identity">
+            <div class="computer-name">${escapeHtml(name)}</div>
+            <div class="computer-os">${escapeHtml(osLabel)}</div>
+          </div>
+          <span class="computer-status ${online ? 'is-online' : ''}">
+            <span class="computer-status-dot"></span>
+            <span>${online ? 'Online' : 'Offline'}</span>
+          </span>
+        </div>
+      `;
+
+      populateMultiPebbleStage(card.querySelector('.pebble-stage'));
+
+      card.addEventListener('click', () => {
+        if (!online) {
+          showToast(name, 'This computer is currently offline.', 'info', 3000);
+          return;
+        }
+        openComputerSession(peer);
+      });
+
+      el.computersGrid.appendChild(card);
+    });
+  }
+
+  function refreshComputerPreviews() {
+    if (state.view !== 'computers' || document.hidden) return;
+    const cards = el.computersGrid.querySelectorAll('.computer-card[data-online="true"]');
+    const ts = Date.now();
+
+    cards.forEach((card) => {
+      const target = card.dataset.target || 'local';
+      const imgEl = card.querySelector('.computer-preview');
+      if (!imgEl) return;
+
+      const url = `/api/desktop/frame?target=${encodeURIComponent(target)}&quality=65&t=${ts}`;
+      const loader = new Image();
+      loader.onload = () => {
+        if (!card.isConnected) return;
+        imgEl.src = url;
+        imgEl.classList.add('is-loaded');
+      };
+      loader.onerror = () => {
+        if (!card.isConnected) return;
+        // Fall back cleanly to the warm obsidian multi-Pebble stage
+        imgEl.classList.remove('is-loaded');
+      };
+      loader.src = url;
+    });
+  }
+
+  function startPreviewPolling() {
+    stopPreviewPolling();
+    state.previewTimer = setInterval(() => {
+      if (state.view === 'computers' && !document.hidden) {
+        refreshComputerPreviews();
+      }
+    }, 7000);
+  }
+
+  function stopPreviewPolling() {
+    if (state.previewTimer) {
+      clearInterval(state.previewTimer);
+      state.previewTimer = null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Host Info, Displays & Unified macOS Permissions Banner
   // ---------------------------------------------------------------------------
   async function loadHostInfo() {
     try {
       const info = await apiJson('/api/info');
       state.info = info;
 
-      const hostParts = [info.hostname || 'local', [info.os, info.arch].filter(Boolean).join('/')].filter(Boolean);
-      el.hostBadge.textContent = hostParts.join(' · ');
-
       if (info.nodeId && !el.credNodeId.value) {
         el.credNodeId.placeholder = info.nodeId;
       }
 
-      updatePermissionsUI(info.permissions || {});
+      if (info.os) {
+        state.permissionsPlatform = String(info.os).toLowerCase();
+      }
+      if (info.permissions) {
+        updatePermissionsUI(info.permissions);
+      }
 
       if (Array.isArray(info.displays) && info.displays.length > 0) {
         applyDisplays(info.displays);
@@ -267,9 +659,10 @@
         await loadDisplays();
       }
     } catch (err) {
-      el.hostBadge.textContent = 'Host unreachable';
       setStatusPill(el.connPill, 'err', 'Offline');
-      showOverlay('Host Unreachable', err.message || 'Unable to query /api/info.', true);
+      if (state.view === 'desktop') {
+        showOverlay('Host Unreachable', err.message || 'Unable to query /api/info.');
+      }
     }
   }
 
@@ -318,38 +711,168 @@
     el.displaySelect.value = state.selectedDisplay;
   }
 
+  async function loadDesktopPermissions() {
+    try {
+      const data = await apiJson('/api/desktop/permissions');
+      applyDesktopPermissionsPayload(data);
+    } catch {
+      // Gracefully fall back to /api/info permissions if endpoint is unavailable
+      renderPermissionsBanner();
+    }
+  }
+
+  function applyDesktopPermissionsPayload(data) {
+    if (!data || typeof data !== 'object') return;
+
+    const platform = String(data.platform || data.os || state.info?.os || '').trim().toLowerCase();
+    if (platform) {
+      state.permissionsPlatform = platform;
+    }
+
+    if (Array.isArray(data.items)) {
+      data.items.forEach((item) => {
+        const id = String(item?.id || '').trim().toLowerCase();
+        const status = String(item?.status || '').trim().toLowerCase();
+        if (id === 'screen_recording' || id === 'accessibility') {
+          state.permissionsItems[id] = status || 'denied';
+        }
+      });
+    } else {
+      if (typeof data.screen_recording === 'string') {
+        state.permissionsItems.screen_recording = data.screen_recording.toLowerCase();
+      } else if (typeof data.screenRecording === 'boolean') {
+        state.permissionsItems.screen_recording = data.screenRecording ? 'granted' : 'denied';
+      }
+      if (typeof data.accessibility === 'string') {
+        state.permissionsItems.accessibility = data.accessibility.toLowerCase();
+      } else if (typeof data.accessibility === 'boolean') {
+        state.permissionsItems.accessibility = data.accessibility ? 'granted' : 'denied';
+      }
+    }
+
+    const screenGranted = state.permissionsItems.screen_recording === 'granted';
+    const axGranted = state.permissionsItems.accessibility === 'granted';
+    updatePermissionsUI({
+      screenRecording: screenGranted,
+      accessibility: axGranted,
+    });
+    renderPermissionsBanner();
+  }
+
   function updatePermissionsUI(perms) {
     if (typeof perms.screenRecording === 'boolean') {
+      state.permissionsItems.screen_recording = perms.screenRecording ? 'granted' : 'denied';
       setStatusPill(
         el.permScreenPill,
         perms.screenRecording ? 'ok' : 'err',
         perms.screenRecording ? 'Screen OK' : 'Screen Denied'
       );
-      if (!perms.screenRecording) {
+      if (!perms.screenRecording && state.view === 'desktop' && state.activeTarget === 'local') {
         state.screenPermissionBlocked = true;
         showOverlay(
           'Screen Recording Permission Required',
-          'Grant Screen Recording access to Pebble Remote Desktop in System Settings → Privacy & Security → Screen Recording, then reconnect.',
-          true
+          'Grant Screen Recording access in macOS System Settings → Privacy & Security → Screen Recording, then reconnect.'
         );
       }
     }
     if (typeof perms.accessibility === 'boolean') {
+      state.permissionsItems.accessibility = perms.accessibility ? 'granted' : 'denied';
       setStatusPill(
         el.permAxPill,
         perms.accessibility ? 'ok' : 'warn',
         perms.accessibility ? 'AX OK' : 'AX Denied'
       );
     }
+    renderPermissionsBanner();
+  }
+
+  function getMissingDarwinPermissions() {
+    const platform = (state.permissionsPlatform || state.info?.os || '').toLowerCase();
+    if (platform !== 'darwin') return [];
+    const missing = [];
+    if (state.permissionsItems.screen_recording && state.permissionsItems.screen_recording !== 'granted' && state.permissionsItems.screen_recording !== 'unknown') {
+      missing.push('screen_recording');
+    }
+    if (state.permissionsItems.accessibility && state.permissionsItems.accessibility !== 'granted' && state.permissionsItems.accessibility !== 'unknown') {
+      missing.push('accessibility');
+    }
+    return missing;
+  }
+
+  function renderPermissionsBanner() {
+    const missing = getMissingDarwinPermissions();
+    if (missing.length === 0) {
+      el.permissionsBanner.classList.add('hidden');
+      return;
+    }
+
+    const missingScreen = missing.includes('screen_recording');
+    const missingAx = missing.includes('accessibility');
+
+    el.permChipScreen.classList.toggle('hidden', !missingScreen);
+    el.permChipAx.classList.toggle('hidden', !missingAx);
+
+    if (missingScreen && missingAx) {
+      el.permBannerTitle.textContent = 'macOS Permissions Needed';
+      el.permBannerDesc.textContent = 'Allow Screen Recording and Accessibility in System Settings for live previews and remote control.';
+      el.btnPermRequest.textContent = 'Request Permissions';
+    } else if (missingScreen) {
+      el.permBannerTitle.textContent = 'Screen Recording Permission Needed';
+      el.permBannerDesc.textContent = 'Allow Screen Recording in macOS System Settings to capture live desktop previews and streams.';
+      el.btnPermRequest.textContent = 'Request Screen Recording';
+    } else {
+      el.permBannerTitle.textContent = 'Accessibility Permission Needed';
+      el.permBannerDesc.textContent = 'Allow Accessibility in macOS System Settings to enable remote mouse, keyboard, and HID autofill.';
+      el.btnPermRequest.textContent = 'Request Accessibility';
+    }
+
+    el.permissionsBanner.classList.remove('hidden');
+  }
+
+  async function requestMissingPermissions() {
+    const missing = getMissingDarwinPermissions();
+    if (missing.length === 0) {
+      await loadDesktopPermissions();
+      return;
+    }
+
+    el.btnPermRequest.disabled = true;
+    try {
+      for (const permId of missing) {
+        const res = await apiJson('/api/desktop/permissions/request', {
+          method: 'POST',
+          body: JSON.stringify({ id: permId, permission: permId }),
+        });
+        if (res && (Array.isArray(res.items) || typeof res.screen_recording === 'string' || typeof res.accessibility === 'string')) {
+          applyDesktopPermissionsPayload(res);
+        }
+      }
+      showToast(
+        'Permission Prompt Opened',
+        'Complete approval in macOS System Settings, then click Refresh.',
+        'info',
+        5000
+      );
+      setTimeout(() => {
+        loadDesktopPermissions();
+        if (state.view === 'computers') refreshComputerPreviews();
+      }, 1500);
+    } catch (err) {
+      showToast('Permission Request Failed', err.message || 'Unable to request macOS permissions.', 'error');
+    } finally {
+      el.btnPermRequest.disabled = false;
+    }
   }
 
   // ---------------------------------------------------------------------------
   // Remote Desktop Stream (WebSocket + HTTP Fallback)
   // ---------------------------------------------------------------------------
-  function showOverlay(title, desc, isWarn = false) {
+  function showOverlay(title, desc) {
     el.overlayTitle.textContent = title;
     el.overlayDesc.textContent = desc;
-    el.overlayIcon.classList.toggle('is-warn', Boolean(isWarn));
+    if (el.overlayPebbleStage && el.overlayPebbleStage.childElementCount === 0) {
+      populateMultiPebbleStage(el.overlayPebbleStage, { count: 3 });
+    }
     el.overlay.classList.remove('hidden');
   }
 
@@ -422,18 +945,19 @@
   }
 
   function startHttpFallback() {
-    if (state.pollTimer) return;
+    if (state.pollTimer || state.view !== 'desktop') return;
     state.transportMode = 'http';
     setStatusPill(el.connPill, 'warn', 'HTTP Fallback');
 
     const intervalMs = Math.max(120, Math.round(1000 / Math.min(state.fps, 10)));
     const fetchOnce = async () => {
-      if (state.pollInFlight || state.transportMode === 'ws') return;
+      if (state.pollInFlight || state.transportMode === 'ws' || state.view !== 'desktop') return;
       state.pollInFlight = true;
       try {
         const params = new URLSearchParams();
+        if (state.activeTarget) params.set('target', state.activeTarget);
         if (state.selectedDisplay) params.set('display', state.selectedDisplay);
-        params.set('_t', String(Date.now()));
+        params.set('t', String(Date.now()));
         const res = await fetch(`/api/desktop/frame?${params.toString()}`, { cache: 'no-store' });
         if (res.status === 503) {
           let payload = {};
@@ -443,11 +967,10 @@
             setStatusPill(el.permScreenPill, 'err', 'Screen Denied');
             showOverlay(
               'Screen Recording Permission Required',
-              payload.error || 'Enable Screen Recording permission for Pebble Remote Desktop in macOS System Settings.',
-              true
+              payload.error || 'Enable Screen Recording permission for Pebble Remote Desktop in macOS System Settings.'
             );
           } else {
-            showOverlay('Display Stream Unavailable', payload.error || 'Capture service returned 503.', true);
+            showOverlay('Display Stream Unavailable', payload.error || 'Capture service returned 503.');
           }
           return;
         }
@@ -484,12 +1007,14 @@
   }
 
   function connectStream() {
+    if (state.view !== 'desktop') return;
     disconnectStream();
     state.transportMode = 'connecting';
     setStatusPill(el.connPill, 'warn', 'Connecting');
 
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const params = new URLSearchParams();
+    if (state.activeTarget) params.set('target', state.activeTarget);
     if (state.selectedDisplay) params.set('display', state.selectedDisplay);
     params.set('fps', String(state.fps));
     const wsUrl = `${proto}//${location.host}/ws/desktop?${params.toString()}`;
@@ -553,21 +1078,22 @@
       setStatusPill(el.permScreenPill, 'err', 'Screen Denied');
       showOverlay(
         'Screen Recording Permission Required',
-        msg.error || 'Enable Screen Recording permission in macOS System Settings and click Reconnect.',
-        true
+        msg.error || 'Enable Screen Recording permission in macOS System Settings and click Reconnect.'
       );
     } else if (msg.error && !state.hasReceivedFrame) {
-      showOverlay('Stream Status', msg.error, true);
+      showOverlay('Stream Status', msg.error);
     }
   }
 
   function scheduleReconnect() {
-    if (state.reconnectTimer) return;
+    if (state.reconnectTimer || state.view !== 'desktop') return;
     const delay = Math.min(10000, 1200 * Math.pow(1.6, state.reconnectAttempts));
     state.reconnectAttempts += 1;
     state.reconnectTimer = setTimeout(() => {
       state.reconnectTimer = null;
-      connectStream();
+      if (state.view === 'desktop') {
+        connectStream();
+      }
     }, delay);
   }
 
@@ -686,16 +1212,27 @@
         return;
       }
 
-      // Escape closes confirmation modal
-      if (e.key === 'Escape' && isModalOpen()) {
-        e.preventDefault();
-        closeConfirmModal();
-        return;
+      // Escape closes open modals or overflow menu
+      if (e.key === 'Escape') {
+        if (isDeleteModalOpen()) {
+          e.preventDefault();
+          closeDeleteModal();
+          return;
+        }
+        if (isAutofillModalOpen()) {
+          e.preventDefault();
+          closeConfirmModal();
+          return;
+        }
+        if (state.openOverflowItemId) {
+          closeAllOverflowMenus();
+          return;
+        }
       }
 
       // Strictly forward keyboard ONLY when canvas is focused and no modal/input is open
-      if (document.activeElement !== el.canvas) return;
-      if (isModalOpen() || isEditableElement(e.target)) return;
+      if (state.view !== 'desktop' || document.activeElement !== el.canvas) return;
+      if (isAnyModalOpen() || isEditableElement(e.target)) return;
 
       e.preventDefault();
       sendHid({
@@ -707,8 +1244,8 @@
     });
 
     window.addEventListener('keyup', (e) => {
-      if (document.activeElement !== el.canvas) return;
-      if (isModalOpen() || isEditableElement(e.target)) return;
+      if (state.view !== 'desktop' || document.activeElement !== el.canvas) return;
+      if (isAnyModalOpen() || isEditableElement(e.target)) return;
 
       e.preventDefault();
       sendHid({
@@ -727,6 +1264,9 @@
     state.drawerOpen = Boolean(open);
     el.drawer.classList.toggle('collapsed', !state.drawerOpen);
     el.btnToggleDrawer.setAttribute('aria-expanded', String(state.drawerOpen));
+    if (!state.drawerOpen) {
+      closeAllOverflowMenus();
+    }
   }
 
   function switchTab(tabName) {
@@ -764,7 +1304,6 @@
     el.candidateList.innerHTML = '<div class="empty-state">Probing active remote focus and matching vault credentials…</div>';
 
     try {
-      // Probe focus first (also obtains focusHash) and match candidates
       const [probeRes, matchRes] = await Promise.all([
         apiJson('/api/autofill/probe', { method: 'POST', body: '{}' }).catch(() => null),
         apiJson('/api/autofill/match', { method: 'POST', body: '{}' }),
@@ -788,7 +1327,6 @@
       renderFocusContext();
       renderCandidates();
 
-      // Auto-select recommended mode from top candidate if unambiguous
       if (!state.matchResult.ambiguous && state.matchResult.candidates.length > 0) {
         const rec = state.matchResult.candidates[0].recommendedMode;
         if (rec && el.fillModeSelect.querySelector(`option[value="${rec}"]`)) {
@@ -846,8 +1384,9 @@
     el.candidateList.innerHTML = '';
     candidates.forEach((cand) => {
       const item = cand.item || cand;
-      const subtype = item.subtype || item.subkind || '';
-      const kindBadge = getKindBadge(item.kind, subtype);
+      const subkind = item.subkind || item.subtype || '';
+      const kindBadge = getKindBadge(item.kind, subkind);
+      const subText = item.subtitle || item.username || item.url || '—';
 
       const card = document.createElement('div');
       card.className = 'item-card';
@@ -855,7 +1394,7 @@
         <div class="item-top">
           <div style="min-width:0">
             <div class="item-title">${escapeHtml(item.title || 'Untitled Credential')}</div>
-            <div class="item-sub mono">${escapeHtml(item.username || item.url || '—')}</div>
+            <div class="item-sub mono">${escapeHtml(subText)}</div>
           </div>
           <span class="badge badge-blue">Score ${escapeHtml(cand.score ?? 0)}</span>
         </div>
@@ -916,7 +1455,7 @@
 
     const item = cand.item || cand;
     el.confirmItemTitle.textContent = item.title || item.id || 'Credential';
-    el.confirmItemUser.textContent = item.username || '—';
+    el.confirmItemUser.textContent = item.username || item.subtitle || '—';
     el.confirmTargetNode.textContent = challenge.targetNodeId || item.targetNodeId || state.info?.nodeId || 'local';
     el.confirmMode.textContent = formatFillMode(challenge.mode || el.fillModeSelect.value);
     el.confirmSubmit.textContent = el.autoSubmitToggle.checked ? 'Yes (Press Enter)' : 'No';
@@ -1021,8 +1560,51 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Vault Management & Live TOTP
+  // Vault Management, Subtle Overflow Menu, Two-Step Delete & Live TOTP
   // ---------------------------------------------------------------------------
+  function closeAllOverflowMenus() {
+    state.openOverflowItemId = null;
+    el.vaultList.querySelectorAll('.overflow-menu').forEach((menu) => menu.classList.add('hidden'));
+    el.vaultList.querySelectorAll('.btn-overflow').forEach((btn) => btn.setAttribute('aria-expanded', 'false'));
+  }
+
+  function openDeleteModal(item) {
+    closeAllOverflowMenus();
+    state.pendingDeleteItem = item;
+    el.deleteModalItemTitle.textContent = item.title || item.id || 'Untitled Credential';
+    const subParts = [item.subtitle, item.username].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+    el.deleteModalItemSub.textContent = subParts.join(' · ');
+    el.deleteModalItemSub.classList.toggle('hidden', subParts.length === 0);
+    el.btnDeleteConfirm.disabled = false;
+    el.btnDeleteConfirm.textContent = 'Delete';
+    el.deleteConfirmModal.classList.remove('hidden');
+    el.btnDeleteCancel.focus();
+  }
+
+  function closeDeleteModal() {
+    state.pendingDeleteItem = null;
+    el.deleteConfirmModal.classList.add('hidden');
+  }
+
+  async function confirmDeleteVaultItem() {
+    const item = state.pendingDeleteItem;
+    if (!item) return;
+
+    el.btnDeleteConfirm.disabled = true;
+    el.btnDeleteConfirm.textContent = 'Deleting…';
+    try {
+      await apiJson(`/api/vault/items/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      state.totpCache.delete(item.id);
+      closeDeleteModal();
+      showToast('Credential Deleted', `${item.title || item.id} removed from vault.`, 'info');
+      await loadVaultItems();
+    } catch (err) {
+      el.btnDeleteConfirm.disabled = false;
+      el.btnDeleteConfirm.textContent = 'Delete';
+      showToast('Delete Failed', err.message || 'Unable to delete credential.', 'error');
+    }
+  }
+
   async function loadVaultItems() {
     try {
       const data = await apiJson('/api/vault/items');
@@ -1035,16 +1617,20 @@
   }
 
   function renderVaultList() {
+    closeAllOverflowMenus();
     const query = (el.vaultSearch.value || '').trim().toLowerCase();
     const filtered = state.vaultItems.filter((item) => {
       if (!query) return true;
       const haystack = [
         item.title,
+        item.subtitle,
         item.username,
         item.url,
         item.kind,
-        item.subtype || item.subkind,
+        item.subkind,
+        item.subtype,
         ...(Array.isArray(item.hosts) ? item.hosts : []),
+        ...(Array.isArray(item.envKeys) ? item.envKeys : []),
       ]
         .filter(Boolean)
         .join(' ')
@@ -1057,16 +1643,20 @@
     if (filtered.length === 0) {
       el.vaultList.innerHTML = query
         ? '<div class="empty-state">No vault items match your search.</div>'
-        : '<div class="empty-state">Your credential vault is empty. Click <strong>+ Add Credential</strong> to store one.</div>';
+        : '<div class="empty-state">Your credential vault is empty. Click <strong>+ Add</strong> to store one.</div>';
       return;
     }
 
     el.vaultList.innerHTML = '';
     filtered.forEach((item) => {
-      const subtype = item.subtype || item.subkind || '';
-      const kindBadge = getKindBadge(item.kind, subtype);
+      const subkind = item.subkind || item.subtype || '';
+      const kindBadge = getKindBadge(item.kind, subkind);
       const hostsText = Array.isArray(item.hosts) && item.hosts.length ? item.hosts.join(', ') : (item.url || '');
+      const envKeys = Array.isArray(item.envKeys) ? item.envKeys.filter(Boolean) : [];
       const totpEntry = state.totpCache.get(item.id);
+
+      const primarySub = item.subtitle || item.username || (envKeys.length ? `${envKeys.length} environment ${envKeys.length === 1 ? 'key' : 'keys'}` : '—');
+      const secondaryUser = item.subtitle && item.username && item.subtitle !== item.username ? item.username : '';
 
       const card = document.createElement('div');
       card.className = 'item-card';
@@ -1085,21 +1675,58 @@
         `;
       }
 
+      let envKeysHtml = '';
+      if (envKeys.length > 0) {
+        const visibleKeys = envKeys.slice(0, 4);
+        const overflowCount = envKeys.length - visibleKeys.length;
+        envKeysHtml = `
+          <div class="env-keys-row">
+            ${visibleKeys.map((k) => `<span class="env-key-chip" title="${escapeHtml(k)}">${escapeHtml(k)}</span>`).join('')}
+            ${overflowCount > 0 ? `<span class="env-key-chip">+${overflowCount}</span>` : ''}
+          </div>
+        `;
+      }
+
       card.innerHTML = `
         <div class="item-top">
           <div style="min-width:0">
             <div class="item-title">${escapeHtml(item.title || 'Untitled')}</div>
-            <div class="item-sub mono">${escapeHtml(item.username || '—')}</div>
+            <div class="item-sub mono">${escapeHtml(primarySub)}</div>
+            ${secondaryUser ? `<div class="item-sub mono">${escapeHtml(secondaryUser)}</div>` : ''}
           </div>
-          <span class="badge ${kindBadge.cls}">${escapeHtml(kindBadge.label)}</span>
+          <div class="item-top-actions">
+            <span class="badge ${kindBadge.cls}">${escapeHtml(kindBadge.label)}</span>
+            <div class="card-overflow-wrap">
+              <button class="btn-overflow" type="button" aria-label="More actions for ${escapeHtml(item.title || 'credential')}" aria-haspopup="menu" aria-expanded="false" title="More actions">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.8"></circle>
+                  <circle cx="12" cy="12" r="1.8"></circle>
+                  <circle cx="19" cy="12" r="1.8"></circle>
+                </svg>
+              </button>
+              <div class="overflow-menu hidden" role="menu">
+                <button class="overflow-menu-item is-danger btn-menu-delete" type="button" role="menuitem">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="3 6 5 6 21 6"></polyline>
+                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+                    <path d="M10 11v6"></path>
+                    <path d="M14 11v6"></path>
+                  </svg>
+                  <span>Delete Credential…</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
         ${hostsText ? `<div class="item-sub truncate" style="margin-top:5px" title="${escapeHtml(hostsText)}">${escapeHtml(hostsText)}</div>` : ''}
-        <div class="item-footer">
-          <div style="display:flex;align-items:center;gap:6px;min-width:0">
-            ${totpHtml || `<span class="item-reason">${item.targetNodeId ? `Node: ${escapeHtml(item.targetNodeId)}` : 'Ready for HID fill'}</span>`}
+        ${envKeysHtml}
+        ${totpHtml || item.targetNodeId ? `
+          <div class="item-footer">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0">
+              ${totpHtml || `<span class="item-reason">Node: ${escapeHtml(item.targetNodeId)}</span>`}
+            </div>
           </div>
-          <button class="btn btn-danger-subtle btn-xs btn-delete-item" type="button">Delete</button>
-        </div>
+        ` : ''}
       `;
 
       const totpBtn = card.querySelector('.totp-chip');
@@ -1107,7 +1734,23 @@
         totpBtn.addEventListener('click', () => fetchTotpForItem(item.id));
       }
 
-      card.querySelector('.btn-delete-item').addEventListener('click', () => deleteVaultItem(item));
+      const overflowBtn = card.querySelector('.btn-overflow');
+      const overflowMenu = card.querySelector('.overflow-menu');
+      overflowBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = !overflowMenu.classList.contains('hidden');
+        closeAllOverflowMenus();
+        if (!isOpen) {
+          overflowMenu.classList.remove('hidden');
+          overflowBtn.setAttribute('aria-expanded', 'true');
+          state.openOverflowItemId = item.id;
+        }
+      });
+
+      card.querySelector('.btn-menu-delete').addEventListener('click', (e) => {
+        e.stopPropagation();
+        openDeleteModal(item);
+      });
 
       el.vaultList.appendChild(card);
     });
@@ -1182,9 +1825,11 @@
       ? hostsRaw.split(',').map((h) => h.trim()).filter(Boolean)
       : [];
 
+    const subkind = el.credKind.value === 'system_key' ? el.credSubtype.value : '';
     const payload = {
       kind: el.credKind.value,
-      subtype: el.credKind.value === 'system_key' ? el.credSubtype.value : '',
+      subtype: subkind,
+      subkind,
       title: el.credTitle.value.trim(),
       username: el.credUsername.value.trim(),
       password: el.credPassword.value,
@@ -1207,17 +1852,6 @@
       showToast('Save Failed', err.message || 'Unable to store credential.', 'error');
     } finally {
       el.btnSaveCredential.disabled = false;
-    }
-  }
-
-  async function deleteVaultItem(item) {
-    try {
-      await apiJson(`/api/vault/items/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      state.totpCache.delete(item.id);
-      showToast('Credential Deleted', `${item.title || item.id} removed from vault.`, 'info');
-      await loadVaultItems();
-    } catch (err) {
-      showToast('Delete Failed', err.message || 'Unable to delete credential.', 'error');
     }
   }
 
@@ -1262,7 +1896,6 @@
     }
 
     el.auditList.innerHTML = '';
-    // Show newest first
     const sorted = [...state.auditEvents].sort((a, b) => {
       const ta = new Date(a.occurredAt || a.executedAt || a.timestamp || 0).getTime();
       const tb = new Date(b.occurredAt || b.executedAt || b.timestamp || 0).getTime();
@@ -1322,6 +1955,21 @@
   function bindEvents() {
     el.autofillKbd.textContent = isMac ? '⌘⇧L' : 'Ctrl+Shift+L';
 
+    // View Navigation
+    el.btnNavComputers.addEventListener('click', () => {
+      if (state.view !== 'computers') showComputersHome();
+    });
+    el.btnBackComputers.addEventListener('click', () => showComputersHome());
+    el.btnOverlayBack.addEventListener('click', () => showComputersHome());
+    el.btnRefreshPeers.addEventListener('click', () => loadMeshPeers());
+
+    // macOS Permissions Banner
+    el.btnPermRequest.addEventListener('click', () => requestMissingPermissions());
+    el.btnPermRefresh.addEventListener('click', async () => {
+      await loadDesktopPermissions();
+      if (state.view === 'computers') refreshComputerPreviews();
+    });
+
     el.displaySelect.addEventListener('change', () => {
       state.selectedDisplay = el.displaySelect.value;
       connectStream();
@@ -1333,11 +1981,18 @@
     });
 
     el.btnSmartAutofill.addEventListener('click', () => triggerSmartAutofill());
-    el.btnToggleDrawer.addEventListener('click', () => setDrawerOpen(!state.drawerOpen));
+    el.btnToggleDrawer.addEventListener('click', () => {
+      const next = !state.drawerOpen;
+      setDrawerOpen(next);
+      if (next && state.view === 'computers') {
+        switchTab('vault');
+      }
+    });
     el.btnCloseDrawer.addEventListener('click', () => setDrawerOpen(false));
     el.btnFullscreen.addEventListener('click', () => toggleFullscreen());
     el.btnOverlayRetry.addEventListener('click', async () => {
       await loadHostInfo();
+      await loadDesktopPermissions();
       connectStream();
     });
 
@@ -1354,10 +2009,17 @@
     el.credKind.addEventListener('change', () => syncSubtypeVisibility());
     el.addForm.addEventListener('submit', handleCreateCredential);
 
+    // Close overflow menu on outside click
+    document.addEventListener('click', () => {
+      if (state.openOverflowItemId) {
+        closeAllOverflowMenus();
+      }
+    });
+
     // Audit
     el.btnRefreshAudit.addEventListener('click', () => loadAuditEvents());
 
-    // Confirmation modal
+    // Autofill Confirmation modal
     el.btnConfirmCancel.addEventListener('click', () => closeConfirmModal());
     el.confirmModal.addEventListener('click', (e) => {
       if (e.target === el.confirmModal) closeConfirmModal();
@@ -1366,6 +2028,20 @@
     el.btnConfirmReissue.addEventListener('click', () => {
       if (state.activeCandidate) {
         requestChallengeForCandidate(state.activeCandidate);
+      }
+    });
+
+    // Two-Step Vault Delete Confirmation modal
+    el.btnDeleteCancel.addEventListener('click', () => closeDeleteModal());
+    el.deleteConfirmModal.addEventListener('click', (e) => {
+      if (e.target === el.deleteConfirmModal) closeDeleteModal();
+    });
+    el.btnDeleteConfirm.addEventListener('click', () => confirmDeleteVaultItem());
+
+    // Refresh previews when tab regains visibility
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && state.view === 'computers') {
+        refreshComputerPreviews();
       }
     });
   }
@@ -1378,8 +2054,12 @@
     setupCanvasInput();
     startTotpTicker();
 
+    setView('computers');
     await loadHostInfo();
-    connectStream();
+    await Promise.all([
+      loadDesktopPermissions(),
+      loadMeshPeers(),
+    ]);
     loadVaultItems();
     loadAuditEvents();
   }

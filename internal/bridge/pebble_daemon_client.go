@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +13,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/desktop"
 )
 
 const (
@@ -25,13 +29,32 @@ const (
 	DefaultRemoteDesktopPort = "7890"
 
 	defaultPebbleHTTPTimeout = 5 * time.Second
-	maxVaultProxyBodyBytes   = 4 << 20 // 4 MiB
+	maxVaultProxyBodyBytes   = 4 << 20  // 4 MiB
+	maxDesktopFrameBodyBytes = 16 << 20 // 16 MiB
 )
 
 // ErrPebbleDaemonUnreachable indicates that the local Pebble host-daemon could
 // not be reached (e.g. connection refused, DNS error, or timeout) and callers
 // should gracefully fall back to the local store.
 var ErrPebbleDaemonUnreachable = errors.New("bridge: pebble host-daemon unreachable")
+
+// PebbleDaemonHTTPError is returned when the Pebble host-daemon responds with a
+// non-2xx HTTP status code.
+type PebbleDaemonHTTPError struct {
+	StatusCode int
+	Message    string
+	Code       string
+}
+
+func (e *PebbleDaemonHTTPError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("bridge: pebble daemon returned status %d", e.StatusCode)
+}
 
 // PebbleDaemonConfig configures a PebbleDaemonClient.
 type PebbleDaemonConfig struct {
@@ -511,6 +534,211 @@ func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (ma
 		return nil, resp.StatusCode, err
 	}
 	return out, resp.StatusCode, nil
+}
+
+// FetchDesktopFrameJPEG fetches a single desktop preview JPEG frame for target
+// (e.g. "local" or "host:predator-a0c1") from the linked Pebble host-daemon.
+// It accepts either JSON {"jpegBase64":"..."} or raw image/jpeg responses.
+func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target string, maxWidth, quality int) ([]byte, error) {
+	if c == nil || c.baseURL == "" {
+		return nil, ErrPebbleDaemonUnreachable
+	}
+
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "local"
+	}
+
+	q := url.Values{}
+	q.Set("target", target)
+	if maxWidth > 0 {
+		mw := strconv.Itoa(maxWidth)
+		q.Set("maxWidth", mw)
+		q.Set("maxDim", mw)
+	}
+	if quality > 0 {
+		q.Set("quality", strconv.Itoa(quality))
+	}
+
+	reqURL := c.baseURL + "/api/desktop/frame?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	req.Header.Set("Accept", "application/json, image/jpeg")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDesktopFrameBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("bridge: read desktop frame response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, parseDaemonHTTPError(resp.StatusCode, body)
+	}
+
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "image/jpeg") || strings.HasPrefix(ct, "image/jpg") {
+		if len(body) == 0 {
+			return nil, errors.New("bridge: pebble daemon returned empty jpeg frame")
+		}
+		return body, nil
+	}
+
+	var payload struct {
+		JPEGBase64 string `json:"jpegBase64"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("bridge: decode desktop frame json: %w", err)
+	}
+	rawB64 := strings.TrimSpace(payload.JPEGBase64)
+	if idx := strings.Index(rawB64, ","); idx > 0 && strings.HasPrefix(strings.ToLower(rawB64[:idx]), "data:") {
+		rawB64 = strings.TrimSpace(rawB64[idx+1:])
+	}
+	if rawB64 == "" {
+		return nil, errors.New("bridge: pebble daemon returned empty jpegBase64")
+	}
+	imgBytes, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil {
+		imgBytes, err = base64.RawStdEncoding.DecodeString(rawB64)
+		if err != nil {
+			return nil, fmt.Errorf("bridge: decode desktop frame base64: %w", err)
+		}
+	}
+	if len(imgBytes) == 0 {
+		return nil, errors.New("bridge: pebble daemon returned empty decoded jpeg")
+	}
+	return imgBytes, nil
+}
+
+// FetchDesktopPermissions queries GET /api/desktop/permissions?target=<target>
+// on the linked Pebble host-daemon.
+func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target string) (*desktop.PermissionsResponse, error) {
+	if c == nil || c.baseURL == "" {
+		return nil, ErrPebbleDaemonUnreachable
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "local"
+	}
+	q := url.Values{}
+	q.Set("target", target)
+	reqURL := c.baseURL + "/api/desktop/permissions?" + q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("bridge: read desktop permissions response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, parseDaemonHTTPError(resp.StatusCode, body)
+	}
+	var out desktop.PermissionsResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("bridge: decode desktop permissions response: %w", err)
+	}
+	if out.Target == "" {
+		out.Target = target
+	}
+	if out.Items == nil {
+		out.Items = []desktop.PermissionItem{}
+	}
+	return &out, nil
+}
+
+// RequestDesktopPermission calls POST /api/desktop/permissions/request on the
+// linked Pebble host-daemon.
+func (c *PebbleDaemonClient) RequestDesktopPermission(ctx context.Context, target, permission string, openSettings, reset bool) (*desktop.PermissionRequestResult, error) {
+	if c == nil || c.baseURL == "" {
+		return nil, ErrPebbleDaemonUnreachable
+	}
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "local"
+	}
+	reqPayload := map[string]any{
+		"target":       target,
+		"permission":   strings.TrimSpace(permission),
+		"openSettings": openSettings,
+	}
+	if reset {
+		reqPayload["reset"] = true
+	}
+	rawReq, err := json.Marshal(reqPayload)
+	if err != nil {
+		return nil, err
+	}
+
+	reqURL := c.baseURL + "/api/desktop/permissions/request"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(rawReq))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("bridge: read desktop permission request response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, parseDaemonHTTPError(resp.StatusCode, body)
+	}
+	var out desktop.PermissionRequestResult
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("bridge: decode desktop permission request response: %w", err)
+	}
+	if out.Items == nil {
+		out.Items = []desktop.PermissionItem{}
+	}
+	return &out, nil
+}
+
+func parseDaemonHTTPError(statusCode int, body []byte) *PebbleDaemonHTTPError {
+	var errResp struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	_ = json.Unmarshal(body, &errResp)
+	msg := strings.TrimSpace(errResp.Error)
+	if msg == "" {
+		msg = strings.TrimSpace(string(body))
+	}
+	return &PebbleDaemonHTTPError{
+		StatusCode: statusCode,
+		Message:    msg,
+		Code:       strings.TrimSpace(errResp.Code),
+	}
 }
 
 func (c *PebbleDaemonClient) getJSON(ctx context.Context, path string, dst any) error {

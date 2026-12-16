@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -248,5 +249,152 @@ func TestPebbleDaemonClientProxyVaultRequestAndFallback(t *testing.T) {
 	restored, readErr := io.ReadAll(req2.Body)
 	if readErr != nil || string(restored) != payload {
 		t.Fatalf("expected request body restored after unreachable error, got %q (err=%v)", string(restored), readErr)
+	}
+}
+
+func TestPebbleDaemonClientFetchDesktopFrameJPEG(t *testing.T) {
+	const wantToken = "frame-admin-tok"
+	fakeJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0xff, 0xd9}
+	rawJPEG := []byte{0xff, 0xd8, 0xff, 0xe1, 'R', 'A', 'W', 0xff, 0xd9}
+
+	var gotTarget, gotMaxWidth, gotMaxDim, gotQuality string
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+wantToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/api/desktop/frame" {
+			http.NotFound(w, r)
+			return
+		}
+		gotTarget = r.URL.Query().Get("target")
+		gotMaxWidth = r.URL.Query().Get("maxWidth")
+		gotMaxDim = r.URL.Query().Get("maxDim")
+		gotQuality = r.URL.Query().Get("quality")
+
+		switch gotTarget {
+		case "host:predator-a0c1":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jpegBase64": base64.StdEncoding.EncodeToString(fakeJPEG),
+			})
+		case "local":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(rawJPEG)
+		case "host:denied":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": "macOS Screen Recording permission is denied",
+				"code":  "screen_recording_denied",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL:    mock.URL,
+		Token:      wantToken,
+		HTTPClient: mock.Client(),
+	})
+
+	// 1. JSON jpegBase64 response for remote Mesh peer
+	got, err := client.FetchDesktopFrameJPEG(context.Background(), "host:predator-a0c1", 1280, 80)
+	if err != nil {
+		t.Fatalf("FetchDesktopFrameJPEG(remote): %v", err)
+	}
+	if !bytes.Equal(got, fakeJPEG) {
+		t.Fatalf("remote JPEG mismatch: got %x, want %x", got, fakeJPEG)
+	}
+	if gotTarget != "host:predator-a0c1" || gotMaxWidth != "1280" || gotMaxDim != "1280" || gotQuality != "80" {
+		t.Fatalf("unexpected query params: target=%q maxWidth=%q maxDim=%q quality=%q", gotTarget, gotMaxWidth, gotMaxDim, gotQuality)
+	}
+
+	// 2. Raw image/jpeg response
+	gotRaw, err := client.FetchDesktopFrameJPEG(context.Background(), "local", 1440, 75)
+	if err != nil {
+		t.Fatalf("FetchDesktopFrameJPEG(local raw): %v", err)
+	}
+	if !bytes.Equal(gotRaw, rawJPEG) {
+		t.Fatalf("raw JPEG mismatch: got %x, want %x", gotRaw, rawJPEG)
+	}
+
+	// 3. Upstream HTTP error
+	_, err = client.FetchDesktopFrameJPEG(context.Background(), "host:denied", 1440, 75)
+	var httpErr *PebbleDaemonHTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusForbidden || httpErr.Code != "screen_recording_denied" {
+		t.Fatalf("expected 403 PebbleDaemonHTTPError, got %v", err)
+	}
+
+	// 4. Unreachable daemon
+	closedSrv := httptest.NewServer(http.NewServeMux())
+	closedURL := closedSrv.URL
+	closedSrv.Close()
+	deadClient := NewPebbleDaemonClient(PebbleDaemonConfig{BaseURL: closedURL, Token: wantToken})
+	if _, err := deadClient.FetchDesktopFrameJPEG(context.Background(), "local", 1440, 75); !errors.Is(err, ErrPebbleDaemonUnreachable) {
+		t.Fatalf("expected ErrPebbleDaemonUnreachable, got %v", err)
+	}
+}
+
+func TestPebbleDaemonClientDesktopPermissions(t *testing.T) {
+	const wantToken = "perm-admin-tok"
+	var gotReqBody map[string]any
+
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+wantToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/desktop/permissions":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"target":   r.URL.Query().Get("target"),
+				"platform": "darwin",
+				"items": []map[string]any{
+					{"id": "screen_recording", "name": "Screen Recording", "status": "granted", "canPrompt": false, "canOpenSettings": true},
+					{"id": "accessibility", "name": "Accessibility", "status": "granted", "canPrompt": false, "canOpenSettings": true},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop/permissions/request":
+			_ = json.NewDecoder(r.Body).Decode(&gotReqBody)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":             true,
+				"openedSettings": true,
+				"item":           map[string]any{"id": "screen_recording", "status": "denied"},
+				"items":          []map[string]any{{"id": "screen_recording", "status": "denied"}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL:    mock.URL,
+		Token:      wantToken,
+		HTTPClient: mock.Client(),
+	})
+
+	perms, err := client.FetchDesktopPermissions(context.Background(), "local")
+	if err != nil {
+		t.Fatalf("FetchDesktopPermissions: %v", err)
+	}
+	if perms.Target != "local" || perms.Platform != "darwin" || len(perms.Items) != 2 {
+		t.Fatalf("unexpected permissions response: %+v", perms)
+	}
+
+	res, err := client.RequestDesktopPermission(context.Background(), "host:predator-a0c1", "screen_recording", true, false)
+	if err != nil {
+		t.Fatalf("RequestDesktopPermission: %v", err)
+	}
+	if !res.OK || !res.OpenedSettings || res.Item.ID != "screen_recording" {
+		t.Fatalf("unexpected request result: %+v", res)
+	}
+	if gotReqBody["target"] != "host:predator-a0c1" || gotReqBody["permission"] != "screen_recording" || gotReqBody["openSettings"] != true {
+		t.Fatalf("unexpected request payload: %+v", gotReqBody)
 	}
 }

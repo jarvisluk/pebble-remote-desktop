@@ -1,31 +1,27 @@
-# Repository Engineering Rules
+# 工作区规则（pebble-remote-desktop）
 
-## Mandatory UI Visual Walkthrough (Every UI Change)
+通用工程准则、测试稳定性、安全边界、并发协作、模拟器常驻策略与改动验证矩阵统一遵循 **[Pebble 生态通用仓库维护规范](../pebble-kit/docs/PEBBLE_SHARED_AGENTS.md)**（与主仓 `bot-hub/AGENTS.md` 全面对齐）。
 
-Whenever ANY change touches UI (SwiftUI iOS/iPadOS/macOS, Jetpack Compose Android, or Web UI):
+## 平台架构与维护边界
 
-1. **Walk through every modified screen/state visually before shipping or installing to a physical device.** Never rely solely on compilation (`swiftc`, `xcodebuild`, `gradlew`, or `go test`).
-2. **Capture real rendered screenshots** on the target simulator / emulator / native window (`xcrun simctl io booted screenshot`, macOS window capture, or Android emulator screenshot) for every screen you edited, and inspect each image directly.
-3. **Verify zero visual defects**:
-   - No overlapping text, icons, or mascot badges (especially in iOS Liquid Glass navigation toolbars and Dynamic Island / safe-area edges).
-   - No unintended text wrapping, clipping, or truncation on iPhone portrait width.
-   - Clean spacing between floating control bars and system tab bars / home indicators.
-4. **Re-capture after every fix** until every touched screen passes visual inspection, then build and install to physical devices.
+- **桌面端与网页端统一（`ui/static/`）**：macOS、Windows、Linux 桌面端与浏览器**统一维护 `ui/static/` 这一套前端**（由 Go 守护进程内嵌提供服务），**不再单独维护原生 macOS SwiftUI 桌面界面**。
+- **移动端保持双端原生**：
+  - 原生 iOS：`apps/apple/`（SwiftUI + `PebbleDesktopKit`）
+  - 原生 Android：`apps/android/`（Jetpack Compose）
+- **核心能力一律复用 `pebble-kit`**：
+  - 桌面采集、V2 视频流、输入控制、**macOS 录屏与辅助功能授权流程（`pebble-kit/desktop/permissions_darwin.go`）**、Mesh 与 Vault 协议统一由 `../pebble-kit` 提供，禁止在 `internal/server/` 或客户端重复造轮子。
+  - 当通过 `--link-pebble` 关联本机 Pebble `host-daemon` 时，直接桥接本机 Pebble 的 Mesh 节点、Vault 凭据、桌面画面预览与权限接口，不维护割裂的孤岛状态。
 
-## Upstream-First Workflow (`pebble-kit` Single Source of Truth)
+## 交互安全与体验底线
 
-`pebble-remote-desktop` is a **consumer** of `../pebble-kit`. All shared remote desktop streaming, V2 wire protocol, hardware video rendering, and multi-touch/keyboard interaction logic belongs upstream in `pebble-kit`:
+- **高危操作二次确认**：Vault 删除凭据、撤销配对设备等破坏性操作禁止直接暴露醒目删除按钮，须收纳进次级菜单（如 `•••`）并弹出明确包含目标名称的二次确认对话框后方可执行。
+- **纯对等 Mesh 语义**：面向用户的界面只展示清晰的设备名称、系统类型与在线状态，不透出 `host:...`、`This Host` 等内部实现术语。
+- **视觉自审必做**：凡改动 `ui/static/`、`apps/apple/` 或 `apps/android/` 的 UI，必须通过真实渲染截图自审（iOS 使用 `iPhone Air` 模拟器并按需装机验证），命令中串联管道构建时必须使用 `set -o pipefail`。
 
-- **Go backend**: consume `github.com/jarvisluk/pebble-kit/desktop` and `github.com/jarvisluk/pebble-kit/desktop/v2` instead of writing bespoke capture loops, JPEG tickers, or V2 wire parsers in `internal/server/`.
-- **Apple clients**: consume `../pebble-kit/sdk/apple/PebbleDesktopKit` instead of duplicating `AVSampleBufferDisplayLayer` renderers, V2 wire parsers, or UIKit/AppKit touch/trackpad/keyboard engines in `apps/apple/`.
-- **Android client**: consume `../pebble-kit/sdk/android` once extracted; never embed `WKWebView`/`WebView` wrappers for native streaming.
+## 上游同步检查
 
-### Mandatory Change Sequence
-
-1. **Modify in `../pebble-kit` first** (see `../pebble-kit/AGENTS.md` for the 3-layer shared boundary).
-2. **Test & visually walk through** the upstream change (Go tests, Swift Package build, and rendered UI screenshots if UI changed).
-3. **Sync & verify consumers** by running:
-   ```bash
-   ../pebble-kit/scripts/sync-consumers.sh --test
-   ```
-   Resolve any drift warnings before committing.
+修改涉及共享协议、桌面流或权限核心时，先改 `../pebble-kit`，再执行：
+```bash
+../pebble-kit/scripts/sync-consumers.sh --test
+```
+确认无漂移后再提交。

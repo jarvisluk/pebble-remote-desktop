@@ -139,7 +139,10 @@ struct MeshPeer: Codable, Identifiable, Hashable, Sendable {
 
     var cleanDisplayName: String {
         let raw = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = raw.isEmpty ? (peerId.isEmpty ? id : peerId) : raw
+        var base = raw.isEmpty ? (peerId.isEmpty ? id : peerId) : raw
+        if base.lowercased().hasPrefix("host:") {
+            base = String(base.dropFirst(5))
+        }
         return base.hasSuffix(".local") ? String(base.dropLast(6)) : base
     }
 

@@ -65,6 +65,7 @@ final class RemoteClient: ObservableObject {
     @Published var activeInvite: MeshInvite?
     @Published var pairedPeers: [MeshPeer] = []
     @Published var meshPeers: [MeshPeer] = []
+    @Published var peerThumbnails: [String: Data] = [:]
     @Published var reachableHostURLs: Set<String> = []
     @Published var pairingStatusMessage: String?
 
@@ -203,6 +204,9 @@ final class RemoteClient: ObservableObject {
             }
             if isConnected {
                 connectionError = nil
+            }
+            Task { [weak self] in
+                await self?.refreshMeshThumbnails()
             }
         } catch {
             if !isConnected {
@@ -417,6 +421,7 @@ final class RemoteClient: ObservableObject {
             applyPairedPeers(resp.peers ?? [])
             Task { [weak self] in
                 await self?.probeMeshComputerReachability()
+                await self?.refreshMeshThumbnails()
             }
         } catch {
             // Keep existing peers list without clobbering primary desktop connection error.
@@ -431,6 +436,96 @@ final class RemoteClient: ObservableObject {
         let _: RevokeResponse = try await requestJSON(method: "DELETE", path: "/api/mesh/peers/\(escaped)")
         let remaining = pairedPeers.filter { $0.id != id }
         applyPairedPeers(remaining)
+    }
+
+    /// Fetches a live 16:9 screen thumbnail for a single Mesh target (`local` or `peer.desktopTarget`)
+    /// via `GET /api/desktop/frame?target=<desktopTarget>&quality=65`.
+    func fetchPeerThumbnail(peerID: String, desktopTarget: String, quality: Int = 65) async -> Data? {
+        let target = desktopTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty,
+              let url = makeHTTPURL(
+                  path: "/api/desktop/frame",
+                  queryItems: [
+                      URLQueryItem(name: "target", value: target),
+                      URLQueryItem(name: "quality", value: "\(quality)")
+                  ]
+              ) else {
+            return nil
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 8
+        req.setValue("image/jpeg, image/png, */*", forHTTPHeaderField: "Accept")
+        applyAuthHeader(to: &req)
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  !data.isEmpty else {
+                return nil
+            }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    /// Concurrently fetches live 16:9 screen thumbnails for all online Mesh computers (self + remote peers)
+    /// and stores them in `peerThumbnails` keyed by peer ID.
+    func refreshMeshThumbnails(quality: Int = 65) async {
+        var targets: [(peerID: String, desktopTarget: String)] = []
+        var seenPeerIDs = Set<String>()
+
+        let selfPeer = meshPeers.first { $0.isSelf == true }
+        let localID = (selfPeer?.id.isEmpty == false) ? selfPeer!.id : "local"
+        if hostInfo != nil || isConnected || (selfPeer?.online ?? false) {
+            targets.append((peerID: localID, desktopTarget: "local"))
+            seenPeerIDs.insert(localID)
+        }
+
+        for peer in meshPeers {
+            guard peer.isSelf != true else { continue }
+            guard !seenPeerIDs.contains(peer.id) else { continue }
+
+            let isReachableByURL: Bool = {
+                guard let raw = peer.hostUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                    return false
+                }
+                return reachableHostURLs.contains(Self.normalizeBaseURL(raw).lowercased())
+            }()
+            guard (peer.online ?? false) || isReachableByURL else { continue }
+
+            let rawTarget = peer.desktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawTarget.isEmpty else { continue }
+
+            targets.append((peerID: peer.id, desktopTarget: rawTarget))
+            seenPeerIDs.insert(peer.id)
+        }
+
+        guard !targets.isEmpty else { return }
+
+        await withTaskGroup(of: (String, Data?).self) { group in
+            for item in targets {
+                group.addTask { [weak self] in
+                    let data = await self?.fetchPeerThumbnail(
+                        peerID: item.peerID,
+                        desktopTarget: item.desktopTarget,
+                        quality: quality
+                    )
+                    return (item.peerID, data)
+                }
+            }
+            for await (peerID, data) in group {
+                if let data {
+                    peerThumbnails[peerID] = data
+                    if peerID == localID {
+                        peerThumbnails["local"] = data
+                    }
+                }
+            }
+        }
     }
 
     /// Probes whether a remote Pebble Remote Desktop HTTP daemon (e.g. `:7890`) is reachable.

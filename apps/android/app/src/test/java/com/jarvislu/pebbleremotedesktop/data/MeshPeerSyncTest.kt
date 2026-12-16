@@ -175,4 +175,39 @@ class MeshPeerSyncTest {
         assertEquals("Studio PC", result[1].displayName)
         assertFalse(result[1].online)
     }
+
+    @Test
+    fun cleansDeviceLabelAndFormatsOsBadgeAndDesktopTarget() {
+        assertEquals("predator-a0c1", cleanDeviceLabel("host:predator-a0c1"))
+        assertEquals("Mac Studio", cleanDeviceLabel("Mac Studio"))
+        assertEquals("Mesh Computer", cleanDeviceLabel("host:"))
+
+        assertEquals("macOS", formatOsBadge("darwin"))
+        assertEquals("Linux", formatOsBadge("linux"))
+        assertEquals("Windows", formatOsBadge("windows"))
+        assertEquals("Android", formatOsBadge("android"))
+        assertEquals("iOS", formatOsBadge("ios"))
+
+        val peerWithTarget = MeshPeer(
+            id = "predator-a0c1",
+            peerId = "predator-a0c1",
+            deviceName = "",
+            os = "linux",
+            desktopTarget = "host:predator-a0c1",
+        )
+        assertEquals("predator-a0c1", peerWithTarget.displayName)
+        assertEquals("Linux", peerWithTarget.osBadge)
+        assertEquals("host:predator-a0c1", peerWithTarget.resolvedDesktopTarget)
+
+        val peerFallbackTarget = MeshPeer(
+            id = "workstation-7",
+            peerId = "host:workstation-7",
+            deviceName = "",
+            os = "darwin",
+            desktopTarget = "",
+        )
+        assertEquals("workstation-7", peerFallbackTarget.displayName)
+        assertEquals("macOS", peerFallbackTarget.osBadge)
+        assertEquals("host:workstation-7", peerFallbackTarget.resolvedDesktopTarget)
+    }
 }

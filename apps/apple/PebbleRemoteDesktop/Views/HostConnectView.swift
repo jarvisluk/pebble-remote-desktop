@@ -1,10 +1,17 @@
 import SwiftUI
 import PebbleDesktopKit
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 // MARK: - Plan A: L1 Computers Home (Clean 16:9 Screen Tile Wall)
 
 struct ComputerTileItem: Identifiable, Hashable {
     let id: String
+    let peerID: String
+    let desktopTarget: String?
     let title: String
     let url: String
     let iconName: String
@@ -21,9 +28,7 @@ struct HostConnectView: View {
     var onOpenAddDevice: (() -> Void)? = nil
     var onOpenHostSettings: (() -> Void)? = nil
 
-    @State private var previewNonce: Int = 0
     @State private var stageActors: [PebbleStageActor] = []
-    @State private var stageLoopID: UUID = UUID()
     @State private var tileStatusBanner: String? = nil
     @State private var probingTileID: String? = nil
 
@@ -80,9 +85,12 @@ struct HostConnectView: View {
         let configuredReachable = client.hostInfo != nil || client.isConnected
         let configuredOnline = configuredReachable || (matchingSelfPeer?.online ?? false)
 
+        let configuredPeerID = (matchingSelfPeer?.id.isEmpty == false) ? matchingSelfPeer!.id : "local"
         var items: [ComputerTileItem] = [
             ComputerTileItem(
                 id: "configured-\(configuredURLKey)",
+                peerID: configuredPeerID,
+                desktopTarget: "local",
                 title: configuredName,
                 url: configuredURL,
                 iconName: configuredPlatformHelper.iconName,
@@ -135,10 +143,13 @@ struct HostConnectView: View {
 
             let desktopReachable = !peerURLKey.isEmpty && client.reachableHostURLs.contains(peerURLKey)
             let isOnline = (peer.online ?? false) || desktopReachable
+            let rawDesktopTarget = peer.desktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines)
 
             items.append(
                 ComputerTileItem(
                     id: "mesh-\(peer.id)",
+                    peerID: peer.id,
+                    desktopTarget: (rawDesktopTarget?.isEmpty == false) ? rawDesktopTarget : nil,
                     title: peer.cleanDisplayName,
                     url: normalizedPeerURL,
                     iconName: peer.iconName,
@@ -186,7 +197,7 @@ struct HostConnectView: View {
         .refreshable {
             await client.refreshInfo()
             await client.refreshMeshPeers()
-            previewNonce += 1
+            await client.refreshMeshThumbnails()
         }
         .onAppear {
             client.lanBrowser.start()
@@ -200,11 +211,18 @@ struct HostConnectView: View {
         .task {
             await client.refreshInfo()
             await client.refreshMeshPeers()
+            await client.refreshMeshThumbnails()
+
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                guard !Task.isCancelled else { break }
+                await client.refreshMeshThumbnails()
+            }
         }
     }
 
     private var offlineTileIDs: [String] {
-        tileItems.filter { !$0.isDesktopReachable }.map(\.id)
+        tileItems.filter { !$0.isOnline }.map(\.id)
     }
 
     // MARK: - Clean 16:9 Screen Tile (Pebble StageDesktopGridView Style)
@@ -248,28 +266,41 @@ struct HostConnectView: View {
         }
     }
 
+    private func thumbnailData(for item: ComputerTileItem) -> Data? {
+        if let data = client.peerThumbnails[item.peerID] {
+            return data
+        }
+        if item.isCurrentConfigured, let localData = client.peerThumbnails["local"] {
+            return localData
+        }
+        return nil
+    }
+
+    private func statusLabel(for item: ComputerTileItem, hasLivePreview: Bool) -> String {
+        if hasLivePreview || (item.isCurrentConfigured && client.isConnected) {
+            return "LIVE"
+        }
+        return item.isOnline ? "ONLINE" : "OFFLINE"
+    }
+
     private func computerScreenTile(_ item: ComputerTileItem) -> some View {
-        Button {
+        let liveImage = item.isOnline ? thumbnailData(for: item).flatMap(Self.decodedImage(from:)) : nil
+        let statusText = statusLabel(for: item, hasLivePreview: liveImage != nil)
+
+        return Button {
             handleTileTap(item)
         } label: {
             ZStack(alignment: .bottom) {
                 tileBackground(for: item)
 
-                if item.isDesktopReachable, let thumbURL = previewFrameURL(for: item.url) {
-                    AsyncImage(url: thumbURL) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        default:
-                            EmptyView()
-                        }
-                    }
+                if let liveImage {
+                    liveImage
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if !item.isDesktopReachable {
+                if !item.isOnline {
                     PebbleStageOverlay(
                         actors: stageActors.filter { $0.cardID == item.id }
                     )
@@ -283,44 +314,62 @@ struct HostConnectView: View {
                 .frame(height: 56)
                 .allowsHitTesting(false)
 
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(item.isOnline ? PebbleTheme.success : PebbleTheme.textMuted)
-                            .frame(width: 7, height: 7)
-                        Image(systemName: item.iconName)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(PebbleTheme.textSecondary)
-                        Text(item.title)
-                            .font(PebbleTheme.captionFont(.semibold))
-                            .foregroundStyle(PebbleTheme.textPrimary)
-                            .lineLimit(1)
+                VStack {
+                    HStack {
+                        Spacer()
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(item.isOnline ? PebbleTheme.success : PebbleTheme.textMuted)
+                                .frame(width: 6, height: 6)
+                            Text(statusText)
+                                .font(PebbleTheme.monoFont(9, weight: .bold))
+                                .foregroundStyle(item.isOnline ? PebbleTheme.textPrimary : PebbleTheme.textMuted)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(PebbleTheme.surfaceGlass, in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(PebbleTheme.surfaceGlass, in: Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
+                    .padding(10)
 
-                    Spacer(minLength: 4)
+                    Spacer()
 
-                    if probingTileID == item.id {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(PebbleTheme.surfaceGlass, in: Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
-                    } else if !item.osBadgeLabel.isEmpty {
-                        Text(item.osBadgeLabel)
-                            .font(PebbleTheme.monoFont(10, weight: .semibold))
-                            .foregroundStyle(PebbleTheme.textSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(PebbleTheme.surfaceGlass, in: Capsule())
-                            .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 0.75))
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: item.iconName)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(PebbleTheme.textSecondary)
+                            Text(item.title)
+                                .font(PebbleTheme.captionFont(.semibold))
+                                .foregroundStyle(PebbleTheme.textPrimary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(PebbleTheme.surfaceGlass, in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
+
+                        Spacer(minLength: 4)
+
+                        if probingTileID == item.id {
+                            ProgressView()
+                                .controlSize(.small)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(PebbleTheme.surfaceGlass, in: Capsule())
+                                .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
+                        } else if !item.osBadgeLabel.isEmpty {
+                            Text(item.osBadgeLabel)
+                                .font(PebbleTheme.monoFont(10, weight: .semibold))
+                                .foregroundStyle(PebbleTheme.textSecondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(PebbleTheme.surfaceGlass, in: Capsule())
+                                .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 0.75))
+                        }
                     }
+                    .padding(10)
                 }
-                .padding(10)
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -331,7 +380,7 @@ struct HostConnectView: View {
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(PebblePressButtonStyle())
-        .accessibilityLabel("\(item.title), \(item.osBadgeLabel), \(item.isOnline ? "Online" : "Offline")")
+        .accessibilityLabel("\(item.title), \(item.osBadgeLabel), \(statusText)")
     }
 
     private func tileBackground(for item: ComputerTileItem) -> some View {
@@ -341,14 +390,14 @@ struct HostConnectView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            if !item.isDesktopReachable {
+            if !item.isOnline {
                 // Subtle warm stage floor line so hopping Pebbles feel grounded
                 VStack {
                     Spacer()
                     Rectangle()
-                        .fill(Color.white.opacity(0.035))
+                        .fill(Color.white.opacity(0.04))
                         .frame(height: 1)
-                        .padding(.bottom, 42)
+                        .padding(.bottom, 44)
                 }
             }
         }
@@ -363,109 +412,191 @@ struct HostConnectView: View {
             return
         }
 
-        // At most 1 hopping Pebble for 1–2 offline cards, 2 for 3+ offline cards;
-        // never simultaneously occupying every card.
-        let desiredCount = offlineIDs.count >= 3 ? 2 : 1
+        // Spawn 2–3 distinct, lively Pebbles (48–56pt) with subtle size variety
+        // while keeping the warm obsidian stage clean and uncrowded.
+        let desiredCount = offlineIDs.count >= 3 ? 3 : 2
+        let sizePalette: [CGFloat] = [56, 51, 48]
+        let initialXSlots: [CGFloat] = [0.28, 0.70, 0.49]
+        let shuffledCards = offlineIDs.shuffled()
+
         var actors: [PebbleStageActor] = (0..<desiredCount).map { idx in
-            PebbleStageActor(
+            let card = shuffledCards[idx % shuffledCards.count]
+            let isInitiallyVisible = !(offlineIDs.count == 1 && idx == 2)
+            return PebbleStageActor(
                 id: idx,
-                cardID: offlineIDs[idx % offlineIDs.count],
-                xFraction: idx == 0 ? 0.62 : 0.34,
+                cardID: card,
+                xFraction: initialXSlots[idx % initialXSlots.count] + CGFloat.random(in: -0.05...0.05),
                 isJumping: false,
-                isVisible: true,
-                size: idx == 0 ? 28 : 23,
-                tiltDeg: idx == 0 ? -6 : 5
+                isVisible: isInitiallyVisible,
+                size: sizePalette[idx % sizePalette.count],
+                tiltDeg: Double.random(in: -7...7),
+                jumpHeight: CGFloat.random(in: 28...40)
             )
         }
-        withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+        withAnimation(.spring(response: 0.48, dampingFraction: 0.70)) {
             stageActors = actors
         }
 
-        var tick = 0
+        var lastActorIdx: Int = -1
+        var consecutiveSameActor: Int = 0
+
         while !Task.isCancelled {
-            let pauseNs = UInt64(Double.random(in: 1.9...3.4) * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: pauseNs)
+            let pauseSec = Double.random(in: 0.95...2.35)
+            try? await Task.sleep(nanoseconds: UInt64(pauseSec * 1_000_000_000))
             guard !Task.isCancelled else { break }
 
-            let actorIdx = tick % actors.count
-            tick += 1
+            // Pick a random Pebble, avoiding repeating the same one too many times in a row.
+            var actorIdx = Int.random(in: 0..<actors.count)
+            if actors.count > 1 && actorIdx == lastActorIdx && consecutiveSameActor >= 2 {
+                actorIdx = (actorIdx + Int.random(in: 1..<actors.count)) % actors.count
+            }
+            if actorIdx == lastActorIdx {
+                consecutiveSameActor += 1
+            } else {
+                lastActorIdx = actorIdx
+                consecutiveSameActor = 1
+            }
 
-            let shouldSwitchCard = (offlineIDs.count > 1 && Int.random(in: 0..<3) == 0)
-            let shouldRestOffStage = (offlineIDs.count == 1 && Int.random(in: 0..<4) == 0)
-
-            if shouldRestOffStage {
-                // Occasionally hop off-stage briefly when there is only 1 offline card
-                withAnimation(.easeIn(duration: 0.22)) {
+            // If this Pebble was resting off-stage, hop back onto a random offline card.
+            if !actors[actorIdx].isVisible {
+                let targetCard = pickRandomCard(excluding: nil, actors: actors, actorIdx: actorIdx, offlineIDs: offlineIDs)
+                actors[actorIdx].cardID = targetCard
+                actors[actorIdx].xFraction = pickSpacedX(on: targetCard, excluding: actorIdx, actors: actors)
+                actors[actorIdx].jumpHeight = CGFloat.random(in: 26...44)
+                actors[actorIdx].tiltDeg = Double.random(in: -11...11)
+                let landResponse = Double.random(in: 0.30...0.42)
+                withAnimation(.spring(response: landResponse, dampingFraction: 0.62)) {
+                    actors[actorIdx].isVisible = true
                     actors[actorIdx].isJumping = true
-                    actors[actorIdx].isVisible = false
                     stageActors = actors
                 }
-                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                let airNs = UInt64(Double.random(in: 0.20...0.30) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: airNs)
                 guard !Task.isCancelled else { break }
-                actors[actorIdx].xFraction = CGFloat.random(in: 0.24...0.78)
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.68)) {
-                    actors[actorIdx].isVisible = true
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.66)) {
                     actors[actorIdx].isJumping = false
+                    actors[actorIdx].tiltDeg = Double.random(in: -5...5)
                     stageActors = actors
                 }
                 continue
             }
 
-            if shouldSwitchCard {
-                let occupied = Set(actors.enumerated().filter { $0.offset != actorIdx }.map(\.element.cardID))
-                let candidates = offlineIDs.filter { $0 != actors[actorIdx].cardID && !occupied.contains($0) }
-                if let nextCard = candidates.randomElement() ?? offlineIDs.filter({ $0 != actors[actorIdx].cardID }).randomElement() {
-                    // Leap out of current card
-                    withAnimation(.easeIn(duration: 0.20)) {
-                        actors[actorIdx].isJumping = true
-                        actors[actorIdx].isVisible = false
-                        stageActors = actors
-                    }
-                    try? await Task.sleep(nanoseconds: 260_000_000)
-                    guard !Task.isCancelled else { break }
-                    // Land onto another card
-                    actors[actorIdx].cardID = nextCard
-                    actors[actorIdx].xFraction = CGFloat.random(in: 0.24...0.78)
-                    actors[actorIdx].tiltDeg = Double.random(in: -10...10)
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.62)) {
-                        actors[actorIdx].isVisible = true
-                        actors[actorIdx].isJumping = true
-                        stageActors = actors
-                    }
-                    try? await Task.sleep(nanoseconds: 260_000_000)
-                    guard !Task.isCancelled else { break }
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.66)) {
-                        actors[actorIdx].isJumping = false
-                        stageActors = actors
-                    }
-                    continue
+            // Occasionally let one Pebble hop off-stage briefly so cards never feel crowded.
+            let visibleCount = actors.filter(\.isVisible).count
+            let shouldRestOffStage = visibleCount >= 2 && Int.random(in: 0..<6) == 0
+            if shouldRestOffStage {
+                actors[actorIdx].jumpHeight = CGFloat.random(in: 30...42)
+                withAnimation(.easeIn(duration: Double.random(in: 0.18...0.26))) {
+                    actors[actorIdx].isJumping = true
+                    actors[actorIdx].isVisible = false
+                    stageActors = actors
                 }
+                continue
             }
 
-            // Playful little hop within the current card
-            let nextX = CGFloat.random(in: 0.22...0.80)
-            let direction: Double = nextX >= actors[actorIdx].xFraction ? 8 : -8
-            withAnimation(.easeOut(duration: 0.22)) {
+            let shouldSwitchCard = offlineIDs.count > 1 && Int.random(in: 0..<100) < 48
+            if shouldSwitchCard {
+                let nextCard = pickRandomCard(
+                    excluding: actors[actorIdx].cardID,
+                    actors: actors,
+                    actorIdx: actorIdx,
+                    offlineIDs: offlineIDs
+                )
+                let leapOutDur = Double.random(in: 0.18...0.26)
+                actors[actorIdx].jumpHeight = CGFloat.random(in: 30...46)
+                withAnimation(.easeIn(duration: leapOutDur)) {
+                    actors[actorIdx].isJumping = true
+                    actors[actorIdx].isVisible = false
+                    stageActors = actors
+                }
+                try? await Task.sleep(nanoseconds: UInt64((leapOutDur + 0.06) * 1_000_000_000))
+                guard !Task.isCancelled else { break }
+
+                actors[actorIdx].cardID = nextCard
+                actors[actorIdx].xFraction = pickSpacedX(on: nextCard, excluding: actorIdx, actors: actors)
+                actors[actorIdx].tiltDeg = Double.random(in: -12...12)
+                actors[actorIdx].jumpHeight = CGFloat.random(in: 26...44)
+                withAnimation(.spring(response: Double.random(in: 0.32...0.42), dampingFraction: 0.60)) {
+                    actors[actorIdx].isVisible = true
+                    actors[actorIdx].isJumping = true
+                    stageActors = actors
+                }
+                let airNs = UInt64(Double.random(in: 0.20...0.30) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: airNs)
+                guard !Task.isCancelled else { break }
+                withAnimation(.spring(response: Double.random(in: 0.28...0.38), dampingFraction: 0.64)) {
+                    actors[actorIdx].isJumping = false
+                    actors[actorIdx].tiltDeg = Double.random(in: -6...6)
+                    stageActors = actors
+                }
+                continue
+            }
+
+            // Organic randomized hop within the current card
+            let nextX = pickSpacedX(on: actors[actorIdx].cardID, excluding: actorIdx, actors: actors)
+            let direction: Double = nextX >= actors[actorIdx].xFraction
+                ? Double.random(in: 7...13)
+                : Double.random(in: -13 ... -7)
+            let liftDur = Double.random(in: 0.18...0.28)
+            actors[actorIdx].jumpHeight = CGFloat.random(in: 24...44)
+
+            withAnimation(.easeOut(duration: liftDur)) {
                 actors[actorIdx].isJumping = true
                 actors[actorIdx].xFraction = (actors[actorIdx].xFraction + nextX) * 0.5
                 actors[actorIdx].tiltDeg = direction
                 stageActors = actors
             }
-            try? await Task.sleep(nanoseconds: 210_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(liftDur * 1_000_000_000))
             guard !Task.isCancelled else { break }
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.58)) {
+            withAnimation(.spring(response: Double.random(in: 0.28...0.40), dampingFraction: Double.random(in: 0.56...0.68))) {
                 actors[actorIdx].isJumping = false
                 actors[actorIdx].xFraction = nextX
-                actors[actorIdx].tiltDeg = Double.random(in: -5...5)
+                actors[actorIdx].tiltDeg = Double.random(in: -6...6)
                 stageActors = actors
             }
         }
     }
 
-    private func previewFrameURL(for baseURLString: String) -> URL? {
-        let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return URL(string: "\(trimmed)/api/desktop/frame?w=640&q=55&n=\(previewNonce)")
+    private func pickRandomCard(
+        excluding currentCard: String?,
+        actors: [PebbleStageActor],
+        actorIdx: Int,
+        offlineIDs: [String]
+    ) -> String {
+        let otherCards = offlineIDs.filter { $0 != currentCard }
+        let pool = otherCards.isEmpty ? offlineIDs : otherCards
+        let visibleCounts: [String: Int] = actors.enumerated().reduce(into: [:]) { counts, pair in
+            guard pair.offset != actorIdx, pair.element.isVisible else { return }
+            counts[pair.element.cardID, default: 0] += 1
+        }
+        // Prefer empty or least-occupied cards so no single card gets crowded.
+        let minOccupancy = pool.map { visibleCounts[$0, default: 0] }.min() ?? 0
+        let preferred = pool.filter { visibleCounts[$0, default: 0] == minOccupancy }
+        return preferred.randomElement() ?? pool.randomElement() ?? offlineIDs[0]
+    }
+
+    private func pickSpacedX(on cardID: String, excluding actorIdx: Int, actors: [PebbleStageActor]) -> CGFloat {
+        let peersX = actors.enumerated().compactMap { idx, actor -> CGFloat? in
+            guard idx != actorIdx, actor.isVisible, actor.cardID == cardID else { return nil }
+            return actor.xFraction
+        }
+        for _ in 0..<8 {
+            let candidate = CGFloat.random(in: 0.20...0.80)
+            if peersX.allSatisfy({ abs($0 - candidate) >= 0.24 }) {
+                return candidate
+            }
+        }
+        return CGFloat.random(in: 0.20...0.80)
+    }
+
+    private static func decodedImage(from data: Data) -> Image? {
+        #if os(iOS)
+        guard let uiImage = UIImage(data: data) else { return nil }
+        return Image(uiImage: uiImage)
+        #else
+        guard let nsImage = NSImage(data: data) else { return nil }
+        return Image(nsImage: nsImage)
+        #endif
     }
 
     private func pairingSuccessBanner(_ message: String) -> some View {
@@ -891,18 +1022,18 @@ struct ThisMacHostView: View {
                                         .foregroundStyle(PebbleTheme.textPrimary)
                                         .lineLimit(1)
                                 }
-                                Text(peer.displayPlatform)
+                                Text(peer.osBadgeLabel.isEmpty ? peer.displayPlatform : peer.osBadgeLabel)
                                     .font(PebbleTheme.monoFont(11))
                                     .foregroundStyle(PebbleTheme.textSecondary)
                             }
                             Spacer()
                             if peer.isSelf == true {
-                                Text("This Host")
-                                    .font(PebbleTheme.captionFont(.semibold))
-                                    .foregroundStyle(PebbleTheme.accent)
+                                Text(peer.online == false ? "OFFLINE" : "LIVE")
+                                    .font(PebbleTheme.monoFont(10, weight: .bold))
+                                    .foregroundStyle(peer.online == false ? PebbleTheme.textMuted : PebbleTheme.success)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(PebbleTheme.accentSoft, in: Capsule())
+                                    .background((peer.online == false ? PebbleTheme.surfaceElevated : PebbleTheme.success.opacity(0.14)), in: Capsule())
                             } else {
                                 Button(role: .destructive) {
                                     revokePeer(peer)
@@ -958,6 +1089,7 @@ private struct PebbleStageActor: Identifiable, Equatable {
     var isVisible: Bool
     var size: CGFloat
     var tiltDeg: Double
+    var jumpHeight: CGFloat
 }
 
 private struct PebbleStageOverlay: View {
@@ -967,28 +1099,30 @@ private struct PebbleStageOverlay: View {
         GeometryReader { geo in
             ZStack {
                 ForEach(actors) { actor in
-                    let floorY = geo.size.height - 46
-                    let posX = max(36, min(geo.size.width - 36, geo.size.width * actor.xFraction))
-                    let jumpOffset: CGFloat = actor.isJumping ? -26 : 0
+                    let floorLineY = geo.size.height - 44
+                    let restCenterY = floorLineY - actor.size * 0.44
+                    let sideInset = max(40, actor.size * 0.65)
+                    let posX = max(sideInset, min(geo.size.width - sideInset, geo.size.width * actor.xFraction))
+                    let jumpOffset: CGFloat = actor.isJumping ? -actor.jumpHeight : 0
 
                     ZStack {
                         // Soft ground shadow that shrinks & fades while Pebble hops
                         Ellipse()
-                            .fill(Color.black.opacity(actor.isJumping ? 0.16 : 0.38))
+                            .fill(Color.black.opacity(actor.isJumping ? 0.16 : 0.42))
                             .frame(
-                                width: actor.size * (actor.isJumping ? 0.58 : 0.92),
-                                height: actor.size * 0.22
+                                width: actor.size * (actor.isJumping ? 0.52 : 0.88),
+                                height: actor.size * 0.20
                             )
-                            .position(x: posX, y: floorY + actor.size * 0.44)
+                            .position(x: posX, y: floorLineY)
                             .opacity(actor.isVisible ? 1 : 0)
 
                         PebbleMascotView(size: actor.size, mood: .idle)
                             .rotationEffect(.degrees(actor.tiltDeg))
                             .scaleEffect(
-                                x: actor.isJumping ? 0.92 : 1.04,
-                                y: actor.isJumping ? 1.10 : 0.96
+                                x: actor.isJumping ? 0.91 : 1.05,
+                                y: actor.isJumping ? 1.11 : 0.95
                             )
-                            .position(x: posX, y: floorY + jumpOffset)
+                            .position(x: posX, y: restCenterY + jumpOffset)
                             .opacity(actor.isVisible ? 1 : 0)
                             .scaleEffect(actor.isVisible ? 1.0 : 0.45)
                     }

@@ -75,11 +75,13 @@ type Server struct {
 	pebbleClient  *bridge.PebbleDaemonClient
 	uiFS          fs.FS
 	meshPairing   *meshPairingStore
-	permissionsFn func(ctx context.Context) PermissionsSummary
-	displaysFn    func(ctx context.Context) []DisplayInfo
-	frameFn       func(ctx context.Context, windowID string, maxWidth, quality int) (string, error)
-	sendInputFn   func(ctx context.Context, ev desktop.UnifiedInput) error
-	mux           *http.ServeMux
+	permissionsFn       func(ctx context.Context) PermissionsSummary
+	listPermissionsFn   func(ctx context.Context) (*desktop.PermissionsResponse, error)
+	requestPermissionFn func(ctx context.Context, opts desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error)
+	displaysFn          func(ctx context.Context) []DisplayInfo
+	frameFn             func(ctx context.Context, windowID string, maxWidth, quality int) (string, error)
+	sendInputFn         func(ctx context.Context, ev desktop.UnifiedInput) error
+	mux                 *http.ServeMux
 }
 
 // New constructs a Server with all API routes and optional embedded static UI.
@@ -178,6 +180,8 @@ func (s *Server) registerRoutes() {
 	// Desktop Capture & V2 Hardware Streaming (Video, Control, Audio, File Transfer)
 	s.mux.HandleFunc("GET /api/desktop/displays", s.handleDesktopDisplays)
 	s.mux.HandleFunc("GET /api/desktop/frame", s.handleDesktopFrame)
+	s.mux.HandleFunc("GET /api/desktop/permissions", s.handleDesktopPermissions)
+	s.mux.HandleFunc("POST /api/desktop/permissions/request", s.handleDesktopPermissionRequest)
 	s.mux.HandleFunc("GET /ws/desktop/v2", s.desktopV2.ServeVideoWS)
 	s.mux.HandleFunc("GET /api/desktop/v2/video", s.desktopV2.ServeVideoWS)
 	s.mux.HandleFunc("GET /ws/desktop/control", s.desktopV2.ServeControlWS)
@@ -255,8 +259,24 @@ func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
 		return s.permissionsFn(ctx)
 	}
 	var out PermissionsSummary
-	resp, err := desktop.ListPermissions(ctx)
-	if err != nil || resp == nil {
+	if resp, err := s.inspectLocalPermissions(ctx); err == nil && resp != nil {
+		out = permissionsSummaryFromResponse(resp)
+	}
+	// When linked to a local Pebble host-daemon, frames can be proxied through it
+	// even if this standalone CLI binary lacks macOS TCC grants.
+	if s.pebbleClient != nil && (!out.ScreenRecording || !out.Accessibility) {
+		if daemonResp, err := s.pebbleClient.FetchDesktopPermissions(ctx, "local"); err == nil && daemonResp != nil {
+			daemonPerms := permissionsSummaryFromResponse(daemonResp)
+			out.ScreenRecording = out.ScreenRecording || daemonPerms.ScreenRecording
+			out.Accessibility = out.Accessibility || daemonPerms.Accessibility
+		}
+	}
+	return out
+}
+
+func permissionsSummaryFromResponse(resp *desktop.PermissionsResponse) PermissionsSummary {
+	var out PermissionsSummary
+	if resp == nil {
 		return out
 	}
 	for _, it := range resp.Items {

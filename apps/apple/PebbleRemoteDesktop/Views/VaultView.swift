@@ -42,6 +42,7 @@ struct VaultView: View {
     @State private var searchText: String = ""
     @State private var selectedCategory: VaultCategoryFilter = .all
     @State private var showAddSheet: Bool = false
+    @State private var itemPendingDelete: VaultItem? = nil
     @State private var errorMessage: String?
 
     @State private var totpByItemID: [String: TOTPCodeResponse] = [:]
@@ -112,6 +113,26 @@ struct VaultView: View {
         }
         .onReceive(totpTimer) { _ in
             tickTOTPCodes()
+        }
+        .alert(
+            "Delete Credential?",
+            isPresented: Binding(
+                get: { itemPendingDelete != nil },
+                set: { if !$0 { itemPendingDelete = nil } }
+            ),
+            presenting: itemPendingDelete
+        ) { item in
+            Button("Cancel", role: .cancel) {
+                itemPendingDelete = nil
+            }
+            Button("Delete", role: .destructive) {
+                let target = item
+                itemPendingDelete = nil
+                Task { await deleteItem(target) }
+            }
+        } message: { item in
+            let displayTitle = item.title.isEmpty ? item.id : item.title
+            Text("Are you sure you want to permanently delete \"\(displayTitle)\"? This action cannot be undone.")
         }
     }
 
@@ -264,11 +285,12 @@ struct VaultView: View {
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    Task { await deleteItem(item) }
+                                Button {
+                                    itemPendingDelete = item
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
+                                .tint(PebbleTheme.danger)
                             }
                     }
                 }
@@ -327,17 +349,21 @@ struct VaultView: View {
 
                 Spacer()
 
-                Button(role: .destructive) {
-                    Task { await deleteItem(item) }
+                Menu {
+                    Button(role: .destructive) {
+                        itemPendingDelete = item
+                    } label: {
+                        Label("Delete Credential", systemImage: "trash")
+                    }
                 } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(PebbleTheme.danger.opacity(0.85))
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(PebbleTheme.textMuted)
                         .frame(width: 30, height: 30)
-                        .background(PebbleTheme.danger.opacity(0.12), in: Circle())
+                        .background(PebbleTheme.surfaceElevated, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Delete Credential")
+                .accessibilityLabel("More actions for \(item.title.isEmpty ? item.id : item.title)")
             }
 
             if item.hasTotp {

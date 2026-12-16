@@ -205,6 +205,38 @@ class RemoteClient(context: Context) {
     suspend fun getDisplays(baseUrl: String): List<DisplayInfo> =
         requestJson<DisplaysResponse>(baseUrl, "GET", "/api/desktop/displays").displays
 
+    fun buildDesktopFrameUrl(
+        baseUrl: String,
+        target: String = "local",
+        quality: Int = 65,
+    ): String {
+        val normalized = normalizeBaseUrl(baseUrl)
+        val cleanTarget = target.trim().ifBlank { "local" }
+        val encTarget = URLEncoder.encode(cleanTarget, "UTF-8")
+        val clampedQuality = quality.coerceIn(10, 95)
+        return "$normalized/api/desktop/frame?target=$encTarget&quality=$clampedQuality"
+    }
+
+    suspend fun fetchDesktopFrame(
+        baseUrl: String,
+        target: String = "local",
+        quality: Int = 65,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val url = buildDesktopFrameUrl(baseUrl, target = target, quality = quality)
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "image/jpeg, image/*")
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val bytes = resp.body?.bytes() ?: return@use null
+                bytes.takeIf { it.isNotEmpty() }
+            }
+        }.getOrNull()
+    }
+
     suspend fun listVaultItems(baseUrl: String, kind: String = "", query: String = ""): List<VaultItem> {
         val params = buildList {
             if (kind.isNotBlank()) add("kind=${URLEncoder.encode(kind, "UTF-8")}")

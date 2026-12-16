@@ -20,12 +20,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -334,13 +337,14 @@ fun VaultScreen(state: RemoteAppState) {
     }
 
     pendingDelete?.let { target ->
+        val displayTitle = target.title.ifBlank { target.id }
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             containerColor = p.card,
             titleContentColor = p.text,
             textContentColor = p.text2,
-            title = { Text("Delete Credential?") },
-            text = { Text("Remove \"${target.title.ifBlank { target.id }}\" from Pebble Vault?") },
+            title = { Text("Delete Credential?", fontWeight = FontWeight.Bold) },
+            text = { Text("Remove \"$displayTitle\" from Pebble Vault? This action cannot be undone.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -349,7 +353,7 @@ fun VaultScreen(state: RemoteAppState) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = p.danger, contentColor = p.text),
                 ) {
-                    Text("Delete")
+                    Text("Delete", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -369,6 +373,7 @@ private fun VaultItemCard(
     onDeleteClick: () -> Unit,
 ) {
     val p = LocalPalette.current
+    var menuExpanded by remember { mutableStateOf(false) }
     val kindLabel = when (item.kind) {
         "website_login" -> "Website"
         "ssh_key" -> "SSH"
@@ -412,13 +417,62 @@ private fun VaultItemCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(PebbleDimens.pillShape)
-                    .background(p.s1)
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(kindLabel, color = p.brand, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Box(
+                    modifier = Modifier
+                        .clip(PebbleDimens.pillShape)
+                        .background(p.s1)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text(kindLabel, color = p.brand, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { menuExpanded = true }
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.MoreVert,
+                            contentDescription = "More actions",
+                            tint = p.mute,
+                            size = 18.dp,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = p.s1,
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Delete",
+                                    color = p.danger,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            },
+                            leadingIcon = {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = p.danger,
+                                    size = 16.dp,
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteClick()
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -472,26 +526,10 @@ private fun VaultItemCard(
                 }
             } else {
                 Text(
-                    text = if (item.targetNodeId.isNotBlank()) "Node: ${item.targetNodeId}" else "Ready for HID fill",
+                    text = if (item.targetNodeId.isNotBlank()) "Ready on ${item.targetNodeId.removePrefix("host:")}" else "Ready for HID fill",
                     color = p.mute,
                     fontSize = 11.sp,
                 )
-            }
-
-            Box(
-                modifier = Modifier
-                    .clip(PebbleDimens.pillShape)
-                    .background(p.pink)
-                    .clickable(onClick = onDeleteClick)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    PebbleIcon(PebbleIcons.DeleteOutline, contentDescription = "Delete", tint = p.pinkInk, size = 14.dp)
-                    Text("Delete", color = p.pinkInk, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
             }
         }
     }

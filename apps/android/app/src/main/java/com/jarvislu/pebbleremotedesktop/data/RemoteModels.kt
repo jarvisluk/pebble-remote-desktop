@@ -308,7 +308,19 @@ data class MeshPeer(
         get() = peerId.ifBlank { id }.trim()
 
     val displayName: String
-        get() = deviceName.ifBlank { peerId.ifBlank { id.ifBlank { "Mesh Computer" } } }
+        get() = cleanDeviceLabel(
+            deviceName.ifBlank { peerId.ifBlank { id.ifBlank { "Mesh Computer" } } },
+        )
+
+    val osBadge: String
+        get() = formatOsBadge(os)
+
+    val resolvedDesktopTarget: String
+        get() = desktopTarget.trim().ifBlank {
+            canonicalId.takeIf { it.isNotBlank() }?.let { cid ->
+                if (cid.startsWith("host:", ignoreCase = true)) cid else "host:$cid"
+            }.orEmpty()
+        }
 
     val normalizedHostUrl: String
         get() = normalizeMeshHostUrl(hostUrl)
@@ -319,6 +331,29 @@ data class MeshPeer(
             val isMobileOs = osLower == "android" || osLower == "ios"
             return isMobileOs && hostUrl.isBlank() && desktopTarget.isBlank()
         }
+}
+
+fun cleanDeviceLabel(raw: String): String {
+    val trimmed = raw.trim()
+    val stripped = if (trimmed.startsWith("host:", ignoreCase = true)) {
+        trimmed.substringAfter(':').trim()
+    } else {
+        trimmed
+    }
+    return stripped.ifBlank { "Mesh Computer" }
+}
+
+fun formatOsBadge(os: String): String {
+    val clean = os.trim().lowercase()
+    return when {
+        clean.isBlank() -> ""
+        clean == "darwin" || clean == "macos" || clean == "osx" -> "macOS"
+        clean == "linux" -> "Linux"
+        clean == "windows" || clean == "win32" || clean == "win" -> "Windows"
+        clean == "android" -> "Android"
+        clean == "ios" -> "iOS"
+        else -> clean.replaceFirstChar { it.uppercase() }
+    }
 }
 
 fun normalizeMeshHostUrl(raw: String): String {

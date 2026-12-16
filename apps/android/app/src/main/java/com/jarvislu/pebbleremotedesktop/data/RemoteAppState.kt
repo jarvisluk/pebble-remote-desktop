@@ -1,11 +1,14 @@
 package com.jarvislu.pebbleremotedesktop.data
 
+import android.graphics.BitmapFactory
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.jarvislu.pebbleremotedesktop.ui.components.DesktopVideoDecoderController
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +18,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -162,6 +166,10 @@ class RemoteAppState(
     var peerSwitchStatusMessage by mutableStateOf<String?>(null)
         private set
 
+    // Live JPEG Desktop Preview Cache (keyed by cardId: "primary" or "mesh-<peerKey>")
+    val previewFrames = mutableStateMapOf<String, ImageBitmap>()
+    private var previewRefreshJob: Job? = null
+
     val localPeerId: String
         get() = client.getOrCreateLocalPeerId()
 
@@ -199,6 +207,7 @@ class RemoteAppState(
         pingJob?.cancel()
         totpTickerJob?.cancel()
         challengeTimerJob?.cancel()
+        previewRefreshJob?.cancel()
         videoController.reset(clearFrame = false)
         client.disconnectDesktopStream()
     }
@@ -245,6 +254,7 @@ class RemoteAppState(
 
     fun updateHostUrl(newUrl: String) {
         peerSwitchStatusMessage = null
+        previewFrames.clear()
         hostUrl = client.saveHostUrl(newUrl)
         refreshAllAndConnect()
     }
@@ -285,6 +295,7 @@ class RemoteAppState(
             if ((vaultItems.isEmpty() || vaultError != null) && !isLoadingVault) {
                 loadVaultItems()
             }
+            refreshDesktopPreviews()
         } catch (e: Exception) {
             hostError = e.message ?: "Unable to reach host"
             streamStatus = StreamStatus.Error
@@ -726,10 +737,67 @@ class RemoteAppState(
             meshPeersError = null
             try {
                 meshPeers = client.refreshMeshPeers(hostUrl)
+                refreshDesktopPreviews()
             } catch (e: Exception) {
                 meshPeersError = e.message ?: "无法获取已配对设备"
             } finally {
                 isLoadingMeshPeers = false
+            }
+        }
+    }
+
+    fun refreshDesktopPreviews() {
+        val baseUrl = hostUrl
+        val primaryOnline = hostError == null && (streamStatus == StreamStatus.Connected || hostInfo != null)
+        val meshList = syncedMeshComputers
+
+        // Drop cached thumbnails for computers that are no longer online
+        val validOnlineKeys = buildSet {
+            if (primaryOnline) add("primary")
+            meshList.forEach { peer ->
+                if (peer.online) {
+                    add("mesh-${peer.canonicalId.ifBlank { peer.normalizedHostUrl }}")
+                }
+            }
+        }
+        val staleKeys = previewFrames.keys.filterNot { it in validOnlineKeys }
+        staleKeys.forEach { previewFrames.remove(it) }
+
+        if (validOnlineKeys.isEmpty()) return
+
+        previewRefreshJob?.cancel()
+        previewRefreshJob = scope.launch {
+            if (primaryOnline) {
+                launch {
+                    fetchAndCachePreview(baseUrl = baseUrl, cacheKey = "primary", target = "local")
+                }
+            }
+            meshList.forEach { peer ->
+                if (!peer.online) return@forEach
+                val cacheKey = "mesh-${peer.canonicalId.ifBlank { peer.normalizedHostUrl }}"
+                val target = peer.resolvedDesktopTarget
+                if (target.isBlank()) return@forEach
+                launch {
+                    fetchAndCachePreview(baseUrl = baseUrl, cacheKey = cacheKey, target = target)
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchAndCachePreview(
+        baseUrl: String,
+        cacheKey: String,
+        target: String,
+    ) {
+        val bytes = client.fetchDesktopFrame(baseUrl = baseUrl, target = target, quality = 65) ?: return
+        val imageBitmap = withContext(Dispatchers.Default) {
+            runCatching {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        } ?: return
+        withContext(Dispatchers.Main) {
+            if (hostUrl == baseUrl) {
+                previewFrames[cacheKey] = imageBitmap
             }
         }
     }
@@ -766,6 +834,7 @@ class RemoteAppState(
             connectingPeerId = peerKey
             try {
                 val info = client.getInfo(targetUrl)
+                previewFrames.clear()
                 hostUrl = client.saveHostUrl(targetUrl)
                 hostInfo = info
                 peerSwitchStatusMessage = null

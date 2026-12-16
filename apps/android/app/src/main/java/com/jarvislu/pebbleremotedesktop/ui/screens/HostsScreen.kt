@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,7 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,9 +46,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.random.Random
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.TextStyle
@@ -61,13 +67,27 @@ import com.jarvislu.pebbleremotedesktop.data.MeshPeer
 import com.jarvislu.pebbleremotedesktop.data.ParsedPairingUri
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.data.StreamStatus
+import com.jarvislu.pebbleremotedesktop.data.cleanDeviceLabel
+import com.jarvislu.pebbleremotedesktop.data.formatOsBadge
 import com.jarvislu.pebbleremotedesktop.data.normalizeMeshHostUrl
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
 import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleDimens
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
+
+private data class StagePebbleActor(
+    val id: Int,
+    val seed: String,
+    val sizeDp: Float,
+    val cardId: String,
+    val xFraction: Float,
+    val jumpArcDp: Float,
+    val jumping: Boolean,
+    val visible: Boolean,
+)
 
 @Composable
 fun HostsScreen(
@@ -89,46 +109,124 @@ fun HostsScreen(
             pNorm == activeNorm || pNorm in syncedMeshUrls
         }
     }
-    val offlineCardIds = remember(state.streamStatus, syncedMeshComputers, secondaryPresets) {
+    // Periodically refresh live JPEG thumbnails for online Mesh computers
+    LaunchedEffect(state.hostUrl, state.streamStatus, syncedMeshComputers) {
+        while (isActive) {
+            state.refreshDesktopPreviews()
+            delay(5000L)
+        }
+    }
+
+    val primaryPreview = state.previewFrames["primary"]
+    val offlineCardIds = remember(
+        state.streamStatus,
+        primaryPreview,
+        syncedMeshComputers,
+        secondaryPresets,
+        state.previewFrames.keys.toSet(),
+    ) {
         buildList {
-            if (state.streamStatus != StreamStatus.Connected) add("primary")
-            syncedMeshComputers.forEach { add("mesh-${it.canonicalId.ifBlank { it.normalizedHostUrl }}") }
+            if (primaryPreview == null && state.streamStatus != StreamStatus.Connected) {
+                add("primary")
+            }
+            syncedMeshComputers.forEach { peer ->
+                val cardId = "mesh-${peer.canonicalId.ifBlank { peer.normalizedHostUrl }}"
+                if (!peer.online || state.previewFrames[cardId] == null) {
+                    add(cardId)
+                }
+            }
             secondaryPresets.forEach { add("preset-${it.url}") }
         }
     }
-    var activeStageCardId by remember { mutableStateOf<String?>(null) }
-    var stageXFraction by remember { mutableStateOf(0.62f) }
-    var stageJumping by remember { mutableStateOf(false) }
-    var stageVisible by remember { mutableStateOf(true) }
-    var stageHopCount by remember { mutableIntStateOf(0) }
+
+    var stageActors by remember { mutableStateOf<List<StagePebbleActor>>(emptyList()) }
 
     LaunchedEffect(offlineCardIds) {
         if (offlineCardIds.isEmpty()) {
-            activeStageCardId = null
+            stageActors = emptyList()
             return@LaunchedEffect
         }
-        activeStageCardId = offlineCardIds.first()
-        stageVisible = true
-        while (true) {
-            delay(Random.nextLong(1900L, 3400L))
-            stageHopCount++
-            if (offlineCardIds.size > 1 && stageHopCount % 3 == 0) {
-                stageJumping = true
-                stageVisible = false
-                delay(240L)
-                val next = offlineCardIds.filter { it != activeStageCardId }.randomOrNull() ?: offlineCardIds.first()
-                activeStageCardId = next
-                stageXFraction = Random.nextFloat() * 0.54f + 0.24f
-                stageVisible = true
-                delay(240L)
-                stageJumping = false
-            } else {
-                val nextX = Random.nextFloat() * 0.56f + 0.22f
-                stageJumping = true
-                stageXFraction = (stageXFraction + nextX) / 2f
-                delay(200L)
-                stageXFraction = nextX
-                stageJumping = false
+        val actorSizes = if (offlineCardIds.size == 1) {
+            listOf(48f, 54f)
+        } else {
+            listOf(48f, 52f, 56f)
+        }
+        val initialSlots = listOf(0.16f, 0.48f, 0.76f)
+        stageActors = actorSizes.mapIndexed { idx, sizeDp ->
+            val card = offlineCardIds[idx % offlineCardIds.size]
+            val jitter = (Random.nextFloat() - 0.5f) * 0.12f
+            StagePebbleActor(
+                id = idx,
+                seed = "pebble-stage-v2-$idx",
+                sizeDp = sizeDp,
+                cardId = card,
+                xFraction = (initialSlots[idx % initialSlots.size] + jitter).coerceIn(0.08f, 0.80f),
+                jumpArcDp = 30f,
+                jumping = false,
+                visible = true,
+            )
+        }
+
+        fun pickSpacedX(cardId: String, excludeId: Int, currentX: Float): Float {
+            val others = stageActors.filter { it.cardId == cardId && it.id != excludeId }.map { it.xFraction }
+            var bestX = Random.nextFloat() * 0.72f + 0.08f
+            var bestScore = -1f
+            repeat(6) {
+                val candidate = Random.nextFloat() * 0.72f + 0.08f
+                val distOthers = others.minOfOrNull { abs(it - candidate) } ?: 1f
+                val distSelf = abs(candidate - currentX)
+                val score = distOthers * 1.4f + distSelf
+                if (score > bestScore) {
+                    bestScore = score
+                    bestX = candidate
+                }
+            }
+            return bestX
+        }
+
+        fun updateActor(actorId: Int, transform: (StagePebbleActor) -> StagePebbleActor) {
+            stageActors = stageActors.map { if (it.id == actorId) transform(it) else it }
+        }
+
+        for (actorId in actorSizes.indices) {
+            launch {
+                // Stagger startup so the 2–3 Pebbles never hop in lockstep
+                delay(Random.nextLong(280L, 1500L))
+                while (isActive) {
+                    delay(Random.nextLong(1400L, 3600L))
+                    val current = stageActors.firstOrNull { it.id == actorId } ?: continue
+                    val arcHeight = Random.nextFloat() * 22f + 24f // 24dp..46dp randomized arc
+                    val shouldSwitchCard = offlineCardIds.size > 1 && Random.nextFloat() < 0.36f
+                    if (shouldSwitchCard) {
+                        updateActor(actorId) {
+                            it.copy(jumping = true, jumpArcDp = arcHeight, visible = false)
+                        }
+                        delay(Random.nextLong(220L, 300L))
+                        val nextCard = offlineCardIds.filter { it != current.cardId }.randomOrNull()
+                            ?: offlineCardIds.first()
+                        val landingX = pickSpacedX(nextCard, actorId, current.xFraction)
+                        updateActor(actorId) {
+                            it.copy(
+                                cardId = nextCard,
+                                xFraction = landingX,
+                                jumpArcDp = arcHeight,
+                                visible = true,
+                            )
+                        }
+                        delay(Random.nextLong(220L, 300L))
+                        updateActor(actorId) { it.copy(jumping = false) }
+                    } else {
+                        val nextX = pickSpacedX(current.cardId, actorId, current.xFraction)
+                        val midX = (current.xFraction + nextX) / 2f
+                        updateActor(actorId) {
+                            it.copy(jumping = true, jumpArcDp = arcHeight, xFraction = midX)
+                        }
+                        delay(Random.nextLong(180L, 260L))
+                        updateActor(actorId) {
+                            it.copy(xFraction = nextX, jumping = false)
+                        }
+                    }
+                }
             }
         }
     }
@@ -210,23 +308,38 @@ fun HostsScreen(
         }
 
         // Primary 16:9 Screen Tile for Active Host
-        val primaryName = state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
-            ?: state.meshPeers.firstOrNull { it.isSelf }?.deviceName?.takeIf { it.isNotBlank() }
-            ?: hostShortLabel(state.hostUrl)
+        val selfPeer = state.meshPeers.firstOrNull { it.isSelf }
+        val primaryName = cleanDeviceLabel(
+            state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
+                ?: selfPeer?.displayName?.takeIf { it.isNotBlank() }
+                ?: hostShortLabel(state.hostUrl),
+        )
+        val primaryOs = formatOsBadge(
+            state.hostInfo?.os?.takeIf { it.isNotBlank() }
+                ?: selfPeer?.os.orEmpty(),
+        )
+        val primaryStatusLabel = when (state.streamStatus) {
+            StreamStatus.Connected -> "Online"
+            StreamStatus.Connecting -> "Connecting"
+            StreamStatus.PermissionDenied -> "Permission Needed"
+            StreamStatus.Error -> "Offline"
+            StreamStatus.Disconnected -> if (state.hostInfo != null && state.hostError == null) "Online" else "Offline"
+        }
         val primaryDotColor = when (state.streamStatus) {
             StreamStatus.Connected -> p.brand
             StreamStatus.Connecting -> p.busy
             StreamStatus.PermissionDenied -> p.busy
             StreamStatus.Error -> p.danger
-            StreamStatus.Disconnected -> p.mute
+            StreamStatus.Disconnected -> if (state.hostInfo != null && state.hostError == null) p.brand else p.mute
         }
         ScreenTileCard(
             name = primaryName,
+            osLabel = primaryOs,
+            statusLabel = primaryStatusLabel,
             dotColor = primaryDotColor,
-            isConnected = state.streamStatus == StreamStatus.Connected,
-            showPebbleActor = activeStageCardId == "primary" && stageVisible,
-            pebbleXFraction = stageXFraction,
-            pebbleJumping = stageJumping,
+            previewBitmap = primaryPreview,
+            stageActors = stageActors.filter { it.cardId == "primary" },
+            isLoading = state.streamStatus == StreamStatus.Connecting,
             onClick = {
                 state.clearPeerSwitchStatus()
                 if (state.streamStatus != StreamStatus.Connected) {
@@ -296,14 +409,19 @@ fun HostsScreen(
                         peer.online -> p.brand
                         else -> p.mute
                     }
+                    val statusLabel = when {
+                        isConnecting -> "Connecting"
+                        peer.online -> "Online"
+                        else -> "Offline"
+                    }
                     ScreenTileCard(
                         name = peer.displayName,
+                        osLabel = peer.osBadge,
+                        statusLabel = statusLabel,
                         dotColor = dotColor,
-                        isConnected = false,
+                        previewBitmap = if (peer.online) state.previewFrames[cardId] else null,
+                        stageActors = stageActors.filter { it.cardId == cardId },
                         isLoading = isConnecting,
-                        showPebbleActor = activeStageCardId == cardId && stageVisible,
-                        pebbleXFraction = stageXFraction,
-                        pebbleJumping = stageJumping,
                         onClick = {
                             state.connectToMeshPeer(peer, onOpenDesktop = onOpenDesktop)
                         },
@@ -325,12 +443,12 @@ fun HostsScreen(
                 secondaryPresets.forEach { preset ->
                     val cardId = "preset-${preset.url}"
                     ScreenTileCard(
-                        name = preset.name,
+                        name = cleanDeviceLabel(preset.name),
+                        osLabel = "",
+                        statusLabel = "Offline",
                         dotColor = p.mute,
-                        isConnected = false,
-                        showPebbleActor = activeStageCardId == cardId && stageVisible,
-                        pebbleXFraction = stageXFraction,
-                        pebbleJumping = stageJumping,
+                        previewBitmap = null,
+                        stageActors = stageActors.filter { it.cardId == cardId },
                         onClick = {
                             state.updateHostUrl(preset.url)
                             onOpenDesktop()
@@ -376,36 +494,22 @@ fun HostsScreen(
 
 /**
  * Clean 16:9 full-bleed screen tile modeled on Pebble's StageDesktopGridView:
- * entire tile is the tap target, zero corner telemetry badge spam,
- * zero separate footer bar — only a single frosted bottom-left name pill.
+ * displays a live JPEG desktop preview when online, or a playful multi-Pebble
+ * hopping stage when disconnected, with a clean bottom-left device/OS/status pill.
  */
 @Composable
 private fun ScreenTileCard(
     name: String,
+    osLabel: String,
+    statusLabel: String,
     dotColor: Color,
-    isConnected: Boolean,
-    showPebbleActor: Boolean,
-    pebbleXFraction: Float,
-    pebbleJumping: Boolean,
+    previewBitmap: ImageBitmap?,
+    stageActors: List<StagePebbleActor>,
     isLoading: Boolean = false,
     onClick: () -> Unit,
 ) {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(16.dp)
-    val jumpOffsetY by animateDpAsState(
-        targetValue = if (pebbleJumping) (-22).dp else 0.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "pebbleJump",
-    )
-    val animatedX by animateFloatAsState(
-        targetValue = pebbleXFraction,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
-        label = "pebbleX",
-    )
-    val actorAlpha by animateFloatAsState(
-        targetValue = if (showPebbleActor) 1f else 0f,
-        label = "pebbleAlpha",
-    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -424,36 +528,69 @@ private fun ScreenTileCard(
             )
             .clickable(onClick = onClick),
     ) {
-        if (!isConnected) {
-            // Subtle warm stage floor line
+        if (previewBitmap != null) {
+            Image(
+                bitmap = previewBitmap,
+                contentDescription = "$name desktop preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            // Subtle warm stage floor line for offline / waiting cards
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 42.dp)
+                    .padding(bottom = 48.dp)
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.035f)),
+                    .background(Color.White.copy(alpha = 0.045f)),
             )
 
-            // Playful wandering Pebble visiting this card's stage
-            if (actorAlpha > 0.01f) {
-                val xPos = (maxWidth - 48.dp) * animatedX + 10.dp
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .offset(x = xPos, y = (-34).dp + jumpOffsetY)
-                        .alpha(actorAlpha)
-                        .graphicsLayer {
-                            scaleX = if (pebbleJumping) 0.92f else 1.04f
-                            scaleY = if (pebbleJumping) 1.09f else 0.96f
-                        },
-                ) {
-                    PebbleMascot(
-                        mood = com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood.Idle,
-                        size = 28.dp,
-                        interactive = false,
-                        showStatusDot = false,
+            // Playful wandering Pebbles visiting this card's stage
+            stageActors.forEach { actor ->
+                key(actor.id) {
+                    val jumpOffsetY by animateDpAsState(
+                        targetValue = if (actor.jumping) (-actor.jumpArcDp).dp else 0.dp,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                        label = "pebbleJump_${actor.id}",
                     )
+                    val animatedX by animateFloatAsState(
+                        targetValue = actor.xFraction,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessLow,
+                        ),
+                        label = "pebbleX_${actor.id}",
+                    )
+                    val actorAlpha by animateFloatAsState(
+                        targetValue = if (actor.visible) 1f else 0f,
+                        label = "pebbleAlpha_${actor.id}",
+                    )
+                    if (actorAlpha > 0.01f) {
+                        val travelWidth = (maxWidth - actor.sizeDp.dp - 20.dp).coerceAtLeast(0.dp)
+                        val xPos = travelWidth * animatedX + 10.dp
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .offset(x = xPos, y = (-42).dp + jumpOffsetY)
+                                .alpha(actorAlpha)
+                                .graphicsLayer {
+                                    scaleX = if (actor.jumping) 0.90f else 1.04f
+                                    scaleY = if (actor.jumping) 1.11f else 0.96f
+                                },
+                        ) {
+                            PebbleMascot(
+                                mood = PebbleMascotMood.Idle,
+                                size = actor.sizeDp.dp,
+                                seed = actor.seed,
+                                interactive = false,
+                                showStatusDot = false,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -463,21 +600,21 @@ private fun ScreenTileCard(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(62.dp)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
                     ),
                 ),
         )
 
-        // Single frosted bottom-left name pill
+        // Single frosted bottom-left pill: status dot + clean device name + OS badge + status
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(12.dp)
                 .clip(PebbleDimens.pillShape)
-                .background(Color(0xFF1C1C1E).copy(alpha = 0.82f))
+                .background(Color(0xFF1C1C1E).copy(alpha = 0.84f))
                 .border(0.5.dp, Color.White.copy(alpha = 0.12f), PebbleDimens.pillShape)
                 .padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -505,6 +642,31 @@ private fun ScreenTileCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (osLabel.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(PebbleDimens.pillShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = osLabel,
+                        color = p.text2,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (statusLabel.isNotBlank()) {
+                Text(
+                    text = statusLabel,
+                    color = if (statusLabel == "Online") p.brand else p.mute,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -884,24 +1046,13 @@ private fun PairedPeersSection(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            val platform = listOf(peer.os, peer.arch)
-                                .filter { it.isNotBlank() }
-                                .joinToString("/")
-                                .ifBlank { "peer" }
-                            val endpoint = peer.hostUrl.takeIf { it.isNotBlank() }?.let { hostShortLabel(it) }
-                            val metaLine = buildList {
-                                add(platform)
-                                if (!endpoint.isNullOrBlank()) {
-                                    add(endpoint)
-                                } else {
-                                    add(peer.peerId.ifBlank { peer.id }.take(18))
-                                }
-                            }.joinToString(" · ")
+                            val osLabel = peer.osBadge.ifBlank { "Device" }
+                            val statusText = if (peer.online) "Online" else "Offline"
+                            val metaLine = listOf(osLabel, statusText).joinToString(" · ")
                             Text(
                                 text = metaLine,
                                 color = p.mute,
                                 fontSize = 11.sp,
-                                fontFamily = MonoFont,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jarvisluk/pebble-kit/desktop"
 	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func TestParseQualityParam(t *testing.T) {
@@ -311,4 +314,259 @@ func TestDesktopV2RoutesVideoControlAudioAndFiles(t *testing.T) {
 			t.Fatalf("downloaded bytes = %q, want %q", string(gotBytes), string(body))
 		}
 	})
+}
+
+func TestDesktopFrameMeshProxyAndLocalFallback(t *testing.T) {
+	predatorJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 'P', 'R', 'E', 'D', 0xff, 0xd9}
+	localDaemonJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 'M', 'A', 'C', 'M', 0xff, 0xd9}
+
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/desktop/frame" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("target") {
+		case "host:predator-a0c1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jpegBase64": base64.StdEncoding.EncodeToString(predatorJPEG),
+			})
+		case "local":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jpegBase64": base64.StdEncoding.EncodeToString(localDaemonJPEG),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockDaemon.Close()
+
+	pebbleClient := bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL:    mockDaemon.URL,
+		Token:      "test-token",
+		HTTPClient: mockDaemon.Client(),
+	})
+
+	// Server linked to Pebble whose local capture fails with macOS Screen Recording TCC denial.
+	srv := New(Config{
+		Version:      "0.1.0",
+		NodeID:       "mac-mini",
+		Hostname:     "mac-mini.local",
+		PebbleClient: pebbleClient,
+	})
+	srv.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
+		return "", errors.New("macOS Screen Recording permission is denied")
+	}
+	h := srv.Handler()
+
+	// 1. Remote Mesh target proxies directly via Pebble host-daemon.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1&quality=80", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remote frame status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("remote frame Content-Type = %q, want image/jpeg", ct)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), predatorJPEG) {
+		t.Fatalf("remote frame bytes = %x, want %x", rec.Body.Bytes(), predatorJPEG)
+	}
+
+	// 2. Local target automatically falls back to Pebble host-daemon on TCC denial.
+	recLocal := httptest.NewRecorder()
+	h.ServeHTTP(recLocal, httptest.NewRequest(http.MethodGet, "/api/desktop/frame", nil))
+	if recLocal.Code != http.StatusOK {
+		t.Fatalf("local fallback frame status = %d, body = %s", recLocal.Code, recLocal.Body.String())
+	}
+	if !bytes.Equal(recLocal.Body.Bytes(), localDaemonJPEG) {
+		t.Fatalf("local fallback bytes = %x, want %x", recLocal.Body.Bytes(), localDaemonJPEG)
+	}
+
+	// 3. Standalone (unlinked) server reports 503 with permissionRequired=true on local TCC denial.
+	standalone := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+	})
+	standalone.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
+		return "", errors.New("macOS Screen Recording permission is denied")
+	}
+	recDenied := httptest.NewRecorder()
+	standalone.Handler().ServeHTTP(recDenied, httptest.NewRequest(http.MethodGet, "/api/desktop/frame", nil))
+	if recDenied.Code != http.StatusServiceUnavailable {
+		t.Fatalf("standalone denied status = %d, want 503", recDenied.Code)
+	}
+	var errPayload struct {
+		Error              string `json:"error"`
+		PermissionRequired bool   `json:"permissionRequired"`
+	}
+	if err := json.Unmarshal(recDenied.Body.Bytes(), &errPayload); err != nil {
+		t.Fatalf("unmarshal denied response: %v", err)
+	}
+	if !errPayload.PermissionRequired {
+		t.Fatalf("expected permissionRequired=true, got %+v", errPayload)
+	}
+
+	// 4. Standalone server rejects remote target with 503.
+	recRemoteNoLink := httptest.NewRecorder()
+	standalone.Handler().ServeHTTP(recRemoteNoLink, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1", nil))
+	if recRemoteNoLink.Code != http.StatusServiceUnavailable {
+		t.Fatalf("standalone remote status = %d, want 503", recRemoteNoLink.Code)
+	}
+}
+
+func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
+	// 1. Standalone mode: GET /api/desktop/permissions, POST /api/desktop/permissions/request, and GET /api/info.
+	var gotReqOpts desktop.PermissionRequestOptions
+	standalone := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+	})
+	standalone.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Name: "Screen Recording", Status: "denied", CanPrompt: true, CanOpenSettings: true},
+				{ID: "accessibility", Name: "Accessibility", Status: "not_determined", CanPrompt: true, CanOpenSettings: true},
+			},
+		}, nil
+	}
+	standalone.requestPermissionFn = func(_ context.Context, opts desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error) {
+		gotReqOpts = opts
+		return &desktop.PermissionRequestResult{
+			OK:             true,
+			Prompted:       !opts.OpenSettings,
+			OpenedSettings: opts.OpenSettings,
+			Item:           desktop.PermissionItem{ID: opts.ID, Status: "denied"},
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "denied"},
+				{ID: "accessibility", Status: "not_determined"},
+			},
+		}, nil
+	}
+
+	// GET /api/info must report real false/false permissions (not hardcoded true).
+	recInfo := doJSON(t, standalone.Handler(), http.MethodGet, "/api/info", nil)
+	if recInfo.Code != http.StatusOK {
+		t.Fatalf("GET /api/info status = %d", recInfo.Code)
+	}
+	var infoResp struct {
+		Permissions PermissionsSummary `json:"permissions"`
+	}
+	if err := json.Unmarshal(recInfo.Body.Bytes(), &infoResp); err != nil {
+		t.Fatalf("unmarshal /api/info: %v", err)
+	}
+	if infoResp.Permissions.ScreenRecording || infoResp.Permissions.Accessibility {
+		t.Fatalf("expected false/false permissions in standalone mode, got %+v", infoResp.Permissions)
+	}
+
+	// GET /api/desktop/permissions
+	recPerms := doJSON(t, standalone.Handler(), http.MethodGet, "/api/desktop/permissions?target=local", nil)
+	if recPerms.Code != http.StatusOK {
+		t.Fatalf("GET /api/desktop/permissions status = %d, body = %s", recPerms.Code, recPerms.Body.String())
+	}
+	var permsResp desktop.PermissionsResponse
+	if err := json.Unmarshal(recPerms.Body.Bytes(), &permsResp); err != nil {
+		t.Fatalf("unmarshal permissions: %v", err)
+	}
+	if permsResp.Target != "local" || permsResp.Platform != "darwin" || len(permsResp.Items) != 2 || permsResp.Items[0].Status != "denied" {
+		t.Fatalf("unexpected standalone permissions: %+v", permsResp)
+	}
+
+	// POST /api/desktop/permissions/request (missing permission -> 400)
+	recBad := doJSON(t, standalone.Handler(), http.MethodPost, "/api/desktop/permissions/request", map[string]any{})
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty permission, got %d", recBad.Code)
+	}
+
+	// POST /api/desktop/permissions/request (valid)
+	recReq := doJSON(t, standalone.Handler(), http.MethodPost, "/api/desktop/permissions/request", map[string]any{
+		"target":       "local",
+		"permission":   "screen_recording",
+		"openSettings": true,
+	})
+	if recReq.Code != http.StatusOK {
+		t.Fatalf("POST /api/desktop/permissions/request status = %d, body = %s", recReq.Code, recReq.Body.String())
+	}
+	if gotReqOpts.ID != "screen_recording" || !gotReqOpts.OpenSettings {
+		t.Fatalf("unexpected local request opts: %+v", gotReqOpts)
+	}
+
+	// 2. Linked Pebble mode: remote target proxies to Pebble daemon, and GET /api/info reflects Pebble daemon grant.
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/desktop/permissions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"target":   r.URL.Query().Get("target"),
+				"platform": "darwin",
+				"items": []map[string]any{
+					{"id": "screen_recording", "name": "Screen Recording", "status": "granted", "canPrompt": false, "canOpenSettings": true},
+					{"id": "accessibility", "name": "Accessibility", "status": "granted", "canPrompt": false, "canOpenSettings": true},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop/permissions/request":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":             true,
+				"openedSettings": true,
+				"item":           map[string]any{"id": "accessibility", "status": "granted"},
+				"items":          []map[string]any{{"id": "accessibility", "status": "granted"}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockDaemon.Close()
+
+	linked := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL:    mockDaemon.URL,
+			Token:      "tok",
+			HTTPClient: mockDaemon.Client(),
+		}),
+	})
+	linked.listPermissionsFn = standalone.listPermissionsFn
+
+	// GET /api/info merges linked Pebble daemon granted status since frame proxying works.
+	recLinkedInfo := doJSON(t, linked.Handler(), http.MethodGet, "/api/info", nil)
+	if recLinkedInfo.Code != http.StatusOK {
+		t.Fatalf("linked GET /api/info status = %d", recLinkedInfo.Code)
+	}
+	var linkedInfo struct {
+		Permissions PermissionsSummary `json:"permissions"`
+	}
+	_ = json.Unmarshal(recLinkedInfo.Body.Bytes(), &linkedInfo)
+	if !linkedInfo.Permissions.ScreenRecording || !linkedInfo.Permissions.Accessibility {
+		t.Fatalf("expected linked /api/info permissions true/true via Pebble daemon, got %+v", linkedInfo.Permissions)
+	}
+
+	// GET /api/desktop/permissions?target=host:predator-a0c1 proxies to Pebble daemon.
+	recRemotePerms := doJSON(t, linked.Handler(), http.MethodGet, "/api/desktop/permissions?target=host:predator-a0c1", nil)
+	if recRemotePerms.Code != http.StatusOK {
+		t.Fatalf("remote permissions status = %d, body = %s", recRemotePerms.Code, recRemotePerms.Body.String())
+	}
+	var remotePerms desktop.PermissionsResponse
+	_ = json.Unmarshal(recRemotePerms.Body.Bytes(), &remotePerms)
+	if remotePerms.Target != "host:predator-a0c1" || len(remotePerms.Items) != 2 || remotePerms.Items[0].Status != "granted" {
+		t.Fatalf("unexpected remote permissions: %+v", remotePerms)
+	}
+
+	// POST /api/desktop/permissions/request for remote target proxies to Pebble daemon.
+	recRemoteReq := doJSON(t, linked.Handler(), http.MethodPost, "/api/desktop/permissions/request", map[string]any{
+		"target":       "host:predator-a0c1",
+		"permission":   "accessibility",
+		"openSettings": true,
+	})
+	if recRemoteReq.Code != http.StatusOK {
+		t.Fatalf("remote permission request status = %d, body = %s", recRemoteReq.Code, recRemoteReq.Body.String())
+	}
+	var remoteReqRes desktop.PermissionRequestResult
+	_ = json.Unmarshal(recRemoteReq.Body.Bytes(), &remoteReqRes)
+	if !remoteReqRes.OK || !remoteReqRes.OpenedSettings || remoteReqRes.Item.ID != "accessibility" {
+		t.Fatalf("unexpected remote permission request result: %+v", remoteReqRes)
+	}
 }

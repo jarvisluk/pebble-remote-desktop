@@ -3,12 +3,15 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"math"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/jarvisluk/pebble-kit/desktop"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
@@ -102,12 +105,107 @@ func (s *Server) dispatchInput(ctx context.Context, ev desktop.UnifiedInput) err
 	return s.desktop.SendInput(ctx, ev)
 }
 
+func isRemoteDesktopTarget(target string) bool {
+	t := strings.TrimSpace(target)
+	return t != "" && !strings.EqualFold(t, "local")
+}
+
+func parseMaxWidthParam(r *http.Request, defaultVal int) int {
+	raw := strings.TrimSpace(r.URL.Query().Get("maxWidth"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.URL.Query().Get("maxDim"))
+	}
+	if raw == "" {
+		return defaultVal
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return defaultVal
+	}
+	if parsed < 320 {
+		return 320
+	}
+	if parsed > 3840 {
+		return 3840
+	}
+	return parsed
+}
+
+func isPermissionDeniedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if desktop.IsScreenRecordingDeniedError(err) {
+		return true
+	}
+	var httpErr *bridge.PebbleDaemonHTTPError
+	if errors.As(err, &httpErr) && strings.EqualFold(httpErr.Code, "screen_recording_denied") {
+		return true
+	}
+	return false
+}
+
+func pebbleDaemonErrorStatus(err error) int {
+	if errors.Is(err, bridge.ErrPebbleDaemonUnreachable) {
+		return http.StatusServiceUnavailable
+	}
+	var httpErr *bridge.PebbleDaemonHTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 600 {
+		return httpErr.StatusCode
+	}
+	return http.StatusBadGateway
+}
+
+func writeJPEGFrame(w http.ResponseWriter, imgBytes []byte) {
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(imgBytes)
+}
+
+func (s *Server) inspectLocalPermissions(ctx context.Context) (*desktop.PermissionsResponse, error) {
+	if s.listPermissionsFn != nil {
+		return s.listPermissionsFn(ctx)
+	}
+	if s.desktop != nil {
+		return s.desktop.Permissions(ctx)
+	}
+	return desktop.ListPermissions(ctx)
+}
+
+func (s *Server) requestLocalPermission(ctx context.Context, opts desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error) {
+	if s.requestPermissionFn != nil {
+		return s.requestPermissionFn(ctx, opts)
+	}
+	if s.desktop != nil {
+		return s.desktop.RequestPermissionWithOptions(ctx, opts)
+	}
+	return desktop.RequestSystemPermissionWithOptions(ctx, opts)
+}
+
 func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
-	if !s.hasDesktopBackend() {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error":              "desktop engine is not configured",
-			"permissionRequired": false,
-		})
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	maxWidth := parseMaxWidthParam(r, 1440)
+	quality := parseQualityParam(r.URL.Query().Get("quality"), 75)
+
+	// Remote Mesh target: proxy directly via linked Pebble host-daemon.
+	if isRemoteDesktopTarget(target) {
+		if s.pebbleClient == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error":              "pebble host-daemon is not linked for remote target",
+				"permissionRequired": false,
+			})
+			return
+		}
+		imgBytes, err := s.pebbleClient.FetchDesktopFrameJPEG(r.Context(), target, maxWidth, quality)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error":              err.Error(),
+				"permissionRequired": isPermissionDeniedError(err),
+			})
+			return
+		}
+		writeJPEGFrame(w, imgBytes)
 		return
 	}
 
@@ -115,30 +213,166 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	if d := strings.TrimSpace(r.URL.Query().Get("display")); d != "" && d != "main" && d != "primary" && d != "0" {
 		windowID = d
 	}
-	quality := parseQualityParam(r.URL.Query().Get("quality"), 75)
 
-	jpegBase64, err := s.captureFrameBase64(r.Context(), windowID, 1440, quality)
+	var localErr error
+	if s.hasDesktopBackend() {
+		jpegBase64, err := s.captureFrameBase64(r.Context(), windowID, maxWidth, quality)
+		if err == nil {
+			imgBytes, decErr := base64.StdEncoding.DecodeString(jpegBase64)
+			if decErr == nil && len(imgBytes) > 0 {
+				writeJPEGFrame(w, imgBytes)
+				return
+			}
+			localErr = errors.New("failed to decode captured frame")
+		} else {
+			localErr = err
+		}
+	} else {
+		localErr = errors.New("desktop engine is not configured")
+	}
+
+	// Automatic fallback to linked local Pebble host-daemon when local capture fails
+	// (e.g., unsigned CLI binary lacks macOS Screen Recording TCC grant) or is unavailable.
+	if s.pebbleClient != nil {
+		if imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(r.Context(), "local", maxWidth, quality); proxyErr == nil && len(imgBytes) > 0 {
+			writeJPEGFrame(w, imgBytes)
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"error":              localErr.Error(),
+		"permissionRequired": isPermissionDeniedError(localErr),
+	})
+}
+
+func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if target == "" {
+		target = "local"
+	}
+
+	if isRemoteDesktopTarget(target) {
+		if s.pebbleClient == nil {
+			writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
+			return
+		}
+		resp, err := s.pebbleClient.FetchDesktopPermissions(r.Context(), target)
+		if err != nil {
+			writeError(w, pebbleDaemonErrorStatus(err), err.Error())
+			return
+		}
+		resp.Target = target
+		if resp.Items == nil {
+			resp.Items = []desktop.PermissionItem{}
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	if s.pebbleClient != nil {
+		if resp, err := s.pebbleClient.FetchDesktopPermissions(r.Context(), "local"); err == nil && resp != nil {
+			resp.Target = target
+			if resp.Items == nil {
+				resp.Items = []desktop.PermissionItem{}
+			}
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+	}
+
+	resp, err := s.inspectLocalPermissions(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error":              err.Error(),
-			"permissionRequired": desktop.IsScreenRecordingDeniedError(err),
-		})
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if resp == nil {
+		resp = &desktop.PermissionsResponse{
+			Platform: runtime.GOOS,
+			Items:    []desktop.PermissionItem{},
+		}
+	}
+	resp.Target = target
+	if resp.Items == nil {
+		resp.Items = []desktop.PermissionItem{}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Target       string `json:"target"`
+		Permission   string `json:"permission"`
+		ID           string `json:"id"`
+		OpenSettings bool   `json:"openSettings"`
+		Reset        bool   `json:"reset"`
+	}
+	if err := decodeJSON(r, &body, false); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	permID := strings.TrimSpace(body.Permission)
+	if permID == "" {
+		permID = strings.TrimSpace(body.ID)
+	}
+	if permID == "" {
+		writeError(w, http.StatusBadRequest, "permission is required")
 		return
 	}
 
-	imgBytes, err := base64.StdEncoding.DecodeString(jpegBase64)
-	if err != nil || len(imgBytes) == 0 {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error":              "failed to decode captured frame",
-			"permissionRequired": false,
-		})
+	target := strings.TrimSpace(body.Target)
+	if target == "" {
+		target = strings.TrimSpace(r.URL.Query().Get("target"))
+	}
+	if target == "" {
+		target = "local"
+	}
+
+	if isRemoteDesktopTarget(target) {
+		if s.pebbleClient == nil {
+			writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
+			return
+		}
+		res, err := s.pebbleClient.RequestDesktopPermission(r.Context(), target, permID, body.OpenSettings, body.Reset)
+		if err != nil {
+			writeError(w, pebbleDaemonErrorStatus(err), err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 		return
 	}
 
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(imgBytes)
+	if s.pebbleClient != nil {
+		res, err := s.pebbleClient.RequestDesktopPermission(r.Context(), "local", permID, body.OpenSettings, body.Reset)
+		if err == nil && res != nil {
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		if !errors.Is(err, bridge.ErrPebbleDaemonUnreachable) {
+			writeError(w, pebbleDaemonErrorStatus(err), err.Error())
+			return
+		}
+	}
+
+	res, err := s.requestLocalPermission(r.Context(), desktop.PermissionRequestOptions{
+		ID:           permID,
+		OpenSettings: body.OpenSettings,
+		Reset:        body.Reset,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if res == nil {
+		res = &desktop.PermissionRequestResult{
+			OK:    false,
+			Items: []desktop.PermissionItem{},
+		}
+	}
+	if res.Items == nil {
+		res.Items = []desktop.PermissionItem{}
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // handleDesktopV2FilesPath bridges `/api/desktop/v2/files/{name}` to `pebble-kit/desktop/v2`'s
