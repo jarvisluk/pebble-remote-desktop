@@ -40,20 +40,23 @@ data class V2StreamCallbacks(
     val onClosed: () -> Unit = {},
 )
 
-class RemoteClient(context: Context) {
+data class AudioStreamCallbacks(
+    val onOpen: () -> Unit = {},
+    val onFormat: (sampleRate: Int, channels: Int) -> Unit = { _, _ -> },
+    val onPcmFrame: (ByteArray) -> Unit = {},
+    val onClosed: () -> Unit = {},
+    val onError: (String) -> Unit = {},
+)
+
+class RemoteClient(
+    context: Context,
+    private val storage: SecureStorage = SecureStorage(context),
+) {
 
     companion object {
-        const val DEFAULT_HOST_URL = "http://192.168.31.86:7890"
-        private const val PREFS_NAME = "pebble_remote_desktop_prefs"
-        private const val KEY_HOST_URL = "host_url"
-        private const val KEY_MESH_PEER_ID = "mesh_peer_id"
-        private const val KEY_MESH_SESSION_TOKEN = "mesh_session_token"
-        private const val KEY_MESH_ID = "mesh_id"
         private const val MOVE_COALESCE_INTERVAL_MS = 16L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
-
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -75,37 +78,47 @@ class RemoteClient(context: Context) {
     @Volatile
     private var controlWebSocket: WebSocket? = null
 
+    @Volatile
+    private var audioWebSocket: WebSocket? = null
+
     private val connectionGen = AtomicLong(0L)
+    private val audioConnectionGen = AtomicLong(0L)
     private val lastMoveSentMs = AtomicLong(0L)
 
-    fun getSavedHostUrl(): String =
-        normalizeBaseUrl(prefs.getString(KEY_HOST_URL, DEFAULT_HOST_URL).orEmpty())
+    fun getSavedHostUrl(): String = storage.getActiveHostUrl()
 
-    fun saveHostUrl(raw: String): String {
+    fun saveHostUrl(raw: String, name: String? = null): String {
         val normalized = normalizeBaseUrl(raw)
-        prefs.edit().putString(KEY_HOST_URL, normalized).apply()
+        storage.saveActiveHostUrl(normalized)
+        if (normalized.isNotBlank()) {
+            storage.upsertHost(
+                SavedHost(
+                    id = UUID.randomUUID().toString(),
+                    name = name?.trim().orEmpty().ifBlank { hostDisplayLabel(normalized) },
+                    url = normalized,
+                    addedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
         return normalized
     }
 
-    fun getOrCreateLocalPeerId(): String {
-        val existing = prefs.getString(KEY_MESH_PEER_ID, null)
-        if (!existing.isNullOrBlank()) return existing
-        val created = "android-${UUID.randomUUID().toString().replace("-", "").take(12)}"
-        prefs.edit().putString(KEY_MESH_PEER_ID, created).apply()
-        return created
-    }
+    fun getOrCreateLocalPeerId(): String = storage.getOrCreateLocalPeerId()
 
-    fun getSavedSessionToken(): String =
-        prefs.getString(KEY_MESH_SESSION_TOKEN, "").orEmpty()
+    fun getSavedSessionToken(): String = storage.getSessionToken()
 
-    fun getSavedMeshId(): String =
-        prefs.getString(KEY_MESH_ID, "").orEmpty()
+    fun getSavedMeshId(): String = storage.getMeshId()
 
     private fun saveMeshSession(meshId: String, sessionToken: String) {
-        prefs.edit()
-            .putString(KEY_MESH_ID, meshId)
-            .putString(KEY_MESH_SESSION_TOKEN, sessionToken)
-            .apply()
+        storage.saveMeshSession(meshId, sessionToken)
+    }
+
+    private fun Request.Builder.withBearerAuth(): Request.Builder {
+        val token = getSavedSessionToken().trim()
+        if (token.isNotEmpty()) {
+            header("Authorization", "Bearer $token")
+        }
+        return this
     }
 
     private fun getLocalDeviceName(): String {
@@ -129,15 +142,7 @@ class RemoteClient(context: Context) {
         }
     }
 
-    fun normalizeBaseUrl(raw: String): String {
-        val trimmed = raw.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return DEFAULT_HOST_URL
-        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
-        } else {
-            "http://$trimmed"
-        }
-    }
+    fun normalizeBaseUrl(raw: String): String = normalizeMeshHostUrl(raw)
 
     private fun toWsBase(baseUrl: String): String = when {
         baseUrl.startsWith("https://") -> "wss://" + baseUrl.removePrefix("https://")
@@ -198,13 +203,20 @@ class RemoteClient(context: Context) {
         path: String,
         bodyJson: String? = null,
     ): T = withContext(Dispatchers.IO) {
-        val url = "${normalizeBaseUrl(baseUrl)}$path"
-        val reqBuilder = Request.Builder().url(url)
+        val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isBlank()) {
+            throw RemoteApiException("No host configured", 0)
+        }
+        val url = "$normalized$path"
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .withBearerAuth()
         when (method) {
             "GET" -> reqBuilder.get()
             "DELETE" -> reqBuilder.delete()
             "POST" -> reqBuilder.post((bodyJson ?: "{}").toRequestBody(JSON_MEDIA))
             "PUT" -> reqBuilder.put((bodyJson ?: "{}").toRequestBody(JSON_MEDIA))
+            "PATCH" -> reqBuilder.patch((bodyJson ?: "{}").toRequestBody(JSON_MEDIA))
             else -> reqBuilder.method(method, bodyJson?.toRequestBody(JSON_MEDIA))
         }
         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
@@ -232,6 +244,53 @@ class RemoteClient(context: Context) {
     suspend fun getDisplays(baseUrl: String): List<DisplayInfo> =
         requestJson<DisplaysResponse>(baseUrl, "GET", "/api/desktop/displays").displays
 
+    suspend fun requestHostPermission(baseUrl: String, permission: String, openSettings: Boolean = true): Boolean {
+        val body = json.encodeToString(PermissionRequestPayload(permission = permission, openSettings = openSettings))
+        return runCatching {
+            requestJson<Map<String, Boolean>>(baseUrl, "POST", "/api/desktop/permissions/request", body)
+            true
+        }.getOrElse { err ->
+            if (err is RemoteApiException && err.statusCode == 404) false else throw err
+        }
+    }
+
+    /**
+     * Fetches remote daemon settings (`GET /api/settings`).
+     * Returns `null` gracefully on 404 so older daemons never crash the client.
+     */
+    suspend fun getSettings(baseUrl: String): RemoteSettings? {
+        return try {
+            requestJson<RemoteSettings>(baseUrl, "GET", "/api/settings")
+        } catch (e: RemoteApiException) {
+            if (e.statusCode == 404) null else throw e
+        }
+    }
+
+    /**
+     * Updates remote daemon settings (`PATCH /api/settings`).
+     * Returns `null` gracefully on 404 so local settings remain authoritative on older daemons.
+     */
+    suspend fun patchSettings(baseUrl: String, settings: RemoteSettings): RemoteSettings? {
+        val body = json.encodeToString(settings)
+        return try {
+            requestJson<RemoteSettings>(baseUrl, "PATCH", "/api/settings", body)
+        } catch (e: RemoteApiException) {
+            if (e.statusCode == 404) null else throw e
+        }
+    }
+
+    /**
+     * Fetches host diagnostics (`GET /api/diagnostics`).
+     * Returns `null` gracefully on 404.
+     */
+    suspend fun getDiagnostics(baseUrl: String): HostDiagnostics? {
+        return try {
+            requestJson<HostDiagnostics>(baseUrl, "GET", "/api/diagnostics")
+        } catch (e: RemoteApiException) {
+            if (e.statusCode == 404) null else throw e
+        }
+    }
+
     fun buildDesktopFrameUrl(
         baseUrl: String,
         target: String = "local",
@@ -249,9 +308,12 @@ class RemoteClient(context: Context) {
         target: String = "local",
         quality: Int = 65,
     ): ByteArray? = withContext(Dispatchers.IO) {
-        val url = buildDesktopFrameUrl(baseUrl, target = target, quality = quality)
+        val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isBlank()) return@withContext null
+        val url = buildDesktopFrameUrl(normalized, target = target, quality = quality)
         val req = Request.Builder()
             .url(url)
+            .withBearerAuth()
             .header("Accept", "image/jpeg, image/*")
             .get()
             .build()
@@ -276,6 +338,12 @@ class RemoteClient(context: Context) {
     suspend fun createVaultItem(baseUrl: String, req: CreateVaultItemRequest): VaultItem {
         val body = json.encodeToString(req)
         return requestJson(baseUrl, "POST", "/api/vault/items", body)
+    }
+
+    suspend fun updateVaultItem(baseUrl: String, id: String, req: UpdateVaultItemRequest): VaultItem {
+        val enc = URLEncoder.encode(id, "UTF-8")
+        val body = json.encodeToString(req)
+        return requestJson(baseUrl, "PUT", "/api/vault/items/$enc", body)
     }
 
     suspend fun deleteVaultItem(baseUrl: String, id: String) {
@@ -318,6 +386,15 @@ class RemoteClient(context: Context) {
     suspend fun createMeshInvite(baseUrl: String = getSavedHostUrl()): MeshInvite =
         requestJson<MeshInviteResponse>(baseUrl, "POST", "/api/mesh/invites", "{}").invite
 
+    suspend fun deleteMeshInvite(id: String, baseUrl: String = getSavedHostUrl()): Boolean {
+        val enc = URLEncoder.encode(id, "UTF-8")
+        return try {
+            requestJson<MeshRevokeResponse>(baseUrl, "DELETE", "/api/mesh/invites/$enc").ok
+        } catch (e: RemoteApiException) {
+            if (e.statusCode == 404) false else throw e
+        }
+    }
+
     suspend fun joinViaPairingUri(uri: String): MeshJoinBootstrap {
         val parsed = ParsedPairingUri.parse(uri).getOrThrow()
         val req = MeshJoinRequest(
@@ -331,7 +408,7 @@ class RemoteClient(context: Context) {
         val body = json.encodeToString(req)
         val bootstrap = requestJson<MeshJoinResponse>(parsed.hostUrl, "POST", "/api/mesh/join", body).bootstrap
         val targetHost = bootstrap.hostUrl.ifBlank { parsed.hostUrl }
-        saveHostUrl(targetHost)
+        saveHostUrl(targetHost, name = bootstrap.inviterName.ifBlank { parsed.hostname })
         if (bootstrap.sessionToken.isNotBlank() || bootstrap.meshId.isNotBlank()) {
             saveMeshSession(bootstrap.meshId, bootstrap.sessionToken)
         }
@@ -359,14 +436,20 @@ class RemoteClient(context: Context) {
         callbacks: V2StreamCallbacks,
     ) {
         disconnectDesktopStream()
-        val gen = connectionGen.incrementAndGet()
         val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isBlank()) {
+            callbacks.onError("No host configured")
+            return
+        }
+        val gen = connectionGen.incrementAndGet()
 
         val videoReq = Request.Builder()
             .url(buildV2VideoWsUrl(normalized, displayId, codec, quality, fps, target))
+            .withBearerAuth()
             .build()
         val controlReq = Request.Builder()
             .url(buildV2ControlWsUrl(normalized, displayId, target))
+            .withBearerAuth()
             .build()
 
         // Open Video WS and Control WS in parallel with zero serial HTTP blocking
@@ -453,6 +536,70 @@ class RemoteClient(context: Context) {
         )
     }
 
+    // -------------------------------------------------------------------------
+    // Desktop Audio WebSocket (`/ws/desktop/audio`)
+    // -------------------------------------------------------------------------
+    fun connectDesktopAudio(
+        baseUrl: String,
+        displayId: String = "main",
+        target: String? = null,
+        callbacks: AudioStreamCallbacks,
+    ) {
+        disconnectDesktopAudio()
+        val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isBlank()) return
+        val gen = audioConnectionGen.incrementAndGet()
+
+        val audioReq = Request.Builder()
+            .url(buildV2AudioWsUrl(normalized, displayId, target))
+            .withBearerAuth()
+            .build()
+
+        audioWebSocket = httpClient.newWebSocket(
+            audioReq,
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (audioConnectionGen.get() != gen) return
+                    callbacks.onOpen()
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (audioConnectionGen.get() != gen) return
+                    callbacks.onPcmFrame(bytes.toByteArray())
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (audioConnectionGen.get() != gen) return
+                    runCatching {
+                        val obj = json.parseToJsonElement(text).jsonObject
+                        val rate = obj["sampleRate"]?.jsonPrimitive?.intOrNull
+                            ?: obj["sample_rate"]?.jsonPrimitive?.intOrNull
+                        val channels = obj["channels"]?.jsonPrimitive?.intOrNull
+                        if (rate != null && rate > 0) {
+                            callbacks.onFormat(rate, channels ?: 2)
+                        }
+                    }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (audioConnectionGen.get() != gen) return
+                    callbacks.onError(t.message ?: "Audio stream unavailable")
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (audioConnectionGen.get() != gen) return
+                    callbacks.onClosed()
+                }
+            },
+        )
+    }
+
+    fun disconnectDesktopAudio() {
+        audioConnectionGen.incrementAndGet()
+        audioWebSocket?.close(1000, "audio disconnect")
+        audioWebSocket = null
+    }
+
     private fun handleV2TextMessage(text: String, callbacks: V2StreamCallbacks) {
         runCatching {
             val obj = json.parseToJsonElement(text).jsonObject
@@ -535,6 +682,7 @@ class RemoteClient(context: Context) {
         controlWebSocket?.close(1000, "client disconnect")
         videoWebSocket = null
         controlWebSocket = null
+        disconnectDesktopAudio()
     }
 
     fun sendControlPing(): Boolean {
@@ -548,6 +696,10 @@ class RemoteClient(context: Context) {
         val sentKey = videoWebSocket?.send("""{"type":"keyframe"}""") == true
         val sentRefresh = controlWebSocket?.send("""{"type":"refresh_stream"}""") == true
         return sentKey || sentRefresh
+    }
+
+    fun sendCurtainMode(enabled: Boolean): Boolean {
+        return controlWebSocket?.send("""{"type":"curtain","enabled":$enabled}""") == true
     }
 
     fun sendHidEvent(event: HidEventPayload): Boolean {

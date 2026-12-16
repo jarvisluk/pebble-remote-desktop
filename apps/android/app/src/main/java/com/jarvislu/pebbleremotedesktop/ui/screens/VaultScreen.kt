@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -79,10 +79,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvislu.pebbleremotedesktop.data.AuditEvent
+import com.jarvislu.pebbleremotedesktop.data.BiometricAuthHelper
 import com.jarvislu.pebbleremotedesktop.data.CreateVaultItemRequest
 import com.jarvislu.pebbleremotedesktop.data.FillModeOption
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
+import com.jarvislu.pebbleremotedesktop.data.SafeClipboard
+import com.jarvislu.pebbleremotedesktop.data.SecureScreenEffect
 import com.jarvislu.pebbleremotedesktop.data.TotpLiveState
+import com.jarvislu.pebbleremotedesktop.data.UpdateVaultItemRequest
 import com.jarvislu.pebbleremotedesktop.data.VaultItem
 import com.jarvislu.pebbleremotedesktop.data.VaultRevealedItem
 import kotlinx.coroutines.launch
@@ -139,6 +143,7 @@ fun VaultScreen(state: RemoteAppState) {
     var category by remember { mutableStateOf(VaultCategoryFilter.All) }
     var showAddSheet by remember { mutableStateOf(false) }
     var selectedItem by remember { mutableStateOf<VaultItem?>(null) }
+    var editingItem by remember { mutableStateOf<VaultItem?>(null) }
     var pendingDelete by remember { mutableStateOf<VaultItem?>(null) }
 
     val filteredItems = remember(state.vaultItems, searchQuery, category) {
@@ -175,6 +180,7 @@ fun VaultScreen(state: RemoteAppState) {
     }
 
     Scaffold(
+        modifier = Modifier.statusBarsPadding(),
         containerColor = p.page,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -419,33 +425,26 @@ fun VaultScreen(state: RemoteAppState) {
                     } else {
                         LazyColumn(
                             contentPadding = PaddingValues(bottom = 96.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            item(key = "vault-group-card") {
+                            items(
+                                items = filteredItems,
+                                key = { it.id },
+                            ) { item ->
                                 Surface(
-                                    shape = RoundedCornerShape(20.dp),
+                                    shape = RoundedCornerShape(18.dp),
                                     color = p.card,
                                     tonalElevation = 1.dp,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        filteredItems.forEachIndexed { idx, item ->
-                                            if (idx > 0) {
-                                                HorizontalDivider(
-                                                    color = p.s2.copy(alpha = 0.65f),
-                                                    thickness = 0.75.dp,
-                                                    modifier = Modifier.padding(start = 68.dp),
-                                                )
-                                            }
-                                            VaultItemRow(
-                                                item = item,
-                                                totp = state.totpMap[item.id],
-                                                onClick = { selectedItem = item },
-                                                onRefreshTotp = { state.refreshTotp(item.id) },
-                                                onDeleteClick = { pendingDelete = item },
-                                            )
-                                        }
-                                    }
+                                    VaultItemRow(
+                                        item = item,
+                                        totp = state.totpMap[item.id],
+                                        onClick = { selectedItem = item },
+                                        onEditClick = { editingItem = item },
+                                        onRefreshTotp = { state.refreshTotp(item.id) },
+                                        onDeleteClick = { pendingDelete = item },
+                                    )
                                 }
                             }
                             item(key = "vault-footer") {
@@ -511,9 +510,23 @@ fun VaultScreen(state: RemoteAppState) {
             item = item,
             state = state,
             onDismiss = { selectedItem = null },
+            onRequestEdit = { target ->
+                selectedItem = null
+                editingItem = target
+            },
             onRequestDelete = { target ->
                 selectedItem = null
                 pendingDelete = target
+            },
+        )
+    }
+
+    editingItem?.let { target ->
+        EditCredentialBottomSheet(
+            item = target,
+            onDismiss = { editingItem = null },
+            onSave = { req ->
+                state.updateVaultItem(target.id, req) { editingItem = null }
             },
         )
     }
@@ -630,6 +643,7 @@ private fun VaultItemRow(
     item: VaultItem,
     totp: TotpLiveState?,
     onClick: () -> Unit,
+    onEditClick: () -> Unit,
     onRefreshTotp: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
@@ -727,6 +741,21 @@ private fun VaultItemRow(
                     onDismissRequest = { menuExpanded = false },
                     containerColor = p.s1,
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Edit Credential", color = p.text) },
+                        leadingIcon = {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.Tune,
+                                contentDescription = null,
+                                tint = p.text2,
+                                size = 18.dp,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onEditClick()
+                        },
+                    )
                     if (item.hasTotp) {
                         DropdownMenuItem(
                             text = { Text("Refresh TOTP", color = p.text) },
@@ -1111,6 +1140,7 @@ private fun VaultItemDetailBottomSheet(
     item: VaultItem,
     state: RemoteAppState,
     onDismiss: () -> Unit,
+    onRequestEdit: (VaultItem) -> Unit,
     onRequestDelete: (VaultItem) -> Unit,
 ) {
     val p = LocalPalette.current
@@ -1118,12 +1148,16 @@ private fun VaultItemDetailBottomSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    SecureScreenEffect(enabled = state.screenSecurityEnabled)
+
     var revealed by remember(item.id) { mutableStateOf<VaultRevealedItem?>(null) }
-    var isLoading by remember(item.id) { mutableStateOf(true) }
+    var isLoading by remember(item.id) { mutableStateOf(!state.requireBiometricLock) }
+    var isLockedByBiometric by remember(item.id) { mutableStateOf(state.requireBiometricLock) }
     var errorMessage by remember(item.id) { mutableStateOf<String?>(null) }
     var visibleFields by remember(item.id) { mutableStateOf<Set<String>>(emptySet()) }
 
     fun loadReveal() {
+        isLockedByBiometric = false
         isLoading = true
         errorMessage = null
         scope.launch {
@@ -1139,15 +1173,42 @@ private fun VaultItemDetailBottomSheet(
         }
     }
 
-    LaunchedEffect(item.id) {
-        loadReveal()
+    fun requestUnlockAndReveal() {
+        if (!state.requireBiometricLock) {
+            loadReveal()
+            return
+        }
+        BiometricAuthHelper.authenticate(
+            context = context,
+            title = "Unlock Credential",
+            subtitle = "Authenticate to reveal ${item.title.ifBlank { item.id }}",
+            onSuccess = { loadReveal() },
+            onError = { err ->
+                isLockedByBiometric = true
+                errorMessage = err
+            },
+        )
     }
 
-    fun copyValue(label: String, value: String) {
+    LaunchedEffect(item.id) {
+        if (state.requireBiometricLock) {
+            requestUnlockAndReveal()
+        } else {
+            loadReveal()
+        }
+    }
+
+    fun copyValue(label: String, value: String, sensitive: Boolean = false) {
         if (value.isEmpty()) return
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        cm.setPrimaryClip(ClipData.newPlainText(label, value))
-        state.notifyCopied(label)
+        SafeClipboard.copy(
+            context = context,
+            label = label,
+            value = value,
+            sensitive = sensitive,
+            clearAfterSeconds = state.clipboardClearSeconds,
+            scope = state.scope,
+        )
+        state.notifyCopied(label, clearAfterSeconds = if (sensitive) state.clipboardClearSeconds else 0)
     }
 
     val activeItem = revealed?.item ?: item
@@ -1256,7 +1317,7 @@ private fun VaultItemDetailBottomSheet(
                             )
                         }
                         if (codeRaw.isNotBlank()) {
-                            TextButton(onClick = { copyValue("TOTP code", codeRaw) }) {
+                            TextButton(onClick = { copyValue("TOTP code", codeRaw, sensitive = true) }) {
                                 Text(
                                     text = "Copy",
                                     color = if (expiring) p.busyInk else p.sageInk,
@@ -1285,7 +1346,7 @@ private fun VaultItemDetailBottomSheet(
                     TextButton(
                         onClick = {
                             val allEnv = envMap.keys.sorted().joinToString("\n") { k -> "$k=${envMap[k].orEmpty()}" }
-                            copyValue(".env", allEnv)
+                            copyValue(".env", allEnv, sensitive = true)
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
@@ -1300,6 +1361,26 @@ private fun VaultItemDetailBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 when {
+                    isLockedByBiometric && revealed == null -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = errorMessage ?: "Biometric authentication required to reveal secrets.",
+                                color = p.text2,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Button(
+                                onClick = { requestUnlockAndReveal() },
+                                colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
+                            ) {
+                                Text("Unlock & Reveal", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                     isLoading && revealed == null -> {
                         Row(
                             modifier = Modifier
@@ -1372,7 +1453,7 @@ private fun VaultItemDetailBottomSheet(
                                                 visibleFields + fieldId
                                             }
                                         },
-                                        onCopy = { copyValue(label, rawVal) },
+                                        onCopy = { copyValue(label, rawVal, sensitive = sensitive) },
                                     )
                                 }
                                 if (!sec?.note.isNullOrBlank()) {
@@ -1461,27 +1542,187 @@ private fun VaultItemDetailBottomSheet(
                 }
             }
 
-            // Destructive action (opens 2-step confirmation AlertDialog)
+            // Edit & Destructive actions (delete opens 2-step confirmation AlertDialog)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(
-                    onClick = { onRequestDelete(activeItem) },
-                    colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
-                ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.DeleteOutline,
-                        contentDescription = null,
-                        tint = p.danger,
-                        size = 18.dp,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Delete Credential", fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onRequestEdit(activeItem) }) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Tune,
+                            contentDescription = null,
+                            tint = p.brand,
+                            size = 18.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Edit", color = p.brand, fontWeight = FontWeight.Medium)
+                    }
+                    TextButton(
+                        onClick = { onRequestDelete(activeItem) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.DeleteOutline,
+                            contentDescription = null,
+                            tint = p.danger,
+                            size = 18.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Delete", fontWeight = FontWeight.Medium)
+                    }
                 }
                 TextButton(onClick = onDismiss) {
                     Text("Done", color = p.text2)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditCredentialBottomSheet(
+    item: VaultItem,
+    onDismiss: () -> Unit,
+    onSave: (UpdateVaultItemRequest) -> Unit,
+) {
+    val p = LocalPalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var title by remember(item.id) { mutableStateOf(item.title) }
+    var username by remember(item.id) { mutableStateOf(item.username) }
+    var password by remember(item.id) { mutableStateOf("") }
+    var showPassword by remember(item.id) { mutableStateOf(false) }
+    var url by remember(item.id) { mutableStateOf(item.url) }
+    var hosts by remember(item.id) { mutableStateOf(item.hosts.joinToString(", ")) }
+    var totpSecret by remember(item.id) { mutableStateOf("") }
+
+    val fieldShape = RoundedCornerShape(14.dp)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = p.brand,
+        unfocusedBorderColor = p.s2,
+        focusedLabelColor = p.brand,
+        unfocusedLabelColor = p.mute,
+        cursorColor = p.brand,
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = p.card,
+        contentColor = p.text,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Edit Credential",
+                style = MaterialTheme.typography.titleLarge,
+                color = p.text,
+            )
+
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Title *") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = { Text("Username / Email") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("New Password / Secret (leave blank to keep)") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        PebbleIcon(
+                            iconRes = if (showPassword) PebbleIcons.VisibilityOff else PebbleIcons.Visibility,
+                            contentDescription = if (showPassword) "Hide secret" else "Show secret",
+                            tint = p.mute,
+                            size = 20.dp,
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("URL") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = hosts,
+                onValueChange = { hosts = it },
+                label = { Text("Hosts (comma separated)") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = totpSecret,
+                onValueChange = { totpSecret = it },
+                label = { Text("New TOTP Secret (leave blank to keep)") },
+                singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = p.text2)
+                }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        val hostList = hosts.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        onSave(
+                            UpdateVaultItemRequest(
+                                title = title.trim(),
+                                username = username.trim(),
+                                password = password.takeIf { it.isNotEmpty() },
+                                url = url.trim(),
+                                hosts = hostList,
+                                totpSecret = totpSecret.trim().takeIf { it.isNotEmpty() },
+                            ),
+                        )
+                    },
+                    enabled = title.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
+                ) {
+                    Text("Save Changes", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

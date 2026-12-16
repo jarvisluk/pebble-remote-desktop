@@ -1,0 +1,989 @@
+package com.jarvislu.pebbleremotedesktop.ui.screens
+
+import android.os.Build
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.jarvislu.pebbleremotedesktop.BuildConfig
+import com.jarvislu.pebbleremotedesktop.data.MeshPeer
+import com.jarvislu.pebbleremotedesktop.data.QualityPreset
+import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
+import com.jarvislu.pebbleremotedesktop.data.SavedHost
+import com.jarvislu.pebbleremotedesktop.data.ThemeMode
+import com.jarvislu.pebbleremotedesktop.data.TouchInputMode
+import com.jarvislu.pebbleremotedesktop.data.hostDisplayLabel
+import com.jarvislu.pebbleremotedesktop.data.normalizeMeshHostUrl
+import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
+import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
+import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleDimens
+import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
+import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
+import java.util.Locale
+
+private val FPS_OPTIONS = listOf(15, 30, 60)
+private val CLIPBOARD_CLEAR_OPTIONS = listOf(
+    30 to "30 seconds",
+    60 to "60 seconds",
+    120 to "120 seconds",
+    0 to "Off",
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    state: RemoteAppState,
+    onOpenDiagnostics: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val p = LocalPalette.current
+
+    val discoveredLanHosts by state.lanDiscovery.discoveredHosts.collectAsState()
+    val isScanningLan by state.lanDiscovery.isScanning.collectAsState()
+    val lanError by state.lanDiscovery.error.collectAsState()
+
+    var showAddHostDialog by remember { mutableStateOf(false) }
+    var pendingDeleteHost by remember { mutableStateOf<SavedHost?>(null) }
+    var pendingRevokePeer by remember { mutableStateOf<MeshPeer?>(null) }
+
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var showFpsDialog by remember { mutableStateOf(false) }
+    var showPointerModeDialog by remember { mutableStateOf(false) }
+    var showClipboardDialog by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { state.lanDiscovery.stopScan() }
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        containerColor = cs.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                title = {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            state.refreshMetadataOnly()
+                            state.showToast("Refreshing host & settings…")
+                        },
+                    ) {
+                        if (state.isRefreshingHost || state.isSyncingSettings) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = cs.primary,
+                            )
+                        } else {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.Refresh,
+                                contentDescription = "Refresh",
+                                tint = cs.onSurfaceVariant,
+                                size = 22.dp,
+                            )
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = cs.background,
+                    titleContentColor = cs.onBackground,
+                ),
+            )
+        },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // =================================================================
+            // Group 1: Host & Connection
+            // =================================================================
+            item(key = "group-host") {
+                SettingsSectionHeader(
+                    title = "Host & Connection",
+                    actionLabel = "Add Host",
+                    onAction = { showAddHostDialog = true },
+                )
+                SettingsCard {
+                    if (state.savedHosts.isEmpty()) {
+                        ListItem(
+                            headlineContent = { Text("No saved hosts") },
+                            supportingContent = {
+                                Text("Add a host endpoint manually, scan a QR code, or discover hosts on your LAN.")
+                            },
+                            leadingContent = {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.Computer,
+                                    contentDescription = null,
+                                    tint = cs.onSurfaceVariant,
+                                )
+                            },
+                            trailingContent = {
+                                FilledTonalButton(onClick = { showAddHostDialog = true }) {
+                                    Text("Add")
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                        )
+                    } else {
+                        val activeNorm = normalizeMeshHostUrl(state.hostUrl).lowercase()
+                        state.savedHosts.forEachIndexed { idx, host ->
+                            if (idx > 0) HorizontalDivider(color = cs.outlineVariant)
+                            val isActive = normalizeMeshHostUrl(host.url).lowercase() == activeNorm
+                            var hostMenuOpen by remember(host.id) { mutableStateOf(false) }
+
+                            ListItem(
+                                modifier = Modifier.clickable { state.selectSavedHost(host) },
+                                headlineContent = {
+                                    Text(
+                                        text = host.name.ifBlank { hostDisplayLabel(host.url) },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                supportingContent = {
+                                    Text(
+                                        text = host.url,
+                                        fontFamily = MonoFont,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                leadingContent = {
+                                    PebbleIcon(
+                                        iconRes = if (isActive) PebbleIcons.CheckCircle else PebbleIcons.Computer,
+                                        contentDescription = null,
+                                        tint = if (isActive) cs.primary else cs.onSurfaceVariant,
+                                    )
+                                },
+                                trailingContent = {
+                                    Box {
+                                        IconButton(onClick = { hostMenuOpen = true }) {
+                                            PebbleIcon(
+                                                iconRes = PebbleIcons.MoreVert,
+                                                contentDescription = "Host options",
+                                                tint = cs.onSurfaceVariant,
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = hostMenuOpen,
+                                            onDismissRequest = { hostMenuOpen = false },
+                                        ) {
+                                            if (!isActive) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Connect") },
+                                                    onClick = {
+                                                        hostMenuOpen = false
+                                                        state.selectSavedHost(host)
+                                                    },
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Remove Host",
+                                                        color = cs.error,
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    PebbleIcon(
+                                                        iconRes = PebbleIcons.DeleteOutline,
+                                                        contentDescription = null,
+                                                        tint = cs.error,
+                                                        size = 18.dp,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    hostMenuOpen = false
+                                                    pendingDeleteHost = host
+                                                },
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant)
+
+                    // Host Permissions
+                    val perms = state.hostInfo?.permissions
+                    HostPermissionListItem(
+                        title = "Screen Recording",
+                        subtitle = "Required for remote desktop capture",
+                        granted = perms?.screenRecording,
+                        onRequest = { state.requestHostPermission("screen_recording") },
+                    )
+                    HorizontalDivider(color = cs.outlineVariant)
+                    HostPermissionListItem(
+                        title = "Accessibility (AX)",
+                        subtitle = "Required for HID control & Smart Autofill",
+                        granted = perms?.accessibility,
+                        onRequest = { state.requestHostPermission("accessibility") },
+                    )
+
+                    HorizontalDivider(color = cs.outlineVariant)
+
+                    // LAN mDNS Discovery
+                    ListItem(
+                        headlineContent = { Text("LAN Discovery (mDNS)") },
+                        supportingContent = {
+                            Text(
+                                text = when {
+                                    lanError != null -> lanError!!
+                                    isScanningLan -> "Scanning local network for Pebble hosts…"
+                                    discoveredLanHosts.isNotEmpty() -> "${discoveredLanHosts.size} host(s) found on local network"
+                                    else -> "Find nearby Pebble hosts without typing IP addresses"
+                                },
+                            )
+                        },
+                        leadingContent = {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.Search,
+                                contentDescription = null,
+                                tint = cs.primary,
+                            )
+                        },
+                        trailingContent = {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (isScanningLan) state.lanDiscovery.stopScan() else state.lanDiscovery.startScan()
+                                },
+                            ) {
+                                Text(if (isScanningLan) "Stop" else "Scan")
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+
+                    discoveredLanHosts.forEach { found ->
+                        HorizontalDivider(color = cs.outlineVariant)
+                        ListItem(
+                            modifier = Modifier.clickable {
+                                state.addAndSelectHost(found.displayName, found.url)
+                                state.lanDiscovery.stopScan()
+                            },
+                            headlineContent = { Text(found.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text(found.url, fontFamily = MonoFont) },
+                            leadingContent = {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.Hub,
+                                    contentDescription = null,
+                                    tint = p.sageInk,
+                                )
+                            },
+                            trailingContent = {
+                                TextButton(
+                                    onClick = {
+                                        state.addAndSelectHost(found.displayName, found.url)
+                                        state.lanDiscovery.stopScan()
+                                    },
+                                ) {
+                                    Text("Connect")
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                        )
+                    }
+                }
+            }
+
+            // =================================================================
+            // Group 2: Paired Devices (AGENTS.md: Revoke tucked in ••• + AlertDialog)
+            // =================================================================
+            item(key = "group-peers") {
+                SettingsSectionHeader(
+                    title = "Paired Devices (${state.meshPeers.size})",
+                    actionLabel = if (state.isLoadingMeshPeers) "Syncing…" else "Refresh",
+                    onAction = { state.refreshMeshPeers() },
+                )
+                SettingsCard {
+                    if (state.meshPeers.isEmpty()) {
+                        ListItem(
+                            headlineContent = {
+                                Text(if (state.isLoadingMeshPeers) "Syncing paired devices…" else "No paired devices")
+                            },
+                            supportingContent = {
+                                Text(state.meshPeersError ?: "Use QR Mesh Pair on the Computers tab to pair devices.")
+                            },
+                            leadingContent = {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.Devices,
+                                    contentDescription = null,
+                                    tint = cs.onSurfaceVariant,
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                        )
+                    } else {
+                        state.meshPeers.forEachIndexed { idx, peer ->
+                            if (idx > 0) HorizontalDivider(color = cs.outlineVariant)
+                            val isRevoking = peer.id in state.revokingPeerIds
+                            var menuExpanded by remember(peer.id) { mutableStateOf(false) }
+
+                            ListItem(
+                                headlineContent = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (peer.online) p.sageInk else cs.outline,
+                                            modifier = Modifier.size(8.dp),
+                                        ) {}
+                                        Text(
+                                            text = peer.displayName,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                },
+                                supportingContent = {
+                                    val osLabel = peer.osBadge.ifBlank { "Device" }
+                                    val statusText = if (peer.online) "Online" else "Offline"
+                                    Text("$osLabel · $statusText")
+                                },
+                                leadingContent = {
+                                    PebbleIcon(
+                                        iconRes = PebbleIcons.Devices,
+                                        contentDescription = null,
+                                        tint = if (peer.online) cs.primary else cs.onSurfaceVariant,
+                                    )
+                                },
+                                trailingContent = {
+                                    if (isRevoking) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = cs.error,
+                                        )
+                                    } else {
+                                        Box {
+                                            IconButton(onClick = { menuExpanded = true }) {
+                                                PebbleIcon(
+                                                    iconRes = PebbleIcons.MoreVert,
+                                                    contentDescription = "Device actions",
+                                                    tint = cs.onSurfaceVariant,
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = menuExpanded,
+                                                onDismissRequest = { menuExpanded = false },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = "Revoke Device",
+                                                            color = cs.error,
+                                                            fontWeight = FontWeight.Medium,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        PebbleIcon(
+                                                            iconRes = PebbleIcons.DeleteOutline,
+                                                            contentDescription = null,
+                                                            tint = cs.error,
+                                                            size = 18.dp,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        menuExpanded = false
+                                                        pendingRevokePeer = peer
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // =================================================================
+            // Group 3: Remote Desktop & Input
+            // =================================================================
+            item(key = "group-desktop-input") {
+                SettingsSectionHeader(
+                    title = "Remote Desktop & Input",
+                    badge = if (!state.remoteSettingsSupported && state.hostUrl.isNotBlank()) "Local Only" else null,
+                )
+                SettingsCard {
+                    ListItem(
+                        modifier = Modifier.clickable { showQualityDialog = true },
+                        headlineContent = { Text("Default Quality Preset") },
+                        supportingContent = { Text(state.qualityPreset.label) },
+                        leadingContent = {
+                            PebbleIcon(iconRes = PebbleIcons.Tune, contentDescription = null, tint = cs.onSurfaceVariant)
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                    HorizontalDivider(color = cs.outlineVariant)
+                    ListItem(
+                        modifier = Modifier.clickable { showFpsDialog = true },
+                        headlineContent = { Text("Default Frame Rate") },
+                        supportingContent = { Text("${state.localSettings.defaultFps} FPS") },
+                        leadingContent = {
+                            PebbleIcon(iconRes = PebbleIcons.DesktopWindows, contentDescription = null, tint = cs.onSurfaceVariant)
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                    HorizontalDivider(color = cs.outlineVariant)
+                    ListItem(
+                        modifier = Modifier.clickable { showPointerModeDialog = true },
+                        headlineContent = { Text("Default Pointer Mode") },
+                        supportingContent = { Text(TouchInputMode.fromWire(state.localSettings.defaultTouchMode).label) },
+                        leadingContent = {
+                            PebbleIcon(iconRes = PebbleIcons.PanTool, contentDescription = null, tint = cs.onSurfaceVariant)
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                    HorizontalDivider(color = cs.outlineVariant)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Trackpad Sensitivity", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = String.format(Locale.US, "%.2f×", state.trackpadSensitivity),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = MonoFont,
+                                color = cs.primary,
+                            )
+                        }
+                        Slider(
+                            value = state.trackpadSensitivity,
+                            onValueChange = { next ->
+                                state.updateSettings(syncToHost = false) { it.copy(trackpadSensitivity = next) }
+                            },
+                            valueRange = 0.5f..2.5f,
+                            steps = 7,
+                        )
+                    }
+                    HorizontalDivider(color = cs.outlineVariant)
+                    ListItem(
+                        headlineContent = { Text("Remote Audio by Default") },
+                        supportingContent = { Text("Stream desktop audio when opening a session") },
+                        trailingContent = {
+                            Switch(
+                                checked = state.localSettings.audioEnabled,
+                                onCheckedChange = { enabled ->
+                                    state.updateSettings(syncToHost = true) { it.copy(audioEnabled = enabled) }
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                    HorizontalDivider(color = cs.outlineVariant)
+                    ListItem(
+                        headlineContent = { Text("Privacy Curtain by Default") },
+                        supportingContent = { Text("Blank the remote physical monitor during sessions") },
+                        trailingContent = {
+                            Switch(
+                                checked = state.localSettings.curtainEnabled,
+                                onCheckedChange = { enabled ->
+                                    state.updateSettings(syncToHost = true) { it.copy(curtainEnabled = enabled) }
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                }
+            }
+
+            // =================================================================
+            // Group 4: Security & Privacy
+            // =================================================================
+            item(key = "group-security") {
+                SettingsSectionHeader(title = "Security & Privacy")
+                SettingsCard {
+                    ListItem(
+                        headlineContent = { Text("Biometric Lock") },
+                        supportingContent = { Text("Require biometric or device credential for Vault reveal & Autofill") },
+                        leadingContent = {
+                            PebbleIcon(iconRes = PebbleIcons.VpnKey, contentDescription = null, tint = cs.onSurfaceVariant)
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = state.requireBiometricLock,
+                                onCheckedChange = { enabled ->
+                                    state.updateSettings(syncToHost = true) { it.copy(requireBiometricLock = enabled) }
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                    HorizontalDivider(color = cs.outlineVariant)
+                    val clearLabel = CLIPBOARD_CLEAR_OPTIONS.firstOrNull { it.first == state.clipboardClearSeconds }?.second
+                        ?: "${state.clipboardClearSeconds}s"
+                    ListItem(
+                        modifier = Modifier.clickable { showClipboardDialog = true },
+                        headlineContent = { Text("Clipboard Auto-Clear") },
+                        supportingContent = { Text("Clear copied secrets after $clearLabel") },
+                        leadingContent = {
+                            PebbleIcon(iconRes = PebbleIcons.Schedule, contentDescription = null, tint = cs.onSurfaceVariant)
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                    HorizontalDivider(color = cs.outlineVariant)
+                    ListItem(
+                        headlineContent = { Text("Screen Capture Protection") },
+                        supportingContent = { Text("Block screenshots on sensitive Vault & Autofill screens") },
+                        leadingContent = {
+                            PebbleIcon(iconRes = PebbleIcons.VisibilityOff, contentDescription = null, tint = cs.onSurfaceVariant)
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = state.screenSecurityEnabled,
+                                onCheckedChange = { enabled ->
+                                    state.updateSettings(syncToHost = false) { it.copy(screenSecurityEnabled = enabled) }
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                }
+            }
+
+            // =================================================================
+            // Group 5: Appearance, Diagnostics & About
+            // =================================================================
+            item(key = "group-appearance-about") {
+                SettingsSectionHeader(title = "Appearance, Diagnostics & About")
+                SettingsCard {
+                    ListItem(
+                        modifier = Modifier.clickable { showThemeDialog = true },
+                        headlineContent = { Text("Theme") },
+                        supportingContent = { Text(state.themeMode.label) },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        HorizontalDivider(color = cs.outlineVariant)
+                        ListItem(
+                            headlineContent = { Text("Material You Dynamic Color") },
+                            supportingContent = { Text("Adapt colors from your wallpaper (Android 12+)") },
+                            trailingContent = {
+                                Switch(
+                                    checked = state.dynamicColorEnabled,
+                                    onCheckedChange = { enabled ->
+                                        state.updateSettings(syncToHost = false) { it.copy(dynamicColorEnabled = enabled) }
+                                    },
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                        )
+                    }
+                    HorizontalDivider(color = cs.outlineVariant)
+                    ListItem(
+                        modifier = Modifier.clickable(onClick = onOpenDiagnostics),
+                        headlineContent = { Text("Diagnostics & Hardware Decoders") },
+                        supportingContent = { Text("MediaCodec capabilities, live stream telemetry & host health") },
+                        trailingContent = {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.ExpandMore,
+                                contentDescription = "Open Diagnostics",
+                                tint = cs.onSurfaceVariant,
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                    HorizontalDivider(color = cs.outlineVariant)
+                    ListItem(
+                        headlineContent = { Text("Pebble Remote Desktop") },
+                        supportingContent = { Text("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // =========================================================================
+    // Dialogs
+    // =========================================================================
+    if (showAddHostDialog) {
+        AddHostDialog(
+            onDismiss = { showAddHostDialog = false },
+            onAdd = { name, url ->
+                state.addAndSelectHost(name, url)
+                showAddHostDialog = false
+            },
+        )
+    }
+
+    pendingDeleteHost?.let { host ->
+        val label = host.name.ifBlank { hostDisplayLabel(host.url) }
+        AlertDialog(
+            onDismissRequest = { pendingDeleteHost = null },
+            title = { Text("Remove Host?", fontWeight = FontWeight.Bold) },
+            text = { Text("Remove \"$label\" (${host.url}) from your saved hosts list?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        state.removeSavedHost(host)
+                        pendingDeleteHost = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteHost = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    pendingRevokePeer?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { pendingRevokePeer = null },
+            title = { Text("Revoke Paired Device?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Are you sure you want to revoke \"${peer.displayName}\"? It will lose access to this Pebble Mesh until paired again.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        state.revokeMeshPeer(peer.id)
+                        pendingRevokePeer = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                ) {
+                    Text("Revoke")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRevokePeer = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showQualityDialog) {
+        SingleChoiceDialog(
+            title = "Default Quality Preset",
+            options = QualityPreset.entries.map { it.wireValue to it.label },
+            selectedKey = state.qualityPreset.wireValue,
+            onSelect = { wire ->
+                state.updateSettings(syncToHost = true) { it.copy(defaultPreset = wire) }
+                showQualityDialog = false
+            },
+            onDismiss = { showQualityDialog = false },
+        )
+    }
+
+    if (showFpsDialog) {
+        SingleChoiceDialog(
+            title = "Default Frame Rate",
+            options = FPS_OPTIONS.map { it.toString() to "$it FPS" },
+            selectedKey = state.localSettings.defaultFps.toString(),
+            onSelect = { key ->
+                val fps = key.toIntOrNull() ?: 30
+                state.updateSettings(syncToHost = true) { it.copy(defaultFps = fps) }
+                showFpsDialog = false
+            },
+            onDismiss = { showFpsDialog = false },
+        )
+    }
+
+    if (showPointerModeDialog) {
+        SingleChoiceDialog(
+            title = "Default Pointer Mode",
+            options = TouchInputMode.entries.map { it.wireValue to it.label },
+            selectedKey = state.localSettings.defaultTouchMode,
+            onSelect = { wire ->
+                state.updateSettings(syncToHost = false) { it.copy(defaultTouchMode = wire) }
+                showPointerModeDialog = false
+            },
+            onDismiss = { showPointerModeDialog = false },
+        )
+    }
+
+    if (showClipboardDialog) {
+        SingleChoiceDialog(
+            title = "Clipboard Auto-Clear",
+            options = CLIPBOARD_CLEAR_OPTIONS.map { it.first.toString() to it.second },
+            selectedKey = state.clipboardClearSeconds.toString(),
+            onSelect = { key ->
+                val secs = key.toIntOrNull() ?: 60
+                state.updateSettings(syncToHost = true) { it.copy(clipboardClearSeconds = secs) }
+                showClipboardDialog = false
+            },
+            onDismiss = { showClipboardDialog = false },
+        )
+    }
+
+    if (showThemeDialog) {
+        SingleChoiceDialog(
+            title = "Theme",
+            options = ThemeMode.entries.map { it.wireValue to it.label },
+            selectedKey = state.themeMode.wireValue,
+            onSelect = { wire ->
+                state.updateSettings(syncToHost = false) { it.copy(themeMode = wire) }
+                showThemeDialog = false
+            },
+            onDismiss = { showThemeDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionHeader(
+    title: String,
+    badge: String? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = cs.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (!badge.isNullOrBlank()) {
+                Surface(
+                    shape = PebbleDimens.pillShape,
+                    color = cs.secondaryContainer,
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+        if (actionLabel != null && onAction != null) {
+            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(content: @Composable () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainer,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun HostPermissionListItem(
+    title: String,
+    subtitle: String,
+    granted: Boolean?,
+    onRequest: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val p = LocalPalette.current
+    val (bg, ink, label) = when (granted) {
+        true -> Triple(p.sage, p.sageInk, "Granted")
+        false -> Triple(p.pink, p.pinkInk, "Denied")
+        null -> Triple(cs.surfaceContainerHighest, cs.onSurfaceVariant, "Unknown")
+    }
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(subtitle) },
+        trailingContent = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(shape = PebbleDimens.pillShape, color = bg) {
+                    Text(
+                        text = label,
+                        color = ink,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                if (granted == false) {
+                    TextButton(onClick = onRequest, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text("Request")
+                    }
+                }
+            }
+        },
+        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+    )
+}
+
+@Composable
+private fun AddHostDialog(
+    onDismiss: () -> Unit,
+    onAdd: (name: String, url: String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Host", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Display Name (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("Host URL (e.g. http://192.168.1.10:7890)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onAdd(name, url) },
+                enabled = url.trim().isNotEmpty(),
+            ) {
+                Text("Save & Connect")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun SingleChoiceDialog(
+    title: String,
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                options.forEach { (key, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelect(key) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = key == selectedKey,
+                            onClick = { onSelect(key) },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(text = label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}

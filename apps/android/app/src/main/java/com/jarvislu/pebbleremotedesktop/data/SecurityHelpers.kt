@@ -1,0 +1,186 @@
+package com.jarvislu.pebbleremotedesktop.data
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.ContextWrapper
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.PersistableBundle
+import android.view.WindowManager
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Native Android BiometricPrompt helper (API 28+) with zero extra Gradle dependencies.
+ */
+object BiometricAuthHelper {
+
+    fun isAvailable(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bm = context.getSystemService(BiometricManager::class.java) ?: return false
+            val res = bm.canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            )
+            return res == BiometricManager.BIOMETRIC_SUCCESS
+        }
+        return true
+    }
+
+    fun authenticate(
+        context: Context,
+        title: String,
+        subtitle: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            onSuccess()
+            return
+        }
+        val executor = context.mainExecutor
+        val cancellationSignal = CancellationSignal()
+        val builder = BiometricPrompt.Builder(context)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            )
+        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            builder.setDeviceCredentialAllowed(true)
+        } else {
+            builder.setNegativeButton("Cancel", executor) { _, _ ->
+                onError("Authentication cancelled")
+            }
+        }
+
+        val prompt = builder.build()
+        runCatching {
+            prompt.authenticate(
+                cancellationSignal,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        onSuccess()
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        onError(errString.toString().ifBlank { "Biometric authentication failed" })
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        // System prompt remains visible and lets the user retry.
+                    }
+                },
+            )
+        }.onFailure { err ->
+            // If device has no enrolled credentials/biometrics on API 28-29, report error clearly
+            onError(err.message ?: "Biometric authentication unavailable")
+        }
+    }
+}
+
+/**
+ * Clipboard helper that marks sensitive secrets with `EXTRA_IS_SENSITIVE` (API 33+)
+ * and optionally auto-clears the clipboard after [clearAfterSeconds].
+ */
+object SafeClipboard {
+    private var clearJob: Job? = null
+
+    fun copy(
+        context: Context,
+        label: String,
+        value: String,
+        sensitive: Boolean,
+        clearAfterSeconds: Int,
+        scope: CoroutineScope,
+    ) {
+        if (value.isEmpty()) return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = ClipData.newPlainText(label, value)
+        if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
+
+        clearJob?.cancel()
+        if (sensitive && clearAfterSeconds > 0) {
+            clearJob = scope.launch {
+                delay(clearAfterSeconds * 1000L)
+                val currentText = runCatching {
+                    cm.primaryClip?.getItemAt(0)?.text?.toString()
+                }.getOrNull()
+                if (currentText == value) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        runCatching { cm.clearPrimaryClip() }
+                    } else {
+                        runCatching { cm.setPrimaryClip(ClipData.newPlainText("", "")) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/**
+ * Dynamically applies [WindowManager.LayoutParams.FLAG_SECURE] while [enabled] is true
+ * and restores the previous flag state on dispose.
+ */
+@Composable
+fun SecureScreenEffect(enabled: Boolean) {
+    val context = LocalContext.current
+    DisposableEffect(context, enabled) {
+        val window = context.findActivity()?.window
+        val hadFlag = window != null && (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        if (enabled && window != null) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            if (enabled && window != null && !hadFlag) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+}
+
+/**
+ * Dynamically applies [WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON] while active.
+ */
+@Composable
+fun KeepScreenOnEffect(enabled: Boolean = true) {
+    val context = LocalContext.current
+    DisposableEffect(context, enabled) {
+        val window = context.findActivity()?.window
+        if (enabled && window != null) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (enabled && window != null) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+}

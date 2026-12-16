@@ -11,14 +11,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
-import com.jarvislu.pebbleremotedesktop.data.RemoteClient
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.jarvislu.pebbleremotedesktop.data.PebbleAppViewModel
 import com.jarvislu.pebbleremotedesktop.ui.screens.MainScreen
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleTheme
+import com.jarvislu.pebbleremotedesktop.ui.theme.resolveDarkTheme
 
 class MainActivity : ComponentActivity() {
     private var incomingPairingUri by mutableStateOf<String?>(null)
@@ -27,24 +28,42 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         extractPairingUri(intent)?.let { incomingPairingUri = it }
 
+        val viewModel = ViewModelProvider(this)[PebbleAppViewModel::class.java]
+        val appState = viewModel.appState
+
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
+
         setContent {
-            PebbleTheme {
-                val context = LocalContext.current
-                val scope = rememberCoroutineScope()
-                val appState = remember {
-                    RemoteAppState(
-                        client = RemoteClient(context),
-                        scope = scope,
-                    )
+            val isDark = resolveDarkTheme(appState.themeMode)
+            LaunchedEffect(isDark) {
+                val style = if (isDark) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 }
-                DisposableEffect(appState) {
-                    appState.start()
-                    onDispose { appState.stop() }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, appState) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> appState.onAppForeground()
+                        Lifecycle.Event.ON_STOP -> appState.onAppBackground()
+                        else -> Unit
+                    }
                 }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            PebbleTheme(
+                themeMode = appState.themeMode,
+                dynamicColor = appState.dynamicColorEnabled,
+            ) {
                 LaunchedEffect(incomingPairingUri) {
                     val uri = incomingPairingUri ?: return@LaunchedEffect
                     incomingPairingUri = null

@@ -2,6 +2,7 @@ package com.jarvislu.pebbleremotedesktop.data
 
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -11,6 +12,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.jarvislu.pebbleremotedesktop.ui.components.DesktopVideoDecoderController
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
+import com.jarvislu.pebbleremotedesktop.ui.components.RemoteAudioPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,6 +22,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class StreamStatus {
@@ -30,9 +33,14 @@ enum class StreamStatus {
     Disconnected,
 }
 
-enum class TouchInputMode(val label: String) {
-    Direct("Direct"),
-    Trackpad("Trackpad"),
+enum class TouchInputMode(val wireValue: String, val label: String) {
+    Direct("direct", "Direct"),
+    Trackpad("trackpad", "Trackpad");
+
+    companion object {
+        fun fromWire(value: String?): TouchInputMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: Direct
+    }
 }
 
 data class TotpLiveState(
@@ -43,18 +51,48 @@ data class TotpLiveState(
 
 class RemoteAppState(
     val client: RemoteClient,
-    private val scope: CoroutineScope,
+    val storage: SecureStorage,
+    val lanDiscovery: LanDiscoveryManager,
+    val scope: CoroutineScope,
 ) {
-    val hostPresets = listOf(
-        HostPreset("Mac Mini (LAN)", "http://192.168.31.86:7890", "192.168.31.86:7890 · Primary"),
-        HostPreset("Mac Mini (mDNS)", "http://Junrongs-Mac-mini.local:7890", "Junrongs-Mac-mini.local:7890"),
-    )
-
+    // Multi-host state (persisted encrypted in SecureStorage; no hardcoded LAN IPs)
+    var savedHosts by mutableStateOf(storage.getSavedHosts())
+        private set
     var hostUrl by mutableStateOf(client.getSavedHostUrl())
         private set
     var activeDesktopTarget by mutableStateOf<String?>(null)
         private set
     var activeComputerName by mutableStateOf<String?>(null)
+        private set
+
+    // Local & Remote Settings
+    var localSettings by mutableStateOf(storage.getLocalSettings())
+        private set
+    var remoteSettingsSupported by mutableStateOf(true)
+        private set
+    var isSyncingSettings by mutableStateOf(false)
+        private set
+    var allowPeerView by mutableStateOf(true)
+        private set
+    var allowPeerControl by mutableStateOf(true)
+        private set
+
+    val themeMode: ThemeMode get() = ThemeMode.fromWire(localSettings.themeMode)
+    val dynamicColorEnabled: Boolean get() = localSettings.dynamicColorEnabled
+    val trackpadSensitivity: Float get() = localSettings.trackpadSensitivity.coerceIn(0.5f, 2.5f)
+    val requireBiometricLock: Boolean get() = localSettings.requireBiometricLock
+    val clipboardClearSeconds: Int get() = localSettings.clipboardClearSeconds
+    val screenSecurityEnabled: Boolean get() = localSettings.screenSecurityEnabled
+    val qualityPreset: QualityPreset get() = QualityPreset.fromWire(localSettings.defaultPreset)
+
+    // Diagnostics
+    var hostDiagnostics by mutableStateOf<HostDiagnostics?>(null)
+        private set
+    var isLoadingDiagnostics by mutableStateOf(false)
+        private set
+    var diagnosticsError by mutableStateOf<String?>(null)
+        private set
+    var diagnosticsUnsupported by mutableStateOf(false)
         private set
 
     // Host Info & Displays
@@ -64,18 +102,29 @@ class RemoteAppState(
         private set
     var selectedDisplayId by mutableStateOf("main")
         private set
-    var targetFps by mutableIntStateOf(60)
+    var targetFps by mutableIntStateOf(localSettings.defaultFps)
         private set
     var codecPreference by mutableStateOf("auto")
         private set
-    var touchMode by mutableStateOf(TouchInputMode.Direct)
+    var touchMode by mutableStateOf(TouchInputMode.fromWire(localSettings.defaultTouchMode))
     var hostError by mutableStateOf<String?>(null)
         private set
     var isRefreshingHost by mutableStateOf(false)
         private set
 
-    // Desktop V2 Stream & Live Telemetry
+    // Desktop V2 Stream & Live Telemetry (On-Demand)
     val videoController = DesktopVideoDecoderController()
+    val audioPlayer = RemoteAudioPlayer()
+
+    var isInDesktopSession by mutableStateOf(false)
+        private set
+    var sessionAudioEnabled by mutableStateOf(localSettings.audioEnabled)
+        private set
+    var sessionCurtainEnabled by mutableStateOf(localSettings.curtainEnabled)
+        private set
+    var isReadOnly by mutableStateOf(false)
+        private set
+
     var streamStatus by mutableStateOf(StreamStatus.Disconnected)
         private set
     var streamError by mutableStateOf<String?>(null)
@@ -194,26 +243,81 @@ class RemoteAppState(
             activeChallenge != null || isProbingAutofill || isExecutingChallenge -> PebbleMascotMood.Autofill
             streamStatus == StreamStatus.PermissionDenied -> PebbleMascotMood.Locked
             streamStatus == StreamStatus.Error || hostError != null -> PebbleMascotMood.Error
-            streamStatus == StreamStatus.Connected -> PebbleMascotMood.Connected
+            streamStatus == StreamStatus.Connected || (hostInfo != null && hostError == null) -> PebbleMascotMood.Connected
             else -> PebbleMascotMood.Idle
         }
 
+    /**
+     * Initializes background tickers and fetches host metadata WITHOUT opening video/audio streams.
+     * Streaming is strictly on-demand when entering [RemoteDesktopScreen].
+     */
     fun start() {
         wireVideoControllerCallbacks()
-        startFpsMonitor()
-        startPingLoop()
         startTotpTicker()
-        refreshAllAndConnect()
+        if (hostUrl.isNotBlank()) {
+            refreshMetadataOnly()
+        }
     }
 
     fun stop() {
-        fpsJob?.cancel()
-        pingJob?.cancel()
+        exitDesktopSession()
         totpTickerJob?.cancel()
         challengeTimerJob?.cancel()
         previewRefreshJob?.cancel()
+        lanDiscovery.stopScan()
+    }
+
+    fun onAppBackground() {
+        if (isInDesktopSession) {
+            disconnectStreamsKeepSessionFlag()
+        }
+        previewRefreshJob?.cancel()
+        lanDiscovery.stopScan()
+    }
+
+    fun onAppForeground() {
+        if (isInDesktopSession && hostUrl.isNotBlank()) {
+            startFpsMonitor()
+            startPingLoop()
+            connectStream()
+            if (sessionAudioEnabled) {
+                connectAudioStream()
+            }
+        }
+    }
+
+    fun enterDesktopSession() {
+        if (isInDesktopSession && streamStatus == StreamStatus.Connected) return
+        isInDesktopSession = true
+        sessionAudioEnabled = localSettings.audioEnabled
+        sessionCurtainEnabled = localSettings.curtainEnabled
+        touchMode = TouchInputMode.fromWire(localSettings.defaultTouchMode)
+        targetFps = localSettings.defaultFps
+        startFpsMonitor()
+        startPingLoop()
+        if (hostUrl.isNotBlank()) {
+            connectStream()
+            if (sessionAudioEnabled) {
+                connectAudioStream()
+            }
+        }
+    }
+
+    fun exitDesktopSession() {
+        isInDesktopSession = false
+        disconnectStreamsKeepSessionFlag()
+    }
+
+    private fun disconnectStreamsKeepSessionFlag() {
+        fpsJob?.cancel()
+        pingJob?.cancel()
+        audioPlayer.stop()
         videoController.reset(clearFrame = false)
         client.disconnectDesktopStream()
+        streamStatus = StreamStatus.Disconnected
+        hasRenderedFrame = false
+        measuredFps = 0
+        rttMs = -1
     }
 
     private fun wireVideoControllerCallbacks() {
@@ -234,7 +338,7 @@ class RemoteAppState(
         }
         videoController.onHardwareDecodeFailed = { reason ->
             scope.launch(Dispatchers.Main) {
-                if (!steppedDownToJpeg && codecPreference != "jpeg") {
+                if (isInDesktopSession && !steppedDownToJpeg && codecPreference != "jpeg") {
                     steppedDownToJpeg = true
                     activeCodec = "JPEG"
                     showToast("Hardware decoder fallback -> V2 JPEG ($reason)")
@@ -256,13 +360,64 @@ class RemoteAppState(
         peerSwitchStatusMessage = null
     }
 
-    fun updateHostUrl(newUrl: String) {
+    // -------------------------------------------------------------------------
+    // Multi-Host Management
+    // -------------------------------------------------------------------------
+    fun addAndSelectHost(name: String, rawUrl: String) {
+        val normalized = normalizeMeshHostUrl(rawUrl)
+        if (normalized.isBlank()) {
+            showToast("Please enter a valid host address")
+            return
+        }
+        savedHosts = storage.upsertHost(
+            SavedHost(
+                id = UUID.randomUUID().toString(),
+                name = name.trim().ifBlank { hostDisplayLabel(normalized) },
+                url = normalized,
+                addedAt = System.currentTimeMillis(),
+            ),
+        )
+        updateHostUrl(normalized, displayName = name.trim().takeIf { it.isNotBlank() })
+    }
+
+    fun selectSavedHost(host: SavedHost) {
+        updateHostUrl(host.url, displayName = host.name.takeIf { it.isNotBlank() })
+    }
+
+    fun removeSavedHost(host: SavedHost) {
+        savedHosts = storage.removeHost(host.id)
+        if (normalizeMeshHostUrl(hostUrl).equals(normalizeMeshHostUrl(host.url), ignoreCase = true)) {
+            val next = savedHosts.firstOrNull()
+            if (next != null) {
+                updateHostUrl(next.url, displayName = next.name)
+            } else {
+                exitDesktopSession()
+                hostUrl = client.saveHostUrl("")
+                hostInfo = null
+                displays = emptyList()
+                meshPeers = emptyList()
+                vaultItems = emptyList()
+                previewFrames.clear()
+                hostError = null
+            }
+        }
+        showToast("Removed host \"${host.name.ifBlank { hostDisplayLabel(host.url) }}\"")
+    }
+
+    fun updateHostUrl(newUrl: String, displayName: String? = null) {
         peerSwitchStatusMessage = null
         activeDesktopTarget = null
-        activeComputerName = null
+        activeComputerName = displayName
         previewFrames.clear()
-        hostUrl = client.saveHostUrl(newUrl)
-        refreshAllAndConnect()
+        hostUrl = client.saveHostUrl(newUrl, name = displayName)
+        savedHosts = storage.getSavedHosts()
+        if (hostUrl.isNotBlank()) {
+            refreshMetadataOnly()
+            if (isInDesktopSession) {
+                connectStream()
+                if (sessionAudioEnabled) connectAudioStream()
+            }
+        }
     }
 
     fun selectDesktopTarget(target: String?, name: String? = null) {
@@ -271,26 +426,45 @@ class RemoteAppState(
         activeComputerName = name?.trim()?.takeIf { it.isNotBlank() }
             ?: if (activeDesktopTarget == null) hostInfo?.hostname?.takeIf { it.isNotBlank() } else null
         peerSwitchStatusMessage = null
-        connectStream()
+        if (isInDesktopSession) {
+            connectStream()
+            if (sessionAudioEnabled) connectAudioStream()
+        }
     }
 
-    fun refreshAllAndConnect() {
-        // Connect V2 Video + Control WebSockets immediately in parallel with metadata fetches
-        connectStream()
+    fun refreshMetadataOnly() {
+        if (hostUrl.isBlank()) return
         scope.launch {
             launch { refreshHostInfo() }
             launch { loadVaultItems() }
             launch { loadAuditEvents() }
             launch { refreshMeshPeers() }
+            launch { loadRemoteSettings() }
+        }
+    }
+
+    fun refreshAllAndConnect() {
+        refreshMetadataOnly()
+        if (isInDesktopSession && hostUrl.isNotBlank()) {
+            connectStream()
+            if (sessionAudioEnabled) connectAudioStream()
         }
     }
 
     suspend fun refreshHostInfo() {
+        if (hostUrl.isBlank()) {
+            hostInfo = null
+            hostError = null
+            return
+        }
         isRefreshingHost = true
         hostError = null
         try {
             val info = client.getInfo(hostUrl)
             hostInfo = info
+            if (activeDesktopTarget == null && info.hostname.isNotBlank()) {
+                activeComputerName = cleanDeviceLabel(info.hostname)
+            }
             val foundDisplays = if (info.displays.isNotEmpty()) {
                 info.displays
             } else {
@@ -300,7 +474,7 @@ class RemoteAppState(
             if (foundDisplays.isNotEmpty() && foundDisplays.none { it.id == selectedDisplayId }) {
                 selectedDisplayId = (foundDisplays.firstOrNull { it.primary } ?: foundDisplays.first()).id
             }
-            if (!info.permissions.screenRecording && info.hostname.isNotBlank()) {
+            if (!info.permissions.screenRecording && info.hostname.isNotBlank() && isInDesktopSession) {
                 streamStatus = StreamStatus.PermissionDenied
                 streamError = "Screen Recording permission required on ${info.hostname}"
             }
@@ -313,22 +487,131 @@ class RemoteAppState(
             refreshDesktopPreviews()
         } catch (e: Exception) {
             hostError = e.message ?: "Unable to reach host"
-            streamStatus = StreamStatus.Error
-            streamError = hostError
+            if (isInDesktopSession) {
+                streamStatus = StreamStatus.Error
+                streamError = hostError
+            }
         } finally {
             isRefreshingHost = false
         }
     }
 
+    fun requestHostPermission(permission: String) {
+        if (hostUrl.isBlank()) {
+            showToast("No host configured")
+            return
+        }
+        scope.launch {
+            runCatching { client.requestHostPermission(hostUrl, permission, openSettings = true) }
+                .onSuccess { ok ->
+                    if (ok) {
+                        showToast("Permission prompt sent to host")
+                        delay(1000L)
+                        refreshHostInfo()
+                    } else {
+                        showToast("Host does not support remote permission request")
+                    }
+                }
+                .onFailure { err ->
+                    showToast("Permission request failed: ${err.message}")
+                }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Settings & Diagnostics Sync (with graceful 404 fallback)
+    // -------------------------------------------------------------------------
+    fun loadRemoteSettings() {
+        if (hostUrl.isBlank()) return
+        scope.launch {
+            runCatching { client.getSettings(hostUrl) }
+                .onSuccess { remote ->
+                    if (remote == null) {
+                        remoteSettingsSupported = false
+                    } else {
+                        remoteSettingsSupported = true
+                        allowPeerView = remote.allowPeerView
+                        allowPeerControl = remote.allowPeerControl
+                        val merged = localSettings.mergeRemote(remote)
+                        localSettings = merged
+                        storage.saveLocalSettings(merged)
+                        targetFps = merged.defaultFps
+                    }
+                }
+        }
+    }
+
+    fun updateSettings(
+        syncToHost: Boolean = true,
+        transform: (LocalAppSettings) -> LocalAppSettings,
+    ) {
+        val next = transform(localSettings)
+        localSettings = next
+        storage.saveLocalSettings(next)
+        targetFps = next.defaultFps
+        touchMode = TouchInputMode.fromWire(next.defaultTouchMode)
+
+        if (syncToHost && hostUrl.isNotBlank()) {
+            scope.launch {
+                isSyncingSettings = true
+                runCatching {
+                    client.patchSettings(
+                        hostUrl,
+                        next.toRemoteSettings(
+                            allowPeerView = allowPeerView,
+                            allowPeerControl = allowPeerControl,
+                        ),
+                    )
+                }.onSuccess { resp ->
+                    if (resp == null) {
+                        remoteSettingsSupported = false
+                    } else {
+                        remoteSettingsSupported = true
+                    }
+                }
+                isSyncingSettings = false
+            }
+        }
+    }
+
+    fun loadDiagnostics() {
+        if (hostUrl.isBlank()) {
+            hostDiagnostics = null
+            diagnosticsError = "No host configured"
+            return
+        }
+        scope.launch {
+            isLoadingDiagnostics = true
+            diagnosticsError = null
+            diagnosticsUnsupported = false
+            runCatching { client.getDiagnostics(hostUrl) }
+                .onSuccess { diag ->
+                    if (diag == null) {
+                        diagnosticsUnsupported = true
+                        hostDiagnostics = null
+                    } else {
+                        hostDiagnostics = diag
+                    }
+                }
+                .onFailure { err ->
+                    diagnosticsError = err.message ?: "Unable to fetch host diagnostics"
+                }
+            isLoadingDiagnostics = false
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stream Controls (Audio, Curtain, Read-Only, Codec, Display)
+    // -------------------------------------------------------------------------
     fun selectDisplay(displayId: String) {
         if (selectedDisplayId == displayId) return
         selectedDisplayId = displayId
-        connectStream()
+        if (isInDesktopSession) connectStream()
     }
 
     fun selectFps(fps: Int) {
         targetFps = fps.coerceIn(5, 60)
-        connectStream()
+        if (isInDesktopSession) connectStream()
     }
 
     fun selectCodec(codec: String) {
@@ -336,7 +619,7 @@ class RemoteAppState(
         if (codecPreference == clean) return
         codecPreference = clean
         steppedDownToJpeg = (clean == "jpeg")
-        connectStream()
+        if (isInDesktopSession) connectStream()
     }
 
     fun toggleTouchMode() {
@@ -347,13 +630,71 @@ class RemoteAppState(
         }
     }
 
+    fun toggleReadOnly() {
+        isReadOnly = !isReadOnly
+        showToast(if (isReadOnly) "Read-only mode enabled" else "Interactive control enabled")
+    }
+
+    fun toggleSessionAudio() {
+        sessionAudioEnabled = !sessionAudioEnabled
+        if (sessionAudioEnabled) {
+            connectAudioStream()
+            showToast("Remote audio enabled")
+        } else {
+            audioPlayer.stop()
+            client.disconnectDesktopAudio()
+            showToast("Remote audio muted")
+        }
+    }
+
+    fun toggleSessionCurtain() {
+        val next = !sessionCurtainEnabled
+        sessionCurtainEnabled = next
+        val sent = client.sendCurtainMode(next)
+        if (sent) {
+            showToast(if (next) "Privacy curtain enabled" else "Privacy curtain disabled")
+        } else {
+            showToast("Curtain preference updated")
+        }
+    }
+
     fun requestStreamRefresh() {
-        if (!client.sendRefreshStream()) {
+        if (!client.sendRefreshStream() && isInDesktopSession) {
             connectStream()
         }
     }
 
+    private fun connectAudioStream() {
+        if (!isInDesktopSession || hostUrl.isBlank()) return
+        audioPlayer.setMuted(false)
+        audioPlayer.start()
+        client.connectDesktopAudio(
+            baseUrl = hostUrl,
+            displayId = selectedDisplayId,
+            target = activeDesktopTarget,
+            callbacks = AudioStreamCallbacks(
+                onFormat = { rate, channels ->
+                    audioPlayer.configure(rate, channels)
+                },
+                onPcmFrame = { pcm ->
+                    audioPlayer.enqueuePcmFrame(pcm)
+                },
+                onClosed = {
+                    // Keep player quiet until reopened
+                },
+                onError = {
+                    // Audio is optional; never disrupt video/control stream
+                },
+            ),
+        )
+    }
+
     fun connectStream(overrideCodec: String? = null) {
+        if (hostUrl.isBlank()) {
+            streamStatus = StreamStatus.Error
+            streamError = "No host configured"
+            return
+        }
         wireVideoControllerCallbacks()
         val requestedCodec = overrideCodec ?: when (codecPreference) {
             "auto" -> if (DesktopVideoDecoderController.supportsHardwareHevc) "auto" else "h264"
@@ -369,7 +710,7 @@ class RemoteAppState(
             baseUrl = hostUrl,
             displayId = selectedDisplayId,
             codec = requestedCodec,
-            quality = "auto",
+            quality = qualityPreset.wireValue,
             fps = targetFps,
             target = activeDesktopTarget,
             callbacks = V2StreamCallbacks(
@@ -383,6 +724,11 @@ class RemoteAppState(
                         if ((vaultItems.isEmpty() || vaultError != null) && !isLoadingVault) {
                             loadVaultItems()
                         }
+                    }
+                },
+                onControlOpen = {
+                    if (sessionCurtainEnabled) {
+                        client.sendCurtainMode(true)
                     }
                 },
                 onCodecConfig = { header, config ->
@@ -472,6 +818,10 @@ class RemoteAppState(
     }
 
     fun probeAndMatchAutofill() {
+        if (hostUrl.isBlank()) {
+            autofillError = "No host configured"
+            return
+        }
         scope.launch {
             isProbingAutofill = true
             autofillError = null
@@ -603,6 +953,11 @@ class RemoteAppState(
     // Vault & TOTP & Audit
     // -------------------------------------------------------------------------
     fun loadVaultItems() {
+        if (hostUrl.isBlank()) {
+            vaultItems = emptyList()
+            vaultError = null
+            return
+        }
         scope.launch {
             isLoadingVault = true
             vaultError = null
@@ -619,6 +974,7 @@ class RemoteAppState(
     }
 
     fun refreshTotp(itemId: String) {
+        if (hostUrl.isBlank()) return
         scope.launch {
             runCatching { client.getVaultItemTotp(hostUrl, itemId) }.onSuccess { resp ->
                 if (resp.code.isNotBlank()) {
@@ -663,6 +1019,19 @@ class RemoteAppState(
         }
     }
 
+    fun updateVaultItem(id: String, req: UpdateVaultItemRequest, onSuccess: () -> Unit) {
+        scope.launch {
+            try {
+                client.updateVaultItem(hostUrl, id, req)
+                showToast("Updated credential")
+                onSuccess()
+                loadVaultItems()
+            } catch (e: Exception) {
+                showToast("Update failed: ${e.message}")
+            }
+        }
+    }
+
     fun deleteVaultItem(item: VaultItem) {
         scope.launch {
             try {
@@ -680,11 +1049,13 @@ class RemoteAppState(
         return client.revealVaultItem(hostUrl, itemId)
     }
 
-    fun notifyCopied(label: String) {
-        showToast("Copied $label")
+    fun notifyCopied(label: String, clearAfterSeconds: Int = 0) {
+        val suffix = if (clearAfterSeconds > 0) " (auto-clears in ${clearAfterSeconds}s)" else ""
+        showToast("Copied $label$suffix")
     }
 
     fun loadAuditEvents() {
+        if (hostUrl.isBlank()) return
         scope.launch {
             isLoadingAudit = true
             try {
@@ -736,17 +1107,18 @@ class RemoteAppState(
                 val bootstrap = client.joinViaPairingUri(parsed.rawUri)
                 lastBootstrap = bootstrap
                 val targetHost = bootstrap.hostUrl.ifBlank { parsed.hostUrl }
+                val inviterLabel = bootstrap.inviterName.ifBlank { parsed.hostname.ifBlank { hostDisplayLabel(targetHost) } }
                 activeDesktopTarget = null
-                activeComputerName = null
-                hostUrl = client.saveHostUrl(targetHost)
+                activeComputerName = inviterLabel
+                hostUrl = client.saveHostUrl(targetHost, name = inviterLabel)
+                savedHosts = storage.getSavedHosts()
                 if (bootstrap.peers.isNotEmpty()) {
                     meshPeers = bootstrap.peers
                 }
-                val inviterLabel = bootstrap.inviterName.ifBlank { parsed.hostname.ifBlank { hostUrl } }
                 showToast("已加入组网 · $inviterLabel")
                 showPairingModal = false
                 pendingPairingUri = null
-                refreshAllAndConnect()
+                refreshMetadataOnly()
                 onSuccess(bootstrap)
             } catch (e: Exception) {
                 meshJoinError = e.message ?: "扫码组网失败，请检查网络或邀请有效期"
@@ -758,6 +1130,11 @@ class RemoteAppState(
     }
 
     fun refreshMeshPeers() {
+        if (hostUrl.isBlank()) {
+            meshPeers = emptyList()
+            meshPeersError = null
+            return
+        }
         scope.launch {
             isLoadingMeshPeers = true
             meshPeersError = null
@@ -774,10 +1151,13 @@ class RemoteAppState(
 
     fun refreshDesktopPreviews() {
         val baseUrl = hostUrl
+        if (baseUrl.isBlank()) {
+            previewFrames.clear()
+            return
+        }
         val primaryOnline = hostError == null && (streamStatus == StreamStatus.Connected || hostInfo != null)
         val meshList = syncedMeshComputers
 
-        // Drop cached thumbnails for computers that are no longer online
         val validOnlineKeys = buildSet {
             if (primaryOnline) add("primary")
             meshList.forEach { peer ->
@@ -841,17 +1221,11 @@ class RemoteAppState(
             (activeNode.isNotEmpty() && (peer.peerId.equals(activeNode, ignoreCase = true) || peer.id.equals(activeNode, ignoreCase = true)))
 
         if (isActivePeer) {
-            if (activeDesktopTarget != null) {
-                selectDesktopTarget(target = null, name = peer.displayName)
-            } else if (streamStatus != StreamStatus.Connected) {
-                refreshAllAndConnect()
-            }
+            selectDesktopTarget(target = null, name = peer.displayName)
             onOpenDesktop()
             return
         }
 
-        // Route online Pebble Mesh computers directly through the connected Mesh gateway proxy
-        // using ?target=<desktopTarget> — no standalone :7890 daemon required on the remote computer.
         val meshTarget = peer.resolvedDesktopTarget
         if (peer.online && meshTarget.isNotBlank()) {
             selectDesktopTarget(target = meshTarget, name = peer.displayName)
@@ -882,11 +1256,12 @@ class RemoteAppState(
                 val info = client.getInfo(targetUrl)
                 previewFrames.clear()
                 activeDesktopTarget = null
-                activeComputerName = null
-                hostUrl = client.saveHostUrl(targetUrl)
+                activeComputerName = peer.displayName
+                hostUrl = client.saveHostUrl(targetUrl, name = peer.displayName)
+                savedHosts = storage.getSavedHosts()
                 hostInfo = info
                 peerSwitchStatusMessage = null
-                refreshAllAndConnect()
+                refreshMetadataOnly()
                 onOpenDesktop()
             } catch (_: Exception) {
                 val shortAddr = targetUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
@@ -908,7 +1283,7 @@ class RemoteAppState(
                 if (ok) {
                     val removed = meshPeers.firstOrNull { it.id == id }
                     meshPeers = meshPeers.filterNot { it.id == id }
-                    showToast("已移除设备 · ${removed?.deviceName?.ifBlank { id } ?: id}")
+                    showToast("已移除设备 · ${removed?.displayName ?: id}")
                     refreshMeshPeers()
                 } else {
                     showToast("移除设备失败")

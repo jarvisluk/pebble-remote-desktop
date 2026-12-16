@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,8 +34,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -48,6 +52,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
@@ -59,6 +73,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvislu.pebbleremotedesktop.data.DisplayInfo
+import com.jarvislu.pebbleremotedesktop.data.KeepScreenOnEffect
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.data.StreamStatus
 import com.jarvislu.pebbleremotedesktop.data.TouchInputMode
@@ -70,6 +85,7 @@ import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleDimens
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
@@ -78,12 +94,25 @@ import kotlin.math.min
 fun RemoteDesktopScreen(
     state: RemoteAppState,
     onExitSession: (() -> Unit)? = null,
+    onOpenDiagnostics: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var showKeyboardBar by remember { mutableStateOf(false) }
     var showDisplayMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+
+    // Keep screen awake during active remote desktop sessions
+    KeepScreenOnEffect(enabled = true)
+
+    // On-demand streaming: connect on enter, disconnect on exit
+    DisposableEffect(Unit) {
+        state.enterDesktopSession()
+        onDispose {
+            state.exitDesktopSession()
+        }
+    }
 
     // Pinch-to-zoom & pan state
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -117,7 +146,6 @@ fun RemoteDesktopScreen(
         val ch = containerSize.height.toFloat()
         if (cw <= 0f || ch <= 0f) return null
 
-        // Invert graphicsLayer(scaleX, scaleY, translationX, translationY) centered at (cw/2, ch/2)
         val cx = cw / 2f
         val cy = ch / 2f
         val contentX = (screenOffset.x - panOffset.x - cx) / zoomScale + cx
@@ -160,14 +188,47 @@ fun RemoteDesktopScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(p.stage),
+            .background(p.stage)
+            .onPreviewKeyEvent { keyEvent ->
+                if (state.isReadOnly || showKeyboardBar || keyEvent.type != KeyEventType.KeyDown) {
+                    return@onPreviewKeyEvent false
+                }
+                val mappedKey = mapHardwareKey(keyEvent.key)
+                if (mappedKey != null) {
+                    state.client.sendKey(
+                        key = mappedKey,
+                        shift = keyEvent.isShiftPressed,
+                        ctrl = keyEvent.isCtrlPressed,
+                        alt = keyEvent.isAltPressed,
+                        meta = keyEvent.isMetaPressed,
+                    )
+                    return@onPreviewKeyEvent true
+                }
+                val codePoint = keyEvent.utf16CodePoint
+                if (codePoint >= 32) {
+                    val ch = codePoint.toChar().toString()
+                    if (keyEvent.isCtrlPressed || keyEvent.isAltPressed || keyEvent.isMetaPressed) {
+                        state.client.sendKey(
+                            key = ch,
+                            shift = keyEvent.isShiftPressed,
+                            ctrl = keyEvent.isCtrlPressed,
+                            alt = keyEvent.isAltPressed,
+                            meta = keyEvent.isMetaPressed,
+                        )
+                    } else {
+                        state.client.sendTypeText(ch)
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                false
+            },
     ) {
         // Native Hardware V2 Desktop Viewport (MediaCodec TextureView + StillJPEG fallback)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { containerSize = it }
-                .pointerInput(state.frameWidth, state.frameHeight, state.touchMode) {
+                .pointerInput(state.frameWidth, state.frameHeight, state.touchMode, state.isReadOnly, state.trackpadSensitivity) {
                     val slopPx = viewConfiguration.touchSlop
                     val longPressMs = 450L
                     val doubleTapMs = 300L
@@ -187,8 +248,7 @@ fun RemoteDesktopScreen(
                             val pressed = event.changes.filter { it.pressed }
 
                             if (pressed.size >= 2) {
-                                // Cancel any active 1-finger mouse drag before switching to 2-finger gesture
-                                if (isDragging && state.touchMode == TouchInputMode.Direct) {
+                                if (isDragging && state.touchMode == TouchInputMode.Direct && !state.isReadOnly) {
                                     lastDragNorm?.let { (nx, ny) ->
                                         state.client.sendMouseUp(nx, ny, button = "left")
                                     }
@@ -206,8 +266,7 @@ fun RemoteDesktopScreen(
                                     val nextScale = (zoomScale * zoomChange).coerceIn(1f, 4f)
                                     zoomScale = nextScale
                                     panOffset = clampPan(panOffset + panChange, nextScale)
-                                } else if (panChange != Offset.Zero) {
-                                    // 2-finger drag at 1x zoom -> smooth remote scroll
+                                } else if (panChange != Offset.Zero && !state.isReadOnly) {
                                     val scrollTarget = if (state.touchMode == TouchInputMode.Trackpad) {
                                         cursorNormX.toDouble() to cursorNormY.toDouble()
                                     } else {
@@ -216,8 +275,8 @@ fun RemoteDesktopScreen(
                                     state.client.sendScroll(
                                         nx = scrollTarget.first,
                                         ny = scrollTarget.second,
-                                        deltaX = (panChange.x * 0.35).toDouble(),
-                                        deltaY = (panChange.y * 0.35).toDouble(),
+                                        deltaX = panChange.x * 0.35,
+                                        deltaY = panChange.y * 0.35,
                                     )
                                 }
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
@@ -225,8 +284,7 @@ fun RemoteDesktopScreen(
                             }
 
                             if (pressed.isEmpty()) {
-                                // All fingers lifted
-                                if (!isMultiTouch) {
+                                if (!isMultiTouch && !state.isReadOnly) {
                                     val upTime = System.currentTimeMillis()
                                     if (isDragging) {
                                         if (state.touchMode == TouchInputMode.Direct) {
@@ -273,6 +331,16 @@ fun RemoteDesktopScreen(
                             if (!isMultiTouch && pressed.size == 1) {
                                 val change = pressed.first()
                                 val pos = change.position
+                                if (state.isReadOnly) {
+                                    if (zoomScale > 1.03f) {
+                                        val delta = pos - lastSinglePos
+                                        lastSinglePos = pos
+                                        panOffset = clampPan(panOffset + delta, zoomScale)
+                                        change.consume()
+                                    }
+                                    continue
+                                }
+
                                 val distFromDown = hypot(
                                     (pos.x - downPos.x).toDouble(),
                                     (pos.y - downPos.y).toDouble(),
@@ -306,7 +374,7 @@ fun RemoteDesktopScreen(
                                     if (state.touchMode == TouchInputMode.Trackpad) {
                                         val cw = containerSize.width.toFloat().coerceAtLeast(1f)
                                         val ch = containerSize.height.toFloat().coerceAtLeast(1f)
-                                        val gain = 1.35f / zoomScale.coerceAtLeast(1f)
+                                        val gain = state.trackpadSensitivity / zoomScale.coerceAtLeast(1f)
                                         cursorNormX = (cursorNormX + (delta.x / cw) * gain).coerceIn(0f, 1f)
                                         cursorNormY = (cursorNormY + (delta.y / ch) * gain).coerceIn(0f, 1f)
                                         state.client.sendMouseMove(cursorNormX.toDouble(), cursorNormY.toDouble())
@@ -337,7 +405,7 @@ fun RemoteDesktopScreen(
             )
 
             // Virtual cursor reticle in Trackpad mode
-            if (state.hasRenderedFrame && state.touchMode == TouchInputMode.Trackpad) {
+            if (state.hasRenderedFrame && state.touchMode == TouchInputMode.Trackpad && !state.isReadOnly) {
                 val cursorScreen = normalizedToScreenOffset(cursorNormX, cursorNormY)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawCircle(
@@ -369,14 +437,14 @@ fun RemoteDesktopScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 10.dp, vertical = 10.dp)
                 .fillMaxWidth()
                 .clip(PebbleDimens.pillShape)
-                .background(p.card.copy(alpha = 0.88f))
+                .background(p.card.copy(alpha = 0.90f))
                 .border(0.75.dp, p.s2, PebbleDimens.pillShape)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (onExitSession != null) {
                 ToolbarIconButton(
@@ -393,8 +461,11 @@ fun RemoteDesktopScreen(
             }
 
             Column(modifier = Modifier.weight(1f)) {
+                val displayTitle = state.activeComputerName?.takeIf { it.isNotBlank() }
+                    ?: state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
+                    ?: "Pebble Host"
                 Text(
-                    text = state.hostInfo?.hostname?.ifBlank { "Pebble Host" } ?: "Pebble Host",
+                    text = displayTitle,
                     color = p.text,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -415,7 +486,8 @@ fun RemoteDesktopScreen(
                     val telemetryText = when (state.streamStatus) {
                         StreamStatus.Connected -> {
                             val rttPart = if (state.rttMs >= 0) " · ${state.rttMs}ms" else ""
-                            "${state.activeCodec} · ${state.measuredFps}fps$rttPart"
+                            val roPart = if (state.isReadOnly) " · RO" else ""
+                            "${state.activeCodec} · ${state.measuredFps}fps$rttPart$roPart"
                         }
                         StreamStatus.Connecting -> "V2 Connecting…"
                         StreamStatus.PermissionDenied -> "Screen Denied"
@@ -431,15 +503,6 @@ fun RemoteDesktopScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (state.frameWidth > 0 && state.frameHeight > 0 && state.streamStatus == StreamStatus.Connected) {
-                        Text(
-                            text = "${state.frameWidth}×${state.frameHeight}",
-                            color = p.mute,
-                            fontSize = 10.sp,
-                            fontFamily = MonoFont,
-                            maxLines = 1,
-                        )
-                    }
                 }
             }
 
@@ -467,12 +530,7 @@ fun RemoteDesktopScreen(
                     containerColor = p.card,
                 ) {
                     val list = state.displays.ifEmpty {
-                        listOf(
-                            DisplayInfo(
-                                id = "main",
-                                name = "Primary Display",
-                            ),
-                        )
+                        listOf(DisplayInfo(id = "main", name = "Primary Display"))
                     }
                     list.forEach { d ->
                         DropdownMenuItem(
@@ -492,11 +550,11 @@ fun RemoteDesktopScreen(
                 }
             }
 
-            // V2 Codec / Refresh Selector
+            // V2 Codec Selector
             Box {
                 ToolbarIconButton(
                     iconRes = PebbleIcons.Tune,
-                    contentDescription = "V2 Codec & Stream",
+                    contentDescription = "V2 Codec",
                     onClick = { showQualityMenu = true },
                 )
                 DropdownMenu(
@@ -524,19 +582,6 @@ fun RemoteDesktopScreen(
                             },
                         )
                     }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "Refresh Keyframe",
-                                color = p.text2,
-                                fontSize = 13.sp,
-                            )
-                        },
-                        onClick = {
-                            showQualityMenu = false
-                            state.requestStreamRefresh()
-                        },
-                    )
                 }
             }
 
@@ -555,7 +600,7 @@ fun RemoteDesktopScreen(
                     .background(p.lilac)
                     .border(0.75.dp, p.lilacInk.copy(alpha = 0.55f), PebbleDimens.pillShape)
                     .clickable { state.openSmartAutofill() }
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -568,9 +613,81 @@ fun RemoteDesktopScreen(
                 Text(
                     text = "Autofill",
                     color = p.lilacInk,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
+            }
+
+            // More (•••) Session Menu: Audio, Curtain, Read-Only, Refresh Keyframe, Diagnostics
+            Box {
+                ToolbarIconButton(
+                    iconRes = PebbleIcons.MoreVert,
+                    contentDescription = "More Session Options",
+                    active = state.sessionAudioEnabled || state.sessionCurtainEnabled || state.isReadOnly,
+                    onClick = { showMoreMenu = true },
+                )
+                DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false },
+                    containerColor = p.card,
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (state.sessionAudioEnabled) "Remote Audio: On" else "Remote Audio: Off",
+                                color = if (state.sessionAudioEnabled) p.brand else p.text,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            state.toggleSessionAudio()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (state.sessionCurtainEnabled) "Privacy Curtain: On" else "Privacy Curtain: Off",
+                                color = if (state.sessionCurtainEnabled) p.brand else p.text,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            state.toggleSessionCurtain()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (state.isReadOnly) "Read-Only Mode: On" else "Read-Only Mode: Off",
+                                color = if (state.isReadOnly) p.busy else p.text,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            state.toggleReadOnly()
+                        },
+                    )
+                    HorizontalDivider(color = p.s2)
+                    DropdownMenuItem(
+                        text = { Text("Refresh Keyframe", color = p.text, fontSize = 13.sp) },
+                        onClick = {
+                            showMoreMenu = false
+                            state.requestStreamRefresh()
+                        },
+                    )
+                    if (onOpenDiagnostics != null) {
+                        DropdownMenuItem(
+                            text = { Text("Diagnostics", color = p.text, fontSize = 13.sp) },
+                            onClick = {
+                                showMoreMenu = false
+                                onOpenDiagnostics()
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -596,7 +713,7 @@ fun RemoteDesktopScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = String.format("%.1f× · Reset", zoomScale),
+                    text = String.format(Locale.US, "%.1f× · Reset", zoomScale),
                     color = p.brand,
                     fontSize = 11.sp,
                     fontFamily = MonoFont,
@@ -605,11 +722,13 @@ fun RemoteDesktopScreen(
             }
         }
 
-        // Floating Soft Keyboard & Modifier Bar
+        // Floating Soft Keyboard & Modifier Bar with imePadding()
         AnimatedVisibility(
             visible = showKeyboardBar,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
             Column(
@@ -632,14 +751,14 @@ fun RemoteDesktopScreen(
                     ModifierKeyChip("⌥ Alt", modAlt) { modAlt = !modAlt }
                     ModifierKeyChip("⇧ Shift", modShift) { modShift = !modShift }
 
-                    SpecialKeyChip("Esc") { state.client.sendKey("Escape", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("Tab") { state.client.sendKey("Tab", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("Enter") { state.client.sendKey("Enter", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("Bksp") { state.client.sendKey("Backspace", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("↑") { state.client.sendKey("ArrowUp", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("↓") { state.client.sendKey("ArrowDown", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("←") { state.client.sendKey("ArrowLeft", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("→") { state.client.sendKey("ArrowRight", modShift, modCtrl, modAlt, modCmd) }
+                    SpecialKeyChip("Esc") { if (!state.isReadOnly) state.client.sendKey("Escape", modShift, modCtrl, modAlt, modCmd) }
+                    SpecialKeyChip("Tab") { if (!state.isReadOnly) state.client.sendKey("Tab", modShift, modCtrl, modAlt, modCmd) }
+                    SpecialKeyChip("Enter") { if (!state.isReadOnly) state.client.sendKey("Enter", modShift, modCtrl, modAlt, modCmd) }
+                    SpecialKeyChip("Bksp") { if (!state.isReadOnly) state.client.sendKey("Backspace", modShift, modCtrl, modAlt, modCmd) }
+                    SpecialKeyChip("↑") { if (!state.isReadOnly) state.client.sendKey("ArrowUp", modShift, modCtrl, modAlt, modCmd) }
+                    SpecialKeyChip("↓") { if (!state.isReadOnly) state.client.sendKey("ArrowDown", modShift, modCtrl, modAlt, modCmd) }
+                    SpecialKeyChip("←") { if (!state.isReadOnly) state.client.sendKey("ArrowLeft", modShift, modCtrl, modAlt, modCmd) }
+                    SpecialKeyChip("→") { if (!state.isReadOnly) state.client.sendKey("ArrowRight", modShift, modCtrl, modAlt, modCmd) }
                 }
 
                 Row(
@@ -656,7 +775,7 @@ fun RemoteDesktopScreen(
                     ) {
                         if (typedBuffer.isEmpty()) {
                             Text(
-                                text = "Type text to send via V2 HID…",
+                                text = if (state.isReadOnly) "Read-only mode active" else "Type text to send via V2 HID…",
                                 color = p.mute,
                                 fontSize = 13.sp,
                             )
@@ -664,13 +783,14 @@ fun RemoteDesktopScreen(
                         BasicTextField(
                             value = typedBuffer,
                             onValueChange = { typedBuffer = it },
+                            enabled = !state.isReadOnly,
                             singleLine = true,
                             textStyle = TextStyle(color = p.text, fontSize = 14.sp),
                             cursorBrush = SolidColor(p.brand),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
                                 onSend = {
-                                    if (typedBuffer.isNotEmpty()) {
+                                    if (!state.isReadOnly && typedBuffer.isNotEmpty()) {
                                         if (modCmd || modCtrl || modAlt) {
                                             state.client.sendKey(typedBuffer.last().toString(), modShift, modCtrl, modAlt, modCmd)
                                         } else {
@@ -688,7 +808,7 @@ fun RemoteDesktopScreen(
                         modifier = Modifier
                             .clip(PebbleDimens.rowShape)
                             .background(p.brand)
-                            .clickable {
+                            .clickable(enabled = !state.isReadOnly) {
                                 if (typedBuffer.isNotEmpty()) {
                                     if (modCmd || modCtrl || modAlt) {
                                         state.client.sendKey(typedBuffer.last().toString(), modShift, modCtrl, modAlt, modCmd)
@@ -713,6 +833,23 @@ fun RemoteDesktopScreen(
             }
         }
     }
+}
+
+private fun mapHardwareKey(key: Key): String? = when (key) {
+    Key.Enter, Key.NumPadEnter -> "Enter"
+    Key.Backspace -> "Backspace"
+    Key.Delete -> "Delete"
+    Key.Tab -> "Tab"
+    Key.Escape -> "Escape"
+    Key.DirectionUp -> "ArrowUp"
+    Key.DirectionDown -> "ArrowDown"
+    Key.DirectionLeft -> "ArrowLeft"
+    Key.DirectionRight -> "ArrowRight"
+    Key.MoveHome -> "Home"
+    Key.MoveEnd -> "End"
+    Key.PageUp -> "PageUp"
+    Key.PageDown -> "PageDown"
+    else -> null
 }
 
 @Composable
@@ -747,7 +884,7 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
         )
         Text(
             text = state.streamError
-                ?: "V2 HEVC/H.264 stream from ${state.hostUrl}",
+                ?: "V2 HEVC/H.264 stream from ${state.hostUrl.ifBlank { "unconfigured host" }}",
             color = p.text2,
             fontSize = 13.sp,
         )
@@ -800,7 +937,7 @@ private fun ModifierKeyChip(label: String, active: Boolean, onClick: () -> Unit)
     ) {
         Text(
             text = label,
-            color = if (active) p.eye else p.text,
+            color = if (active) p.eye else p.text2,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -813,15 +950,14 @@ private fun SpecialKeyChip(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(p.s2)
+            .background(p.s1)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Text(
             text = label,
-            color = p.text2,
+            color = p.text,
             fontSize = 12.sp,
-            fontFamily = MonoFont,
             fontWeight = FontWeight.Medium,
         )
     }
