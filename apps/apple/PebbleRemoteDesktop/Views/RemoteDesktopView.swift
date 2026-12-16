@@ -128,7 +128,7 @@ private struct RemoteDesktopStageContent: View {
                                 .truncationMode(.tail)
                             if session.isConnected {
                                 Text(telemetryCompact)
-                                    .font(PebbleTheme.monoFont(10, weight: .semibold))
+                                    .font(AppFont.mono(.caption, weight: .semibold))
                                     .foregroundStyle(stageAccent)
                                     .lineLimit(1)
                                     .fixedSize(horizontal: true, vertical: false)
