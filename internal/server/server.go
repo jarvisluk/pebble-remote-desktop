@@ -1,0 +1,244 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"strings"
+
+	"github.com/jarvisluk/pebble-kit/autofill"
+	"github.com/jarvisluk/pebble-kit/desktop"
+	"github.com/jarvisluk/pebble-kit/vault"
+	"github.com/jarvisluk/pebble-remote/internal/bridge"
+)
+
+const (
+	AppName        = "pebble-remote"
+	DefaultVersion = "0.1.0"
+)
+
+// PermissionsSummary reports OS privacy permissions needed for capture and input.
+type PermissionsSummary struct {
+	ScreenRecording bool `json:"screenRecording"`
+	Accessibility   bool `json:"accessibility"`
+}
+
+// DisplayInfo describes a physical or virtual display available for streaming.
+type DisplayInfo struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Primary bool   `json:"primary"`
+}
+
+// Config configures the pebble-remote HTTP/WebSocket server.
+type Config struct {
+	Version  string
+	NodeID   string
+	Hostname string
+	Desktop  *desktop.Engine
+	Vault    *vault.Service
+	Autofill *autofill.Engine
+	Prober   autofill.ContextProber
+	Audit    *bridge.RingAuditSink
+	UI       fs.FS
+
+	// Optional overrides for deterministic testing.
+	PermissionsFn func(ctx context.Context) PermissionsSummary
+	DisplaysFn    func(ctx context.Context) []DisplayInfo
+}
+
+// Server serves the pebble-remote REST API, desktop WebSocket stream, and embedded UI.
+type Server struct {
+	version       string
+	nodeID        string
+	hostname      string
+	desktop       *desktop.Engine
+	vault         *vault.Service
+	autofill      *autofill.Engine
+	prober        autofill.ContextProber
+	audit         *bridge.RingAuditSink
+	uiFS          fs.FS
+	permissionsFn func(ctx context.Context) PermissionsSummary
+	displaysFn    func(ctx context.Context) []DisplayInfo
+	mux           *http.ServeMux
+}
+
+// New constructs a Server with all API routes and optional embedded static UI.
+func New(cfg Config) *Server {
+	version := strings.TrimSpace(cfg.Version)
+	if version == "" {
+		version = DefaultVersion
+	}
+	hostname := strings.TrimSpace(cfg.Hostname)
+	if hostname == "" {
+		if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
+			hostname = strings.TrimSpace(h)
+		} else {
+			hostname = "localhost"
+		}
+	}
+	nodeID := strings.TrimSpace(cfg.NodeID)
+	if nodeID == "" {
+		nodeID = hostname
+	}
+
+	s := &Server{
+		version:       version,
+		nodeID:        nodeID,
+		hostname:      hostname,
+		desktop:       cfg.Desktop,
+		vault:         cfg.Vault,
+		autofill:      cfg.Autofill,
+		prober:        cfg.Prober,
+		audit:         cfg.Audit,
+		uiFS:          cfg.UI,
+		permissionsFn: cfg.PermissionsFn,
+		displaysFn:    cfg.DisplaysFn,
+		mux:           http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+// Handler returns the root http.Handler wrapped with localhost CORS support.
+func (s *Server) Handler() http.Handler {
+	return localhostCORSMiddleware(s.mux)
+}
+
+func (s *Server) registerRoutes() {
+	// Health & Host Info
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/info", s.handleInfo)
+
+	// Desktop Capture & HID Streaming
+	s.mux.HandleFunc("GET /api/desktop/displays", s.handleDesktopDisplays)
+	s.mux.HandleFunc("GET /api/desktop/frame", s.handleDesktopFrame)
+	s.mux.HandleFunc("GET /ws/desktop", s.handleDesktopWS)
+
+	// Vault CRUD & TOTP (strictly redacted metadata)
+	s.mux.HandleFunc("GET /api/vault/items", s.handleVaultListItems)
+	s.mux.HandleFunc("POST /api/vault/items", s.handleVaultCreateItem)
+	s.mux.HandleFunc("DELETE /api/vault/items/{id}", s.handleVaultDeleteItem)
+	s.mux.HandleFunc("GET /api/vault/items/{id}/totp", s.handleVaultItemTOTP)
+
+	// Zero-Clipboard Autofill
+	s.mux.HandleFunc("POST /api/autofill/probe", s.handleAutofillProbe)
+	s.mux.HandleFunc("POST /api/autofill/match", s.handleAutofillMatch)
+	s.mux.HandleFunc("POST /api/autofill/challenge", s.handleAutofillChallenge)
+	s.mux.HandleFunc("POST /api/autofill/execute", s.handleAutofillExecute)
+	s.mux.HandleFunc("GET /api/autofill/audit", s.handleAutofillAudit)
+
+	// Embedded Web UI
+	if s.uiFS != nil {
+		if sub, err := fs.Sub(s.uiFS, "static"); err == nil {
+			s.mux.Handle("/", http.FileServer(http.FS(sub)))
+		} else {
+			s.mux.Handle("/", http.FileServer(http.FS(s.uiFS)))
+		}
+	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"app":     AppName,
+		"version": s.version,
+	})
+}
+
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	perms := s.getPermissions(ctx)
+	displays := s.getDisplays(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"hostname":    s.hostname,
+		"os":          runtime.GOOS,
+		"arch":        runtime.GOARCH,
+		"nodeId":      s.nodeID,
+		"permissions": perms,
+		"displays":    displays,
+	})
+}
+
+func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
+	if s.permissionsFn != nil {
+		return s.permissionsFn(ctx)
+	}
+	var out PermissionsSummary
+	resp, err := desktop.ListPermissions(ctx)
+	if err != nil || resp == nil {
+		return out
+	}
+	for _, it := range resp.Items {
+		granted := strings.EqualFold(strings.TrimSpace(it.Status), "granted")
+		switch it.ID {
+		case "screen_recording":
+			out.ScreenRecording = granted
+		case "accessibility":
+			out.Accessibility = granted
+		}
+	}
+	return out
+}
+
+func localhostCORSMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" && isLocalhostOrigin(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isLocalhostOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func decodeJSON(r *http.Request, dst any, allowEmpty bool) error {
+	if r.Body == nil {
+		if allowEmpty {
+			return nil
+		}
+		return errors.New("request body is required")
+	}
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) && allowEmpty {
+			return nil
+		}
+		return err
+	}
+	return nil
+}

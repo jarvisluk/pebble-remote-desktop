@@ -1,0 +1,201 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jarvisluk/pebble-kit/autofill"
+	"github.com/jarvisluk/pebble-remote/internal/bridge"
+)
+
+func (s *Server) handleAutofillProbe(w http.ResponseWriter, r *http.Request) {
+	if s.prober == nil {
+		writeError(w, http.StatusServiceUnavailable, "autofill context prober is not configured")
+		return
+	}
+	focus, err := s.prober.ProbeFocus(r.Context(), autofill.ContextProbeRequest{
+		TargetNodeID:   s.nodeID,
+		IncludeURL:     true,
+		IncludeAXFocus: true,
+	})
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	isSecure := autofill.IsSecureField(focus)
+	focus.IsSecureField = isSecure
+	writeJSON(w, http.StatusOK, map[string]any{
+		"focus":         focus,
+		"isSecureField": isSecure,
+		"focusHash":     focus.FocusHash(),
+	})
+}
+
+type autofillMatchRequest struct {
+	Focus *autofill.FocusContext `json:"focus,omitempty"`
+}
+
+func (s *Server) handleAutofillMatch(w http.ResponseWriter, r *http.Request) {
+	if s.vault == nil {
+		writeError(w, http.StatusServiceUnavailable, "vault service is not configured")
+		return
+	}
+
+	var req autofillMatchRequest
+	if err := decodeJSON(r, &req, true); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+
+	var focus autofill.FocusContext
+	if req.Focus != nil && (req.Focus.App != "" || req.Focus.URL != "" || req.Focus.WindowTitle != "" || req.Focus.BundleID != "") {
+		focus = *req.Focus
+		if strings.TrimSpace(focus.TargetNodeID) == "" {
+			focus.TargetNodeID = s.nodeID
+		}
+		if focus.ProbedAt.IsZero() {
+			focus.ProbedAt = time.Now().UTC()
+		}
+	} else {
+		if s.prober == nil {
+			writeError(w, http.StatusServiceUnavailable, "autofill context prober is not configured")
+			return
+		}
+		probed, err := s.prober.ProbeFocus(r.Context(), autofill.ContextProbeRequest{
+			TargetNodeID:   s.nodeID,
+			IncludeURL:     true,
+			IncludeAXFocus: true,
+		})
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		focus = probed
+	}
+
+	items, err := s.vault.ListItems("", "", "")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	descriptors := bridge.VaultItemsToDescriptors(items)
+	match := autofill.MatchCandidates(focus, descriptors)
+	if match.Candidates == nil {
+		match.Candidates = []autofill.FillCandidate{}
+	}
+
+	isSecure := autofill.IsSecureField(focus)
+	focus.IsSecureField = isSecure
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"focus":         focus,
+		"isSecureField": isSecure,
+		"match":         match,
+	})
+}
+
+type autofillChallengeRequest struct {
+	ItemID       string                `json:"itemId"`
+	Mode         string                `json:"mode"`
+	Focus        autofill.FocusContext `json:"focus"`
+	TargetNodeID string                `json:"targetNodeId,omitempty"`
+}
+
+func (s *Server) handleAutofillChallenge(w http.ResponseWriter, r *http.Request) {
+	if s.autofill == nil {
+		writeError(w, http.StatusServiceUnavailable, "autofill engine is not configured")
+		return
+	}
+	var req autofillChallengeRequest
+	if err := decodeJSON(r, &req, false); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+
+	focus := req.Focus
+	if strings.TrimSpace(focus.TargetNodeID) == "" {
+		if strings.TrimSpace(req.TargetNodeID) != "" {
+			focus.TargetNodeID = strings.TrimSpace(req.TargetNodeID)
+		} else {
+			focus.TargetNodeID = s.nodeID
+		}
+	}
+	if focus.ProbedAt.IsZero() {
+		focus.ProbedAt = time.Now().UTC()
+	}
+
+	ch, err := s.autofill.IssueChallenge(r.Context(), focus, req.ItemID, autofill.FillMode(strings.TrimSpace(req.Mode)))
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, autofill.ErrInvalidChallenge) || errors.Is(err, autofill.ErrInvalidFillMode) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"challenge": ch,
+	})
+}
+
+type autofillExecuteRequest struct {
+	ChallengeID        string `json:"challengeId"`
+	Nonce              string `json:"nonce"`
+	ItemID             string `json:"itemId"`
+	TargetNodeID       string `json:"targetNodeId,omitempty"`
+	Mode               string `json:"mode"`
+	ConfirmedBy        string `json:"confirmedBy"`
+	Submit             bool   `json:"submit,omitempty"`
+	SubmitAfterFill    bool   `json:"submitAfterFill,omitempty"`
+	RequireSecureField *bool  `json:"requireSecureField,omitempty"`
+}
+
+func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
+	if s.autofill == nil {
+		writeError(w, http.StatusServiceUnavailable, "autofill engine is not configured")
+		return
+	}
+	var req autofillExecuteRequest
+	if err := decodeJSON(r, &req, false); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+
+	targetNode := strings.TrimSpace(req.TargetNodeID)
+	if targetNode == "" {
+		targetNode = s.nodeID
+	}
+
+	execReq := autofill.FillExecuteRequest{
+		ChallengeID:        req.ChallengeID,
+		Nonce:              req.Nonce,
+		ItemID:             req.ItemID,
+		TargetNodeID:       targetNode,
+		Mode:               autofill.FillMode(strings.TrimSpace(req.Mode)),
+		ConfirmedBy:        req.ConfirmedBy,
+		SubmitAfterFill:    req.Submit || req.SubmitAfterFill,
+		RequireSecureField: req.RequireSecureField,
+	}
+
+	res, _ := s.autofill.ExecuteFill(r.Context(), execReq)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"result": res,
+	})
+}
+
+func (s *Server) handleAutofillAudit(w http.ResponseWriter, _ *http.Request) {
+	events := []autofill.AuditEvent{}
+	if s.audit != nil {
+		events = s.audit.Events()
+		if events == nil {
+			events = []autofill.AuditEvent{}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events": events,
+	})
+}

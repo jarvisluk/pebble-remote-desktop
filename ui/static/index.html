@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pebble Remote — Desktop &amp; Zero-Clipboard Vault</title>
+  <link rel="stylesheet" href="./app.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Control Bar -->
+    <header class="topbar" role="banner">
+      <div class="topbar-group topbar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="4" width="19" height="13" rx="2.5"></rect>
+            <path d="M8 20h8"></path>
+            <path d="M12 17v3"></path>
+            <circle cx="12" cy="10.5" r="2.2"></circle>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">Pebble Remote</span>
+          <span id="host-badge" class="host-badge" title="Remote host information">Connecting…</span>
+        </div>
+      </div>
+
+      <div class="topbar-group topbar-controls">
+        <label class="control-pill" title="Select remote display">
+          <span class="control-label">Display</span>
+          <select id="display-select" aria-label="Display selector">
+            <option value="">Primary</option>
+          </select>
+        </label>
+
+        <label class="control-pill" title="Target stream frame rate">
+          <span class="control-label">FPS</span>
+          <select id="fps-select" aria-label="FPS selector">
+            <option value="15">15</option>
+            <option value="30" selected>30</option>
+            <option value="60">60</option>
+          </select>
+        </label>
+
+        <div class="status-pills" aria-label="Connection and permission status">
+          <span id="conn-pill" class="status-pill status-warn" title="Stream transport state">
+            <span class="status-dot"></span>
+            <span class="status-text">Connecting</span>
+          </span>
+          <span id="perm-screen-pill" class="status-pill status-muted" title="macOS Screen Recording permission">
+            <span class="status-dot"></span>
+            <span class="status-text">Screen</span>
+          </span>
+          <span id="perm-ax-pill" class="status-pill status-muted" title="macOS Accessibility permission">
+            <span class="status-dot"></span>
+            <span class="status-text">Accessibility</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="topbar-group topbar-actions">
+        <button id="btn-smart-autofill" class="btn btn-primary" type="button" title="Probe remote focus and match credentials (⌘⇧L / Ctrl+Shift+L)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="10" rx="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <span>Smart Autofill</span>
+          <kbd id="autofill-kbd" class="kbd-hint">⌘⇧L</kbd>
+        </button>
+
+        <button id="btn-toggle-drawer" class="btn btn-glass" type="button" aria-expanded="true" aria-controls="side-drawer" title="Toggle Vault &amp; Autofill drawer">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2L3 7v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z"></path>
+          </svg>
+          <span>Vault</span>
+        </button>
+
+        <button id="btn-fullscreen" class="btn btn-icon btn-glass" type="button" title="Toggle Fullscreen">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <polyline points="9 21 3 21 3 15"></polyline>
+            <line x1="21" y1="3" x2="14" y2="10"></line>
+            <line x1="3" y1="21" x2="10" y2="14"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Remote Desktop Viewport -->
+      <section id="viewport-pane" class="viewport-pane" aria-label="Remote desktop viewport">
+        <div class="canvas-stage">
+          <canvas id="desktop-canvas" tabindex="0" aria-label="Interactive remote desktop screen"></canvas>
+
+          <!-- Overlay for permission / disconnected / loading states -->
+          <div id="viewport-overlay" class="viewport-overlay">
+            <div class="overlay-card">
+              <div id="overlay-icon" class="overlay-icon">
+                <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                  <line x1="8" y1="21" x2="16" y2="21"></line>
+                  <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
+              </div>
+              <h2 id="overlay-title">Connecting to Remote Desktop…</h2>
+              <p id="overlay-desc">Establishing live display stream and checking host permissions.</p>
+              <div class="overlay-actions">
+                <button id="btn-overlay-retry" class="btn btn-primary" type="button">Reconnect</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtle bottom-left telemetry HUD -->
+          <div class="viewport-hud" aria-live="polite">
+            <span id="hud-resolution" class="hud-chip">—</span>
+            <span id="hud-fps" class="hud-chip">0 fps</span>
+            <span id="hud-input" class="hud-chip hud-chip-muted">Click canvas to capture input</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Slide-Over Drawer -->
+      <aside id="side-drawer" class="drawer" aria-label="Autofill, Vault, and Audit drawer">
+        <div class="drawer-header">
+          <nav class="segmented-tabs" role="tablist" aria-label="Drawer sections">
+            <button class="tab-btn active" role="tab" aria-selected="true" data-tab="autofill" id="tab-btn-autofill" type="button">Autofill</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="vault" id="tab-btn-vault" type="button">Vault</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab="audit" id="tab-btn-audit" type="button">Audit</button>
+          </nav>
+          <button id="btn-close-drawer" class="btn btn-icon btn-subtle" type="button" title="Close drawer" aria-label="Close drawer">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <div class="drawer-body">
+          <!-- Autofill Tab -->
+          <section id="tab-autofill" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-autofill">
+            <div class="panel-toolbar">
+              <button id="btn-probe-focus" class="btn btn-primary btn-sm" type="button">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <circle cx="12" cy="12" r="3"></circle>
+                  <line x1="12" y1="1" x2="12" y2="4"></line>
+                  <line x1="12" y1="20" x2="12" y2="23"></line>
+                  <line x1="1" y1="12" x2="4" y2="12"></line>
+                  <line x1="20" y1="12" x2="23" y2="12"></line>
+                </svg>
+                <span>Probe Focus</span>
+              </button>
+              <span class="toolbar-hint">Zero-Clipboard HID Injection</span>
+            </div>
+
+            <!-- Live FocusContext Card -->
+            <div class="glass-card focus-card">
+              <div class="card-header-row">
+                <span class="card-kicker">Active Focus Context</span>
+                <span id="focus-security-badge" class="badge badge-muted">Not Probed</span>
+              </div>
+              <dl class="focus-grid">
+                <div class="focus-row">
+                  <dt>App</dt>
+                  <dd id="focus-app">—</dd>
+                </div>
+                <div class="focus-row">
+                  <dt>Window</dt>
+                  <dd id="focus-window">—</dd>
+                </div>
+                <div class="focus-row">
+                  <dt>URL</dt>
+                  <dd id="focus-url" class="mono truncate">—</dd>
+                </div>
+                <div class="focus-row">
+                  <dt>Role</dt>
+                  <dd id="focus-role" class="mono">—</dd>
+                </div>
+              </dl>
+            </div>
+
+            <!-- Fill Options -->
+            <div class="glass-card fill-options-card">
+              <div class="option-row">
+                <label class="option-label" for="fill-mode-select">Fill Mode</label>
+                <select id="fill-mode-select" class="input-select">
+                  <option value="password_only">Password Only</option>
+                  <option value="user_pass" selected>Username + Password</option>
+                  <option value="user_pass_totp">Username + Password + TOTP</option>
+                  <option value="totp_only">TOTP Only</option>
+                </select>
+              </div>
+              <div class="option-row">
+                <label class="option-label" for="auto-submit-toggle">Auto-Submit (Enter)</label>
+                <label class="switch">
+                  <input id="auto-submit-toggle" type="checkbox" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Multi-Account Disambiguation Banner -->
+            <div id="ambiguous-banner" class="alert-banner alert-amber hidden" role="alert">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                <line x1="12" y1="9" x2="12" y2="13"></line>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+              <div>
+                <strong>Multi-Account Disambiguation Required</strong>
+                <p>Multiple vault accounts matched this context with equal score. Choose the exact account below before confirming.</p>
+              </div>
+            </div>
+
+            <!-- Candidate List -->
+            <div class="section-header-row">
+              <span class="section-title">Matched Candidates</span>
+              <span id="candidate-count" class="count-pill">0</span>
+            </div>
+            <div id="candidate-list" class="card-list">
+              <div class="empty-state">Click <strong>Probe Focus</strong> or press <strong>⌘⇧L</strong> to inspect the active remote field and rank matching credentials.</div>
+            </div>
+          </section>
+
+          <!-- Vault Tab -->
+          <section id="tab-vault" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-vault">
+            <div class="vault-toolbar">
+              <div class="search-box">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input id="vault-search" type="search" placeholder="Search credentials, hosts, users…" autocomplete="off" />
+              </div>
+              <button id="btn-toggle-add-form" class="btn btn-primary btn-sm" type="button" aria-expanded="false">+ Add Credential</button>
+            </div>
+
+            <!-- Collapsible Add Credential Form -->
+            <form id="add-credential-form" class="glass-card add-form hidden" autocomplete="off">
+              <div class="card-header-row">
+                <span class="card-kicker">New Vault Credential</span>
+                <button id="btn-cancel-add" class="btn btn-subtle btn-xs" type="button">Cancel</button>
+              </div>
+
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Kind</span>
+                  <select id="cred-kind" class="input-select" required>
+                    <option value="website_login">Website Login</option>
+                    <option value="system_key">System Key</option>
+                    <option value="ssh_key">SSH Key</option>
+                  </select>
+                </label>
+
+                <label class="field" id="cred-subtype-wrap">
+                  <span>Subtype</span>
+                  <select id="cred-subtype" class="input-select">
+                    <option value="">None</option>
+                    <option value="os_password">OS Password</option>
+                    <option value="api_env">API Env</option>
+                  </select>
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Title</span>
+                <input id="cred-title" class="input-text" type="text" placeholder="e.g. GitHub Work or Mac Mini Admin" required />
+              </label>
+
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Username</span>
+                  <input id="cred-username" class="input-text" type="text" placeholder="user@example.com" />
+                </label>
+                <label class="field">
+                  <span>Password / Secret</span>
+                  <input id="cred-password" class="input-text" type="password" placeholder="••••••••••••" required />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>URL</span>
+                <input id="cred-url" class="input-text" type="text" placeholder="https://github.com/login" />
+              </label>
+
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Hosts (comma-separated)</span>
+                  <input id="cred-hosts" class="input-text" type="text" placeholder="github.com, api.github.com" />
+                </label>
+                <label class="field">
+                  <span>Target Node ID</span>
+                  <input id="cred-node-id" class="input-text" type="text" placeholder="Optional node ID" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>TOTP Secret (Base32, optional)</span>
+                <input id="cred-totp" class="input-text mono" type="text" placeholder="JBSWY3DPEHPK3PXP" />
+              </label>
+
+              <div class="form-actions">
+                <button id="btn-save-credential" class="btn btn-primary btn-sm" type="submit">Save to Vault</button>
+              </div>
+            </form>
+
+            <div class="section-header-row">
+              <span class="section-title">Stored Credentials</span>
+              <span id="vault-count" class="count-pill">0</span>
+            </div>
+            <div id="vault-list" class="card-list">
+              <div class="empty-state">Loading vault items…</div>
+            </div>
+          </section>
+
+          <!-- Audit Tab -->
+          <section id="tab-audit" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-audit">
+            <div class="panel-toolbar">
+              <span class="section-title">Autofill Audit Log</span>
+              <button id="btn-refresh-audit" class="btn btn-glass btn-xs" type="button">Refresh</button>
+            </div>
+            <div id="audit-list" class="card-list">
+              <div class="empty-state">No autofill audit events recorded yet.</div>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Explicit Human Confirmation Modal -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="confirm-modal-title">Confirm Autofill Injection</h2>
+          <p class="modal-subtitle">Explicit operator confirmation is required before HID typing.</p>
+        </div>
+        <span class="badge badge-green badge-shield">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2L3 7v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z"></path>
+            <polyline points="9 12 11 14 15 10"></polyline>
+          </svg>
+          Zero-Clipboard HID Direct Typing
+        </span>
+      </div>
+
+      <div id="confirm-nonsecure-warning" class="alert-banner alert-amber hidden">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+          <line x1="12" y1="9" x2="12" y2="13"></line>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+        <div>
+          <strong>Non-Secure Field Detected</strong>
+          <p>The remote focused control is not marked as a secure password field. Verify the cursor position before typing.</p>
+        </div>
+      </div>
+
+      <dl class="confirm-details">
+        <div class="confirm-row">
+          <dt>Credential</dt>
+          <dd id="confirm-item-title">—</dd>
+        </div>
+        <div class="confirm-row">
+          <dt>Account</dt>
+          <dd id="confirm-item-user" class="mono">—</dd>
+        </div>
+        <div class="confirm-row">
+          <dt>Target Node</dt>
+          <dd id="confirm-target-node" class="mono">—</dd>
+        </div>
+        <div class="confirm-row">
+          <dt>Fill Mode</dt>
+          <dd id="confirm-mode">—</dd>
+        </div>
+        <div class="confirm-row">
+          <dt>Auto-Submit</dt>
+          <dd id="confirm-submit">No</dd>
+        </div>
+        <div class="confirm-row">
+          <dt>Focus Hash</dt>
+          <dd id="confirm-focus-hash" class="mono">—</dd>
+        </div>
+      </dl>
+
+      <div class="ttl-block">
+        <div class="ttl-header">
+          <span>Challenge TTL</span>
+          <span id="confirm-ttl-text" class="mono">—</span>
+        </div>
+        <div class="ttl-track">
+          <div id="confirm-ttl-bar" class="ttl-fill" style="width: 100%"></div>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="btn-confirm-cancel" class="btn btn-glass" type="button">Cancel</button>
+        <button id="btn-confirm-reissue" class="btn btn-glass hidden" type="button">Re-issue Challenge</button>
+        <button id="btn-confirm-execute" class="btn btn-primary" type="button">Confirm &amp; Type</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

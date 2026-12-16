@@ -1,0 +1,178 @@
+package bridge
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/jarvisluk/pebble-kit/vault"
+)
+
+const maxStoredVaultAudits = 500
+
+type fileVaultState struct {
+	Records map[string]vault.StoredRecord `json:"records"`
+	Audits  []vault.AuditEntry            `json:"audits"`
+	Meta    map[string]string             `json:"meta"`
+	NextSeq int64                         `json:"nextSeq"`
+}
+
+// FileVaultStore is a thread-safe, JSON file-backed implementation of vault.StorageBackend.
+// Only encrypted ciphertexts and redacted metadata are stored on disk.
+type FileVaultStore struct {
+	mu    sync.Mutex
+	path  string
+	state fileVaultState
+}
+
+var _ vault.StorageBackend = (*FileVaultStore)(nil)
+
+// NewFileVaultStore opens or initializes a file-backed vault store at path.
+// If path is empty, the store operates in-memory only (useful for tests).
+func NewFileVaultStore(path string) (*FileVaultStore, error) {
+	s := &FileVaultStore{
+		path: strings.TrimSpace(path),
+		state: fileVaultState{
+			Records: make(map[string]vault.StoredRecord),
+			Meta:    make(map[string]string),
+		},
+	}
+	if s.path == "" {
+		return s, nil
+	}
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, nil
+		}
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return s, nil
+	}
+	if err := json.Unmarshal(raw, &s.state); err != nil {
+		return nil, err
+	}
+	if s.state.Records == nil {
+		s.state.Records = make(map[string]vault.StoredRecord)
+	}
+	if s.state.Meta == nil {
+		s.state.Meta = make(map[string]string)
+	}
+	return s, nil
+}
+
+func (s *FileVaultStore) persistLocked() error {
+	if s.path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func (s *FileVaultStore) ListVaultRecords(includeDeleted bool) ([]vault.StoredRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]vault.StoredRecord, 0, len(s.state.Records))
+	for _, rec := range s.state.Records {
+		if !includeDeleted && rec.DeletedAt != "" {
+			continue
+		}
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (s *FileVaultStore) GetVaultRecord(id string, includeDeleted bool) (vault.StoredRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.state.Records[id]
+	if !ok || (!includeDeleted && rec.DeletedAt != "") {
+		return vault.StoredRecord{}, false, nil
+	}
+	return rec, true, nil
+}
+
+func (s *FileVaultStore) UpsertVaultRecord(rec vault.StoredRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.state.Records[rec.ID] = rec
+	return s.persistLocked()
+}
+
+func (s *FileVaultStore) TouchVaultUsage(id, actor, usedAt string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.state.Records[id]
+	if !ok {
+		return nil
+	}
+	rec.LastUsedAt = usedAt
+	rec.LastUsedBy = actor
+	rec.UsageCount++
+	s.state.Records[id] = rec
+	return s.persistLocked()
+}
+
+func (s *FileVaultStore) AppendVaultAudit(entry vault.AuditEntry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.state.NextSeq++
+	entry.ID = s.state.NextSeq
+	s.state.Audits = append([]vault.AuditEntry{entry}, s.state.Audits...)
+	if len(s.state.Audits) > maxStoredVaultAudits {
+		s.state.Audits = s.state.Audits[:maxStoredVaultAudits]
+	}
+	return s.persistLocked()
+}
+
+func (s *FileVaultStore) ListVaultAudit(limit int) ([]vault.AuditEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	n := len(s.state.Audits)
+	if limit > 0 && limit < n {
+		n = limit
+	}
+	out := make([]vault.AuditEntry, n)
+	copy(out, s.state.Audits[:n])
+	return out, nil
+}
+
+func (s *FileVaultStore) GetVaultMeta(key string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Meta[key]
+}
+
+func (s *FileVaultStore) SetVaultMeta(key, val string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Meta[key] = val
+	return s.persistLocked()
+}
