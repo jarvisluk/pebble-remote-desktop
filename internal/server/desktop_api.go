@@ -57,8 +57,56 @@ func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
+const (
+	minJPEGQuality = 30
+	maxJPEGQuality = 95
+)
+
+func parseQualityParam(raw string, defaultVal int) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultVal
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return defaultVal
+	}
+	if parsed < minJPEGQuality {
+		return minJPEGQuality
+	}
+	if parsed > maxJPEGQuality {
+		return maxJPEGQuality
+	}
+	return parsed
+}
+
+func (s *Server) hasDesktopBackend() bool {
+	return s.desktop != nil || s.frameFn != nil
+}
+
+func (s *Server) captureFrameBase64(ctx context.Context, windowID string, maxWidth, quality int) (string, error) {
+	if s.frameFn != nil {
+		return s.frameFn(ctx, windowID, maxWidth, quality)
+	}
+	frame, err := s.desktop.Frame(ctx, windowID, maxWidth, quality)
+	if err != nil {
+		return "", err
+	}
+	return frame.JPEGBase64, nil
+}
+
+func (s *Server) dispatchInput(ctx context.Context, ev desktop.UnifiedInput) error {
+	if s.sendInputFn != nil {
+		return s.sendInputFn(ctx, ev)
+	}
 	if s.desktop == nil {
+		return nil
+	}
+	return s.desktop.SendInput(ctx, ev)
+}
+
+func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
+	if !s.hasDesktopBackend() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error":              "desktop engine is not configured",
 			"permissionRequired": false,
@@ -70,8 +118,9 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	if d := strings.TrimSpace(r.URL.Query().Get("display")); d != "" && d != "main" && d != "primary" && d != "0" {
 		windowID = d
 	}
+	quality := parseQualityParam(r.URL.Query().Get("quality"), 75)
 
-	frame, err := s.desktop.Frame(r.Context(), windowID, 1440, 75)
+	jpegBase64, err := s.captureFrameBase64(r.Context(), windowID, 1440, quality)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error":              err.Error(),
@@ -80,7 +129,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	imgBytes, err := base64.StdEncoding.DecodeString(frame.JPEGBase64)
+	imgBytes, err := base64.StdEncoding.DecodeString(jpegBase64)
 	if err != nil || len(imgBytes) == 0 {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error":              "failed to decode captured frame",
@@ -198,6 +247,8 @@ func (s *Server) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 		windowID = d
 	}
 
+	quality := parseQualityParam(r.URL.Query().Get("quality"), 70)
+
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
@@ -209,7 +260,7 @@ func (s *Server) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 			if rErr != nil {
 				return
 			}
-			if msgType != websocket.MessageText || s.desktop == nil {
+			if msgType != websocket.MessageText || (s.desktop == nil && s.sendInputFn == nil) {
 				continue
 			}
 			var msg wsHIDMessage
@@ -217,7 +268,7 @@ func (s *Server) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if ev, ok := msg.toUnifiedInput(); ok {
-				_ = s.desktop.SendInput(ctx, ev)
+				_ = s.dispatchInput(ctx, ev)
 			}
 		}
 	}()
@@ -232,6 +283,7 @@ func (s *Server) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 			"type":               "status",
 			"connected":          true,
 			"fps":                fps,
+			"quality":            quality,
 			"error":              errMsg,
 			"permissionRequired": permReq,
 		}
@@ -244,7 +296,7 @@ func (s *Server) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if s.desktop == nil {
+			if !s.hasDesktopBackend() {
 				if time.Since(lastErrSent) >= 2*time.Second {
 					lastErrSent = time.Now()
 					if wErr := sendStatus("desktop engine unavailable", false); wErr != nil {
@@ -253,7 +305,7 @@ func (s *Server) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			frame, fErr := s.desktop.Frame(ctx, windowID, 1280, 70)
+			jpegBase64, fErr := s.captureFrameBase64(ctx, windowID, 1280, quality)
 			if fErr != nil {
 				if time.Since(lastErrSent) >= 2*time.Second {
 					lastErrSent = time.Now()
@@ -263,7 +315,7 @@ func (s *Server) handleDesktopWS(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			imgBytes, dErr := base64.StdEncoding.DecodeString(frame.JPEGBase64)
+			imgBytes, dErr := base64.StdEncoding.DecodeString(jpegBase64)
 			if dErr != nil || len(imgBytes) == 0 {
 				continue
 			}

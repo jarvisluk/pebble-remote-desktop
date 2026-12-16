@@ -1,0 +1,506 @@
+package com.jarvislu.pebbleremotedesktop.data
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
+
+enum class StreamStatus {
+    Connecting,
+    Connected,
+    PermissionDenied,
+    Error,
+    Disconnected,
+}
+
+data class TotpLiveState(
+    val code: String,
+    val remainingSec: Int,
+    val period: Int,
+)
+
+class RemoteAppState(
+    val client: RemoteClient,
+    private val scope: CoroutineScope,
+) {
+    val hostPresets = listOf(
+        HostPreset("Mac Mini (LAN)", "http://192.168.31.86:7890", "192.168.31.86:7890 · Primary"),
+        HostPreset("Mac Mini (mDNS)", "http://Junrongs-Mac-mini.local:7890", "Junrongs-Mac-mini.local:7890"),
+    )
+
+    var hostUrl by mutableStateOf(client.getSavedHostUrl())
+        private set
+
+    // Host Info & Displays
+    var hostInfo by mutableStateOf<HostInfoResponse?>(null)
+        private set
+    var displays by mutableStateOf<List<DisplayInfo>>(emptyList())
+        private set
+    var selectedDisplayId by mutableStateOf("main")
+        private set
+    var targetFps by mutableIntStateOf(15)
+        private set
+    var hostError by mutableStateOf<String?>(null)
+        private set
+    var isRefreshingHost by mutableStateOf(false)
+        private set
+
+    // Desktop Stream
+    var streamStatus by mutableStateOf(StreamStatus.Disconnected)
+        private set
+    var streamError by mutableStateOf<String?>(null)
+        private set
+    var currentFrame by mutableStateOf<ImageBitmap?>(null)
+        private set
+    var frameWidth by mutableIntStateOf(0)
+        private set
+    var frameHeight by mutableIntStateOf(0)
+        private set
+    var measuredFps by mutableIntStateOf(0)
+        private set
+
+    private val frameCounter = AtomicInteger(0)
+    private var fpsJob: Job? = null
+
+    // Smart Autofill Sheet
+    var showAutofillSheet by mutableStateOf(false)
+    var isProbingAutofill by mutableStateOf(false)
+        private set
+    var autofillError by mutableStateOf<String?>(null)
+        private set
+    var focusContext by mutableStateOf<FocusContext?>(null)
+        private set
+    var isSecureField by mutableStateOf(false)
+        private set
+    var focusHash by mutableStateOf("")
+        private set
+    var candidates by mutableStateOf<List<FillCandidate>>(emptyList())
+        private set
+    var isAmbiguous by mutableStateOf(false)
+        private set
+    var selectedFillMode by mutableStateOf(FillModeOption.UserPass)
+    var submitAfterFill by mutableStateOf(false)
+
+    // Confirmation Challenge Step
+    var activeCandidate by mutableStateOf<FillCandidate?>(null)
+        private set
+    var activeChallenge by mutableStateOf<AutofillChallenge?>(null)
+        private set
+    var isExecutingChallenge by mutableStateOf(false)
+        private set
+    var challengeRemainingMs by mutableLongStateOf(0L)
+        private set
+    var challengeTotalMs by mutableLongStateOf(30_000L)
+        private set
+    private var challengeTimerJob: Job? = null
+
+    // Vault & TOTP & Audit
+    var vaultItems by mutableStateOf<List<VaultItem>>(emptyList())
+        private set
+    var isLoadingVault by mutableStateOf(false)
+        private set
+    var vaultError by mutableStateOf<String?>(null)
+        private set
+    val totpMap = mutableStateMapOf<String, TotpLiveState>()
+    private var totpTickerJob: Job? = null
+
+    var auditEvents by mutableStateOf<List<AuditEvent>>(emptyList())
+        private set
+    var isLoadingAudit by mutableStateOf(false)
+        private set
+
+    // Snackbar / Receipt feedback
+    var snackbarMessage by mutableStateOf<String?>(null)
+        private set
+
+    val mascotMood: PebbleMascotMood
+        get() = when {
+            activeChallenge != null || isProbingAutofill || isExecutingChallenge -> PebbleMascotMood.Autofill
+            streamStatus == StreamStatus.PermissionDenied -> PebbleMascotMood.Locked
+            streamStatus == StreamStatus.Error || hostError != null -> PebbleMascotMood.Error
+            streamStatus == StreamStatus.Connected -> PebbleMascotMood.Connected
+            else -> PebbleMascotMood.Idle
+        }
+
+    fun start() {
+        startFpsMonitor()
+        startTotpTicker()
+        refreshAllAndConnect()
+    }
+
+    fun stop() {
+        fpsJob?.cancel()
+        totpTickerJob?.cancel()
+        challengeTimerJob?.cancel()
+        client.disconnectDesktopStream()
+    }
+
+    fun clearSnackbar() {
+        snackbarMessage = null
+    }
+
+    fun showToast(message: String) {
+        snackbarMessage = message
+    }
+
+    fun updateHostUrl(newUrl: String) {
+        hostUrl = client.saveHostUrl(newUrl)
+        refreshAllAndConnect()
+    }
+
+    fun refreshAllAndConnect() {
+        scope.launch {
+            refreshHostInfo()
+            connectStream()
+            loadVaultItems()
+            loadAuditEvents()
+        }
+    }
+
+    suspend fun refreshHostInfo() {
+        isRefreshingHost = true
+        hostError = null
+        try {
+            val info = client.getInfo(hostUrl)
+            hostInfo = info
+            val foundDisplays = if (info.displays.isNotEmpty()) {
+                info.displays
+            } else {
+                runCatching { client.getDisplays(hostUrl) }.getOrDefault(emptyList())
+            }
+            displays = foundDisplays
+            if (foundDisplays.isNotEmpty() && foundDisplays.none { it.id == selectedDisplayId }) {
+                selectedDisplayId = (foundDisplays.firstOrNull { it.primary } ?: foundDisplays.first()).id
+            }
+            if (!info.permissions.screenRecording && info.hostname.isNotBlank()) {
+                streamStatus = StreamStatus.PermissionDenied
+                streamError = "Screen Recording permission required on ${info.hostname}"
+            }
+        } catch (e: Exception) {
+            hostError = e.message ?: "Unable to reach host"
+            streamStatus = StreamStatus.Error
+            streamError = hostError
+        } finally {
+            isRefreshingHost = false
+        }
+    }
+
+    fun selectDisplay(displayId: String) {
+        if (selectedDisplayId == displayId) return
+        selectedDisplayId = displayId
+        connectStream()
+    }
+
+    fun selectFps(fps: Int) {
+        targetFps = fps.coerceIn(5, 30)
+        connectStream()
+    }
+
+    fun connectStream() {
+        streamStatus = StreamStatus.Connecting
+        streamError = null
+        client.connectDesktopStream(
+            baseUrl = hostUrl,
+            displayId = selectedDisplayId,
+            fps = targetFps,
+            onOpen = {
+                scope.launch(Dispatchers.Main) {
+                    streamStatus = StreamStatus.Connected
+                    streamError = null
+                }
+            },
+            onFrame = { bitmap, w, h ->
+                frameCounter.incrementAndGet()
+                scope.launch(Dispatchers.Main) {
+                    currentFrame = bitmap
+                    frameWidth = w
+                    frameHeight = h
+                    if (streamStatus != StreamStatus.Connected) {
+                        streamStatus = StreamStatus.Connected
+                    }
+                    streamError = null
+                }
+            },
+            onStatus = { status ->
+                scope.launch(Dispatchers.Main) {
+                    if (status.permissionRequired) {
+                        streamStatus = StreamStatus.PermissionDenied
+                        streamError = status.error.ifBlank { "Screen Recording permission required on macOS host." }
+                    } else if (status.error.isNotBlank()) {
+                        streamStatus = StreamStatus.Error
+                        streamError = status.error
+                    }
+                }
+            },
+            onError = { err ->
+                scope.launch(Dispatchers.Main) {
+                    streamStatus = StreamStatus.Error
+                    streamError = err
+                }
+            },
+            onClosed = {
+                scope.launch(Dispatchers.Main) {
+                    if (streamStatus == StreamStatus.Connected) {
+                        streamStatus = StreamStatus.Disconnected
+                    }
+                }
+            },
+        )
+    }
+
+    private fun startFpsMonitor() {
+        fpsJob?.cancel()
+        fpsJob = scope.launch {
+            while (isActive) {
+                delay(1000)
+                measuredFps = frameCounter.getAndSet(0)
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Smart Autofill Flow
+    // -------------------------------------------------------------------------
+    fun openSmartAutofill() {
+        showAutofillSheet = true
+        clearChallenge()
+        probeAndMatchAutofill()
+    }
+
+    fun closeAutofillSheet() {
+        showAutofillSheet = false
+        clearChallenge()
+    }
+
+    fun probeAndMatchAutofill() {
+        scope.launch {
+            isProbingAutofill = true
+            autofillError = null
+            try {
+                val probeDeferred = async { runCatching { client.probeAutofill(hostUrl) }.getOrNull() }
+                val matchDeferred = async { client.matchAutofill(hostUrl) }
+                val probeRes = probeDeferred.await()
+                val matchRes = matchDeferred.await()
+
+                focusContext = matchRes.focus
+                isSecureField = matchRes.isSecureField || (probeRes?.isSecureField == true) || matchRes.focus.isSecureField
+                focusHash = probeRes?.focusHash.orEmpty()
+                candidates = matchRes.match.candidates
+                isAmbiguous = matchRes.match.ambiguous
+
+                if (!isAmbiguous && candidates.isNotEmpty()) {
+                    val rec = candidates.first().recommendedMode
+                    if (rec.isNotBlank()) {
+                        selectedFillMode = FillModeOption.fromWire(rec)
+                    }
+                }
+            } catch (e: Exception) {
+                autofillError = e.message ?: "Failed to probe remote focus"
+            } finally {
+                isProbingAutofill = false
+            }
+        }
+    }
+
+    fun requestChallenge(candidate: FillCandidate) {
+        scope.launch {
+            autofillError = null
+            val item = candidate.resolvedItem
+            val focus = focusContext ?: FocusContext(targetNodeId = hostInfo?.nodeId.orEmpty())
+            val targetNode = item.targetNodeId
+                .ifBlank { focus.targetNodeId }
+                .ifBlank { hostInfo?.nodeId.orEmpty() }
+                .ifBlank { "local" }
+
+            try {
+                val ch = client.issueAutofillChallenge(
+                    hostUrl,
+                    AutofillChallengeRequest(
+                        itemId = item.id,
+                        mode = selectedFillMode.wireValue,
+                        focus = focus,
+                        targetNodeId = targetNode,
+                    ),
+                )
+                activeCandidate = candidate
+                activeChallenge = ch
+                startChallengeTimer(ch)
+            } catch (e: Exception) {
+                autofillError = e.message ?: "Failed to issue challenge"
+                showToast("Challenge failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun startChallengeTimer(challenge: AutofillChallenge) {
+        challengeTimerJob?.cancel()
+        val expiresMs = runCatching { Instant.parse(challenge.expiresAt).toEpochMilli() }
+            .getOrElse { System.currentTimeMillis() + 30_000L }
+        val total = (expiresMs - System.currentTimeMillis()).coerceAtLeast(1_000L)
+        challengeTotalMs = total
+        challengeRemainingMs = total
+        challengeTimerJob = scope.launch {
+            while (isActive) {
+                val rem = (expiresMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                challengeRemainingMs = rem
+                if (rem <= 0L) break
+                delay(100)
+            }
+        }
+    }
+
+    fun clearChallenge() {
+        challengeTimerJob?.cancel()
+        activeChallenge = null
+        activeCandidate = null
+        challengeRemainingMs = 0L
+        isExecutingChallenge = false
+    }
+
+    fun executeActiveChallenge() {
+        val ch = activeChallenge ?: return
+        if (challengeRemainingMs <= 0L || isExecutingChallenge) return
+        scope.launch {
+            isExecutingChallenge = true
+            autofillError = null
+            try {
+                val res = client.executeAutofill(
+                    hostUrl,
+                    AutofillExecuteRequest(
+                        challengeId = ch.challengeId,
+                        nonce = ch.nonce,
+                        itemId = ch.itemId,
+                        targetNodeId = ch.targetNodeId,
+                        mode = ch.mode.ifBlank { selectedFillMode.wireValue },
+                        confirmedBy = "android-operator",
+                        submit = submitAfterFill,
+                        submitAfterFill = submitAfterFill,
+                    ),
+                )
+                if (!res.isOk) {
+                    autofillError = res.resolvedError.ifBlank { "Autofill execution was rejected." }
+                    showToast("Autofill rejected: ${autofillError}")
+                } else {
+                    val receipt = res.receipt
+                    val auditId = (receipt?.auditId?.ifBlank { receipt.receiptId } ?: ch.challengeId).take(12)
+                    val clip = if (receipt?.clipboardTouched == true) "Clipboard Touched" else "Zero-Clipboard"
+                    val fields = receipt?.injectedFields?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "HID injected"
+                    showToast("Receipt $auditId · $fields · $clip")
+                    clearChallenge()
+                    showAutofillSheet = false
+                }
+                loadAuditEvents()
+            } catch (e: Exception) {
+                autofillError = e.message ?: "Autofill execution failed"
+                showToast("Autofill error: ${e.message}")
+                loadAuditEvents()
+            } finally {
+                isExecutingChallenge = false
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Vault & TOTP & Audit
+    // -------------------------------------------------------------------------
+    fun loadVaultItems() {
+        scope.launch {
+            isLoadingVault = true
+            vaultError = null
+            try {
+                val items = client.listVaultItems(hostUrl)
+                vaultItems = items
+                items.filter { it.hasTotp }.forEach { refreshTotp(it.id) }
+            } catch (e: Exception) {
+                vaultError = e.message ?: "Unable to load vault"
+            } finally {
+                isLoadingVault = false
+            }
+        }
+    }
+
+    fun refreshTotp(itemId: String) {
+        scope.launch {
+            runCatching { client.getVaultItemTotp(hostUrl, itemId) }.onSuccess { resp ->
+                if (resp.code.isNotBlank()) {
+                    totpMap[itemId] = TotpLiveState(
+                        code = resp.code,
+                        remainingSec = resp.remainingSec.toInt().coerceAtLeast(1),
+                        period = resp.period.coerceAtLeast(1),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startTotpTicker() {
+        totpTickerJob?.cancel()
+        totpTickerJob = scope.launch {
+            while (isActive) {
+                delay(1000)
+                val keys = totpMap.keys.toList()
+                for (id in keys) {
+                    val cur = totpMap[id] ?: continue
+                    val next = (cur.remainingSec - 1).coerceAtLeast(0)
+                    totpMap[id] = cur.copy(remainingSec = next)
+                    if (next == 0) {
+                        refreshTotp(id)
+                    }
+                }
+            }
+        }
+    }
+
+    fun createVaultItem(req: CreateVaultItemRequest, onSuccess: () -> Unit) {
+        scope.launch {
+            try {
+                client.createVaultItem(hostUrl, req)
+                showToast("Saved \"${req.title}\" to Pebble Vault")
+                onSuccess()
+                loadVaultItems()
+            } catch (e: Exception) {
+                showToast("Save failed: ${e.message}")
+            }
+        }
+    }
+
+    fun deleteVaultItem(item: VaultItem) {
+        scope.launch {
+            try {
+                client.deleteVaultItem(hostUrl, item.id)
+                totpMap.remove(item.id)
+                showToast("Deleted \"${item.title.ifBlank { item.id }}\"")
+                loadVaultItems()
+            } catch (e: Exception) {
+                showToast("Delete failed: ${e.message}")
+            }
+        }
+    }
+
+    fun loadAuditEvents() {
+        scope.launch {
+            isLoadingAudit = true
+            try {
+                auditEvents = client.listAutofillAudit(hostUrl)
+            } catch (_: Exception) {
+                // Keep existing audit events
+            } finally {
+                isLoadingAudit = false
+            }
+        }
+    }
+}

@@ -375,3 +375,69 @@ func TestAutofillHTTPFlowEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected audit events: %+v", auditResp.Events)
 	}
 }
+
+func TestLANCORSMiddleware(t *testing.T) {
+	srv, cleanup := newTestServer(t, &testProber{}, &testInjector{})
+	defer cleanup()
+	h := srv.Handler()
+
+	allowed := []string{
+		"http://localhost:7890",
+		"http://127.0.0.1:7890",
+		"http://192.168.1.50:7890",
+		"http://10.0.0.12:3000",
+		"http://172.16.5.2:7890",
+		"http://mac-mini.local:7890",
+		"https://100.64.1.10:7890",
+	}
+	for _, origin := range allowed {
+		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET with origin %q: status = %d", origin, rec.Code)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Fatalf("GET with origin %q: ACAO = %q, want %q", origin, got, origin)
+		}
+
+		optReq := httptest.NewRequest(http.MethodOptions, "/api/health", nil)
+		optReq.Header.Set("Origin", origin)
+		optRec := httptest.NewRecorder()
+		h.ServeHTTP(optRec, optReq)
+		if optRec.Code != http.StatusNoContent {
+			t.Fatalf("OPTIONS with origin %q: status = %d", origin, optRec.Code)
+		}
+		if got := optRec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Fatalf("OPTIONS with origin %q: ACAO = %q, want %q", origin, got, origin)
+		}
+	}
+
+	// Native clients with empty Origin pass through cleanly.
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET with empty origin: status = %d", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("GET with empty origin: unexpected ACAO %q", got)
+	}
+
+	// External origins must not receive Access-Control-Allow-Origin.
+	disallowed := []string{
+		"https://evil.example.com",
+		"http://.local:7890",
+		"javascript://localhost",
+	}
+	for _, origin := range disallowed {
+		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("origin %q should not be allowed, got ACAO=%q", origin, got)
+		}
+	}
+}

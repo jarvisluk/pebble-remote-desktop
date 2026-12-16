@@ -5,8 +5,14 @@ DIST_DIR := dist
 APP_BUNDLE := $(DIST_DIR)/$(APP_NAME).app
 MACOS_DIR := $(APP_BUNDLE)/Contents/MacOS
 RESOURCES_DIR := $(APP_BUNDLE)/Contents/Resources
+APPLE_PROJ := apps/apple/PebbleRemoteDesktop.xcodeproj
+IOS_SCHEME := PebbleRemoteDesktop-iOS
+MACOS_SCHEME := PebbleRemoteDesktop-macOS
+IOS_DERIVED := $(DIST_DIR)/ios-derived
+MACOS_DERIVED := $(DIST_DIR)/macos-derived
+IOS_DEVICE ?=
 
-.PHONY: build app test clean
+.PHONY: build app test clean ios-install macos-native android-apk
 
 build:
 	@mkdir -p $(DIST_DIR)
@@ -74,3 +80,29 @@ test:
 
 clean:
 	rm -rf $(DIST_DIR)
+
+ios-install:
+	@set -euo pipefail; \
+	DEVICE_ID="$(IOS_DEVICE)"; \
+	if [ -z "$${DEVICE_ID}" ]; then \
+		DEVICE_ID="$$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /connected|available/ { for (i=1; i<=NF; i++) if ($$i ~ /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$$/) { print $$i; exit } }')"; \
+	fi; \
+	if [ -z "$${DEVICE_ID}" ]; then \
+		echo "Error: no connected iPhone found. Connect a device or pass IOS_DEVICE=<UDID>." >&2; \
+		exit 1; \
+	fi; \
+	echo "Building $(IOS_SCHEME) for device $${DEVICE_ID}..."; \
+	xcodebuild -project "$(APPLE_PROJ)" -scheme "$(IOS_SCHEME)" -configuration Debug -destination "generic/platform=iOS" -derivedDataPath "$(IOS_DERIVED)" -allowProvisioningUpdates build; \
+	APP_PATH="$$(find "$(IOS_DERIVED)/Build/Products/Debug-iphoneos" -maxdepth 1 -name '*.app' -print -quit)"; \
+	if [ -z "$${APP_PATH}" ]; then \
+		echo "Error: built iOS .app not found under $(IOS_DERIVED)/Build/Products/Debug-iphoneos" >&2; \
+		exit 1; \
+	fi; \
+	echo "Installing $${APP_PATH} onto $${DEVICE_ID}..."; \
+	xcrun devicectl device install app --device "$${DEVICE_ID}" "$${APP_PATH}"
+
+macos-native:
+	xcodebuild -project "$(APPLE_PROJ)" -scheme "$(MACOS_SCHEME)" -configuration Release -derivedDataPath "$(MACOS_DERIVED)" build
+
+android-apk:
+	cd apps/android && ./gradlew assembleDebug

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -68,6 +69,8 @@ type Server struct {
 	uiFS          fs.FS
 	permissionsFn func(ctx context.Context) PermissionsSummary
 	displaysFn    func(ctx context.Context) []DisplayInfo
+	frameFn       func(ctx context.Context, windowID string, maxWidth, quality int) (string, error)
+	sendInputFn   func(ctx context.Context, ev desktop.UnifiedInput) error
 	mux           *http.ServeMux
 }
 
@@ -108,9 +111,9 @@ func New(cfg Config) *Server {
 	return s
 }
 
-// Handler returns the root http.Handler wrapped with localhost CORS support.
+// Handler returns the root http.Handler wrapped with localhost/LAN CORS support.
 func (s *Server) Handler() http.Handler {
-	return localhostCORSMiddleware(s.mux)
+	return lanCORSMiddleware(s.mux)
 }
 
 func (s *Server) registerRoutes() {
@@ -189,10 +192,10 @@ func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
 	return out
 }
 
-func localhostCORSMiddleware(next http.Handler) http.Handler {
+func lanCORSMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		if origin != "" && isLocalhostOrigin(origin) {
+		if origin != "" && isAllowedOrigin(origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
@@ -206,13 +209,32 @@ func localhostCORSMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func isLocalhostOrigin(raw string) bool {
+func isAllowedOrigin(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
-	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" || (len(host) > len(".local") && strings.HasSuffix(host, ".local")) {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+			return true
+		}
+		// Allow RFC 6598 CGNAT (100.64.0.0/10) for tailnet/LAN overlay clients.
+		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true
+		}
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

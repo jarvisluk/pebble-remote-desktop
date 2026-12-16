@@ -1,0 +1,519 @@
+import Foundation
+
+// MARK: - Host & Display Models
+
+struct HostPermissions: Codable, Hashable, Sendable {
+    var screenRecording: Bool
+    var accessibility: Bool
+
+    init(screenRecording: Bool = false, accessibility: Bool = false) {
+        self.screenRecording = screenRecording
+        self.accessibility = accessibility
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        screenRecording = try c.decodeIfPresent(Bool.self, forKey: .screenRecording) ?? false
+        accessibility = try c.decodeIfPresent(Bool.self, forKey: .accessibility) ?? false
+    }
+}
+
+struct DisplayInfo: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var width: Int
+    var height: Int
+    var primary: Bool
+
+    init(id: String, name: String, width: Int, height: Int, primary: Bool) {
+        self.id = id
+        self.name = name
+        self.width = width
+        self.height = height
+        self.primary = primary
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? "main"
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Primary Display"
+        width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+        primary = try c.decodeIfPresent(Bool.self, forKey: .primary) ?? false
+    }
+}
+
+struct HostInfo: Codable, Hashable, Sendable {
+    var hostname: String
+    var os: String
+    var arch: String
+    var nodeId: String
+    var permissions: HostPermissions
+    var displays: [DisplayInfo]
+
+    init(
+        hostname: String = "",
+        os: String = "",
+        arch: String = "",
+        nodeId: String = "",
+        permissions: HostPermissions = HostPermissions(),
+        displays: [DisplayInfo] = []
+    ) {
+        self.hostname = hostname
+        self.os = os
+        self.arch = arch
+        self.nodeId = nodeId
+        self.permissions = permissions
+        self.displays = displays
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
+        arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+        nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId) ?? ""
+        permissions = try c.decodeIfPresent(HostPermissions.self, forKey: .permissions) ?? HostPermissions()
+        displays = try c.decodeIfPresent([DisplayInfo].self, forKey: .displays) ?? []
+    }
+}
+
+// MARK: - Vault Models
+
+struct VaultItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var kind: String
+    var subtype: String
+    var title: String
+    var username: String
+    var url: String
+    var hosts: [String]
+    var targetNodeId: String
+    var hasTotp: Bool
+    var updatedAt: String
+
+    init(
+        id: String,
+        kind: String,
+        subtype: String = "",
+        title: String,
+        username: String = "",
+        url: String = "",
+        hosts: [String] = [],
+        targetNodeId: String = "",
+        hasTotp: Bool = false,
+        updatedAt: String = ""
+    ) {
+        self.id = id
+        self.kind = kind
+        self.subtype = subtype
+        self.title = title
+        self.username = username
+        self.url = url
+        self.hosts = hosts
+        self.targetNodeId = targetNodeId
+        self.hasTotp = hasTotp
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        subtype = try c.decodeIfPresent(String.self, forKey: .subtype) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        hosts = try c.decodeIfPresent([String].self, forKey: .hosts) ?? []
+        targetNodeId = try c.decodeIfPresent(String.self, forKey: .targetNodeId) ?? ""
+        hasTotp = try c.decodeIfPresent(Bool.self, forKey: .hasTotp) ?? false
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}
+
+struct VaultCreateRequest: Codable, Sendable {
+    var kind: String
+    var subtype: String?
+    var title: String
+    var username: String?
+    var password: String?
+    var url: String?
+    var hosts: [String]
+    var targetNodeId: String?
+    var totpSecret: String?
+
+    init(
+        kind: String,
+        subtype: String? = nil,
+        title: String,
+        username: String? = nil,
+        password: String? = nil,
+        url: String? = nil,
+        hosts: [String] = [],
+        targetNodeId: String? = nil,
+        totpSecret: String? = nil
+    ) {
+        self.kind = kind
+        self.subtype = subtype
+        self.title = title
+        self.username = username
+        self.password = password
+        self.url = url
+        self.hosts = hosts
+        self.targetNodeId = targetNodeId
+        self.totpSecret = totpSecret
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, subtype, title, username, password, url, hosts, targetNodeId, totpSecret
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind)
+        if let subtype, !subtype.isEmpty { try c.encode(subtype, forKey: .subtype) }
+        try c.encode(title, forKey: .title)
+        if let username, !username.isEmpty { try c.encode(username, forKey: .username) }
+        if let password, !password.isEmpty { try c.encode(password, forKey: .password) }
+        if let url, !url.isEmpty { try c.encode(url, forKey: .url) }
+        if !hosts.isEmpty { try c.encode(hosts, forKey: .hosts) }
+        if let targetNodeId, !targetNodeId.isEmpty { try c.encode(targetNodeId, forKey: .targetNodeId) }
+        if let totpSecret, !totpSecret.isEmpty { try c.encode(totpSecret, forKey: .totpSecret) }
+    }
+}
+
+struct TOTPCodeResponse: Codable, Hashable, Sendable {
+    var code: String
+    var remainingSec: Int
+    var period: Int
+
+    init(code: String = "", remainingSec: Int = 0, period: Int = 30) {
+        self.code = code
+        self.remainingSec = remainingSec
+        self.period = period
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = try c.decodeIfPresent(String.self, forKey: .code) ?? ""
+        remainingSec = try c.decodeIfPresent(Int.self, forKey: .remainingSec) ?? 0
+        period = try c.decodeIfPresent(Int.self, forKey: .period) ?? 30
+    }
+}
+
+// MARK: - Zero-Clipboard Autofill Models
+
+struct FocusContext: Codable, Hashable, Sendable {
+    var app: String
+    var bundleId: String
+    var windowTitle: String
+    var url: String
+    var focusedRole: String
+    var focusedSubrole: String
+    var isSecureField: Bool
+    var targetNodeId: String
+    var probedAt: String
+
+    init(
+        app: String = "",
+        bundleId: String = "",
+        windowTitle: String = "",
+        url: String = "",
+        focusedRole: String = "",
+        focusedSubrole: String = "",
+        isSecureField: Bool = false,
+        targetNodeId: String = "",
+        probedAt: String = ""
+    ) {
+        self.app = app
+        self.bundleId = bundleId
+        self.windowTitle = windowTitle
+        self.url = url
+        self.focusedRole = focusedRole
+        self.focusedSubrole = focusedSubrole
+        self.isSecureField = isSecureField
+        self.targetNodeId = targetNodeId
+        self.probedAt = probedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        app = try c.decodeIfPresent(String.self, forKey: .app) ?? ""
+        bundleId = try c.decodeIfPresent(String.self, forKey: .bundleId) ?? ""
+        windowTitle = try c.decodeIfPresent(String.self, forKey: .windowTitle) ?? ""
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        focusedRole = try c.decodeIfPresent(String.self, forKey: .focusedRole) ?? ""
+        focusedSubrole = try c.decodeIfPresent(String.self, forKey: .focusedSubrole) ?? ""
+        isSecureField = try c.decodeIfPresent(Bool.self, forKey: .isSecureField) ?? false
+        targetNodeId = try c.decodeIfPresent(String.self, forKey: .targetNodeId) ?? ""
+        probedAt = try c.decodeIfPresent(String.self, forKey: .probedAt) ?? ""
+    }
+}
+
+struct AutofillCandidateItem: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var kind: String
+    var title: String
+    var subtitle: String
+    var url: String
+    var hosts: [String]
+    var username: String
+    var hasTotp: Bool
+
+    init(
+        id: String = "",
+        kind: String = "",
+        title: String = "",
+        subtitle: String = "",
+        url: String = "",
+        hosts: [String] = [],
+        username: String = "",
+        hasTotp: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.url = url
+        self.hosts = hosts
+        self.username = username
+        self.hasTotp = hasTotp
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        hosts = try c.decodeIfPresent([String].self, forKey: .hosts) ?? []
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        hasTotp = try c.decodeIfPresent(Bool.self, forKey: .hasTotp) ?? false
+    }
+}
+
+struct FillCandidate: Codable, Identifiable, Hashable, Sendable {
+    var id: String { item.id }
+    var item: AutofillCandidateItem
+    var score: Int
+    var reason: String
+    var recommendedMode: String
+
+    init(
+        item: AutofillCandidateItem = AutofillCandidateItem(),
+        score: Int = 0,
+        reason: String = "",
+        recommendedMode: String = "password_only"
+    ) {
+        self.item = item
+        self.score = score
+        self.reason = reason
+        self.recommendedMode = recommendedMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        item = try c.decodeIfPresent(AutofillCandidateItem.self, forKey: .item) ?? AutofillCandidateItem()
+        score = try c.decodeIfPresent(Int.self, forKey: .score) ?? 0
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        recommendedMode = try c.decodeIfPresent(String.self, forKey: .recommendedMode) ?? "password_only"
+    }
+}
+
+struct MatchResult: Codable, Hashable, Sendable {
+    var candidates: [FillCandidate]
+    var ambiguous: Bool
+    var isOsAuthContext: Bool
+    var normalizedHost: String
+
+    init(
+        candidates: [FillCandidate] = [],
+        ambiguous: Bool = false,
+        isOsAuthContext: Bool = false,
+        normalizedHost: String = ""
+    ) {
+        self.candidates = candidates
+        self.ambiguous = ambiguous
+        self.isOsAuthContext = isOsAuthContext
+        self.normalizedHost = normalizedHost
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        candidates = try c.decodeIfPresent([FillCandidate].self, forKey: .candidates) ?? []
+        ambiguous = try c.decodeIfPresent(Bool.self, forKey: .ambiguous) ?? false
+        isOsAuthContext = try c.decodeIfPresent(Bool.self, forKey: .isOsAuthContext) ?? false
+        normalizedHost = try c.decodeIfPresent(String.self, forKey: .normalizedHost) ?? ""
+    }
+}
+
+struct AutofillProbeResponse: Codable, Hashable, Sendable {
+    var focus: FocusContext
+    var isSecureField: Bool
+    var focusHash: String
+
+    init(focus: FocusContext = FocusContext(), isSecureField: Bool = false, focusHash: String = "") {
+        self.focus = focus
+        self.isSecureField = isSecureField
+        self.focusHash = focusHash
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        focus = try c.decodeIfPresent(FocusContext.self, forKey: .focus) ?? FocusContext()
+        isSecureField = try c.decodeIfPresent(Bool.self, forKey: .isSecureField) ?? focus.isSecureField
+        focusHash = try c.decodeIfPresent(String.self, forKey: .focusHash) ?? ""
+    }
+}
+
+struct AutofillMatchResponse: Codable, Hashable, Sendable {
+    var focus: FocusContext
+    var isSecureField: Bool
+    var match: MatchResult
+
+    init(
+        focus: FocusContext = FocusContext(),
+        isSecureField: Bool = false,
+        match: MatchResult = MatchResult()
+    ) {
+        self.focus = focus
+        self.isSecureField = isSecureField
+        self.match = match
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        focus = try c.decodeIfPresent(FocusContext.self, forKey: .focus) ?? FocusContext()
+        isSecureField = try c.decodeIfPresent(Bool.self, forKey: .isSecureField) ?? focus.isSecureField
+        match = try c.decodeIfPresent(MatchResult.self, forKey: .match) ?? MatchResult()
+    }
+}
+
+struct FillChallenge: Codable, Identifiable, Hashable, Sendable {
+    var id: String { challengeId }
+    var challengeId: String
+    var nonce: String
+    var itemId: String
+    var targetNodeId: String
+    var mode: String
+    var focusHash: String
+    var expiresAt: String
+    var ttlSeconds: Int
+
+    init(
+        challengeId: String = "",
+        nonce: String = "",
+        itemId: String = "",
+        targetNodeId: String = "",
+        mode: String = "password_only",
+        focusHash: String = "",
+        expiresAt: String = "",
+        ttlSeconds: Int = 30
+    ) {
+        self.challengeId = challengeId
+        self.nonce = nonce
+        self.itemId = itemId
+        self.targetNodeId = targetNodeId
+        self.mode = mode
+        self.focusHash = focusHash
+        self.expiresAt = expiresAt
+        self.ttlSeconds = ttlSeconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        challengeId = try c.decodeIfPresent(String.self, forKey: .challengeId) ?? ""
+        nonce = try c.decodeIfPresent(String.self, forKey: .nonce) ?? ""
+        itemId = try c.decodeIfPresent(String.self, forKey: .itemId) ?? ""
+        targetNodeId = try c.decodeIfPresent(String.self, forKey: .targetNodeId) ?? ""
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "password_only"
+        focusHash = try c.decodeIfPresent(String.self, forKey: .focusHash) ?? ""
+        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
+        ttlSeconds = try c.decodeIfPresent(Int.self, forKey: .ttlSeconds) ?? 30
+    }
+}
+
+struct AuditReceipt: Codable, Hashable, Sendable {
+    var receiptId: String
+    var clipboardTouched: Bool
+    var stepsExecuted: [String]
+
+    init(receiptId: String = "", clipboardTouched: Bool = false, stepsExecuted: [String] = []) {
+        self.receiptId = receiptId
+        self.clipboardTouched = clipboardTouched
+        self.stepsExecuted = stepsExecuted
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        receiptId = try c.decodeIfPresent(String.self, forKey: .receiptId) ?? ""
+        clipboardTouched = try c.decodeIfPresent(Bool.self, forKey: .clipboardTouched) ?? false
+        if let list = try? c.decodeIfPresent([String].self, forKey: .stepsExecuted) {
+            stepsExecuted = list
+        } else if let count = try? c.decodeIfPresent(Int.self, forKey: .stepsExecuted), count > 0 {
+            stepsExecuted = ["\(count) step(s)"]
+        } else {
+            stepsExecuted = []
+        }
+    }
+}
+
+struct FillExecuteResult: Codable, Hashable, Sendable {
+    var success: Bool
+    var errorMessage: String?
+    var receipt: AuditReceipt?
+
+    init(success: Bool = false, errorMessage: String? = nil, receipt: AuditReceipt? = nil) {
+        self.success = success
+        self.errorMessage = errorMessage
+        self.receipt = receipt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        success = try c.decodeIfPresent(Bool.self, forKey: .success) ?? false
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        receipt = try c.decodeIfPresent(AuditReceipt.self, forKey: .receipt)
+    }
+}
+
+struct AuditEvent: Codable, Identifiable, Hashable, Sendable {
+    var id: String { "\(occurredAt)-\(action)-\(itemId)" }
+    var occurredAt: String
+    var action: String
+    var outcome: String
+    var reason: String
+    var mode: String
+    var itemId: String
+    var clipboardTouched: Bool
+
+    init(
+        occurredAt: String = "",
+        action: String = "",
+        outcome: String = "",
+        reason: String = "",
+        mode: String = "",
+        itemId: String = "",
+        clipboardTouched: Bool = false
+    ) {
+        self.occurredAt = occurredAt
+        self.action = action
+        self.outcome = outcome
+        self.reason = reason
+        self.mode = mode
+        self.itemId = itemId
+        self.clipboardTouched = clipboardTouched
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        occurredAt = try c.decodeIfPresent(String.self, forKey: .occurredAt) ?? ""
+        action = try c.decodeIfPresent(String.self, forKey: .action) ?? ""
+        outcome = try c.decodeIfPresent(String.self, forKey: .outcome) ?? ""
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? ""
+        itemId = try c.decodeIfPresent(String.self, forKey: .itemId) ?? ""
+        clipboardTouched = try c.decodeIfPresent(Bool.self, forKey: .clipboardTouched) ?? false
+    }
+}
