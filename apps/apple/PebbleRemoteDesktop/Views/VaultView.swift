@@ -22,13 +22,15 @@ private enum VaultCategoryFilter: String, CaseIterable, Identifiable {
         case .all:
             return true
         case .website:
-            return kind == "login" && sub != "os_password" && sub != "os" && sub != "sudo"
+            return (kind == "login" || kind == "website_login") && sub != "os_password" && sub != "os" && sub != "sudo"
         case .osPassword:
-            return kind == "os_password" || sub == "os_password" || sub == "sudo" || kind == "system"
+            return kind == "os_password" || sub == "os_password" || sub == "sudo"
+                || ((kind == "system" || kind == "system_key") && sub != "api_env" && item.envKeys.isEmpty)
         case .ssh:
             return kind == "ssh" || kind == "ssh_key" || sub == "ssh"
         case .apiEnv:
             return kind == "env" || kind == "api_env" || kind == "api" || kind == "secret"
+                || sub == "api_env" || !item.envKeys.isEmpty
         }
     }
 }
@@ -57,9 +59,11 @@ struct VaultView: View {
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if q.isEmpty { return true }
             return item.title.lowercased().contains(q)
+                || item.subtitle.lowercased().contains(q)
                 || item.username.lowercased().contains(q)
                 || item.url.lowercased().contains(q)
                 || item.hosts.joined(separator: " ").lowercased().contains(q)
+                || item.envKeys.joined(separator: " ").lowercased().contains(q)
         }
     }
 
@@ -95,9 +99,16 @@ struct VaultView: View {
             .frame(minWidth: 460, minHeight: 500)
             #endif
         }
-        .task {
-            await client.refreshVault()
-            await client.refreshAudit()
+        .task(id: client.hostURLString) {
+            await reloadVault()
+        }
+        .onAppear {
+            Task { await reloadVault() }
+        }
+        .onReceive(client.$connectionState.removeDuplicates()) { state in
+            if state == .connected {
+                Task { await reloadVault() }
+            }
         }
         .onReceive(totpTimer) { _ in
             tickTOTPCodes()
@@ -215,30 +226,36 @@ struct VaultView: View {
     private var credentialsBody: some View {
         Group {
             if filteredItems.isEmpty {
-                VStack(spacing: 14) {
-                    PebbleMascotView(size: 58, mood: .locked)
-                    Text(client.vaultItems.isEmpty ? "Vault is Empty" : "No Matching Credentials")
-                        .font(PebbleTheme.headlineFont(.bold))
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                    Text("Secrets remain encrypted on the host and are never exposed to the client or clipboard.")
-                        .font(PebbleTheme.captionFont())
-                        .foregroundStyle(PebbleTheme.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 320)
-                    Button {
-                        showAddSheet = true
-                    } label: {
-                        Text("+ Add Credential")
-                            .font(PebbleTheme.bodyFont(.semibold))
-                            .foregroundStyle(PebbleTheme.bgPrimary)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 10)
-                            .background(PebbleTheme.accent, in: Capsule())
+                ScrollView {
+                    VStack(spacing: 14) {
+                        PebbleMascotView(size: 58, mood: .locked)
+                        Text(client.vaultItems.isEmpty ? "Vault is Empty" : "No Matching Credentials")
+                            .font(PebbleTheme.headlineFont(.bold))
+                            .foregroundStyle(PebbleTheme.textPrimary)
+                        Text("Secrets remain encrypted on the host and are never exposed to the client or clipboard.")
+                            .font(PebbleTheme.captionFont())
+                            .foregroundStyle(PebbleTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 320)
+                        Button {
+                            showAddSheet = true
+                        } label: {
+                            Text("+ Add Credential")
+                                .font(PebbleTheme.bodyFont(.semibold))
+                                .foregroundStyle(PebbleTheme.bgPrimary)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                                .background(PebbleTheme.accent, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 72)
+                    .padding(.horizontal, 24)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(24)
+                .refreshable {
+                    await reloadVault()
+                }
             } else {
                 List {
                     ForEach(filteredItems) { item in
@@ -257,6 +274,9 @@ struct VaultView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .refreshable {
+                    await reloadVault()
+                }
             }
         }
     }
@@ -285,15 +305,19 @@ struct VaultView: View {
                             .background(PebbleTheme.surfaceElevated, in: Capsule())
                     }
 
-                    if !item.username.isEmpty {
-                        Text(item.username)
+                    let primaryDetail = item.username.isEmpty ? item.subtitle : item.username
+                    if !primaryDetail.isEmpty {
+                        Text(primaryDetail)
                             .font(PebbleTheme.monoFont(12))
                             .foregroundStyle(PebbleTheme.textSecondary)
                             .lineLimit(1)
                     }
 
-                    if !item.url.isEmpty {
-                        Text(item.url)
+                    let secondaryDetail = !item.url.isEmpty
+                        ? item.url
+                        : (!item.username.isEmpty && !item.subtitle.isEmpty && item.subtitle != item.username ? item.subtitle : "")
+                    if !secondaryDetail.isEmpty {
+                        Text(secondaryDetail)
                             .font(PebbleTheme.captionFont())
                             .foregroundStyle(PebbleTheme.textMuted)
                             .lineLimit(1)
@@ -395,18 +419,24 @@ struct VaultView: View {
     private var auditBody: some View {
         Group {
             if client.auditEvents.isEmpty {
-                VStack(spacing: 12) {
-                    PebbleMascotView(size: 56, mood: .idle)
-                    Text("No Audit Events Yet")
-                        .font(PebbleTheme.headlineFont(.bold))
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                    Text("Every challenge issuance, fill completion, or security abort is recorded here.")
-                        .font(PebbleTheme.captionFont())
-                        .foregroundStyle(PebbleTheme.textSecondary)
-                        .multilineTextAlignment(.center)
+                ScrollView {
+                    VStack(spacing: 12) {
+                        PebbleMascotView(size: 56, mood: .idle)
+                        Text("No Audit Events Yet")
+                            .font(PebbleTheme.headlineFont(.bold))
+                            .foregroundStyle(PebbleTheme.textPrimary)
+                        Text("Every challenge issuance, fill completion, or security abort is recorded here.")
+                            .font(PebbleTheme.captionFont())
+                            .foregroundStyle(PebbleTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 72)
+                    .padding(.horizontal, 24)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(24)
+                .refreshable {
+                    await reloadVault()
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
@@ -415,6 +445,9 @@ struct VaultView: View {
                         }
                     }
                     .padding(16)
+                }
+                .refreshable {
+                    await reloadVault()
                 }
             }
         }
@@ -488,11 +521,20 @@ struct VaultView: View {
 
     // MARK: - Helpers
 
+    private func reloadVault() async {
+        await client.refreshVault()
+        await client.refreshAudit()
+    }
+
     private func iconForItem(_ item: VaultItem) -> String {
+        let sub = item.subtype.lowercased()
+        if sub == "api_env" || !item.envKeys.isEmpty {
+            return "chevron.left.forwardslash.chevron.right"
+        }
         switch item.kind.lowercased() {
         case "ssh", "ssh_key": return "terminal.fill"
         case "env", "api_env", "api": return "chevron.left.forwardslash.chevron.right"
-        case "os_password", "system": return "macbook"
+        case "os_password", "system", "system_key": return "macbook"
         default: return "globe"
         }
     }

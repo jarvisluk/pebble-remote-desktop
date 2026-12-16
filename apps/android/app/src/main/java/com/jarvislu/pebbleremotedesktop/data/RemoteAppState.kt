@@ -157,6 +157,21 @@ class RemoteAppState(
         private set
     var revokingPeerIds by mutableStateOf<Set<String>>(emptySet())
         private set
+    var connectingPeerId by mutableStateOf<String?>(null)
+        private set
+    var peerSwitchStatusMessage by mutableStateOf<String?>(null)
+        private set
+
+    val localPeerId: String
+        get() = client.getOrCreateLocalPeerId()
+
+    val syncedMeshComputers: List<MeshPeer>
+        get() = filterSyncedMeshComputers(
+            peers = meshPeers,
+            activeHostUrl = hostUrl,
+            activeNodeId = hostInfo?.nodeId.orEmpty(),
+            localPeerId = localPeerId,
+        )
 
     // Snackbar / Receipt feedback
     var snackbarMessage by mutableStateOf<String?>(null)
@@ -224,7 +239,12 @@ class RemoteAppState(
         snackbarMessage = message
     }
 
+    fun clearPeerSwitchStatus() {
+        peerSwitchStatusMessage = null
+    }
+
     fun updateHostUrl(newUrl: String) {
+        peerSwitchStatusMessage = null
         hostUrl = client.saveHostUrl(newUrl)
         refreshAllAndConnect()
     }
@@ -258,6 +278,12 @@ class RemoteAppState(
             if (!info.permissions.screenRecording && info.hostname.isNotBlank()) {
                 streamStatus = StreamStatus.PermissionDenied
                 streamError = "Screen Recording permission required on ${info.hostname}"
+            }
+            if ((meshPeers.isEmpty() || meshPeersError != null) && !isLoadingMeshPeers) {
+                refreshMeshPeers()
+            }
+            if ((vaultItems.isEmpty() || vaultError != null) && !isLoadingVault) {
+                loadVaultItems()
             }
         } catch (e: Exception) {
             hostError = e.message ?: "Unable to reach host"
@@ -324,6 +350,12 @@ class RemoteAppState(
                     scope.launch(Dispatchers.Main) {
                         streamStatus = StreamStatus.Connected
                         streamError = null
+                        if ((meshPeers.isEmpty() || meshPeersError != null) && !isLoadingMeshPeers) {
+                            refreshMeshPeers()
+                        }
+                        if ((vaultItems.isEmpty() || vaultError != null) && !isLoadingVault) {
+                            loadVaultItems()
+                        }
                     }
                 },
                 onCodecConfig = { header, config ->
@@ -698,6 +730,54 @@ class RemoteAppState(
                 meshPeersError = e.message ?: "无法获取已配对设备"
             } finally {
                 isLoadingMeshPeers = false
+            }
+        }
+    }
+
+    fun connectToMeshPeer(
+        peer: MeshPeer,
+        onOpenDesktop: () -> Unit,
+    ) {
+        peerSwitchStatusMessage = null
+        val activeUrl = normalizeMeshHostUrl(hostUrl)
+        val targetUrl = peer.normalizedHostUrl
+        val activeNode = hostInfo?.nodeId?.trim().orEmpty()
+        val isActivePeer = peer.isSelf ||
+            (targetUrl.isNotEmpty() && targetUrl.equals(activeUrl, ignoreCase = true)) ||
+            (activeNode.isNotEmpty() && (peer.peerId.equals(activeNode, ignoreCase = true) || peer.id.equals(activeNode, ignoreCase = true)))
+
+        if (isActivePeer) {
+            if (streamStatus != StreamStatus.Connected) {
+                refreshAllAndConnect()
+            }
+            onOpenDesktop()
+            return
+        }
+
+        if (targetUrl.isBlank()) {
+            peerSwitchStatusMessage = "${peer.displayName}: remote desktop daemon (:7890) endpoint is not available yet."
+            return
+        }
+
+        val peerKey = peer.canonicalId.ifBlank { targetUrl }
+        if (connectingPeerId == peerKey) return
+
+        scope.launch {
+            connectingPeerId = peerKey
+            try {
+                val info = client.getInfo(targetUrl)
+                hostUrl = client.saveHostUrl(targetUrl)
+                hostInfo = info
+                peerSwitchStatusMessage = null
+                refreshAllAndConnect()
+                onOpenDesktop()
+            } catch (_: Exception) {
+                val shortAddr = targetUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                peerSwitchStatusMessage = "${peer.displayName} ($shortAddr) isn't reachable on :7890 yet — make sure pebble-remote-desktop is running on that computer."
+            } finally {
+                if (connectingPeerId == peerKey) {
+                    connectingPeerId = null
+                }
             }
         }
     }

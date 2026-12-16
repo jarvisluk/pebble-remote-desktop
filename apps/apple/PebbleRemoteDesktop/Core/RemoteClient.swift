@@ -23,12 +23,19 @@ enum RemoteClientError: LocalizedError {
     }
 }
 
+enum RemoteConnectionState: Equatable, Sendable {
+    case disconnected
+    case connecting
+    case connected
+}
+
 /// Pure-Swift client for `pebble-remote-desktop` backed by `PebbleDesktopKit` V2 hardware streaming.
 @MainActor
 final class RemoteClient: ObservableObject {
     private static let hostURLDefaultsKey = "pebble.remoteDesktop.hostURL"
     private static let meshSessionTokenDefaultsKey = "pebble.remoteDesktop.meshSessionToken"
     private static let localPeerIDDefaultsKey = "pebble.remoteDesktop.localPeerID"
+    private static let cachedMeshPeersDefaultsKey = "pebble.remoteDesktop.cachedMeshPeers"
 
     private static var defaultHostURL: String {
         #if os(iOS)
@@ -50,12 +57,15 @@ final class RemoteClient: ObservableObject {
     @Published var selectedDisplayID: String = "main"
     @Published var targetFPS: Int = 60
     @Published var isConnected: Bool = false
+    @Published var connectionState: RemoteConnectionState = .disconnected
     @Published var connectionError: String?
     @Published var currentFPS: Double = 0
     @Published var vaultItems: [VaultItem] = []
     @Published var auditEvents: [AuditEvent] = []
     @Published var activeInvite: MeshInvite?
     @Published var pairedPeers: [MeshPeer] = []
+    @Published var meshPeers: [MeshPeer] = []
+    @Published var reachableHostURLs: Set<String> = []
     @Published var pairingStatusMessage: String?
 
     private let session: URLSession
@@ -77,6 +87,11 @@ final class RemoteClient: ObservableObject {
             self.hostURLString = Self.defaultHostURL
         }
 
+        if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
+           let cached = try? JSONDecoder().decode([MeshPeer].self, from: data) {
+            self.meshPeers = Self.deduplicatedComputerPeers(cached)
+        }
+
         bindDesktopSession()
     }
 
@@ -84,9 +99,20 @@ final class RemoteClient: ObservableObject {
         desktopSession.$isConnected
             .receive(on: DispatchQueue.main)
             .sink { [weak self] connected in
-                self?.isConnected = connected
+                guard let self else { return }
+                let wasConnected = self.isConnected
+                self.isConnected = connected
                 if connected {
-                    self?.connectionError = nil
+                    self.connectionState = .connected
+                    self.connectionError = nil
+                    if !wasConnected {
+                        Task { [weak self] in
+                            await self?.refreshVault()
+                            await self?.refreshMeshPeers()
+                        }
+                    }
+                } else {
+                    self.connectionState = self.shouldStayConnected ? .connecting : .disconnected
                 }
             }
             .store(in: &cancellables)
@@ -124,11 +150,13 @@ final class RemoteClient: ObservableObject {
     func connect() {
         shouldStayConnected = true
         connectionError = nil
+        connectionState = isConnected ? .connected : .connecting
 
         let normalized = Self.normalizeBaseURL(hostURLString)
         guard let baseURL = URL(string: normalized) else {
             connectionError = RemoteClientError.invalidURL(hostURLString).localizedDescription
             isConnected = false
+            connectionState = .disconnected
             return
         }
 
@@ -156,6 +184,7 @@ final class RemoteClient: ObservableObject {
         shouldStayConnected = false
         desktopSession.disconnect()
         isConnected = false
+        connectionState = .disconnected
         currentFPS = 0
     }
 
@@ -194,6 +223,10 @@ final class RemoteClient: ObservableObject {
                 connectionError = error.localizedDescription
             }
         }
+    }
+
+    func refreshVaultItems() async {
+        await refreshVault()
     }
 
     func createVaultItem(_ request: VaultCreateRequest) async throws -> VaultItem {
@@ -359,7 +392,7 @@ final class RemoteClient: ObservableObject {
             UserDefaults.standard.set(bootstrap.sessionToken, forKey: Self.meshSessionTokenDefaultsKey)
         }
         if !bootstrap.peers.isEmpty {
-            pairedPeers = bootstrap.peers
+            applyPairedPeers(bootstrap.peers)
         }
 
         let inviterLabel = !bootstrap.inviterName.isEmpty
@@ -368,6 +401,10 @@ final class RemoteClient: ObservableObject {
         pairingStatusMessage = "Paired with \(inviterLabel)"
 
         connect()
+        Task { [weak self] in
+            await self?.refreshVault()
+            await self?.refreshMeshPeers()
+        }
         return bootstrap
     }
 
@@ -377,7 +414,10 @@ final class RemoteClient: ObservableObject {
         }
         do {
             let resp: PeersListResponse = try await requestJSON(method: "GET", path: "/api/mesh/peers")
-            pairedPeers = resp.peers ?? []
+            applyPairedPeers(resp.peers ?? [])
+            Task { [weak self] in
+                await self?.probeMeshComputerReachability()
+            }
         } catch {
             // Keep existing peers list without clobbering primary desktop connection error.
         }
@@ -389,7 +429,107 @@ final class RemoteClient: ObservableObject {
         }
         let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         let _: RevokeResponse = try await requestJSON(method: "DELETE", path: "/api/mesh/peers/\(escaped)")
-        pairedPeers.removeAll { $0.id == id }
+        let remaining = pairedPeers.filter { $0.id != id }
+        applyPairedPeers(remaining)
+    }
+
+    /// Probes whether a remote Pebble Remote Desktop HTTP daemon (e.g. `:7890`) is reachable.
+    func probeRemoteDesktopHost(urlString: String, timeout: TimeInterval = 3.0) async -> Bool {
+        let normalized = Self.normalizeBaseURL(urlString)
+        guard let url = URL(string: normalized + "/api/info") else {
+            return false
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthHeader(to: &req)
+
+        do {
+            let (_, response) = try await session.data(for: req)
+            let ok = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+            let key = normalized.lowercased()
+            if ok {
+                reachableHostURLs.insert(key)
+            } else {
+                reachableHostURLs.remove(key)
+            }
+            return ok
+        } catch {
+            reachableHostURLs.remove(normalized.lowercased())
+            return false
+        }
+    }
+
+    /// Concurrently probes non-self Pebble Mesh computers so reachable ones can display live screen previews.
+    func probeMeshComputerReachability() async {
+        let currentKey = Self.normalizeBaseURL(hostURLString).lowercased()
+        let urlsToProbe: [String] = meshPeers.compactMap { peer in
+            guard peer.isSelf != true,
+                  let raw = peer.hostUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else {
+                return nil
+            }
+            let normalized = Self.normalizeBaseURL(raw)
+            return normalized.lowercased() == currentKey ? nil : normalized
+        }
+
+        guard !urlsToProbe.isEmpty else { return }
+
+        await withTaskGroup(of: (String, Bool).self) { group in
+            for urlString in urlsToProbe {
+                group.addTask { [weak self] in
+                    let reachable = await self?.probeRemoteDesktopHost(urlString: urlString, timeout: 2.5) ?? false
+                    return (urlString.lowercased(), reachable)
+                }
+            }
+            for await (key, reachable) in group {
+                if reachable {
+                    reachableHostURLs.insert(key)
+                } else {
+                    reachableHostURLs.remove(key)
+                }
+            }
+        }
+    }
+
+    private func applyPairedPeers(_ peers: [MeshPeer]) {
+        pairedPeers = peers
+        let computers = Self.deduplicatedComputerPeers(peers)
+        meshPeers = computers
+        if let encoded = try? JSONEncoder().encode(computers) {
+            UserDefaults.standard.set(encoded, forKey: Self.cachedMeshPeersDefaultsKey)
+        }
+    }
+
+    private static func deduplicatedComputerPeers(_ peers: [MeshPeer]) -> [MeshPeer] {
+        var seenIDs = Set<String>()
+        var seenURLs = Set<String>()
+        var result: [MeshPeer] = []
+
+        for peer in peers where peer.isComputerHost {
+            let idKey = peer.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let peerIDKey = peer.peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let urlKey: String? = {
+                guard let raw = peer.hostUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                    return nil
+                }
+                return Self.normalizeBaseURL(raw).lowercased()
+            }()
+
+            if (!idKey.isEmpty && seenIDs.contains(idKey))
+                || (!peerIDKey.isEmpty && seenIDs.contains(peerIDKey))
+                || (urlKey != nil && seenURLs.contains(urlKey!)) {
+                continue
+            }
+
+            if !idKey.isEmpty { seenIDs.insert(idKey) }
+            if !peerIDKey.isEmpty { seenIDs.insert(peerIDKey) }
+            if let urlKey { seenURLs.insert(urlKey) }
+            result.append(peer)
+        }
+
+        return result
     }
 
     private static func localPeerID() -> String {
@@ -458,6 +598,7 @@ final class RemoteClient: ObservableObject {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthHeader(to: &req)
         return try await executeRequest(req)
     }
 
@@ -473,8 +614,16 @@ final class RemoteClient: ObservableObject {
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthHeader(to: &req)
         req.httpBody = try JSONEncoder().encode(body)
         return try await executeRequest(req)
+    }
+
+    private func applyAuthHeader(to req: inout URLRequest) {
+        if let token = UserDefaults.standard.string(forKey: Self.meshSessionTokenDefaultsKey),
+           !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
     }
 
     private func executeRequest<Response: Decodable>(_ req: URLRequest) async throws -> Response {
@@ -499,7 +648,7 @@ final class RemoteClient: ObservableObject {
 
     // MARK: - URL Construction
 
-    private static func normalizeBaseURL(_ raw: String) -> String {
+    static func normalizeBaseURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return defaultHostURL

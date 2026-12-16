@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func newMeshTestServer(t *testing.T, dataDir string, now *time.Time, lanIPs []net.IP) *Server {
@@ -446,5 +448,163 @@ func TestMeshPairingConcurrentAccess(t *testing.T) {
 	wg.Wait()
 	if okCount != 5 {
 		t.Fatalf("expected exactly 5 concurrent joins to succeed for maxUses=5, got %d", okCount)
+	}
+}
+
+func TestMeshPeersMergedWithPebbleDaemon(t *testing.T) {
+	const wantToken = "mesh-admin-token"
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+wantToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/cluster/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"selfHostId": "junrongs-mac-mini-local-5c08",
+				"mesh": map[string]any{
+					"enabled": true,
+					"peerId":  "e36449b4self",
+				},
+				"peers": []map[string]any{
+					{
+						"id":               "junrongs-mac-mini-local-5c08",
+						"name":             "Junrongs-Mac-mini.local",
+						"os":               "darwin",
+						"arch":             "arm64",
+						"online":           true,
+						"isSelf":           true,
+						"isClientDevice":   false,
+						"allowPeerView":    true,
+						"allowPeerControl": true,
+						"desktopTarget":    "local",
+						"sourceKind":       "host",
+						"lastSyncAt":       "2026-12-16T19:24:06Z",
+					},
+					{
+						"id":               "predator-a0c1",
+						"peerId":           "5d433508remote",
+						"name":             "predator",
+						"os":               "linux",
+						"arch":             "amd64",
+						"online":           true,
+						"isSelf":           false,
+						"isClientDevice":   false,
+						"allowPeerView":    true,
+						"allowPeerControl": true,
+						"desktopTarget":    "host:predator-a0c1",
+						"sourceKind":       "host",
+						"lastSyncAt":       "2026-12-16T19:24:06Z",
+					},
+				},
+			})
+		case "/api/bootstrap":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meshEntryLinks": []string{
+					"mesh://e36449b4self@192.168.31.86:4433",
+					"mesh://5d433508remote@192.168.31.13:43237",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	now := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
+	pebbleClient := bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL:    mock.URL,
+		Token:      wantToken,
+		HTTPClient: mock.Client(),
+	})
+	srv := New(Config{
+		Version:      "0.1.0",
+		NodeID:       "e36449b4self",
+		Hostname:     "Junrongs-Mac-mini.local",
+		DataDir:      t.TempDir(),
+		ListenAddr:   "0.0.0.0:7890",
+		PebbleClient: pebbleClient,
+	})
+	srv.meshPairing.nowFn = func() time.Time { return now }
+	srv.meshPairing.lanIPsFn = func() []net.IP { return []net.IP{net.ParseIP("192.168.31.86")} }
+	h := srv.Handler()
+
+	// GET /api/info should report pebbleLinked: true
+	infoRec := doJSON(t, h, http.MethodGet, "/api/info", nil)
+	if infoRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/info status = %d", infoRec.Code)
+	}
+	var infoMap map[string]any
+	_ = json.Unmarshal(infoRec.Body.Bytes(), &infoMap)
+	if infoMap["pebbleLinked"] != true {
+		t.Fatalf("expected pebbleLinked=true in /api/info, got %+v", infoMap)
+	}
+
+	// Create invite and join a local iOS client peer.
+	invRec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", nil)
+	var invResp struct {
+		Invite MeshInvite `json:"invite"`
+	}
+	_ = json.Unmarshal(invRec.Body.Bytes(), &invResp)
+	u, _ := url.Parse(invResp.Invite.URI)
+	token := u.Query().Get("token")
+
+	joinRec := doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+		"inviteId":   invResp.Invite.ID,
+		"token":      token,
+		"deviceName": "Jarvis iPhone",
+		"os":         "ios",
+		"arch":       "arm64",
+		"peerId":     "ios_client_01",
+	})
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/mesh/join status = %d, body = %s", joinRec.Code, joinRec.Body.String())
+	}
+	var joinResp struct {
+		Bootstrap MeshBootstrap `json:"bootstrap"`
+	}
+	if err := json.Unmarshal(joinRec.Body.Bytes(), &joinResp); err != nil {
+		t.Fatalf("unmarshal join: %v", err)
+	}
+	if len(joinResp.Bootstrap.Peers) != 3 {
+		t.Fatalf("expected 3 merged peers in bootstrap (2 Pebble hosts + 1 local iOS), got %d: %+v", len(joinResp.Bootstrap.Peers), joinResp.Bootstrap.Peers)
+	}
+
+	// Verify GET /api/mesh/peers returns all 3 merged peers with exact fields.
+	peersRec := doJSON(t, h, http.MethodGet, "/api/mesh/peers", nil)
+	if peersRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/mesh/peers status = %d", peersRec.Code)
+	}
+	var peersResp struct {
+		Peers []MeshPeer `json:"peers"`
+	}
+	if err := json.Unmarshal(peersRec.Body.Bytes(), &peersResp); err != nil {
+		t.Fatalf("unmarshal peers: %v", err)
+	}
+	if len(peersResp.Peers) != 3 {
+		t.Fatalf("expected 3 merged peers, got %d", len(peersResp.Peers))
+	}
+
+	byID := make(map[string]MeshPeer, len(peersResp.Peers))
+	for _, p := range peersResp.Peers {
+		byID[p.ID] = p
+	}
+	selfPeer, ok := byID["junrongs-mac-mini-local-5c08"]
+	if !ok || !selfPeer.IsSelf || selfPeer.HostURL != "http://192.168.31.86:7890" || selfPeer.DesktopTarget != "local" || selfPeer.Source != "pebble-mesh" || selfPeer.Online == nil || !*selfPeer.Online {
+		t.Fatalf("unexpected self peer: %+v", selfPeer)
+	}
+	remotePeer, ok := byID["predator-a0c1"]
+	if !ok || remotePeer.IsSelf || remotePeer.HostURL != "http://192.168.31.13:7890" || remotePeer.DesktopTarget != "host:predator-a0c1" || remotePeer.Source != "pebble-mesh" || !remotePeer.AllowPeerView || !remotePeer.AllowPeerControl {
+		t.Fatalf("unexpected remote peer: %+v", remotePeer)
+	}
+
+	// Verify GET /api/mesh/invites also includes merged peers.
+	invListRec := doJSON(t, h, http.MethodGet, "/api/mesh/invites", nil)
+	var invListResp struct {
+		Peers []MeshPeer `json:"peers"`
+	}
+	_ = json.Unmarshal(invListRec.Body.Bytes(), &invListResp)
+	if len(invListResp.Peers) != 3 {
+		t.Fatalf("expected 3 merged peers in /api/mesh/invites, got %d", len(invListResp.Peers))
 	}
 }

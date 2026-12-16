@@ -75,6 +75,13 @@ struct MeshPeer: Codable, Identifiable, Hashable, Sendable {
     var deviceName: String
     var os: String
     var arch: String
+    var online: Bool?
+    var isSelf: Bool?
+    var hostUrl: String?
+    var desktopTarget: String?
+    var source: String?
+    var allowPeerView: Bool?
+    var allowPeerControl: Bool?
     var joinedAt: String
     var lastSeenAt: String
 
@@ -84,6 +91,13 @@ struct MeshPeer: Codable, Identifiable, Hashable, Sendable {
         deviceName: String = "",
         os: String = "",
         arch: String = "",
+        online: Bool? = nil,
+        isSelf: Bool? = nil,
+        hostUrl: String? = nil,
+        desktopTarget: String? = nil,
+        source: String? = nil,
+        allowPeerView: Bool? = nil,
+        allowPeerControl: Bool? = nil,
         joinedAt: String = "",
         lastSeenAt: String = ""
     ) {
@@ -92,6 +106,13 @@ struct MeshPeer: Codable, Identifiable, Hashable, Sendable {
         self.deviceName = deviceName
         self.os = os
         self.arch = arch
+        self.online = online
+        self.isSelf = isSelf
+        self.hostUrl = hostUrl
+        self.desktopTarget = desktopTarget
+        self.source = source
+        self.allowPeerView = allowPeerView
+        self.allowPeerControl = allowPeerControl
         self.joinedAt = joinedAt
         self.lastSeenAt = lastSeenAt
     }
@@ -105,8 +126,37 @@ struct MeshPeer: Codable, Identifiable, Hashable, Sendable {
         deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? "Unknown Device"
         os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
         arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+        online = try c.decodeIfPresent(Bool.self, forKey: .online)
+        isSelf = try c.decodeIfPresent(Bool.self, forKey: .isSelf)
+        hostUrl = try c.decodeIfPresent(String.self, forKey: .hostUrl)
+        desktopTarget = try c.decodeIfPresent(String.self, forKey: .desktopTarget)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        allowPeerView = try c.decodeIfPresent(Bool.self, forKey: .allowPeerView)
+        allowPeerControl = try c.decodeIfPresent(Bool.self, forKey: .allowPeerControl)
         joinedAt = try c.decodeIfPresent(String.self, forKey: .joinedAt) ?? ""
         lastSeenAt = try c.decodeIfPresent(String.self, forKey: .lastSeenAt) ?? ""
+    }
+
+    var cleanDisplayName: String {
+        let raw = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = raw.isEmpty ? (peerId.isEmpty ? id : peerId) : raw
+        return base.hasSuffix(".local") ? String(base.dropLast(6)) : base
+    }
+
+    var isMobileOS: Bool {
+        let lowered = os.lowercased()
+        return lowered.contains("ios")
+            || lowered.contains("iphone")
+            || lowered.contains("ipad")
+            || lowered.contains("android")
+    }
+
+    /// True when this peer represents a computer host on Pebble Mesh (excluding client-only mobile devices).
+    var isComputerHost: Bool {
+        guard !isMobileOS else { return false }
+        let hasHostURL = !(hostUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasDesktopTarget = !(desktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return source == "pebble-mesh" || hasHostURL || hasDesktopTarget
     }
 
     var displayPlatform: String {
@@ -116,6 +166,29 @@ struct MeshPeer: Codable, Identifiable, Hashable, Sendable {
         case (true, false): return arch
         case (true, true): return "peer"
         }
+    }
+
+    var osBadgeLabel: String {
+        let lowered = os.lowercased()
+        if lowered.contains("mac") || lowered.contains("darwin") {
+            return "macOS"
+        }
+        if lowered.contains("linux") {
+            return "Linux"
+        }
+        if lowered.contains("win") {
+            return "Windows"
+        }
+        if lowered.contains("ipad") {
+            return "iPadOS"
+        }
+        if lowered.contains("ios") || lowered.contains("iphone") {
+            return "iOS"
+        }
+        if lowered.contains("android") {
+            return "Android"
+        }
+        return os.isEmpty ? "" : os
     }
 
     var iconName: String {
@@ -128,6 +201,9 @@ struct MeshPeer: Codable, Identifiable, Hashable, Sendable {
         }
         if lowered.contains("mac") || lowered.contains("darwin") {
             return "desktopcomputer"
+        }
+        if lowered.contains("linux") {
+            return "server.rack"
         }
         if lowered.contains("android") {
             return "candybarphone"

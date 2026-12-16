@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -45,15 +46,22 @@ type MeshInvite struct {
 	expiresAtTime time.Time
 }
 
-// MeshPeer represents a paired client device authorized via QR mesh onboarding.
+// MeshPeer represents a paired client device or a live Pebble Mesh host peer.
 type MeshPeer struct {
-	ID         string `json:"id"`
-	PeerID     string `json:"peerId"`
-	DeviceName string `json:"deviceName"`
-	OS         string `json:"os,omitempty"`
-	Arch       string `json:"arch,omitempty"`
-	JoinedAt   string `json:"joinedAt"`
-	LastSeenAt string `json:"lastSeenAt"`
+	ID               string `json:"id"`
+	PeerID           string `json:"peerId"`
+	DeviceName       string `json:"deviceName"`
+	OS               string `json:"os,omitempty"`
+	Arch             string `json:"arch,omitempty"`
+	JoinedAt         string `json:"joinedAt"`
+	LastSeenAt       string `json:"lastSeenAt"`
+	Online           *bool  `json:"online,omitempty"`
+	IsSelf           bool   `json:"isSelf,omitempty"`
+	HostURL          string `json:"hostUrl,omitempty"`
+	DesktopTarget    string `json:"desktopTarget,omitempty"`
+	Source           string `json:"source,omitempty"`
+	AllowPeerView    bool   `json:"allowPeerView,omitempty"`
+	AllowPeerControl bool   `json:"allowPeerControl,omitempty"`
 }
 
 // MeshBootstrap is returned to a joining client after validating an invite token.
@@ -340,13 +348,15 @@ func (s *Server) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (s *Server) handleMeshInvitesList(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleMeshInvitesList(w http.ResponseWriter, r *http.Request) {
 	now := s.meshPairing.now()
 	s.meshPairing.mu.Lock()
 	s.meshPairing.pruneInvitesLocked(now)
 	invites := s.meshPairing.snapshotInvitesLocked()
 	peers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.Unlock()
+
+	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"invites": invites,
@@ -522,6 +532,8 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	peers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.Unlock()
 
+	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
+
 	if hostURL == "" {
 		hostURL = s.bestReachableHostURL(r)
 	}
@@ -545,14 +557,120 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleMeshPeersList(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
 	s.meshPairing.mu.Lock()
 	peers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.Unlock()
 
+	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"peers": peers,
 	})
+}
+
+func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, localPeers []MeshPeer) []MeshPeer {
+	if s.pebbleClient == nil {
+		return localPeers
+	}
+	pebblePeers, err := s.pebbleClient.FetchMeshPeers(ctx)
+	if err != nil || len(pebblePeers) == 0 {
+		return localPeers
+	}
+
+	localByID := make(map[string]MeshPeer, len(localPeers))
+	localByPeerID := make(map[string]MeshPeer, len(localPeers))
+	for _, lp := range localPeers {
+		if lp.ID != "" {
+			localByID[lp.ID] = lp
+		}
+		if lp.PeerID != "" {
+			localByPeerID[lp.PeerID] = lp
+		}
+	}
+
+	nowStr := s.meshPairing.now().Format(time.RFC3339)
+	seenID := make(map[string]struct{}, len(pebblePeers)+len(localPeers))
+	seenPeerID := make(map[string]struct{}, len(pebblePeers)+len(localPeers))
+	merged := make([]MeshPeer, 0, len(pebblePeers)+len(localPeers))
+
+	for _, pp := range pebblePeers {
+		if pp.ID != "" {
+			if _, dup := seenID[pp.ID]; dup {
+				continue
+			}
+		}
+		if pp.PeerID != "" {
+			if _, dup := seenPeerID[pp.PeerID]; dup {
+				continue
+			}
+		}
+
+		online := pp.Online
+		hostURL := pp.HostURL
+		if pp.IsSelf {
+			hostURL = s.bestReachableHostURL(r)
+		}
+		lastSeen := pp.LastSeenAt
+		if lastSeen == "" {
+			lastSeen = nowStr
+		}
+		joinedAt := lastSeen
+		if existing, ok := localByID[pp.ID]; ok && existing.JoinedAt != "" {
+			joinedAt = existing.JoinedAt
+		} else if existing, ok := localByPeerID[pp.PeerID]; ok && existing.JoinedAt != "" {
+			joinedAt = existing.JoinedAt
+		}
+		source := pp.Source
+		if source == "" {
+			source = "pebble-mesh"
+		}
+
+		merged = append(merged, MeshPeer{
+			ID:               pp.ID,
+			PeerID:           pp.PeerID,
+			DeviceName:       pp.DeviceName,
+			OS:               pp.OS,
+			Arch:             pp.Arch,
+			JoinedAt:         joinedAt,
+			LastSeenAt:       lastSeen,
+			Online:           &online,
+			IsSelf:           pp.IsSelf,
+			HostURL:          hostURL,
+			DesktopTarget:    pp.DesktopTarget,
+			Source:           source,
+			AllowPeerView:    pp.AllowPeerView,
+			AllowPeerControl: pp.AllowPeerControl,
+		})
+		if pp.ID != "" {
+			seenID[pp.ID] = struct{}{}
+		}
+		if pp.PeerID != "" {
+			seenPeerID[pp.PeerID] = struct{}{}
+		}
+	}
+
+	for _, lp := range localPeers {
+		if lp.ID != "" {
+			if _, dup := seenID[lp.ID]; dup {
+				continue
+			}
+		}
+		if lp.PeerID != "" {
+			if _, dup := seenPeerID[lp.PeerID]; dup {
+				continue
+			}
+		}
+		merged = append(merged, lp)
+		if lp.ID != "" {
+			seenID[lp.ID] = struct{}{}
+		}
+		if lp.PeerID != "" {
+			seenPeerID[lp.PeerID] = struct{}{}
+		}
+	}
+
+	return merged
 }
 
 func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {

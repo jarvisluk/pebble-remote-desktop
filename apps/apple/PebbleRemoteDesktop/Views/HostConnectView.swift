@@ -7,8 +7,12 @@ struct ComputerTileItem: Identifiable, Hashable {
     let id: String
     let title: String
     let url: String
+    let iconName: String
+    let osBadgeLabel: String
     let isCurrentConfigured: Bool
-    let isReachable: Bool
+    let isOnline: Bool
+    let isDesktopReachable: Bool
+    let isMeshPeer: Bool
 }
 
 struct HostConnectView: View {
@@ -20,15 +24,42 @@ struct HostConnectView: View {
     @State private var previewNonce: Int = 0
     @State private var stageActors: [PebbleStageActor] = []
     @State private var stageLoopID: UUID = UUID()
+    @State private var tileStatusBanner: String? = nil
+    @State private var probingTileID: String? = nil
 
     private var tileItems: [ComputerTileItem] {
-        // L1 Computers Home shows only your configured / paired computers.
+        // L1 Computers Home shows your configured host plus all paired/synced Pebble Mesh computers.
         // Raw Bonjour LAN broadcasts (which include many _pebble._tcp bot-hub instances)
         // stay cleanly inside the "+" Add Computer sheet with deduplication.
-        let configuredURL = client.hostURLString
+        let configuredURL = RemoteClient.normalizeBaseURL(client.hostURLString)
+        let configuredURLKey = configuredURL.lowercased()
+        let activeNodeIDKey = client.hostInfo?.nodeId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+
+        let matchingSelfPeer = client.meshPeers.first { peer in
+            if peer.isSelf == true {
+                return true
+            }
+            if let rawHost = peer.hostUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawHost.isEmpty,
+               RemoteClient.normalizeBaseURL(rawHost).lowercased() == configuredURLKey {
+                return true
+            }
+            if !activeNodeIDKey.isEmpty {
+                let idMatch = peer.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == activeNodeIDKey
+                let peerIDMatch = peer.peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == activeNodeIDKey
+                if idMatch || peerIDMatch {
+                    return true
+                }
+            }
+            return false
+        }
+
         let configuredName: String = {
             if let raw = client.hostInfo?.hostname, !raw.isEmpty {
                 return raw.hasSuffix(".local") ? String(raw.dropLast(6)) : raw
+            }
+            if let selfPeer = matchingSelfPeer {
+                return selfPeer.cleanDisplayName
             }
             if let host = URL(string: configuredURL)?.host, !host.isEmpty {
                 return host == "127.0.0.1" || host == "localhost" ? "This Mac" : host
@@ -36,15 +67,91 @@ struct HostConnectView: View {
             return "Mac Host"
         }()
 
-        return [
+        let configuredOS: String = {
+            if let os = client.hostInfo?.os, !os.isEmpty {
+                return os
+            }
+            if let peerOS = matchingSelfPeer?.os, !peerOS.isEmpty {
+                return peerOS
+            }
+            return "darwin"
+        }()
+        let configuredPlatformHelper = MeshPeer(os: configuredOS)
+        let configuredReachable = client.hostInfo != nil || client.isConnected
+        let configuredOnline = configuredReachable || (matchingSelfPeer?.online ?? false)
+
+        var items: [ComputerTileItem] = [
             ComputerTileItem(
-                id: "configured-\(configuredURL)",
+                id: "configured-\(configuredURLKey)",
                 title: configuredName,
                 url: configuredURL,
+                iconName: configuredPlatformHelper.iconName,
+                osBadgeLabel: configuredPlatformHelper.osBadgeLabel,
                 isCurrentConfigured: true,
-                isReachable: client.hostInfo != nil || client.isConnected
+                isOnline: configuredOnline,
+                isDesktopReachable: configuredReachable,
+                isMeshPeer: matchingSelfPeer != nil
             )
         ]
+
+        var seenURLs: Set<String> = [configuredURLKey]
+        var seenIDs: Set<String> = []
+        if !activeNodeIDKey.isEmpty {
+            seenIDs.insert(activeNodeIDKey)
+        }
+        if let selfPeer = matchingSelfPeer {
+            let idKey = selfPeer.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let peerIDKey = selfPeer.peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !idKey.isEmpty { seenIDs.insert(idKey) }
+            if !peerIDKey.isEmpty { seenIDs.insert(peerIDKey) }
+            if let rawHost = selfPeer.hostUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !rawHost.isEmpty {
+                seenURLs.insert(RemoteClient.normalizeBaseURL(rawHost).lowercased())
+            }
+        }
+
+        for peer in client.meshPeers {
+            if peer.isSelf == true {
+                continue
+            }
+            let idKey = peer.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let peerIDKey = peer.peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let normalizedPeerURL: String = {
+                guard let raw = peer.hostUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                    return ""
+                }
+                return RemoteClient.normalizeBaseURL(raw)
+            }()
+            let peerURLKey = normalizedPeerURL.lowercased()
+
+            if (!idKey.isEmpty && seenIDs.contains(idKey))
+                || (!peerIDKey.isEmpty && seenIDs.contains(peerIDKey))
+                || (!peerURLKey.isEmpty && seenURLs.contains(peerURLKey)) {
+                continue
+            }
+
+            if !idKey.isEmpty { seenIDs.insert(idKey) }
+            if !peerIDKey.isEmpty { seenIDs.insert(peerIDKey) }
+            if !peerURLKey.isEmpty { seenURLs.insert(peerURLKey) }
+
+            let desktopReachable = !peerURLKey.isEmpty && client.reachableHostURLs.contains(peerURLKey)
+            let isOnline = (peer.online ?? false) || desktopReachable
+
+            items.append(
+                ComputerTileItem(
+                    id: "mesh-\(peer.id)",
+                    title: peer.cleanDisplayName,
+                    url: normalizedPeerURL,
+                    iconName: peer.iconName,
+                    osBadgeLabel: peer.osBadgeLabel,
+                    isCurrentConfigured: false,
+                    isOnline: isOnline,
+                    isDesktopReachable: desktopReachable,
+                    isMeshPeer: true
+                )
+            )
+        }
+
+        return items
     }
 
     private var gridColumns: [GridItem] {
@@ -60,6 +167,10 @@ struct HostConnectView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if let status = client.pairingStatusMessage, !status.isEmpty {
                     pairingSuccessBanner(status)
+                }
+
+                if let banner = tileStatusBanner, !banner.isEmpty {
+                    hostStatusBanner(banner)
                 }
 
                 LazyVGrid(columns: gridColumns, spacing: 14) {
@@ -93,23 +204,58 @@ struct HostConnectView: View {
     }
 
     private var offlineTileIDs: [String] {
-        tileItems.filter { !$0.isReachable }.map(\.id)
+        tileItems.filter { !$0.isDesktopReachable }.map(\.id)
     }
 
     // MARK: - Clean 16:9 Screen Tile (Pebble StageDesktopGridView Style)
 
+    private func handleTileTap(_ item: ComputerTileItem) {
+        if item.isCurrentConfigured {
+            tileStatusBanner = nil
+            if !client.isConnected {
+                client.connect()
+            }
+            onOpenDesktop?()
+            return
+        }
+
+        guard !item.url.isEmpty else {
+            tileStatusBanner = "\(item.title) is on Pebble Mesh, but has no remote desktop address yet. Start Pebble Remote Desktop on \(item.title) to connect."
+            return
+        }
+
+        guard probingTileID == nil else { return }
+        probingTileID = item.id
+        tileStatusBanner = nil
+
+        Task {
+            let reachable = await client.probeRemoteDesktopHost(urlString: item.url)
+            probingTileID = nil
+            if reachable {
+                if RemoteClient.normalizeBaseURL(client.hostURLString).lowercased() != item.url.lowercased() {
+                    client.setHostURL(item.url)
+                }
+                client.connect()
+                onOpenDesktop?()
+            } else {
+                let port = URL(string: item.url)?.port ?? 7890
+                if item.isOnline {
+                    tileStatusBanner = "\(item.title) is online on Pebble Mesh, but Pebble Remote Desktop isn't reachable on port \(port) yet. Start the Pebble Remote Desktop daemon on \(item.title) to stream its screen."
+                } else {
+                    tileStatusBanner = "\(item.title) is currently offline. Wake \(item.title) and start Pebble Remote Desktop to connect."
+                }
+            }
+        }
+    }
+
     private func computerScreenTile(_ item: ComputerTileItem) -> some View {
         Button {
-            if client.hostURLString != item.url {
-                client.setHostURL(item.url)
-            }
-            client.connect()
-            onOpenDesktop?()
+            handleTileTap(item)
         } label: {
             ZStack(alignment: .bottom) {
                 tileBackground(for: item)
 
-                if item.isReachable, let thumbURL = previewFrameURL(for: item.url) {
+                if item.isDesktopReachable, let thumbURL = previewFrameURL(for: item.url) {
                     AsyncImage(url: thumbURL) { phase in
                         switch phase {
                         case .success(let image):
@@ -123,7 +269,7 @@ struct HostConnectView: View {
                     }
                 }
 
-                if !item.isReachable {
+                if !item.isDesktopReachable {
                     PebbleStageOverlay(
                         actors: stageActors.filter { $0.cardID == item.id }
                     )
@@ -140,8 +286,11 @@ struct HostConnectView: View {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(item.isReachable ? PebbleTheme.success : PebbleTheme.textMuted)
+                            .fill(item.isOnline ? PebbleTheme.success : PebbleTheme.textMuted)
                             .frame(width: 7, height: 7)
+                        Image(systemName: item.iconName)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(PebbleTheme.textSecondary)
                         Text(item.title)
                             .font(PebbleTheme.captionFont(.semibold))
                             .foregroundStyle(PebbleTheme.textPrimary)
@@ -153,6 +302,23 @@ struct HostConnectView: View {
                     .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
 
                     Spacer(minLength: 4)
+
+                    if probingTileID == item.id {
+                        ProgressView()
+                            .controlSize(.small)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(PebbleTheme.surfaceGlass, in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
+                    } else if !item.osBadgeLabel.isEmpty {
+                        Text(item.osBadgeLabel)
+                            .font(PebbleTheme.monoFont(10, weight: .semibold))
+                            .foregroundStyle(PebbleTheme.textSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(PebbleTheme.surfaceGlass, in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 0.75))
+                    }
                 }
                 .padding(10)
             }
@@ -165,7 +331,7 @@ struct HostConnectView: View {
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(PebblePressButtonStyle())
-        .accessibilityLabel("\(item.title), \(item.isReachable ? "Online" : "Offline")")
+        .accessibilityLabel("\(item.title), \(item.osBadgeLabel), \(item.isOnline ? "Online" : "Offline")")
     }
 
     private func tileBackground(for item: ComputerTileItem) -> some View {
@@ -175,7 +341,7 @@ struct HostConnectView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            if !item.isReachable {
+            if !item.isDesktopReachable {
                 // Subtle warm stage floor line so hopping Pebbles feel grounded
                 VStack {
                     Spacer()
@@ -327,6 +493,35 @@ struct HostConnectView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(PebbleTheme.accent.opacity(0.45), lineWidth: 1)
+        )
+    }
+
+    private func hostStatusBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(PebbleTheme.warning)
+                .padding(.top, 1)
+            Text(message)
+                .font(PebbleTheme.captionFont(.medium))
+                .foregroundStyle(PebbleTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                tileStatusBanner = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(PebbleTheme.textMuted)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(PebbleTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(PebbleTheme.warning.opacity(0.35), lineWidth: 1)
         )
     }
 }
@@ -685,31 +880,47 @@ struct ThisMacHostView: View {
                                 .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(peer.deviceName.isEmpty ? peer.peerId : peer.deviceName)
-                                    .font(PebbleTheme.bodyFont(.semibold))
-                                    .foregroundStyle(PebbleTheme.textPrimary)
-                                    .lineLimit(1)
+                                HStack(spacing: 6) {
+                                    if let online = peer.online {
+                                        Circle()
+                                            .fill(online ? PebbleTheme.success : PebbleTheme.textMuted)
+                                            .frame(width: 6, height: 6)
+                                    }
+                                    Text(peer.cleanDisplayName)
+                                        .font(PebbleTheme.bodyFont(.semibold))
+                                        .foregroundStyle(PebbleTheme.textPrimary)
+                                        .lineLimit(1)
+                                }
                                 Text(peer.displayPlatform)
                                     .font(PebbleTheme.monoFont(11))
                                     .foregroundStyle(PebbleTheme.textSecondary)
                             }
                             Spacer()
-                            Button(role: .destructive) {
-                                revokePeer(peer)
-                            } label: {
-                                if revokingPeerID == peer.id {
-                                    ProgressView().controlSize(.small).frame(width: 52, height: 26)
-                                } else {
-                                    Text("Revoke")
-                                        .font(PebbleTheme.captionFont(.semibold))
-                                        .foregroundStyle(PebbleTheme.danger)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(PebbleTheme.danger.opacity(0.14), in: Capsule())
+                            if peer.isSelf == true {
+                                Text("This Host")
+                                    .font(PebbleTheme.captionFont(.semibold))
+                                    .foregroundStyle(PebbleTheme.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(PebbleTheme.accentSoft, in: Capsule())
+                            } else {
+                                Button(role: .destructive) {
+                                    revokePeer(peer)
+                                } label: {
+                                    if revokingPeerID == peer.id {
+                                        ProgressView().controlSize(.small).frame(width: 52, height: 26)
+                                    } else {
+                                        Text("Revoke")
+                                            .font(PebbleTheme.captionFont(.semibold))
+                                            .foregroundStyle(PebbleTheme.danger)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(PebbleTheme.danger.opacity(0.14), in: Capsule())
+                                    }
                                 }
+                                .buttonStyle(.plain)
+                                .disabled(revokingPeerID != nil)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(revokingPeerID != nil)
                         }
                         .padding(10)
                         .background(PebbleTheme.bgSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

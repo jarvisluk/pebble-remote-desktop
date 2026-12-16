@@ -1,0 +1,585 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	// DefaultPebbleDaemonURL is the default local Pebble host-daemon HTTP address.
+	DefaultPebbleDaemonURL = "http://127.0.0.1:3789"
+
+	// DefaultRemoteDesktopPort is the default port used when constructing
+	// remote host URLs for Pebble Mesh peers.
+	DefaultRemoteDesktopPort = "7890"
+
+	defaultPebbleHTTPTimeout = 5 * time.Second
+	maxVaultProxyBodyBytes   = 4 << 20 // 4 MiB
+)
+
+// ErrPebbleDaemonUnreachable indicates that the local Pebble host-daemon could
+// not be reached (e.g. connection refused, DNS error, or timeout) and callers
+// should gracefully fall back to the local store.
+var ErrPebbleDaemonUnreachable = errors.New("bridge: pebble host-daemon unreachable")
+
+// PebbleDaemonConfig configures a PebbleDaemonClient.
+type PebbleDaemonConfig struct {
+	// BaseURL overrides the Pebble host-daemon URL.
+	// If empty, PEBBLE_URL is checked before falling back to DefaultPebbleDaemonURL.
+	BaseURL string
+
+	// Token overrides the Bearer API token.
+	// If empty, DiscoverPebbleAPIToken(HomeDir) is used.
+	Token string
+
+	// HomeDir optionally overrides os.UserHomeDir() for deterministic token discovery in tests.
+	HomeDir string
+
+	// HTTPClient optionally overrides the HTTP client used for daemon requests.
+	HTTPClient *http.Client
+
+	// RemoteDesktopPort optionally overrides the port used for remote Mesh host URLs (default "7890").
+	RemoteDesktopPort string
+}
+
+// PebbleMeshPeer is a normalized host peer fetched from the local Pebble host-daemon.
+type PebbleMeshPeer struct {
+	ID               string
+	PeerID           string
+	DeviceName       string
+	OS               string
+	Arch             string
+	Online           bool
+	IsSelf           bool
+	HostURL          string
+	DesktopTarget    string
+	AllowPeerView    bool
+	AllowPeerControl bool
+	LastSeenAt       string
+	Source           string
+}
+
+// PebbleDaemonClient communicates with a linked local Pebble host-daemon over HTTP.
+// Its API token is unexported and never logged or serialized.
+type PebbleDaemonClient struct {
+	baseURL           string
+	token             string
+	httpClient        *http.Client
+	remoteDesktopPort string
+}
+
+// NewPebbleDaemonClient creates a new client for the local Pebble host-daemon.
+func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
+	base := strings.TrimSpace(cfg.BaseURL)
+	if base == "" {
+		base = strings.TrimSpace(os.Getenv("PEBBLE_URL"))
+	}
+	if base == "" {
+		base = DefaultPebbleDaemonURL
+	}
+	base = strings.TrimRight(base, "/")
+
+	token := strings.TrimSpace(cfg.Token)
+	if token == "" {
+		token = DiscoverPebbleAPIToken(cfg.HomeDir)
+	}
+
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultPebbleHTTPTimeout}
+	}
+
+	port := strings.TrimSpace(cfg.RemoteDesktopPort)
+	if port == "" {
+		port = DefaultRemoteDesktopPort
+	}
+
+	return &PebbleDaemonClient{
+		baseURL:           base,
+		token:             token,
+		httpClient:        httpClient,
+		remoteDesktopPort: port,
+	}
+}
+
+// BaseURL returns the configured Pebble host-daemon base URL.
+func (c *PebbleDaemonClient) BaseURL() string {
+	if c == nil {
+		return ""
+	}
+	return c.baseURL
+}
+
+// HasToken reports whether a Bearer token was configured or discovered.
+func (c *PebbleDaemonClient) HasToken() bool {
+	return c != nil && c.token != ""
+}
+
+// DiscoverPebbleAPIToken resolves the local Pebble host-daemon Bearer token in order:
+//  1. PEBBLE_API_TOKEN environment variable
+//  2. ~/Library/Application Support/bot-hub/config/bots.json -> http.apiToken
+//  3. $XDG_CONFIG_HOME/bot-hub/config/bots.json -> http.apiToken (when XDG_CONFIG_HOME is set)
+//  4. ~/.config/bot-hub/config/bots.json -> http.apiToken
+//  5. ~/.pebble/agent-vault.token
+func DiscoverPebbleAPIToken(homeDir string) string {
+	if envTok := strings.TrimSpace(os.Getenv("PEBBLE_API_TOKEN")); envTok != "" {
+		return envTok
+	}
+
+	home := strings.TrimSpace(homeDir)
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = strings.TrimSpace(h)
+		}
+	}
+
+	var configCandidates []string
+	if home != "" {
+		configCandidates = append(configCandidates,
+			filepath.Join(home, "Library", "Application Support", "bot-hub", "config", "bots.json"),
+		)
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		configCandidates = append(configCandidates,
+			filepath.Join(xdg, "bot-hub", "config", "bots.json"),
+		)
+	}
+	if home != "" {
+		configCandidates = append(configCandidates,
+			filepath.Join(home, ".config", "bot-hub", "config", "bots.json"),
+		)
+	}
+
+	for _, path := range configCandidates {
+		if tok := readBotHubAPIToken(path); tok != "" {
+			return tok
+		}
+	}
+
+	if home != "" {
+		agentTokPath := filepath.Join(home, ".pebble", "agent-vault.token")
+		if raw, err := os.ReadFile(agentTokPath); err == nil {
+			if tok := strings.TrimSpace(string(raw)); tok != "" {
+				return tok
+			}
+		}
+	}
+
+	return ""
+}
+
+func readBotHubAPIToken(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		HTTP struct {
+			APIToken string `json:"apiToken"`
+		} `json:"http"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.HTTP.APIToken)
+}
+
+type clusterStatusResponse struct {
+	SelfHostID string               `json:"selfHostId"`
+	Hosts      []clusterHostRecord  `json:"hosts"`
+	Peers      []clusterPeerRecord  `json:"peers"`
+	Mesh       *clusterMeshMetadata `json:"mesh"`
+}
+
+type clusterMeshMetadata struct {
+	Enabled        bool     `json:"enabled"`
+	PeerID         string   `json:"peerId"`
+	ListenAddrs    []string `json:"listenAddrs"`
+	ConnectedPeers []string `json:"connectedPeers"`
+}
+
+type clusterPeerRecord struct {
+	ID               string `json:"id"`
+	HostID           string `json:"hostId"`
+	PeerID           string `json:"peerId"`
+	MeshPeerID       string `json:"meshPeerId"`
+	Name             string `json:"name"`
+	OS               string `json:"os"`
+	Arch             string `json:"arch"`
+	Online           bool   `json:"online"`
+	IsSelf           bool   `json:"isSelf"`
+	IsClientDevice   bool   `json:"isClientDevice"`
+	AllowPeerView    bool   `json:"allowPeerView"`
+	AllowPeerControl bool   `json:"allowPeerControl"`
+	DesktopTarget    string `json:"desktopTarget"`
+	SourceKind       string `json:"sourceKind"`
+	LastSyncAt       string `json:"lastSyncAt"`
+	HostURL          string `json:"hostUrl"`
+	LANIP            string `json:"lanIp"`
+}
+
+type clusterHostRecord struct {
+	HostID           string `json:"hostId"`
+	ID               string `json:"id"`
+	PeerID           string `json:"peerId"`
+	MeshPeerID       string `json:"meshPeerId"`
+	Name             string `json:"name"`
+	OS               string `json:"os"`
+	Arch             string `json:"arch"`
+	Online           bool   `json:"online"`
+	IsSelf           bool   `json:"isSelf"`
+	AllowPeerView    bool   `json:"allowPeerView"`
+	AllowPeerControl bool   `json:"allowPeerControl"`
+	DesktopTarget    string `json:"desktopTarget"`
+	LastSyncAt       string `json:"lastSyncAt"`
+	HostURL          string `json:"hostUrl"`
+	LANIP            string `json:"lanIp"`
+}
+
+type bootstrapResponse struct {
+	MeshEntryLinks []string `json:"meshEntryLinks"`
+	DirectMeshLink string   `json:"directMeshLink"`
+}
+
+// FetchMeshPeers retrieves live Pebble Mesh host peers from GET /api/cluster/status
+// and enriches remote peer LAN IPs from GET /api/bootstrap meshEntryLinks when available.
+func (c *PebbleDaemonClient) FetchMeshPeers(ctx context.Context) ([]PebbleMeshPeer, error) {
+	if c == nil || c.baseURL == "" {
+		return nil, ErrPebbleDaemonUnreachable
+	}
+
+	var status clusterStatusResponse
+	if err := c.getJSON(ctx, "/api/cluster/status", &status); err != nil {
+		return nil, err
+	}
+
+	// Best-effort enrichment of peerId -> LAN IP from /api/bootstrap.
+	peerIPs := make(map[string]string)
+	var bs bootstrapResponse
+	if err := c.getJSON(ctx, "/api/bootstrap", &bs); err == nil {
+		for _, link := range bs.MeshEntryLinks {
+			if pid, ip := parseMeshLinkPeerIP(link); pid != "" && ip != "" {
+				if _, exists := peerIPs[pid]; !exists {
+					peerIPs[pid] = ip
+				}
+			}
+		}
+		if pid, ip := parseMeshLinkPeerIP(bs.DirectMeshLink); pid != "" && ip != "" {
+			if _, exists := peerIPs[pid]; !exists {
+				peerIPs[pid] = ip
+			}
+		}
+	}
+
+	records := status.Peers
+	if len(records) == 0 && len(status.Hosts) > 0 {
+		records = make([]clusterPeerRecord, 0, len(status.Hosts))
+		for _, h := range status.Hosts {
+			id := strings.TrimSpace(h.HostID)
+			if id == "" {
+				id = strings.TrimSpace(h.ID)
+			}
+			dt := strings.TrimSpace(h.DesktopTarget)
+			if dt == "" {
+				if h.IsSelf || (status.SelfHostID != "" && id == status.SelfHostID) {
+					dt = "local"
+				} else if id != "" {
+					dt = "host:" + id
+				}
+			}
+			records = append(records, clusterPeerRecord{
+				ID:               id,
+				HostID:           h.HostID,
+				PeerID:           h.PeerID,
+				MeshPeerID:       h.MeshPeerID,
+				Name:             h.Name,
+				OS:               h.OS,
+				Arch:             h.Arch,
+				Online:           h.Online,
+				IsSelf:           h.IsSelf || (status.SelfHostID != "" && id == status.SelfHostID),
+				IsClientDevice:   false,
+				AllowPeerView:    h.AllowPeerView,
+				AllowPeerControl: h.AllowPeerControl,
+				DesktopTarget:    dt,
+				SourceKind:       "host",
+				LastSyncAt:       h.LastSyncAt,
+				HostURL:          h.HostURL,
+				LANIP:            h.LANIP,
+			})
+		}
+	}
+
+	selfMeshPeerID := ""
+	if status.Mesh != nil {
+		selfMeshPeerID = strings.TrimSpace(status.Mesh.PeerID)
+	}
+
+	out := make([]PebbleMeshPeer, 0, len(records))
+	for _, rec := range records {
+		if rec.IsClientDevice {
+			continue
+		}
+		sourceKind := strings.TrimSpace(rec.SourceKind)
+		if sourceKind != "" && !strings.EqualFold(sourceKind, "host") {
+			continue
+		}
+
+		id := strings.TrimSpace(rec.ID)
+		if id == "" {
+			id = strings.TrimSpace(rec.HostID)
+		}
+		if id == "" {
+			continue
+		}
+
+		isSelf := rec.IsSelf || (status.SelfHostID != "" && id == status.SelfHostID)
+
+		peerID := strings.TrimSpace(rec.PeerID)
+		if peerID == "" {
+			peerID = strings.TrimSpace(rec.MeshPeerID)
+		}
+		if peerID == "" && isSelf && selfMeshPeerID != "" {
+			peerID = selfMeshPeerID
+		}
+		if peerID == "" {
+			peerID = id
+		}
+
+		name := strings.TrimSpace(rec.Name)
+		if name == "" {
+			name = id
+		}
+
+		desktopTarget := strings.TrimSpace(rec.DesktopTarget)
+		if desktopTarget == "" {
+			if isSelf {
+				desktopTarget = "local"
+			} else {
+				desktopTarget = "host:" + id
+			}
+		}
+
+		hostURL := strings.TrimSpace(rec.HostURL)
+		if isSelf {
+			if hostURL == "" {
+				hostURL = c.baseURL
+			}
+		} else if hostURL == "" {
+			lanIP := strings.TrimSpace(rec.LANIP)
+			if lanIP == "" {
+				if ip, ok := peerIPs[peerID]; ok {
+					lanIP = ip
+				} else if ip, ok := peerIPs[id]; ok {
+					lanIP = ip
+				}
+			}
+			if lanIP != "" {
+				hostURL = "http://" + net.JoinHostPort(lanIP, c.remoteDesktopPort)
+			}
+		}
+
+		out = append(out, PebbleMeshPeer{
+			ID:               id,
+			PeerID:           peerID,
+			DeviceName:       name,
+			OS:               strings.TrimSpace(rec.OS),
+			Arch:             strings.TrimSpace(rec.Arch),
+			Online:           rec.Online,
+			IsSelf:           isSelf,
+			HostURL:          hostURL,
+			DesktopTarget:    desktopTarget,
+			AllowPeerView:    rec.AllowPeerView,
+			AllowPeerControl: rec.AllowPeerControl,
+			LastSeenAt:       strings.TrimSpace(rec.LastSyncAt),
+			Source:           "pebble-mesh",
+		})
+	}
+
+	return out, nil
+}
+
+// ProxyVaultRequest forwards an /api/vault/* HTTP request to the linked local
+// Pebble host-daemon with Authorization: Bearer <token>, preserving query
+// parameters, JSON body, HTTP method (translating PUT /api/vault/items/{id} to
+// PATCH), and upstream status code.
+//
+// If the Pebble host-daemon is unreachable (connection refused, timeout, or
+// transport failure), ProxyVaultRequest restores r.Body and returns an error
+// wrapping ErrPebbleDaemonUnreachable without writing to w so the caller can
+// seamlessly fall back to the local vault.Service store.
+func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Request) error {
+	if c == nil || c.baseURL == "" {
+		return ErrPebbleDaemonUnreachable
+	}
+
+	var bodyBytes []byte
+	if r.Body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, maxVaultProxyBodyBytes))
+		_ = r.Body.Close()
+		if err != nil {
+			return fmt.Errorf("bridge: read vault request body: %w", err)
+		}
+		// Restore immediately in case caller inspects body after an error.
+		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	}
+
+	method := r.Method
+	if method == http.MethodPut && isSingleVaultItemPath(r.URL.Path) {
+		method = http.MethodPatch
+	}
+
+	targetURL := c.baseURL + r.URL.Path
+	if r.URL.RawQuery != "" {
+		targetURL += "?" + r.URL.RawQuery
+	}
+
+	var reqBody io.Reader
+	if len(bodyBytes) > 0 {
+		reqBody = bytes.NewReader(bodyBytes)
+	}
+
+	upReq, err := http.NewRequestWithContext(r.Context(), method, targetURL, reqBody)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		upReq.Header.Set("Content-Type", ct)
+	}
+	if accept := strings.TrimSpace(r.Header.Get("Accept")); accept != "" {
+		upReq.Header.Set("Accept", accept)
+	}
+	if c.token != "" {
+		upReq.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	resp, err := c.httpClient.Do(upReq)
+	if err != nil {
+		// Restore r.Body so local fallback can decode it cleanly.
+		if bodyBytes != nil {
+			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		}
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	for _, hdr := range []string{"Content-Type", "Content-Disposition", "Cache-Control"} {
+		if val := resp.Header.Get(hdr); val != "" {
+			w.Header().Set(hdr, val)
+		}
+	}
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+	return nil
+}
+
+// RevealVaultItem calls POST /api/vault/items/{id}/reveal on the linked Pebble daemon.
+func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (map[string]any, int, error) {
+	if c == nil || c.baseURL == "" {
+		return nil, 0, ErrPebbleDaemonUnreachable
+	}
+	targetURL := c.baseURL + "/api/vault/items/" + url.PathEscape(id) + "/reveal"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	var out map[string]any
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)).Decode(&out); err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return out, resp.StatusCode, nil
+}
+
+func (c *PebbleDaemonClient) getJSON(ctx context.Context, path string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("bridge: pebble daemon %s returned status %d", path, resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)).Decode(dst); err != nil {
+		return fmt.Errorf("bridge: decode %s response: %w", path, err)
+	}
+	return nil
+}
+
+func isSingleVaultItemPath(path string) bool {
+	if !strings.HasPrefix(path, "/api/vault/items/") {
+		return false
+	}
+	rest := strings.TrimPrefix(path, "/api/vault/items/")
+	return rest != "" && !strings.Contains(rest, "/")
+}
+
+// parseMeshLinkPeerIP parses a mesh://<peerIdHex>@<host>:<port>?addr=... link
+// and returns (peerID, ipv4LANIP).
+func parseMeshLinkPeerIP(raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "mesh") || u.User == nil {
+		return "", ""
+	}
+	peerID := strings.TrimSpace(u.User.Username())
+	if peerID == "" {
+		return "", ""
+	}
+
+	// Prefer IPv4 non-loopback from primary host, then addr query parameters.
+	candidates := []string{u.Host}
+	candidates = append(candidates, u.Query()["addr"]...)
+	for _, cand := range candidates {
+		host := strings.TrimSpace(cand)
+		if host == "" {
+			continue
+		}
+		if h, _, splitErr := net.SplitHostPort(host); splitErr == nil {
+			host = h
+		}
+		ip := net.ParseIP(strings.Trim(host, "[]"))
+		if ip == nil {
+			continue
+		}
+		if ip4 := ip.To4(); ip4 != nil && !ip4.IsLoopback() && !ip4.IsUnspecified() {
+			return peerID, ip4.String()
+		}
+	}
+	return peerID, ""
+}

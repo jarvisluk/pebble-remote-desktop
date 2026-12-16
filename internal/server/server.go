@@ -51,8 +51,9 @@ type Config struct {
 	Vault      *vault.Service
 	Autofill   *autofill.Engine
 	Prober     autofill.ContextProber
-	Audit      *bridge.RingAuditSink
-	UI         fs.FS
+	Audit        *bridge.RingAuditSink
+	PebbleClient *bridge.PebbleDaemonClient
+	UI           fs.FS
 
 	// Optional overrides for deterministic testing.
 	PermissionsFn func(ctx context.Context) PermissionsSummary
@@ -71,6 +72,7 @@ type Server struct {
 	autofill      *autofill.Engine
 	prober        autofill.ContextProber
 	audit         *bridge.RingAuditSink
+	pebbleClient  *bridge.PebbleDaemonClient
 	uiFS          fs.FS
 	meshPairing   *meshPairingStore
 	permissionsFn func(ctx context.Context) PermissionsSummary
@@ -109,6 +111,7 @@ func New(cfg Config) *Server {
 		autofill:      cfg.Autofill,
 		prober:        cfg.Prober,
 		audit:         cfg.Audit,
+		pebbleClient:  cfg.PebbleClient,
 		uiFS:          cfg.UI,
 		meshPairing:   newMeshPairingStore(cfg.DataDir),
 		permissionsFn: cfg.PermissionsFn,
@@ -184,11 +187,18 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/desktop/v2/files", s.desktopV2.ServeFiles)
 	s.mux.HandleFunc("/api/desktop/v2/files/{name}", s.handleDesktopV2FilesPath)
 
-	// Vault CRUD & TOTP (strictly redacted metadata)
+	// Vault CRUD, Reveal, Checkout, Status, Export/Import & TOTP
 	s.mux.HandleFunc("GET /api/vault/items", s.handleVaultListItems)
 	s.mux.HandleFunc("POST /api/vault/items", s.handleVaultCreateItem)
+	s.mux.HandleFunc("PUT /api/vault/items/{id}", s.handleVaultUpdateItem)
+	s.mux.HandleFunc("PATCH /api/vault/items/{id}", s.handleVaultUpdateItem)
 	s.mux.HandleFunc("DELETE /api/vault/items/{id}", s.handleVaultDeleteItem)
 	s.mux.HandleFunc("GET /api/vault/items/{id}/totp", s.handleVaultItemTOTP)
+	s.mux.HandleFunc("POST /api/vault/items/{id}/reveal", s.handleVaultRevealItem)
+	s.mux.HandleFunc("POST /api/vault/checkout", s.handleVaultCheckout)
+	s.mux.HandleFunc("GET /api/vault/status", s.handleVaultStatus)
+	s.mux.HandleFunc("POST /api/vault/export", s.handleVaultExport)
+	s.mux.HandleFunc("POST /api/vault/import", s.handleVaultImport)
 
 	// Zero-Clipboard Autofill
 	s.mux.HandleFunc("POST /api/autofill/probe", s.handleAutofillProbe)
@@ -226,14 +236,18 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	perms := s.getPermissions(ctx)
 	displays := s.getDisplays(ctx)
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"hostname":    s.hostname,
 		"os":          runtime.GOOS,
 		"arch":        runtime.GOARCH,
 		"nodeId":      s.nodeID,
 		"permissions": perms,
 		"displays":    displays,
-	})
+	}
+	if s.pebbleClient != nil {
+		resp["pebbleLinked"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
@@ -263,7 +277,7 @@ func lanCORSMiddleware(next http.Handler) http.Handler {
 		if origin != "" && isAllowedOrigin(origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		}
 		if r.Method == http.MethodOptions {

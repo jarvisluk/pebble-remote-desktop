@@ -67,6 +67,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:7890", "HTTP listen address")
 	dataDir := flag.String("data-dir", defaultDataDir(), "Directory for encrypted vault and mesh identity")
 	pebbleDir := flag.String("pebble-dir", "", "Optional path to local Pebble-Bot state directory for shared Mesh identity and Vault sync")
+	pebbleURL := flag.String("pebble-url", "", "Optional local Pebble host-daemon URL (default http://127.0.0.1:3789 or PEBBLE_URL)")
 	linkPebble := flag.Bool("link-pebble", false, "Auto-detect local ~/.pebble or Pebble-Bot state for shared Mesh identity and Vault sync")
 	openUI := flag.Bool("open", false, "Open the Pebble Remote Desktop web UI in the default browser")
 	showVersion := flag.Bool("version", false, "Print version and exit")
@@ -153,23 +154,32 @@ func main() {
 		Audit:    auditSink,
 	})
 
+	var pebbleClient *bridge.PebbleDaemonClient
+	if *linkPebble || strings.TrimSpace(*pebbleURL) != "" {
+		pebbleClient = bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL: strings.TrimSpace(*pebbleURL),
+		})
+		log.Printf("pebble-link: host-daemon client configured (url=%s hasToken=%v)", pebbleClient.BaseURL(), pebbleClient.HasToken())
+	}
+
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", *addr, err)
 	}
 
 	srv := server.New(server.Config{
-		Version:    version,
-		NodeID:     nodeID,
-		Hostname:   hostname,
-		DataDir:    stateDir,
-		ListenAddr: ln.Addr().String(),
-		Desktop:    desktopEngine,
-		Vault:      vaultSvc,
-		Autofill:   autofillEngine,
-		Prober:     prober,
-		Audit:      auditSink,
-		UI:         ui.Assets,
+		Version:      version,
+		NodeID:       nodeID,
+		Hostname:     hostname,
+		DataDir:      stateDir,
+		ListenAddr:   ln.Addr().String(),
+		Desktop:      desktopEngine,
+		Vault:        vaultSvc,
+		Autofill:     autofillEngine,
+		Prober:       prober,
+		Audit:        auditSink,
+		PebbleClient: pebbleClient,
+		UI:           ui.Assets,
 	})
 
 	httpServer := &http.Server{

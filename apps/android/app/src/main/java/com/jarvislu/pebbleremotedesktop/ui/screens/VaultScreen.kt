@@ -232,11 +232,13 @@ fun VaultScreen(state: RemoteAppState) {
                         val catOk = category.kindKey == null || item.kind == category.kindKey
                         val queryOk = q.isEmpty() || listOf(
                             item.title,
+                            item.subtitle,
                             item.username,
                             item.url,
                             item.kind,
                             item.resolvedSubtype,
                             item.hosts.joinToString(" "),
+                            item.envKeys.joinToString(" "),
                         ).joinToString(" ").lowercase().contains(q)
                         catOk && queryOk
                     }
@@ -252,8 +254,12 @@ fun VaultScreen(state: RemoteAppState) {
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = state.vaultError
-                                ?: if (searchQuery.isNotBlank()) "No vault items match \"$searchQuery\"." else "Your credential vault is empty. Tap + to add one.",
+                            text = when {
+                                state.isLoadingVault -> "Syncing Pebble Vault…"
+                                state.vaultError != null -> state.vaultError!!
+                                searchQuery.isNotBlank() -> "No vault items match \"$searchQuery\"."
+                                else -> "Your credential vault is empty. Tap + to add one."
+                            },
                             color = p.mute,
                             fontSize = 13.sp,
                         )
@@ -398,7 +404,7 @@ private fun VaultItemCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = item.username.ifBlank { "—" },
+                    text = item.username.ifBlank { item.subtitle.ifBlank { "—" } },
                     color = p.text2,
                     fontSize = 12.sp,
                     fontFamily = MonoFont,
@@ -416,7 +422,10 @@ private fun VaultItemCard(
             }
         }
 
-        val hostSummary = item.hosts.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: item.url
+        val hostSummary = item.hosts.takeIf { it.isNotEmpty() }?.joinToString(", ")
+            ?: item.url.ifBlank {
+                item.subtitle.takeIf { it.isNotBlank() && it != item.username } ?: ""
+            }
         if (hostSummary.isNotBlank()) {
             Text(
                 text = hostSummary,

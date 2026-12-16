@@ -85,21 +85,29 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
     var kind: String
     var subtype: String
     var title: String
+    var subtitle: String
     var username: String
     var url: String
     var hosts: [String]
+    var envKeys: [String]
     var targetNodeId: String
     var hasTotp: Bool
     var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, subtype, subkind, title, subtitle, username, url, hosts, envKeys, targetNodeId, hasTotp, updatedAt
+    }
 
     init(
         id: String,
         kind: String,
         subtype: String = "",
         title: String,
+        subtitle: String = "",
         username: String = "",
         url: String = "",
         hosts: [String] = [],
+        envKeys: [String] = [],
         targetNodeId: String = "",
         hasTotp: Bool = false,
         updatedAt: String = ""
@@ -108,9 +116,11 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         self.kind = kind
         self.subtype = subtype
         self.title = title
+        self.subtitle = subtitle
         self.username = username
         self.url = url
         self.hosts = hosts
+        self.envKeys = envKeys
         self.targetNodeId = targetNodeId
         self.hasTotp = hasTotp
         self.updatedAt = updatedAt
@@ -120,14 +130,34 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
-        subtype = try c.decodeIfPresent(String.self, forKey: .subtype) ?? ""
+        let rawSubtype = try c.decodeIfPresent(String.self, forKey: .subtype) ?? ""
+        let rawSubkind = try c.decodeIfPresent(String.self, forKey: .subkind) ?? ""
+        subtype = rawSubtype.isEmpty ? rawSubkind : rawSubtype
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
         username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
         url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         hosts = try c.decodeIfPresent([String].self, forKey: .hosts) ?? []
+        envKeys = try c.decodeIfPresent([String].self, forKey: .envKeys) ?? []
         targetNodeId = try c.decodeIfPresent(String.self, forKey: .targetNodeId) ?? ""
         hasTotp = try c.decodeIfPresent(Bool.self, forKey: .hasTotp) ?? false
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(subtype, forKey: .subtype)
+        try c.encode(title, forKey: .title)
+        try c.encode(subtitle, forKey: .subtitle)
+        try c.encode(username, forKey: .username)
+        try c.encode(url, forKey: .url)
+        try c.encode(hosts, forKey: .hosts)
+        try c.encode(envKeys, forKey: .envKeys)
+        try c.encode(targetNodeId, forKey: .targetNodeId)
+        try c.encode(hasTotp, forKey: .hasTotp)
+        try c.encode(updatedAt, forKey: .updatedAt)
     }
 }
 

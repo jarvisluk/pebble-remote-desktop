@@ -74,9 +74,11 @@ data class VaultItem(
     val subtype: String = "",
     val subkind: String = "",
     val title: String = "",
+    val subtitle: String = "",
     val username: String = "",
     val url: String = "",
     val hosts: List<String> = emptyList(),
+    val envKeys: List<String> = emptyList(),
     val targetNodeId: String = "",
     val hasTotp: Boolean = false,
     val updatedAt: String = "",
@@ -292,9 +294,103 @@ data class MeshPeer(
     val deviceName: String = "",
     val os: String = "",
     val arch: String = "",
+    val online: Boolean = false,
+    val isSelf: Boolean = false,
+    val hostUrl: String = "",
+    val desktopTarget: String = "",
+    val source: String = "",
+    val allowPeerView: Boolean = false,
+    val allowPeerControl: Boolean = false,
     val joinedAt: String = "",
     val lastSeenAt: String = "",
-)
+) {
+    val canonicalId: String
+        get() = peerId.ifBlank { id }.trim()
+
+    val displayName: String
+        get() = deviceName.ifBlank { peerId.ifBlank { id.ifBlank { "Mesh Computer" } } }
+
+    val normalizedHostUrl: String
+        get() = normalizeMeshHostUrl(hostUrl)
+
+    val isMobileOnlyPeer: Boolean
+        get() {
+            val osLower = os.trim().lowercase()
+            val isMobileOs = osLower == "android" || osLower == "ios"
+            return isMobileOs && hostUrl.isBlank() && desktopTarget.isBlank()
+        }
+}
+
+fun normalizeMeshHostUrl(raw: String): String {
+    val trimmed = raw.trim().trimEnd('/')
+    if (trimmed.isEmpty()) return ""
+    return if (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+        trimmed
+    } else {
+        "http://$trimmed"
+    }
+}
+
+fun filterSyncedMeshComputers(
+    peers: List<MeshPeer>,
+    activeHostUrl: String,
+    activeNodeId: String = "",
+    localPeerId: String = "",
+): List<MeshPeer> {
+    val normActiveUrl = normalizeMeshHostUrl(activeHostUrl)
+    val normActiveNode = activeNodeId.trim()
+    val normLocalPeer = localPeerId.trim()
+
+    val candidates = peers.filter { peer ->
+        if (peer.isSelf) return@filter false
+        if (peer.isMobileOnlyPeer) return@filter false
+
+        val peerId = peer.peerId.trim()
+        val id = peer.id.trim()
+        val peerUrl = peer.normalizedHostUrl
+
+        if (normLocalPeer.isNotEmpty() &&
+            (peerId.equals(normLocalPeer, ignoreCase = true) || id.equals(normLocalPeer, ignoreCase = true))
+        ) {
+            return@filter false
+        }
+        if (normActiveNode.isNotEmpty() &&
+            (peerId.equals(normActiveNode, ignoreCase = true) || id.equals(normActiveNode, ignoreCase = true))
+        ) {
+            return@filter false
+        }
+        if (normActiveUrl.isNotEmpty() && peerUrl.isNotEmpty() &&
+            peerUrl.equals(normActiveUrl, ignoreCase = true)
+        ) {
+            return@filter false
+        }
+        true
+    }
+
+    val seenIds = mutableSetOf<String>()
+    val seenUrls = mutableSetOf<String>()
+    val sorted = candidates.sortedWith(
+        compareByDescending<MeshPeer> { it.online }
+            .thenByDescending { it.normalizedHostUrl.isNotEmpty() }
+            .thenBy { it.displayName.lowercase() },
+    )
+    return buildList {
+        for (peer in sorted) {
+            val idKeys = listOf(peer.id.trim().lowercase(), peer.peerId.trim().lowercase())
+                .filter { it.isNotEmpty() }
+            val urlKey = peer.normalizedHostUrl.lowercase()
+
+            if (idKeys.any { it in seenIds }) continue
+            if (urlKey.isNotEmpty() && urlKey in seenUrls) continue
+
+            seenIds.addAll(idKeys)
+            if (urlKey.isNotEmpty()) seenUrls.add(urlKey)
+            add(peer)
+        }
+    }
+}
 
 @Serializable
 data class MeshPeersResponse(

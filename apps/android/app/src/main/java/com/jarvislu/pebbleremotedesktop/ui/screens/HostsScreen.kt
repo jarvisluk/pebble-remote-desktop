@@ -61,6 +61,7 @@ import com.jarvislu.pebbleremotedesktop.data.MeshPeer
 import com.jarvislu.pebbleremotedesktop.data.ParsedPairingUri
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.data.StreamStatus
+import com.jarvislu.pebbleremotedesktop.data.normalizeMeshHostUrl
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
 import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
@@ -77,12 +78,21 @@ fun HostsScreen(
     var showAddSheet by remember { mutableStateOf(false) }
     var showHostSettingsSheet by remember { mutableStateOf(false) }
 
-    val secondaryPresets = remember(state.hostPresets, state.hostUrl) {
-        state.hostPresets.filterNot { it.url.equals(state.hostUrl, ignoreCase = true) }
+    val syncedMeshComputers = state.syncedMeshComputers
+    val syncedMeshUrls = remember(syncedMeshComputers) {
+        syncedMeshComputers.mapNotNull { it.normalizedHostUrl.lowercase().ifBlank { null } }.toSet()
     }
-    val offlineCardIds = remember(state.streamStatus, secondaryPresets) {
+    val secondaryPresets = remember(state.hostPresets, state.hostUrl, syncedMeshUrls) {
+        val activeNorm = normalizeMeshHostUrl(state.hostUrl).lowercase()
+        state.hostPresets.filterNot { preset ->
+            val pNorm = normalizeMeshHostUrl(preset.url).lowercase()
+            pNorm == activeNorm || pNorm in syncedMeshUrls
+        }
+    }
+    val offlineCardIds = remember(state.streamStatus, syncedMeshComputers, secondaryPresets) {
         buildList {
             if (state.streamStatus != StreamStatus.Connected) add("primary")
+            syncedMeshComputers.forEach { add("mesh-${it.canonicalId.ifBlank { it.normalizedHostUrl }}") }
             secondaryPresets.forEach { add("preset-${it.url}") }
         }
     }
@@ -201,6 +211,7 @@ fun HostsScreen(
 
         // Primary 16:9 Screen Tile for Active Host
         val primaryName = state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
+            ?: state.meshPeers.firstOrNull { it.isSelf }?.deviceName?.takeIf { it.isNotBlank() }
             ?: hostShortLabel(state.hostUrl)
         val primaryDotColor = when (state.streamStatus) {
             StreamStatus.Connected -> p.brand
@@ -217,12 +228,89 @@ fun HostsScreen(
             pebbleXFraction = stageXFraction,
             pebbleJumping = stageJumping,
             onClick = {
+                state.clearPeerSwitchStatus()
                 if (state.streamStatus != StreamStatus.Connected) {
                     state.refreshAllAndConnect()
                 }
                 onOpenDesktop()
             },
         )
+
+        val switchNotice = state.peerSwitchStatusMessage
+        if (!switchNotice.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(PebbleDimens.rowShape)
+                    .background(p.amberBg)
+                    .border(0.75.dp, p.busy.copy(alpha = 0.45f), PebbleDimens.rowShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PebbleIcon(
+                    iconRes = PebbleIcons.Warning,
+                    contentDescription = null,
+                    tint = p.busyInk,
+                    size = 16.dp,
+                )
+                Text(
+                    text = switchNotice,
+                    color = p.busyInk,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { state.clearPeerSwitchStatus() }
+                        .padding(4.dp),
+                ) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.Close,
+                        contentDescription = "Dismiss",
+                        tint = p.busyInk,
+                        size = 14.dp,
+                    )
+                }
+            }
+        }
+
+        // Synced Pebble Mesh Computers as Clean 16:9 Screen Tiles
+        if (syncedMeshComputers.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Pebble Mesh",
+                    color = p.mute,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+                syncedMeshComputers.forEach { peer ->
+                    val peerKey = peer.canonicalId.ifBlank { peer.normalizedHostUrl }
+                    val cardId = "mesh-$peerKey"
+                    val isConnecting = state.connectingPeerId == peerKey
+                    val dotColor = when {
+                        isConnecting -> p.busy
+                        peer.online -> p.brand
+                        else -> p.mute
+                    }
+                    ScreenTileCard(
+                        name = peer.displayName,
+                        dotColor = dotColor,
+                        isConnected = false,
+                        isLoading = isConnecting,
+                        showPebbleActor = activeStageCardId == cardId && stageVisible,
+                        pebbleXFraction = stageXFraction,
+                        pebbleJumping = stageJumping,
+                        onClick = {
+                            state.connectToMeshPeer(peer, onOpenDesktop = onOpenDesktop)
+                        },
+                    )
+                }
+            }
+        }
 
         // Additional Presets as Clean 16:9 Screen Tiles
         if (secondaryPresets.isNotEmpty()) {
@@ -299,6 +387,7 @@ private fun ScreenTileCard(
     showPebbleActor: Boolean,
     pebbleXFraction: Float,
     pebbleJumping: Boolean,
+    isLoading: Boolean = false,
     onClick: () -> Unit,
 ) {
     val p = LocalPalette.current
@@ -394,12 +483,20 @@ private fun ScreenTileCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = dotColor,
+                    strokeWidth = 1.5.dp,
+                    modifier = Modifier.size(10.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
             Text(
                 text = name,
                 color = p.text,
@@ -768,20 +865,40 @@ private fun PairedPeersSection(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(
-                                text = peer.deviceName.ifBlank { peer.peerId.ifBlank { peer.id } },
-                                color = p.text,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (peer.online) p.brand else p.mute),
+                                )
+                                Text(
+                                    text = peer.displayName,
+                                    color = p.text,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             val platform = listOf(peer.os, peer.arch)
                                 .filter { it.isNotBlank() }
                                 .joinToString("/")
                                 .ifBlank { "peer" }
+                            val endpoint = peer.hostUrl.takeIf { it.isNotBlank() }?.let { hostShortLabel(it) }
+                            val metaLine = buildList {
+                                add(platform)
+                                if (!endpoint.isNullOrBlank()) {
+                                    add(endpoint)
+                                } else {
+                                    add(peer.peerId.ifBlank { peer.id }.take(18))
+                                }
+                            }.joinToString(" · ")
                             Text(
-                                text = "$platform · ${peer.peerId.ifBlank { peer.id }.take(18)}",
+                                text = metaLine,
                                 color = p.mute,
                                 fontSize = 11.sp,
                                 fontFamily = MonoFont,
