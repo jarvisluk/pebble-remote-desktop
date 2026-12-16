@@ -92,6 +92,16 @@ struct RootView: View {
         }
     }
 
+    private var shortHostDisplayName: String {
+        guard let raw = client.hostInfo?.hostname, !raw.isEmpty else {
+            return "Pebble Desktop"
+        }
+        if raw.hasSuffix(".local") {
+            return String(raw.dropLast(6))
+        }
+        return raw
+    }
+
     // MARK: - iOS / iPadOS Layout
 
     #if os(iOS)
@@ -103,23 +113,25 @@ struct RootView: View {
                         isFullscreen: $isDesktopFullscreen,
                         onOpenAutofill: { showAutofillSheet = true }
                     )
-                    .navigationTitle(isDesktopFullscreen ? "" : "Pebble Desktop")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar(isDesktopFullscreen ? .hidden : .visible, for: .navigationBar)
                     .toolbar(isDesktopFullscreen ? .hidden : .visible, for: .tabBar)
                     .toolbar {
                         if !isDesktopFullscreen {
-                            ToolbarItem(placement: .topBarLeading) {
-                                HStack(spacing: 6) {
+                            ToolbarItem(placement: .principal) {
+                                HStack(spacing: 8) {
                                     PebbleMascotView(
                                         size: 24,
                                         mood: client.isConnected ? .connected : (client.connectionError != nil ? .error : .idle)
                                     )
-                                    Text(client.hostInfo?.hostname ?? "Pebble")
-                                        .font(PebbleTheme.captionFont(.semibold))
+                                    .frame(width: 24, height: 24)
+                                    Text(shortHostDisplayName)
+                                        .font(PebbleTheme.bodyFont(.semibold))
                                         .foregroundStyle(PebbleTheme.textPrimary)
                                         .lineLimit(1)
+                                        .truncationMode(.tail)
                                 }
+                                .fixedSize(horizontal: true, vertical: false)
                             }
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button {

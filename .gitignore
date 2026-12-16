@@ -7,3 +7,4 @@ go.work.sum
 apps/ios/build/
 apps/apple/build-ios/
 apps/apple/build-macos/
+apps/apple/build-sim/

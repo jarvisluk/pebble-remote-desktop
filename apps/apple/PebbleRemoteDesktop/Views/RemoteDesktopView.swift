@@ -386,22 +386,20 @@ struct RemoteDesktopView: View {
     // MARK: - Floating Glass Bottom Control Bar
 
     private var floatingControlBar: some View {
-        HStack(spacing: 10) {
-            // Pebble mascot + live status & FPS pill
-            HStack(spacing: 7) {
-                PebbleMascotView(
-                    size: 22,
-                    mood: client.isConnected ? .connected : (client.connectionError != nil ? .error : .idle)
-                )
+        HStack(spacing: 8) {
+            // Live status & FPS pill
+            HStack(spacing: 6) {
                 Circle()
                     .fill(client.isConnected ? PebbleTheme.success : PebbleTheme.textMuted)
                     .frame(width: 7, height: 7)
                 Text(client.isConnected ? String(format: "%.0f FPS", client.currentFPS) : "Offline")
                     .font(PebbleTheme.monoFont(11, weight: .semibold))
                     .foregroundStyle(PebbleTheme.textPrimary)
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
             .background(PebbleTheme.surfaceElevated.opacity(0.9), in: Capsule())
 
             Spacer(minLength: 4)
@@ -470,7 +468,9 @@ struct RemoteDesktopView: View {
                         .font(.system(size: 13, weight: .bold))
                     Text("Autofill")
                         .font(PebbleTheme.captionFont(.bold))
+                        .lineLimit(1)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(PebbleTheme.bgPrimary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
