@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.TextStyle
@@ -59,11 +63,8 @@ fun HostsScreen(
     onOpenDesktop: () -> Unit,
 ) {
     val p = LocalPalette.current
-    var urlInput by remember { mutableStateOf(state.hostUrl) }
-
-    LaunchedEffect(state.hostUrl) {
-        urlInput = state.hostUrl
-    }
+    var showAddSheet by remember { mutableStateOf(false) }
+    var showHostSettingsSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -72,263 +73,147 @@ fun HostsScreen(
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Pebble Mascot Hero Header
+        // L1 Top Bar: Mascot + Computers title + Add (+) + Host Settings (⚙)
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(PebbleDimens.cardShape)
-                .background(p.card)
-                .border(0.75.dp, p.s2, PebbleDimens.cardShape)
-                .padding(18.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            PebbleMascot(
-                mood = state.mascotMood,
-                size = 64.dp,
-                interactive = true,
-                showStatusDot = true,
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Pebble Remote Desktop",
-                    color = p.text,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                val info = state.hostInfo
-                Text(
-                    text = if (info != null) {
-                        "${info.hostname} · ${info.os}/${info.arch}"
-                    } else {
-                        state.hostError ?: "Not connected"
-                    },
-                    color = if (info != null) p.brand else p.mute,
-                    fontSize = 12.sp,
-                    fontFamily = MonoFont,
-                )
-                val statusText = when (state.streamStatus) {
-                    StreamStatus.Connected -> "Live · ${state.measuredFps} FPS"
-                    StreamStatus.Connecting -> "Connecting…"
-                    StreamStatus.PermissionDenied -> "Screen Recording Denied"
-                    StreamStatus.Error -> "Unreachable"
-                    StreamStatus.Disconnected -> "Disconnected"
-                }
-                Text(
-                    text = statusText,
-                    color = p.text2,
-                    fontSize = 12.sp,
-                )
-            }
-        }
-
-        // Prominent Pebble Sage "扫码组网" Primary CTA
-        Button(
-            onClick = { state.openPairingModal() },
-            colors = ButtonDefaults.buttonColors(
-                containerColor = p.brand,
-                contentColor = p.eye,
-            ),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp),
-        ) {
-            PebbleIcon(
-                iconRes = PebbleIcons.Hub,
-                contentDescription = "扫码组网",
-                tint = p.eye,
-                size = 22.dp,
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = "扫码组网",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "· QR Mesh Pair",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = p.eye.copy(alpha = 0.78f),
-            )
-        }
-
-        // Paired Peers Section (已配对设备)
-        PairedPeersSection(
-            peers = state.meshPeers,
-            isLoading = state.isLoadingMeshPeers,
-            error = state.meshPeersError,
-            revokingIds = state.revokingPeerIds,
-            onRefresh = { state.refreshMeshPeers() },
-            onRevoke = { peerId -> state.revokeMeshPeer(peerId) },
-        )
-
-        // Custom Host Endpoint Editor
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(p.card)
-                .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "Daemon Endpoint",
-                color = p.text2,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(PebbleDimens.rowShape)
-                    .background(p.s1)
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
-                BasicTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = p.text, fontSize = 14.sp, fontFamily = MonoFont),
-                    cursorBrush = SolidColor(p.brand),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PebbleMascot(
+                    mood = state.mascotMood,
+                    size = 34.dp,
+                    interactive = true,
+                    showStatusDot = true,
+                )
+                Text(
+                    text = "Computers",
+                    color = p.text,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
-                    onClick = {
-                        state.updateHostUrl(urlInput)
-                        onOpenDesktop()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
-                    shape = PebbleDimens.pillShape,
-                    modifier = Modifier.weight(1f),
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(p.s1)
+                        .border(0.75.dp, p.s2, CircleShape)
+                        .clickable { showAddSheet = true },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text("Save & Connect", fontWeight = FontWeight.SemiBold)
+                    PebbleIcon(
+                        iconRes = PebbleIcons.Add,
+                        contentDescription = "Add Computer",
+                        tint = p.text,
+                        size = 20.dp,
+                    )
                 }
                 Box(
                     modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
+                        .size(38.dp)
+                        .clip(CircleShape)
                         .background(p.s1)
-                        .clickable { state.refreshAllAndConnect() }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .border(0.75.dp, p.s2, CircleShape)
+                        .clickable {
+                            state.refreshMeshPeers()
+                            showHostSettingsSheet = true
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    PebbleIcon(PebbleIcons.Refresh, contentDescription = "Refresh", tint = p.text2, size = 18.dp)
-                }
-            }
-        }
-
-        // Host Presets
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Quick Host Presets",
-                color = p.text2,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            state.hostPresets.forEach { preset ->
-                val isSelected = state.hostUrl.equals(preset.url, ignoreCase = true)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (isSelected) p.s1 else p.card)
-                        .border(
-                            width = 0.75.dp,
-                            color = if (isSelected) p.brand else p.s2,
-                            shape = RoundedCornerShape(16.dp),
-                        )
-                        .clickable {
-                            urlInput = preset.url
-                            state.updateHostUrl(preset.url)
-                        }
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
                     PebbleIcon(
-                        iconRes = PebbleIcons.Computer,
-                        contentDescription = null,
-                        tint = if (isSelected) p.brand else p.mute,
-                        size = 22.dp,
+                        iconRes = PebbleIcons.Settings,
+                        contentDescription = "Host & Mesh Settings",
+                        tint = p.text2,
+                        size = 19.dp,
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(preset.name, color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text(preset.subtitle, color = p.mute, fontSize = 12.sp, fontFamily = MonoFont)
-                    }
-                    if (isSelected) {
-                        PebbleIcon(PebbleIcons.CheckCircle, contentDescription = "Active", tint = p.brand, size = 18.dp)
-                    }
                 }
             }
         }
 
-        // Live Health & macOS Permissions Card
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(p.card)
-                .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "Host Health & Permissions",
-                color = p.text2,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            val perms = state.hostInfo?.permissions
-            PermissionRow(
-                title = "Screen Recording",
-                subtitle = "Required for remote desktop capture",
-                granted = perms?.screenRecording,
-            )
-            PermissionRow(
-                title = "Accessibility (AX)",
-                subtitle = "Required for HID injection & Smart Autofill probe",
-                granted = perms?.accessibility,
-            )
+        // Primary 16:9 Screen Tile for Active Host
+        val primaryName = state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
+            ?: hostShortLabel(state.hostUrl)
+        val primaryDotColor = when (state.streamStatus) {
+            StreamStatus.Connected -> p.brand
+            StreamStatus.Connecting -> p.busy
+            StreamStatus.PermissionDenied -> p.busy
+            StreamStatus.Error -> p.danger
+            StreamStatus.Disconnected -> p.mute
+        }
+        ScreenTileCard(
+            name = primaryName,
+            dotColor = primaryDotColor,
+            isSelected = true,
+            onClick = {
+                if (state.streamStatus != StreamStatus.Connected) {
+                    state.refreshAllAndConnect()
+                }
+                onOpenDesktop()
+            },
+        )
 
-            if (state.displays.isNotEmpty()) {
-                Spacer(Modifier.height(2.dp))
+        // Additional Presets as Clean 16:9 Screen Tiles
+        val secondaryPresets = state.hostPresets.filterNot {
+            it.url.equals(state.hostUrl, ignoreCase = true)
+        }
+        if (secondaryPresets.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Displays (${state.displays.size})",
+                    text = "Saved Computers",
                     color = p.mute,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 4.dp),
                 )
-                state.displays.forEach { d ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(PebbleDimens.rowShape)
-                            .background(p.s1)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(d.name, color = p.text, fontSize = 13.sp)
-                        Text(
-                            text = "${d.width}×${d.height}${if (d.primary) " ★" else ""}",
-                            color = p.mute,
-                            fontSize = 12.sp,
-                            fontFamily = MonoFont,
-                        )
-                    }
+                secondaryPresets.forEach { preset ->
+                    ScreenTileCard(
+                        name = preset.name,
+                        dotColor = p.mute,
+                        isSelected = false,
+                        onClick = {
+                            state.updateHostUrl(preset.url)
+                            onOpenDesktop()
+                        },
+                    )
                 }
             }
         }
+
+        Spacer(Modifier.height(12.dp))
+    }
+
+    if (showAddSheet) {
+        AddComputerModal(
+            state = state,
+            onDismiss = { showAddSheet = false },
+            onOpenQrPair = {
+                showAddSheet = false
+                state.openPairingModal()
+            },
+            onConnect = {
+                showAddSheet = false
+                onOpenDesktop()
+            },
+        )
+    }
+
+    if (showHostSettingsSheet) {
+        HostSettingsModal(
+            state = state,
+            onDismiss = { showHostSettingsSheet = false },
+        )
     }
 
     if (state.showPairingModal) {
@@ -337,6 +222,327 @@ fun HostsScreen(
             onDismiss = { state.closePairingModal() },
             onPaired = { onOpenDesktop() },
         )
+    }
+}
+
+/**
+ * Clean 16:9 full-bleed screen tile modeled on Pebble's StageDesktopGridView:
+ * entire tile is the tap target, zero corner telemetry badge spam,
+ * zero separate footer bar — only a single frosted bottom-left name pill.
+ */
+@Composable
+private fun ScreenTileCard(
+    name: String,
+    dotColor: Color,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = if (isSelected) {
+                        listOf(Color(0xFF141D1B), Color(0xFF0E1113), Color(0xFF161518))
+                    } else {
+                        listOf(Color(0xFF151516), Color(0xFF0E0E0F))
+                    },
+                ),
+            )
+            .border(
+                width = if (isSelected) 1.dp else 0.75.dp,
+                color = if (isSelected) p.brand.copy(alpha = 0.42f) else p.s2,
+                shape = shape,
+            )
+            .clickable(onClick = onClick),
+    ) {
+        // Subtle abstract desktop window silhouette when live thumbnail isn't rendered yet
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.72f)
+                .height(84.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = if (isSelected) 0.045f else 0.025f))
+                .border(0.5.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp)),
+        ) {
+            Row(
+                modifier = Modifier.padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)))
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)))
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f)))
+            }
+        }
+
+        // Subtle bottom scrim for name pill legibility
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(64.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
+                    ),
+                ),
+        )
+
+        // Single frosted bottom-left name pill
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(12.dp)
+                .clip(PebbleDimens.pillShape)
+                .background(Color(0xFF1C1C1E).copy(alpha = 0.82f))
+                .border(0.5.dp, Color.White.copy(alpha = 0.12f), PebbleDimens.pillShape)
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Text(
+                text = name,
+                color = p.text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun hostShortLabel(url: String): String {
+    val cleaned = url.trim()
+        .removePrefix("https://")
+        .removePrefix("http://")
+        .substringBefore("/")
+    return cleaned.ifBlank { "Pebble Host" }
+}
+
+@Composable
+private fun AddComputerModal(
+    state: RemoteAppState,
+    onDismiss: () -> Unit,
+    onOpenQrPair: () -> Unit,
+    onConnect: () -> Unit,
+) {
+    val p = LocalPalette.current
+    var urlInput by remember { mutableStateOf(state.hostUrl) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .clip(PebbleDimens.cardShape)
+                .background(p.card)
+                .border(1.dp, p.s2, PebbleDimens.cardShape)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Add Computer",
+                    color = p.text,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(PebbleDimens.pillShape)
+                        .background(p.s1)
+                        .clickable(onClick = onDismiss)
+                        .padding(8.dp),
+                ) {
+                    PebbleIcon(PebbleIcons.Close, contentDescription = "Close", tint = p.text2, size = 18.dp)
+                }
+            }
+
+            // Primary QR Mesh Pair CTA
+            Button(
+                onClick = onOpenQrPair,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = p.brand,
+                    contentColor = p.eye,
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                PebbleIcon(PebbleIcons.Hub, contentDescription = "扫码组网", tint = p.eye, size = 20.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("扫码组网 · QR Mesh Pair", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Manual Daemon Endpoint",
+                    color = p.text2,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(PebbleDimens.rowShape)
+                        .background(p.s1)
+                        .border(0.75.dp, p.s2, PebbleDimens.rowShape)
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                ) {
+                    BasicTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = p.text, fontSize = 14.sp, fontFamily = MonoFont),
+                        cursorBrush = SolidColor(p.brand),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Button(
+                    onClick = {
+                        state.updateHostUrl(urlInput)
+                        onConnect()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = p.s2, contentColor = p.text),
+                    shape = PebbleDimens.pillShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Save & Connect", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostSettingsModal(
+    state: RemoteAppState,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .clip(PebbleDimens.cardShape)
+                .background(p.page)
+                .border(1.dp, p.s2, PebbleDimens.cardShape)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Host & Mesh",
+                    color = p.text,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(PebbleDimens.pillShape)
+                        .background(p.s1)
+                        .clickable(onClick = onDismiss)
+                        .padding(8.dp),
+                ) {
+                    PebbleIcon(PebbleIcons.Close, contentDescription = "Close", tint = p.text2, size = 18.dp)
+                }
+            }
+
+            PairedPeersSection(
+                peers = state.meshPeers,
+                isLoading = state.isLoadingMeshPeers,
+                error = state.meshPeersError,
+                revokingIds = state.revokingPeerIds,
+                onRefresh = { state.refreshMeshPeers() },
+                onRevoke = { peerId -> state.revokeMeshPeer(peerId) },
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(p.card)
+                    .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Host Health & Permissions",
+                    color = p.text2,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val perms = state.hostInfo?.permissions
+                PermissionRow(
+                    title = "Screen Recording",
+                    subtitle = "Required for remote desktop capture",
+                    granted = perms?.screenRecording,
+                )
+                PermissionRow(
+                    title = "Accessibility (AX)",
+                    subtitle = "Required for HID injection & Smart Autofill probe",
+                    granted = perms?.accessibility,
+                )
+
+                if (state.displays.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Displays (${state.displays.size})",
+                        color = p.mute,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    state.displays.forEach { d ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(PebbleDimens.rowShape)
+                                .background(p.s1)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(d.name, color = p.text, fontSize = 13.sp)
+                            Text(
+                                text = "${d.width}×${d.height}${if (d.primary) " ★" else ""}",
+                                color = p.mute,
+                                fontSize = 12.sp,
+                                fontFamily = MonoFont,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -437,7 +643,7 @@ private fun PairedPeersSection(
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    text = error ?: "点击上方「扫码组网」粘贴或扫描 pebble://pair 邀请链接",
+                    text = error ?: "点击右上角 +「扫码组网」粘贴或扫描 pebble://pair 邀请链接",
                     color = if (error != null) p.pinkInk else p.mute,
                     fontSize = 11.sp,
                 )
@@ -570,7 +776,6 @@ private fun MeshPairingModal(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Modal Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -632,7 +837,6 @@ private fun MeshPairingModal(
                 lineHeight = 17.sp,
             )
 
-            // Quick Clipboard Paste Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -685,7 +889,6 @@ private fun MeshPairingModal(
                 }
             }
 
-            // URI Input Field
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -726,7 +929,6 @@ private fun MeshPairingModal(
                 )
             }
 
-            // Instant Validation Feedback
             if (parsedUri != null) {
                 Column(
                     modifier = Modifier
@@ -785,7 +987,6 @@ private fun MeshPairingModal(
                 }
             }
 
-            // Network / Server Join Error
             val joinErr = state.meshJoinError
             if (!joinErr.isNullOrBlank()) {
                 Row(
@@ -811,7 +1012,6 @@ private fun MeshPairingModal(
                 }
             }
 
-            // Primary Submit CTA
             Button(
                 onClick = {
                     state.joinViaPairingUri(uriInput) {

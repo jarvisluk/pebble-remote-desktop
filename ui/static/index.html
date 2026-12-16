@@ -68,7 +68,7 @@
           <kbd id="autofill-kbd" class="kbd-hint">⌘⇧L</kbd>
         </button>
 
-        <button id="btn-toggle-drawer" class="btn btn-glass" type="button" aria-expanded="true" aria-controls="side-drawer" title="Toggle Vault &amp; Autofill drawer">
+        <button id="btn-toggle-drawer" class="btn btn-glass" type="button" aria-expanded="false" aria-controls="side-drawer" title="Toggle Vault &amp; Autofill drawer">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 2L3 7v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-9-5z"></path>
           </svg>
@@ -120,8 +120,8 @@
         </div>
       </section>
 
-      <!-- Right Slide-Over Drawer -->
-      <aside id="side-drawer" class="drawer" aria-label="Autofill, Vault, and Audit drawer">
+      <!-- Right Slide-Over Drawer (collapsed by default for canvas-first immersion) -->
+      <aside id="side-drawer" class="drawer collapsed" aria-label="Autofill, Vault, and Audit drawer">
         <div class="drawer-header">
           <nav class="segmented-tabs" role="tablist" aria-label="Drawer sections">
             <button class="tab-btn active" role="tab" aria-selected="true" data-tab="autofill" id="tab-btn-autofill" type="button">Autofill</button>

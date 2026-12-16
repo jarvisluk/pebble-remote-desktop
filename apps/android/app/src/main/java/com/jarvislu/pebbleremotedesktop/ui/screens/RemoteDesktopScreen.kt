@@ -75,7 +75,10 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 @Composable
-fun RemoteDesktopScreen(state: RemoteAppState) {
+fun RemoteDesktopScreen(
+    state: RemoteAppState,
+    onExitSession: (() -> Unit)? = null,
+) {
     val p = LocalPalette.current
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var showKeyboardBar by remember { mutableStateOf(false) }
@@ -375,11 +378,19 @@ fun RemoteDesktopScreen(state: RemoteAppState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            PebbleMascot(
-                mood = state.mascotMood,
-                size = 30.dp,
-                showStatusDot = true,
-            )
+            if (onExitSession != null) {
+                ToolbarIconButton(
+                    iconRes = PebbleIcons.ArrowBack,
+                    contentDescription = "Back to Computers",
+                    onClick = onExitSession,
+                )
+            } else {
+                PebbleMascot(
+                    mood = state.mascotMood,
+                    size = 30.dp,
+                    showStatusDot = true,
+                )
+            }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(

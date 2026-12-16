@@ -26,8 +26,8 @@
     pendingMouseMove: null,
     mouseMoveRaf: 0,
 
-    // Drawer & Tabs
-    drawerOpen: true,
+    // Drawer & Tabs (collapsed by default for canvas-first remote desktop)
+    drawerOpen: false,
     activeTab: 'autofill',
 
     // Autofill

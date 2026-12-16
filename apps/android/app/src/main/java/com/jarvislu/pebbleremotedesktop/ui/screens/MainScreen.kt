@@ -1,5 +1,6 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,20 +45,21 @@ private enum class MainTab(
     val label: String,
     @DrawableRes val iconRes: Int,
 ) {
-    Desktop("Desktop", PebbleIcons.DesktopWindows),
+    Computers("Computers", PebbleIcons.DesktopWindows),
     Vault("Vault", PebbleIcons.VpnKey),
-    Hosts("Hosts", PebbleIcons.Hub),
 }
 
 @Composable
 fun MainScreen(state: RemoteAppState) {
     val p = LocalPalette.current
-    var activeTab by rememberSaveable { mutableStateOf(MainTab.Desktop) }
+    var activeTab by rememberSaveable { mutableStateOf(MainTab.Computers) }
+    var isSessionOpen by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.showPairingModal) {
-        if (state.showPairingModal && activeTab != MainTab.Hosts) {
-            activeTab = MainTab.Hosts
+        if (state.showPairingModal) {
+            isSessionOpen = false
+            activeTab = MainTab.Computers
         }
     }
 
@@ -70,45 +72,79 @@ fun MainScreen(state: RemoteAppState) {
         state.clearSnackbar()
     }
 
-    Scaffold(
-        containerColor = p.page,
-        snackbarHost = {
-            SnackbarHost(hostState = snackbarHostState) { data ->
+    BackHandler(enabled = isSessionOpen) {
+        isSessionOpen = false
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(p.page),
+    ) {
+        if (isSessionOpen) {
+            // L2 Fullscreen Remote Desktop Session (no bottom tab bar)
+            RemoteDesktopScreen(
+                state = state,
+                onExitSession = { isSessionOpen = false },
+            )
+        } else {
+            Scaffold(
+                containerColor = p.page,
+                snackbarHost = {
+                    SnackbarHost(hostState = snackbarHostState) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = p.s1,
+                            contentColor = p.text,
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                    }
+                },
+                bottomBar = {
+                    PebbleBottomBar(
+                        activeTab = activeTab,
+                        onSelect = { tab ->
+                            activeTab = tab
+                            if (tab == MainTab.Vault) {
+                                state.loadVaultItems()
+                                state.loadAuditEvents()
+                            } else if (tab == MainTab.Computers) {
+                                state.refreshMeshPeers()
+                            }
+                        },
+                    )
+                },
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .background(p.page),
+                ) {
+                    when (activeTab) {
+                        MainTab.Computers -> HostsScreen(
+                            state = state,
+                            onOpenDesktop = { isSessionOpen = true },
+                        )
+                        MainTab.Vault -> VaultScreen(state = state)
+                    }
+                }
+            }
+        }
+
+        if (isSessionOpen) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) { data ->
                 Snackbar(
                     snackbarData = data,
                     containerColor = p.s1,
                     contentColor = p.text,
                     shape = RoundedCornerShape(16.dp),
-                )
-            }
-        },
-        bottomBar = {
-            PebbleBottomBar(
-                activeTab = activeTab,
-                onSelect = { tab ->
-                    activeTab = tab
-                    if (tab == MainTab.Vault) {
-                        state.loadVaultItems()
-                        state.loadAuditEvents()
-                    } else if (tab == MainTab.Hosts) {
-                        state.refreshMeshPeers()
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(p.page),
-        ) {
-            when (activeTab) {
-                MainTab.Desktop -> RemoteDesktopScreen(state = state)
-                MainTab.Vault -> VaultScreen(state = state)
-                MainTab.Hosts -> HostsScreen(
-                    state = state,
-                    onOpenDesktop = { activeTab = MainTab.Desktop },
                 )
             }
         }
@@ -134,11 +170,11 @@ private fun PebbleBottomBar(
             .background(p.page)
             .border(width = 0.5.dp, color = p.s2)
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 24.dp, vertical = 8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MainTab.entries.forEach { tab ->
