@@ -1,13 +1,8 @@
+import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import SwiftUI
-
-#if os(iOS)
-import AVFoundation
 import UIKit
-#elseif os(macOS)
-import AppKit
-#endif
 
 // MARK: - CoreImage QR Code Generator
 
@@ -241,18 +236,15 @@ struct PebbleQRCodeView: View {
     }
 
     private func copyToClipboard(_ value: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        #elseif os(iOS)
-        UIPasteboard.general.string = value
-        #endif
+        SecureClipboard.copySensitive(
+            value,
+            clearAfterSeconds: client.remoteSettings.clipboardClearSeconds
+        )
     }
 }
 
 // MARK: - iOS / iPadOS Native AVFoundation QR Scanner Sheet
 
-#if os(iOS)
 struct PebbleQRScannerSheet: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.dismiss) private var dismiss
@@ -902,4 +894,3 @@ private struct PebbleQRCameraPreview: UIViewRepresentable {
         }
     }
 }
-#endif

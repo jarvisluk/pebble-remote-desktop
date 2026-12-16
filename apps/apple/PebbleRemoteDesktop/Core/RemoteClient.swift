@@ -1,15 +1,15 @@
+import AVFoundation
 import Combine
 import CoreGraphics
 import Foundation
 import PebbleDesktopKit
-#if os(iOS)
 import UIKit
-#endif
 
 enum RemoteClientError: LocalizedError {
     case invalidURL(String)
     case serverError(statusCode: Int, message: String)
     case invalidResponse
+    case noHostConfigured
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +19,8 @@ enum RemoteClientError: LocalizedError {
             return message.isEmpty ? "Server returned HTTP \(code)" : message
         case .invalidResponse:
             return "Invalid server response"
+        case .noHostConfigured:
+            return "No host configured yet"
         }
     }
 }
@@ -29,21 +31,18 @@ enum RemoteConnectionState: Equatable, Sendable {
     case connected
 }
 
-/// Pure-Swift client for `pebble-remote-desktop` backed by `PebbleDesktopKit` V2 hardware streaming.
+/// Pure-Swift iOS/iPadOS client for `pebble-remote-desktop` backed by `PebbleDesktopKit` V2 hardware streaming.
 @MainActor
 final class RemoteClient: ObservableObject {
     private static let hostURLDefaultsKey = "pebble.remoteDesktop.hostURL"
-    private static let meshSessionTokenDefaultsKey = "pebble.remoteDesktop.meshSessionToken"
+    private static let savedHostsDefaultsKey = "pebble.remoteDesktop.savedHosts"
     private static let localPeerIDDefaultsKey = "pebble.remoteDesktop.localPeerID"
     private static let cachedMeshPeersDefaultsKey = "pebble.remoteDesktop.cachedMeshPeers"
-
-    private static var defaultHostURL: String {
-        #if os(iOS)
-        return "http://192.168.31.86:7890"
-        #else
-        return "http://127.0.0.1:7890"
-        #endif
-    }
+    private static let remoteSettingsDefaultsKey = "pebble.remoteDesktop.remoteSettings"
+    private static let appearanceDefaultsKey = "pebble.remoteDesktop.appearance"
+    private static let pointerModeDefaultsKey = "pebble.remoteDesktop.pointerMode"
+    private static let trackpadSensitivityDefaultsKey = "pebble.remoteDesktop.trackpadSensitivity"
+    private static let keyRemapModeDefaultsKey = "pebble.remoteDesktop.keyRemapMode"
 
     /// High-performance hardware-decoded V2 remote desktop session (HEVC/H.264 + Control WS).
     let desktopSession = PebbleDesktopSession()
@@ -52,6 +51,7 @@ final class RemoteClient: ObservableObject {
     let lanBrowser = LANDiscoveryBrowser()
 
     @Published var hostURLString: String
+    @Published var savedHosts: [SavedHost] = []
     @Published var activeDesktopTarget: String? = nil
     @Published var activeComputerName: String? = nil
     @Published var hostInfo: HostInfo?
@@ -71,9 +71,43 @@ final class RemoteClient: ObservableObject {
     @Published var reachableHostURLs: Set<String> = []
     @Published var pairingStatusMessage: String?
 
+    // Settings, Diagnostics & Local iOS Preferences
+    @Published var remoteSettings: RemoteSettings
+    @Published var settingsSyncNotice: String? = nil
+    @Published var hostDiagnostics: HostDiagnostics? = nil
+    @Published var diagnosticsUnsupported: Bool = false
+    @Published var appAppearance: AppAppearance {
+        didSet {
+            UserDefaults.standard.set(appAppearance.rawValue, forKey: Self.appearanceDefaultsKey)
+        }
+    }
+    @Published var defaultPointerMode: DesktopPointerMode {
+        didSet {
+            UserDefaults.standard.set(defaultPointerMode.rawValue, forKey: Self.pointerModeDefaultsKey)
+            desktopSession.pointerMode = defaultPointerMode
+            desktopSession.virtualCursor.isVisible = (defaultPointerMode == .trackpad)
+        }
+    }
+    @Published var trackpadSensitivity: Double {
+        didSet {
+            UserDefaults.standard.set(trackpadSensitivity, forKey: Self.trackpadSensitivityDefaultsKey)
+        }
+    }
+    @Published var defaultKeyRemapMode: DesktopKeyRemapMode {
+        didSet {
+            UserDefaults.standard.set(defaultKeyRemapMode.rawValue, forKey: Self.keyRemapModeDefaultsKey)
+            desktopSession.keyRemapMode = defaultKeyRemapMode
+        }
+    }
+
     private let session: URLSession
+    private let keychain = AuthKeychainStore.shared
     private var shouldStayConnected: Bool = false
     private var cancellables: Set<AnyCancellable> = []
+
+    var hasConfiguredHost: Bool {
+        !hostURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     init() {
         let config = URLSessionConfiguration.default
@@ -82,20 +116,64 @@ final class RemoteClient: ObservableObject {
         config.waitsForConnectivity = false
         self.session = URLSession(configuration: config)
 
-        let saved = UserDefaults.standard.string(forKey: Self.hostURLDefaultsKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let saved, !saved.isEmpty {
-            self.hostURLString = Self.normalizeBaseURL(saved)
-        } else {
-            self.hostURLString = Self.defaultHostURL
+        // Ensure legacy UserDefaults sessionToken is migrated into Keychain and removed from plaintext.
+        AuthKeychainStore.shared.migrateLegacyTokenIfNeeded()
+
+        // Load saved hosts
+        var loadedHosts: [SavedHost] = []
+        if let data = UserDefaults.standard.data(forKey: Self.savedHostsDefaultsKey),
+           let decoded = try? JSONDecoder().decode([SavedHost].self, from: data) {
+            loadedHosts = decoded
         }
+
+        let savedURL = UserDefaults.standard.string(forKey: Self.hostURLDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedInitial = savedURL.isEmpty ? "" : Self.normalizeBaseURL(savedURL)
+
+        if !normalizedInitial.isEmpty && !loadedHosts.contains(where: { $0.url.lowercased() == normalizedInitial.lowercased() }) {
+            let inferredName = URL(string: normalizedInitial)?.host ?? normalizedInitial
+            loadedHosts.insert(SavedHost(name: inferredName, url: normalizedInitial), at: 0)
+        }
+
+        self.savedHosts = loadedHosts
+        self.hostURLString = !normalizedInitial.isEmpty ? normalizedInitial : (loadedHosts.first?.url ?? "")
+
+        // Load local cached RemoteSettings
+        if let data = UserDefaults.standard.data(forKey: Self.remoteSettingsDefaultsKey),
+           let decoded = try? JSONDecoder().decode(RemoteSettings.self, from: data) {
+            self.remoteSettings = decoded
+        } else {
+            self.remoteSettings = RemoteSettings()
+        }
+
+        // Load local appearance & input preferences
+        let rawAppearance = UserDefaults.standard.string(forKey: Self.appearanceDefaultsKey) ?? AppAppearance.system.rawValue
+        self.appAppearance = AppAppearance(rawValue: rawAppearance) ?? .system
+
+        let rawPointer = UserDefaults.standard.string(forKey: Self.pointerModeDefaultsKey) ?? DesktopPointerMode.directTouch.rawValue
+        self.defaultPointerMode = DesktopPointerMode(rawValue: rawPointer) ?? .directTouch
+
+        let savedSensitivity = UserDefaults.standard.double(forKey: Self.trackpadSensitivityDefaultsKey)
+        self.trackpadSensitivity = savedSensitivity > 0 ? min(max(savedSensitivity, 0.5), 2.5) : 1.35
+
+        let rawRemap = UserDefaults.standard.string(forKey: Self.keyRemapModeDefaultsKey) ?? DesktopKeyRemapMode.auto.rawValue
+        self.defaultKeyRemapMode = DesktopKeyRemapMode(rawValue: rawRemap) ?? .auto
 
         if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
            let cached = try? JSONDecoder().decode([MeshPeer].self, from: data) {
             self.meshPeers = Self.deduplicatedComputerPeers(cached)
         }
 
+        applyLocalPreferencesToSession()
         bindDesktopSession()
+    }
+
+    private func applyLocalPreferencesToSession() {
+        desktopSession.pointerMode = defaultPointerMode
+        desktopSession.virtualCursor.isVisible = (defaultPointerMode == .trackpad)
+        desktopSession.keyRemapMode = defaultKeyRemapMode
+        desktopSession.preset = Self.desktopPreset(from: remoteSettings.defaultPreset)
+        targetFPS = remoteSettings.defaultFps
     }
 
     private func bindDesktopSession() {
@@ -109,9 +187,16 @@ final class RemoteClient: ObservableObject {
                     self.connectionState = .connected
                     self.connectionError = nil
                     if !wasConnected {
+                        if self.remoteSettings.audioEnabled && !self.desktopSession.audioEnabled {
+                            self.setRemoteAudioEnabled(true)
+                        }
+                        if self.remoteSettings.curtainEnabled && !self.desktopSession.curtainEnabled {
+                            self.desktopSession.setCurtainEnabled(true)
+                        }
                         Task { [weak self] in
                             await self?.refreshVault()
                             await self?.refreshMeshPeers()
+                            await self?.refreshSettings()
                         }
                     }
                 } else {
@@ -137,18 +222,93 @@ final class RemoteClient: ObservableObject {
             .store(in: &cancellables)
     }
 
-    // MARK: - Parallel Non-Blocking Connection Lifecycle
+    // MARK: - Multi-Host Management
 
-    func setHostURL(_ raw: String) {
+    func setHostURL(_ raw: String, displayName: String? = nil) {
         let normalized = Self.normalizeBaseURL(raw)
+        guard !normalized.isEmpty else { return }
+
         hostURLString = normalized
         activeDesktopTarget = nil
         activeComputerName = nil
+        hostInfo = nil
+        hostDiagnostics = nil
+        settingsSyncNotice = nil
         UserDefaults.standard.set(normalized, forKey: Self.hostURLDefaultsKey)
+
+        upsertSavedHost(url: normalized, name: displayName)
+
         if shouldStayConnected {
             connect()
         }
     }
+
+    func upsertSavedHost(url: String, name: String? = nil) {
+        let normalized = Self.normalizeBaseURL(url)
+        guard !normalized.isEmpty else { return }
+        let key = normalized.lowercased()
+        let fallbackName = URL(string: normalized)?.host ?? normalized
+        let cleanName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let idx = savedHosts.firstIndex(where: { $0.url.lowercased() == key }) {
+            if let cleanName, !cleanName.isEmpty {
+                savedHosts[idx].name = cleanName
+            }
+            savedHosts[idx].lastConnectedAt = Date()
+        } else {
+            let entry = SavedHost(
+                name: (cleanName?.isEmpty == false) ? cleanName! : fallbackName,
+                url: normalized,
+                lastConnectedAt: Date()
+            )
+            savedHosts.insert(entry, at: 0)
+        }
+        persistSavedHosts()
+    }
+
+    func selectSavedHost(_ host: SavedHost) {
+        setHostURL(host.url, displayName: host.name)
+        Task {
+            await refreshInfo()
+            await refreshMeshPeers()
+            await refreshSettings()
+        }
+    }
+
+    func removeSavedHost(_ host: SavedHost) {
+        let key = host.url.lowercased()
+        savedHosts.removeAll { $0.id == host.id || $0.url.lowercased() == key }
+        persistSavedHosts()
+        keychain.deleteSessionToken(for: host.url)
+
+        if hostURLString.lowercased() == key {
+            disconnect()
+            hostInfo = nil
+            hostDiagnostics = nil
+            pairedPeers = []
+            meshPeers = []
+            vaultItems = []
+            if let next = savedHosts.first {
+                hostURLString = next.url
+                UserDefaults.standard.set(next.url, forKey: Self.hostURLDefaultsKey)
+                Task {
+                    await refreshInfo()
+                    await refreshMeshPeers()
+                }
+            } else {
+                hostURLString = ""
+                UserDefaults.standard.removeObject(forKey: Self.hostURLDefaultsKey)
+            }
+        }
+    }
+
+    private func persistSavedHosts() {
+        if let data = try? JSONEncoder().encode(savedHosts) {
+            UserDefaults.standard.set(data, forKey: Self.savedHostsDefaultsKey)
+        }
+    }
+
+    // MARK: - Parallel Non-Blocking Connection Lifecycle
 
     func selectDesktopTarget(target: String?, name: String? = nil, os: String? = nil) {
         let trimmed = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -186,21 +346,21 @@ final class RemoteClient: ObservableObject {
     }
 
     /// Immediately opens V2 Video WS (`/ws/desktop/v2`) + Control WS (`/ws/desktop/control`) in parallel
-    /// without blocking on `GET /api/info`, while refreshing host info, vault, and mesh peers concurrently.
+    /// without blocking on `GET /api/info`, while refreshing host info, vault, settings, and mesh peers concurrently.
     func connect() {
-        shouldStayConnected = true
-        connectionError = nil
-        connectionState = isConnected ? .connected : .connecting
-
         let normalized = Self.normalizeBaseURL(hostURLString)
-        guard let baseURL = URL(string: normalized) else {
-            connectionError = RemoteClientError.invalidURL(hostURLString).localizedDescription
+        guard !normalized.isEmpty, let baseURL = URL(string: normalized) else {
+            connectionError = RemoteClientError.noHostConfigured.localizedDescription
             isConnected = false
             connectionState = .disconnected
             return
         }
 
-        let token = UserDefaults.standard.string(forKey: Self.meshSessionTokenDefaultsKey)
+        shouldStayConnected = true
+        connectionError = nil
+        connectionState = isConnected ? .connected : .connecting
+
+        let token = keychain.sessionToken(for: normalized)
         let effectiveTarget: String? = {
             let trimmed = activeDesktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if trimmed.isEmpty || trimmed.lowercased() == "local" {
@@ -208,11 +368,16 @@ final class RemoteClient: ObservableObject {
             }
             return trimmed
         }()
+
+        desktopSession.pointerMode = defaultPointerMode
+        desktopSession.virtualCursor.isVisible = (defaultPointerMode == .trackpad)
+        desktopSession.keyRemapMode = defaultKeyRemapMode
+
         let config = PebbleDesktopConnectionConfig(
             hostURL: baseURL,
             token: token,
             target: effectiveTarget,
-            preset: desktopSession.preset,
+            preset: Self.desktopPreset(from: remoteSettings.defaultPreset),
             viewOnly: desktopSession.viewOnly,
             videoPath: "/ws/desktop/v2",
             controlPath: "/ws/desktop/control",
@@ -225,23 +390,132 @@ final class RemoteClient: ObservableObject {
         Task { [weak self] in await self?.refreshInfo() }
         Task { [weak self] in await self?.refreshVault() }
         Task { [weak self] in await self?.refreshMeshPeers() }
+        Task { [weak self] in await self?.refreshSettings() }
     }
 
     func disconnect() {
         shouldStayConnected = false
+        setRemoteAudioEnabled(false)
         desktopSession.disconnect()
         isConnected = false
         connectionState = .disconnected
         currentFPS = 0
     }
 
+    /// Configures `AVAudioSession` for playback before toggling remote desktop audio on iOS/iPadOS.
+    func setRemoteAudioEnabled(_ enabled: Bool) {
+        if enabled {
+            do {
+                let audioSession = AVAudioSession.sharedInstance()
+                try audioSession.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try audioSession.setActive(true)
+            } catch {
+                // Continue even if AVAudioSession throws on simulator.
+            }
+        }
+        desktopSession.setAudioEnabled(enabled)
+    }
+
+    // MARK: - Settings & Diagnostics API (with Graceful 404 Degradation)
+
+    func refreshSettings() async {
+        guard hasConfiguredHost else { return }
+        do {
+            let fetched: RemoteSettings = try await requestJSON(method: "GET", path: "/api/settings")
+            remoteSettings = fetched
+            settingsSyncNotice = nil
+            persistLocalSettings(fetched)
+            applyLocalPreferencesToSession()
+        } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
+            settingsSyncNotice = "宿主机版本较旧，仅保存本地偏好"
+        } catch {
+            // Keep locally cached preferences silently when host is offline.
+        }
+    }
+
+    func saveSettings(_ updated: RemoteSettings) async {
+        remoteSettings = updated
+        persistLocalSettings(updated)
+        applyLocalPreferencesToSession()
+
+        if desktopSession.isConnected {
+            desktopSession.setPreset(Self.desktopPreset(from: updated.defaultPreset))
+        }
+
+        guard hasConfiguredHost else { return }
+        do {
+            let confirmed: RemoteSettings = try await requestJSON(method: "PATCH", path: "/api/settings", body: updated)
+            remoteSettings = confirmed
+            settingsSyncNotice = nil
+            persistLocalSettings(confirmed)
+        } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
+            settingsSyncNotice = "宿主机版本较旧，仅保存本地偏好"
+        } catch {
+            settingsSyncNotice = "宿主机未连接，已保存本地偏好"
+        }
+    }
+
+    func refreshDiagnostics() async {
+        guard hasConfiguredHost else {
+            hostDiagnostics = nil
+            return
+        }
+        do {
+            let diag: HostDiagnostics = try await requestJSON(method: "GET", path: "/api/diagnostics")
+            hostDiagnostics = diag
+            diagnosticsUnsupported = false
+        } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
+            hostDiagnostics = nil
+            diagnosticsUnsupported = true
+        } catch {
+            // Retain last known diagnostics when temporarily unreachable.
+        }
+    }
+
+    func requestHostPermission(_ permission: String) async throws {
+        struct PermissionReq: Encodable {
+            var target: String
+            var permission: String
+            var openSettings: Bool
+        }
+        struct PermissionResp: Decodable {
+            var ok: Bool?
+        }
+        let body = PermissionReq(target: "local", permission: permission, openSettings: true)
+        let _: PermissionResp = try await requestJSON(method: "POST", path: "/api/desktop/permissions/request", body: body)
+        await refreshInfo()
+    }
+
+    private func persistLocalSettings(_ settings: RemoteSettings) {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: Self.remoteSettingsDefaultsKey)
+        }
+    }
+
+    static func desktopPreset(from raw: String) -> DesktopQualityPreset {
+        switch raw.lowercased() {
+        case "low", "low-latency":
+            return .lowLatency
+        case "medium", "balanced":
+            return .balanced
+        case "high", "ultra", "crisp":
+            return .crisp
+        default:
+            return .auto
+        }
+    }
+
     // MARK: - Host Info & Vault API
 
     func refreshInfo() async {
+        guard hasConfiguredHost else { return }
         do {
             let info: HostInfo = try await requestJSON(method: "GET", path: "/api/info")
             hostInfo = info
             displays = info.displays
+            if !info.hostname.isEmpty {
+                upsertSavedHost(url: hostURLString, name: info.hostname)
+            }
             let isRemoteMeshTarget: Bool = {
                 let trimmed = activeDesktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return !trimmed.isEmpty && trimmed.lowercased() != "local"
@@ -266,6 +540,7 @@ final class RemoteClient: ObservableObject {
     }
 
     func refreshVault() async {
+        guard hasConfiguredHost else { return }
         struct VaultListResponse: Decodable {
             var items: [VaultItem]?
         }
@@ -351,7 +626,7 @@ final class RemoteClient: ObservableObject {
 
     func executeFill(
         challenge: FillChallenge,
-        confirmedBy: String = "apple-user",
+        confirmedBy: String = "ios-user",
         submit: Bool = false
     ) async throws -> FillExecuteResult {
         struct ExecuteRequest: Encodable {
@@ -383,6 +658,7 @@ final class RemoteClient: ObservableObject {
     }
 
     func refreshAudit() async {
+        guard hasConfiguredHost else { return }
         struct AuditListResponse: Decodable {
             var events: [AuditEvent]?
         }
@@ -405,13 +681,22 @@ final class RemoteClient: ObservableObject {
         return wrapper.invite
     }
 
+    func revokeMeshInvite(id: String) async throws {
+        struct RevokeResp: Decodable { var ok: Bool? }
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: RevokeResp = try await requestJSON(method: "DELETE", path: "/api/mesh/invites/\(escaped)")
+        if activeInvite?.id == id {
+            activeInvite = nil
+        }
+    }
+
     func joinViaPairingURI(_ uri: String) async throws -> MeshJoinBootstrap {
         guard let parsed = ParsedPairingURI.parse(uri) else {
             throw RemoteClientError.invalidURL(uri)
         }
 
         let targetBase = Self.normalizeBaseURL(parsed.hostUrl)
-        guard let joinURL = URL(string: targetBase + "/api/mesh/join") else {
+        guard !targetBase.isEmpty, let joinURL = URL(string: targetBase + "/api/mesh/join") else {
             throw RemoteClientError.invalidURL(parsed.hostUrl)
         }
 
@@ -446,31 +731,36 @@ final class RemoteClient: ObservableObject {
         let bootstrap = wrapper.bootstrap
 
         let resolvedHost = Self.normalizeBaseURL(bootstrap.hostUrl.isEmpty ? parsed.hostUrl : bootstrap.hostUrl)
+        let inviterLabel = !bootstrap.inviterName.isEmpty
+            ? bootstrap.inviterName
+            : (!parsed.hostname.isEmpty ? parsed.hostname : resolvedHost)
+
         hostURLString = resolvedHost
         activeDesktopTarget = nil
         activeComputerName = nil
         UserDefaults.standard.set(resolvedHost, forKey: Self.hostURLDefaultsKey)
+        upsertSavedHost(url: resolvedHost, name: inviterLabel)
+
         if !bootstrap.sessionToken.isEmpty {
-            UserDefaults.standard.set(bootstrap.sessionToken, forKey: Self.meshSessionTokenDefaultsKey)
+            keychain.saveSessionToken(bootstrap.sessionToken, for: resolvedHost)
         }
         if !bootstrap.peers.isEmpty {
             applyPairedPeers(bootstrap.peers)
         }
 
-        let inviterLabel = !bootstrap.inviterName.isEmpty
-            ? bootstrap.inviterName
-            : (!parsed.hostname.isEmpty ? parsed.hostname : resolvedHost)
         pairingStatusMessage = "Paired with \(inviterLabel)"
 
         connect()
         Task { [weak self] in
             await self?.refreshVault()
             await self?.refreshMeshPeers()
+            await self?.refreshSettings()
         }
         return bootstrap
     }
 
     func refreshMeshPeers() async {
+        guard hasConfiguredHost else { return }
         struct PeersListResponse: Decodable {
             var peers: [MeshPeer]?
         }
@@ -533,6 +823,7 @@ final class RemoteClient: ObservableObject {
     /// Concurrently fetches live 16:9 screen thumbnails for all online Mesh computers (self + remote peers)
     /// and stores them in `peerThumbnails` keyed by peer ID.
     func refreshMeshThumbnails(quality: Int = 65) async {
+        guard hasConfiguredHost else { return }
         var targets: [(peerID: String, desktopTarget: String)] = []
         var seenPeerIDs = Set<String>()
 
@@ -589,14 +880,14 @@ final class RemoteClient: ObservableObject {
     /// Probes whether a remote Pebble Remote Desktop HTTP daemon (e.g. `:7890`) is reachable.
     func probeRemoteDesktopHost(urlString: String, timeout: TimeInterval = 3.0) async -> Bool {
         let normalized = Self.normalizeBaseURL(urlString)
-        guard let url = URL(string: normalized + "/api/info") else {
+        guard !normalized.isEmpty, let url = URL(string: normalized + "/api/info") else {
             return false
         }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        applyAuthHeader(to: &req)
+        applyAuthHeader(to: &req, forHostURL: normalized)
 
         do {
             let (_, response) = try await session.data(for: req)
@@ -695,19 +986,11 @@ final class RemoteClient: ObservableObject {
     }
 
     private static func localDeviceName() -> String {
-        #if os(iOS)
-        return UIDevice.current.name
-        #else
-        return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-        #endif
+        UIDevice.current.name
     }
 
     private static func localOSName() -> String {
-        #if os(iOS)
-        return UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
-        #else
-        return "macos"
-        #endif
+        UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
     }
 
     private static func localArchName() -> String {
@@ -746,7 +1029,7 @@ final class RemoteClient: ObservableObject {
         path: String
     ) async throws -> Response {
         guard let url = makeHTTPURL(path: path) else {
-            throw RemoteClientError.invalidURL(hostURLString)
+            throw hasConfiguredHost ? RemoteClientError.invalidURL(hostURLString) : RemoteClientError.noHostConfigured
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -761,7 +1044,7 @@ final class RemoteClient: ObservableObject {
         body: Body
     ) async throws -> Response {
         guard let url = makeHTTPURL(path: path) else {
-            throw RemoteClientError.invalidURL(hostURLString)
+            throw hasConfiguredHost ? RemoteClientError.invalidURL(hostURLString) : RemoteClientError.noHostConfigured
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -772,9 +1055,9 @@ final class RemoteClient: ObservableObject {
         return try await executeRequest(req)
     }
 
-    private func applyAuthHeader(to req: inout URLRequest) {
-        if let token = UserDefaults.standard.string(forKey: Self.meshSessionTokenDefaultsKey),
-           !token.isEmpty {
+    private func applyAuthHeader(to req: inout URLRequest, forHostURL: String? = nil) {
+        let targetHost = forHostURL ?? hostURLString
+        if let token = keychain.sessionToken(for: targetHost), !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
     }
@@ -803,8 +1086,8 @@ final class RemoteClient: ObservableObject {
 
     static func normalizeBaseURL(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return defaultHostURL
+        guard !trimmed.isEmpty else {
+            return ""
         }
         if !trimmed.contains("://") {
             trimmed = "http://\(trimmed)"
@@ -817,7 +1100,7 @@ final class RemoteClient: ObservableObject {
 
     private func makeHTTPURL(path: String, queryItems: [URLQueryItem] = []) -> URL? {
         let base = Self.normalizeBaseURL(hostURLString)
-        guard var components = URLComponents(string: base + path) else {
+        guard !base.isEmpty, var components = URLComponents(string: base + path) else {
             return nil
         }
         if !queryItems.isEmpty {

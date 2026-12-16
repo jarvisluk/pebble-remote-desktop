@@ -65,9 +65,7 @@ struct AutofillSheetView: View {
             }
             .background(PebbleTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Smart Autofill")
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
@@ -115,7 +113,7 @@ struct AutofillSheetView: View {
                     Text("Probe Live Focus")
                         .font(PebbleTheme.captionFont(.semibold))
                 }
-                .foregroundStyle(PebbleTheme.bgPrimary)
+                .foregroundStyle(PebbleTheme.onAccent)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(PebbleTheme.accent, in: Capsule())
@@ -420,7 +418,7 @@ struct AutofillSheetView: View {
                         Text(remainingTTL == 0 ? "Challenge Expired" : "Confirm & Inject")
                             .font(PebbleTheme.bodyFont(.bold))
                     }
-                    .foregroundStyle(PebbleTheme.bgPrimary)
+                    .foregroundStyle(PebbleTheme.onAccent)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
                     .background(
@@ -568,15 +566,20 @@ struct AutofillSheetView: View {
         errorMessage = nil
         defer { isExecuting = false }
 
+        if client.remoteSettings.requireBiometricAutofill {
+            let authenticated = await BiometricGuard.authenticate(
+                reason: "Confirm zero-clipboard autofill injection"
+            )
+            guard authenticated else {
+                errorMessage = "\(BiometricGuard.availableBiometry.displayName) verification cancelled."
+                return
+            }
+        }
+
         do {
-            #if os(iOS)
-            let actor = "ios-user"
-            #else
-            let actor = "macos-user"
-            #endif
             let res = try await client.executeFill(
                 challenge: challenge,
-                confirmedBy: actor,
+                confirmedBy: "ios-user",
                 submit: autoSubmit
             )
             executeResult = res
