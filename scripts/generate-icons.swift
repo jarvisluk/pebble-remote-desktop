@@ -137,6 +137,25 @@ func drawLinearGradient(
     ctx.drawLinearGradient(grad, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 }
 
+func drawRadialGradient(
+    ctx: CGContext,
+    colors: [CGColor],
+    locations: [CGFloat],
+    center: CGPoint,
+    radius: CGFloat
+) {
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    let grad = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: locations)!
+    ctx.drawRadialGradient(
+        grad,
+        startCenter: center,
+        startRadius: 0,
+        endCenter: center,
+        endRadius: radius,
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+    )
+}
+
 func drawBackground(ctx: CGContext, rect: CGRect, variant: Variant) {
     switch variant {
     case .light:
@@ -164,30 +183,29 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
 
     let bodyPath = PebbleSpec.bodyCGPath()
 
-    // Crisp layered shadow separating Pebble foreground from the desktop screen behind it
+    // Crisp layered shadow separating Pebble foreground from the screen behind it
     if variant != .tinted {
         ctx.saveGState()
         ctx.translateBy(x: 50, y: 52.8)
         ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
         ctx.translateBy(x: -50, y: -50)
         ctx.setShadow(
-            offset: CGSize(width: 2.0 * scale, height: -4.0 * scale),
-            blur: 9.0 * scale,
-            color: RGB(hex: 0x000000, alpha: variant == .light ? 0.28 : 0.62).cgColor
+            offset: CGSize(width: 2.0 * scale, height: -4.2 * scale),
+            blur: 9.5 * scale,
+            color: RGB(hex: 0x000000, alpha: variant == .light ? 0.28 : 0.36).cgColor
         )
         ctx.addPath(bodyPath)
         ctx.setFillColor(RGB(hex: 0x7AAA98).cgColor)
         ctx.fillPath()
         ctx.restoreGState()
     } else {
-        // Subtle cutout halo in tinted mode so Pebble cleanly separates from the screen
         ctx.saveGState()
         ctx.translateBy(x: 50, y: 50)
         ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
         ctx.translateBy(x: -50, y: -50)
         ctx.addPath(bodyPath)
         ctx.setStrokeColor(RGB(hex: 0x171717).cgColor)
-        ctx.setLineWidth(7.0)
+        ctx.setLineWidth(7.5)
         ctx.strokePath()
         ctx.restoreGState()
     }
@@ -212,7 +230,7 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
     case .dark:
         drawLinearGradient(
             ctx: ctx,
-            colors: [RGB(hex: 0x8BC0AC).cgColor, RGB(hex: 0x7AAA98).cgColor, RGB(hex: 0x679785).cgColor],
+            colors: [RGB(hex: 0x88BBA8).cgColor, RGB(hex: 0x7AAA98).cgColor, RGB(hex: 0x669785).cgColor],
             locations: [0.0, 0.55, 1.0],
             start: CGPoint(x: 15, y: 12),
             end: CGPoint(x: 85, y: 88)
@@ -260,9 +278,9 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
     ctx.restoreGState()
 }
 
-/// Layered composition:
-/// - Back layer (upper-right): sleek desktop screen backing the icon
-/// - Front layer (bottom-left): bold canonical Pebble mascot head overlapping the screen
+/// Variant 3: Pure minimal glass screen backing at upper-right + bold Pebble at bottom-left.
+/// - Light mode: crisp white card -> dark obsidian glass screen
+/// - Dark mode: deep dark card -> bright white screen
 func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
     let (rep, ctx) = makeBitmapContext(size: size)
     let s = CGFloat(size)
@@ -271,164 +289,109 @@ func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
 
     drawBackground(ctx: ctx, rect: rect, variant: variant)
 
-    // Back layer: Desktop Monitor positioned upper-right
-    let frameRect = CGRect(x: 232 * u, y: 152 * u, width: 676 * u, height: 500 * u)
-    let framePath = CGPath(roundedRect: frameRect, cornerWidth: 68 * u, cornerHeight: 68 * u, transform: nil)
+    // Back layer: Pure minimal rounded desktop screen (upper-right)
+    let frameRect = CGRect(x: 200 * u, y: 138 * u, width: 712 * u, height: 538 * u)
+    let framePath = CGPath(roundedRect: frameRect, cornerWidth: 88 * u, cornerHeight: 88 * u, transform: nil)
 
-    let screenRect = CGRect(x: 266 * u, y: 186 * u, width: 608 * u, height: 432 * u)
-    let screenPath = CGPath(roundedRect: screenRect, cornerWidth: 40 * u, cornerHeight: 40 * u, transform: nil)
+    let screenRect = CGRect(x: 234 * u, y: 172 * u, width: 644 * u, height: 470 * u)
+    let screenPath = CGPath(roundedRect: screenRect, cornerWidth: 58 * u, cornerHeight: 58 * u, transform: nil)
 
-    let standCenterX = frameRect.midX
-    let neckRect = CGRect(x: standCenterX - 54 * u, y: 642 * u, width: 108 * u, height: 78 * u)
-    let neckPath = CGPath(roundedRect: neckRect, cornerWidth: 16 * u, cornerHeight: 16 * u, transform: nil)
-
-    let baseRect = CGRect(x: standCenterX - 150 * u, y: 706 * u, width: 300 * u, height: 42 * u)
-    let basePath = CGPath(roundedRect: baseRect, cornerWidth: 21 * u, cornerHeight: 21 * u, transform: nil)
-
-    // Stand
-    ctx.saveGState()
-    switch variant {
-    case .light:
-        ctx.setFillColor(RGB(hex: 0x323433).cgColor)
-    case .dark:
-        ctx.setFillColor(RGB(hex: 0x303432).cgColor)
-    case .tinted:
-        ctx.setFillColor(RGB(hex: 0x5E5E5E).cgColor)
-    }
-    ctx.addPath(neckPath)
-    ctx.fillPath()
-
-    switch variant {
-    case .light:
-        ctx.setFillColor(RGB(hex: 0x202221).cgColor)
-    case .dark:
-        ctx.setFillColor(RGB(hex: 0x424745).cgColor)
-    case .tinted:
-        ctx.setFillColor(RGB(hex: 0x7A7A7A).cgColor)
-    }
-    ctx.addPath(basePath)
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    // Monitor outer frame
+    // Outer bezel with soft shadow
     ctx.saveGState()
     if variant != .tinted {
         ctx.setShadow(
-            offset: CGSize(width: 0, height: -16 * u),
-            blur: 32 * u,
-            color: RGB(hex: 0x000000, alpha: variant == .light ? 0.16 : 0.50).cgColor
+            offset: CGSize(width: 0, height: -18 * u),
+            blur: 36 * u,
+            color: RGB(hex: 0x000000, alpha: variant == .light ? 0.16 : 0.48).cgColor
         )
     }
     ctx.addPath(framePath)
     switch variant {
     case .light:
-        ctx.setFillColor(RGB(hex: 0x1E2120).cgColor)
+        ctx.setFillColor(RGB(hex: 0x171A19).cgColor)
     case .dark:
-        ctx.setFillColor(RGB(hex: 0x383D3B).cgColor)
+        // Bright white bezel in Dark Mode
+        ctx.setFillColor(RGB(hex: 0xE6E5E1).cgColor)
     case .tinted:
-        ctx.setFillColor(RGB(hex: 0x8A8A8A).cgColor)
+        ctx.setFillColor(RGB(hex: 0x9C9C9C).cgColor)
     }
     ctx.fillPath()
     ctx.restoreGState()
 
-    if variant == .dark {
-        ctx.saveGState()
-        ctx.addPath(framePath)
-        ctx.setStrokeColor(RGB(hex: 0xFFFFFF, alpha: 0.11).cgColor)
-        ctx.setLineWidth(3 * u)
-        ctx.strokePath()
-        ctx.restoreGState()
-    }
-
-    // Inner Display Screen with subtle desktop window silhouette
+    // Inner display surface
     ctx.saveGState()
     ctx.addPath(screenPath)
     ctx.clip()
 
     switch variant {
     case .light:
-        drawLinearGradient(
+        drawRadialGradient(
             ctx: ctx,
-            colors: [RGB(hex: 0x1D2824).cgColor, RGB(hex: 0x101413).cgColor],
+            colors: [RGB(hex: 0x24352F).cgColor, RGB(hex: 0x111514).cgColor],
             locations: [0.0, 1.0],
-            start: CGPoint(x: screenRect.minX, y: screenRect.minY),
-            end: CGPoint(x: screenRect.maxX, y: screenRect.maxY)
+            center: CGPoint(x: screenRect.minX + screenRect.width * 0.70, y: screenRect.minY + screenRect.height * 0.32),
+            radius: screenRect.width * 0.78
         )
     case .dark:
+        // Crisp bright white screen in Dark Mode
         drawLinearGradient(
             ctx: ctx,
-            colors: [RGB(hex: 0x1B2622).cgColor, RGB(hex: 0x0C0F0E).cgColor],
+            colors: [RGB(hex: 0xFFFFFF).cgColor, RGB(hex: 0xF3F2EE).cgColor],
             locations: [0.0, 1.0],
             start: CGPoint(x: screenRect.minX, y: screenRect.minY),
             end: CGPoint(x: screenRect.maxX, y: screenRect.maxY)
         )
     case .tinted:
-        ctx.setFillColor(RGB(hex: 0x242424).cgColor)
+        ctx.setFillColor(RGB(hex: 0x2A2A2A).cgColor)
         ctx.fill(screenRect)
     }
 
-    // Minimal macOS menu/window chrome in top-left & right of the display
-    let dotY = 232 * u
-    let dotR = 11 * u
-    let dotSpecs: [(CGFloat, UInt32, CGFloat)] = [
-        (314 * u, variant == .tinted ? 0xDCDCDC : 0x7AAA98, 0.90),
-        (350 * u, 0xF3F1EE, 0.24),
-        (386 * u, 0xF3F1EE, 0.14),
-    ]
-    for (dx, hex, alpha) in dotSpecs {
-        ctx.setFillColor(RGB(hex: hex, alpha: alpha).cgColor)
-        ctx.fillEllipse(in: CGRect(x: dx - dotR, y: dotY - dotR, width: dotR * 2, height: dotR * 2))
+    // Minimal top menu bar pill + right status dot + bottom dock pill
+    let barRect = CGRect(x: 282 * u, y: 214 * u, width: 128 * u, height: 22 * u)
+    let barPath = CGPath(roundedRect: barRect, cornerWidth: 11 * u, cornerHeight: 11 * u, transform: nil)
+    switch variant {
+    case .light:
+        ctx.setFillColor(RGB(hex: 0x7AAA98, alpha: 0.58).cgColor)
+    case .dark:
+        ctx.setFillColor(RGB(hex: 0x1C1917, alpha: 0.16).cgColor)
+    case .tinted:
+        ctx.setFillColor(RGB(hex: 0xE4E4E4, alpha: 0.55).cgColor)
     }
-
-    // Two subtle abstract desktop window cards on the upper-right of the screen
-    let win1 = CGPath(
-        roundedRect: CGRect(x: 472 * u, y: 274 * u, width: 344 * u, height: 152 * u),
-        cornerWidth: 24 * u,
-        cornerHeight: 24 * u,
-        transform: nil
-    )
-    ctx.setFillColor(RGB(hex: variant == .tinted ? 0xFFFFFF : 0x7AAA98, alpha: variant == .tinted ? 0.14 : 0.14).cgColor)
-    ctx.addPath(win1)
+    ctx.addPath(barPath)
     ctx.fillPath()
 
-    let win1Line = CGPath(
-        roundedRect: CGRect(x: 506 * u, y: 312 * u, width: 170 * u, height: 22 * u),
-        cornerWidth: 11 * u,
-        cornerHeight: 11 * u,
-        transform: nil
-    )
-    ctx.setFillColor(RGB(hex: variant == .tinted ? 0xFFFFFF : 0x7AAA98, alpha: variant == .tinted ? 0.28 : 0.34).cgColor)
-    ctx.addPath(win1Line)
-    ctx.fillPath()
+    let dotCenter = CGPoint(x: 816 * u, y: 225 * u)
+    let dotR = 14 * u
+    switch variant {
+    case .light:
+        ctx.setFillColor(RGB(hex: 0x7AAA98, alpha: 0.85).cgColor)
+    case .dark:
+        ctx.setFillColor(RGB(hex: 0x7AAA98, alpha: 0.92).cgColor)
+    case .tinted:
+        ctx.setFillColor(RGB(hex: 0xE4E4E4, alpha: 0.80).cgColor)
+    }
+    ctx.fillEllipse(in: CGRect(x: dotCenter.x - dotR, y: dotCenter.y - dotR, width: dotR * 2, height: dotR * 2))
 
-    let win1Sub = CGPath(
-        roundedRect: CGRect(x: 506 * u, y: 356 * u, width: 256 * u, height: 18 * u),
-        cornerWidth: 9 * u,
-        cornerHeight: 9 * u,
-        transform: nil
-    )
-    ctx.setFillColor(RGB(hex: 0xF3F1EE, alpha: 0.14).cgColor)
-    ctx.addPath(win1Sub)
-    ctx.fillPath()
-
-    // Subtle dock pill at bottom-right of screen
-    let dock = CGPath(
-        roundedRect: CGRect(x: 560 * u, y: 552 * u, width: 220 * u, height: 32 * u),
-        cornerWidth: 16 * u,
-        cornerHeight: 16 * u,
-        transform: nil
-    )
-    ctx.setFillColor(RGB(hex: 0xF3F1EE, alpha: 0.14).cgColor)
-    ctx.addPath(dock)
+    let dockRect = CGRect(x: 520 * u, y: 576 * u, width: 286 * u, height: 30 * u)
+    let dockPath = CGPath(roundedRect: dockRect, cornerWidth: 15 * u, cornerHeight: 15 * u, transform: nil)
+    switch variant {
+    case .light:
+        ctx.setFillColor(RGB(hex: 0xF3F1EE, alpha: 0.16).cgColor)
+    case .dark:
+        ctx.setFillColor(RGB(hex: 0x1C1917, alpha: 0.12).cgColor)
+    case .tinted:
+        ctx.setFillColor(RGB(hex: 0xF3F1EE, alpha: 0.22).cgColor)
+    }
+    ctx.addPath(dockPath)
     ctx.fillPath()
 
     ctx.restoreGState()
 
-    // Front layer: Bold canonical Pebble mascot head at bottom-left, overlapping the screen
+    // Front layer: Oversized canonical Pebble mascot head at bottom-left
     drawPebbleHead(
         ctx: ctx,
-        center: CGPoint(x: 344 * u, y: 658 * u),
-        size: 528 * u,
+        center: CGPoint(x: 348 * u, y: 646 * u),
+        size: 610 * u,
         variant: variant
     )
 
@@ -454,33 +417,32 @@ func writeAndroidVectorForeground(to path: String) throws {
         android:viewportWidth="108"
         android:viewportHeight="108">
 
-        <!-- Back layer: Desktop Monitor positioned upper-right -->
+        <!-- Back layer: Crisp white screen on dark adaptive icon background -->
         <path
-            android:fillColor="#343937"
-            android:pathData="M56,64 L64,64 L64,71 L56,71 Z" />
-        <path
-            android:fillColor="#474D4A"
-            android:pathData="M49,70 L71,70 C72.1,70 73,70.9 73,72 C73,73.1 72.1,74 71,74 L49,74 C47.9,74 47,73.1 47,72 C47,70.9 47.9,70 49,70 Z" />
+            android:fillColor="#E6E5E1"
+            android:pathData="M34,22 L82,22 C86.4,22 90,25.6 90,30 L90,58 C90,62.4 86.4,66 82,66 L34,66 C29.6,66 26,62.4 26,58 L26,30 C26,25.6 29.6,22 34,22 Z" />
 
         <path
-            android:fillColor="#343937"
-            android:pathData="M34,24 L82,24 C85.3,24 88,26.7 88,30 L88,60 C88,63.3 85.3,66 82,66 L34,66 C30.7,66 28,63.3 28,60 L28,30 C28,26.7 30.7,24 34,24 Z" />
+            android:fillColor="#FFFFFF"
+            android:pathData="M35,25 L81,25 C83.8,25 86,27.2 86,30 L86,58 C86,60.8 83.8,63 81,63 L35,63 C32.2,63 30,60.8 30,58 L30,30 C30,27.2 32.2,25 35,25 Z" />
 
+        <!-- Subtle menu pill & dock on white screen -->
         <path
-            android:fillColor="#131917"
-            android:pathData="M36,27 L80,27 C82.2,27 84,28.8 84,31 L84,59 C84,61.2 82.2,63 80,63 L36,63 C33.8,63 32,61.2 32,59 L32,31 C32,28.8 33.8,27 36,27 Z" />
-
-        <!-- Subtle abstract window card inside display -->
+            android:fillColor="#261C1917"
+            android:pathData="M35,29 L47,29 C47.6,29 48,29.4 48,30 C48,30.6 47.6,31 47,31 L35,31 C34.4,31 34,30.6 34,30 C34,29.4 34.4,29 35,29 Z" />
         <path
-            android:fillColor="#253630"
-            android:pathData="M54,35 L78,35 C79.1,35 80,35.9 80,37 L80,47 C80,48.1 79.1,49 78,49 L54,49 C52.9,49 52,48.1 52,47 L52,37 C52,35.9 52.9,35 54,35 Z" />
+            android:fillColor="#7AAA98"
+            android:pathData="M80,29 A1.5,1.5 0 1,0 80,32 A1.5,1.5 0 1,0 80,29 Z" />
+        <path
+            android:fillColor="#201C1917"
+            android:pathData="M56,57 L79,57 C79.8,57 80.5,57.7 80.5,58.5 C80.5,59.3 79.8,60 79,60 L56,60 C55.2,60 54.5,59.3 54.5,58.5 C54.5,57.7 55.2,57 56,57 Z" />
 
-        <!-- Front layer: Canonical Pebble mascot head at bottom-left -->
+        <!-- Front layer: Oversized canonical Pebble mascot head at bottom-left -->
         <group
-            android:translateX="18"
-            android:translateY="39"
-            android:scaleX="0.46"
-            android:scaleY="0.46">
+            android:translateX="15"
+            android:translateY="34"
+            android:scaleX="0.52"
+            android:scaleY="0.52">
             <group
                 android:pivotX="50"
                 android:pivotY="50"
@@ -520,4 +482,4 @@ try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .dark), to: "\(appleIco
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png")
 try writeAndroidVectorForeground(to: androidFgPath)
 
-print("Generated layered Pebble + desktop screen icons successfully.")
+print("Generated Variant 3 icons (Light=dark screen, Dark=white screen, Tinted + Android) successfully.")
