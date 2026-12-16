@@ -1,32 +1,57 @@
 import SwiftUI
-#if os(macOS)
-import AppKit
-#endif
+import PebbleDesktopKit
 
 struct RemoteDesktopView: View {
     @EnvironmentObject var client: RemoteClient
     @Binding var isFullscreen: Bool
     var onOpenAutofill: () -> Void
 
+    var body: some View {
+        RemoteDesktopStageContent(
+            session: client.desktopSession,
+            isFullscreen: $isFullscreen,
+            onOpenAutofill: onOpenAutofill
+        )
+    }
+}
+
+private struct RemoteDesktopStageContent: View {
+    @EnvironmentObject var client: RemoteClient
+    @ObservedObject var session: PebbleDesktopSession
+    @Binding var isFullscreen: Bool
+    var onOpenAutofill: () -> Void
+
     @State private var showKeyboardBar = false
     @State private var draftText = ""
     @State private var activeModifiers: Set<String> = []
-    @State private var pointerIndicator: CGPoint? = nil
-    @State private var isDragging = false
 
     private let quickModifiers: [(id: String, label: String)] = [
-        ("meta", "⌘"),
-        ("ctrl", "⌃"),
-        ("alt", "⌥"),
-        ("shift", "⇧")
+        ("Meta", "⌘"),
+        ("Control", "⌃"),
+        ("Alt", "⌥"),
+        ("Shift", "⇧")
     ]
+
+    private var isStageActive: Bool {
+        switch session.state {
+        case .streaming, .connecting, .reconnecting:
+            return true
+        case .idle, .failed:
+            return false
+        }
+    }
 
     var body: some View {
         ZStack {
             PebbleTheme.bgPrimary.ignoresSafeArea()
 
-            if let frame = client.currentFrame {
-                stageCanvas(frame: frame)
+            if isStageActive {
+                PebbleHardwareDesktopView(session: session)
+                    .ignoresSafeArea(edges: isFullscreen ? .all : [])
+
+                if !session.isConnected {
+                    connectingBannerOverlay
+                }
             } else {
                 emptyStageView
             }
@@ -39,6 +64,14 @@ struct RemoteDesktopView: View {
                 }
 
                 Spacer()
+
+                #if os(iOS)
+                if session.viewport.isZoomed {
+                    zoomResetPill
+                        .padding(.bottom, 8)
+                        .transition(.scale.combined(with: .opacity))
+                }
+                #endif
 
                 if showKeyboardBar {
                     keyboardInputBar
@@ -54,118 +87,34 @@ struct RemoteDesktopView: View {
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showKeyboardBar)
         .animation(.easeOut(duration: 0.2), value: isFullscreen)
+        .animation(.easeOut(duration: 0.2), value: session.viewport.isZoomed)
     }
 
-    // MARK: - Native CGImage Stage
+    // MARK: - Connecting Overlay (Non-blocking while first IDR arrives)
 
-    private func stageCanvas(frame: CGImage) -> some View {
-        GeometryReader { geo in
-            let imageSize = CGSize(width: CGFloat(frame.width), height: CGFloat(frame.height))
-            let frameRect = fittedFrameRect(imageSize: imageSize, in: geo.size)
-
-            ZStack(alignment: .topLeading) {
-                Color.black
-
-                Image(decorative: frame, scale: 1.0)
-                    .resizable()
-                    .interpolation(.medium)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: frameRect.width, height: frameRect.height)
-                    .position(x: frameRect.midX, y: frameRect.midY)
-
-                if let pt = pointerIndicator {
-                    Circle()
-                        .fill(PebbleTheme.accent.opacity(0.35))
-                        .overlay(Circle().stroke(PebbleTheme.accent, lineWidth: 1.5))
-                        .frame(width: 18, height: 18)
-                        .position(pt)
-                        .allowsHitTesting(false)
-                }
-
-                #if os(macOS)
-                MacPointerOverlay(
-                    frameRect: frameRect,
-                    onMove: { nx, ny in
-                        client.sendMouseMove(nx: nx, ny: ny)
-                    },
-                    onMouseDown: { button, nx, ny in
-                        client.sendMouseDown(button: button, nx: nx, ny: ny)
-                    },
-                    onMouseUp: { button, nx, ny in
-                        client.sendMouseUp(button: button, nx: nx, ny: ny)
-                    },
-                    onScroll: { dx, dy in
-                        client.sendWheel(dx: dx, dy: dy)
-                    }
-                )
-                .frame(width: geo.size.width, height: geo.size.height)
-                #else
-                Color.clear
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 2)
-                            .onChanged { value in
-                                pointerIndicator = value.location
-                                if let (nx, ny) = normalizedPoint(for: value.location, in: frameRect) {
-                                    if !isDragging {
-                                        isDragging = true
-                                    }
-                                    client.sendMouseMove(nx: nx, ny: ny)
-                                }
-                            }
-                            .onEnded { value in
-                                isDragging = false
-                                pointerIndicator = nil
-                                if let (nx, ny) = normalizedPoint(for: value.location, in: frameRect) {
-                                    client.sendMouseMove(nx: nx, ny: ny)
-                                }
-                            }
-                    )
-                    .simultaneousGesture(
-                        SpatialTapGesture(count: 2)
-                            .onEnded { value in
-                                flashPointer(at: value.location)
-                                if let (nx, ny) = normalizedPoint(for: value.location, in: frameRect) {
-                                    client.sendClick(button: "left", nx: nx, ny: ny, clickCount: 2)
-                                }
-                            }
-                    )
-                    .simultaneousGesture(
-                        SpatialTapGesture(count: 1)
-                            .onEnded { value in
-                                flashPointer(at: value.location)
-                                if let (nx, ny) = normalizedPoint(for: value.location, in: frameRect) {
-                                    client.sendClick(button: "left", nx: nx, ny: ny, clickCount: 1)
-                                }
-                            }
-                    )
-                    .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.45)
-                            .sequenced(before: DragGesture(minimumDistance: 0))
-                            .onEnded { value in
-                                if case .second(true, let drag) = value,
-                                   let loc = drag?.location,
-                                   let (nx, ny) = normalizedPoint(for: loc, in: frameRect) {
-                                    flashPointer(at: loc)
-                                    client.sendClick(button: "right", nx: nx, ny: ny, clickCount: 1)
-                                }
-                            }
-                    )
-                #endif
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
+    private var connectingBannerOverlay: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(PebbleTheme.accent)
+            Text("Streaming \(session.codecLabel)…")
+                .font(PebbleTheme.captionFont(.semibold))
+                .foregroundStyle(PebbleTheme.textPrimary)
         }
-        .ignoresSafeArea(edges: isFullscreen ? .all : [])
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(PebbleTheme.surfaceGlass, in: Capsule())
+        .overlay(Capsule().stroke(PebbleTheme.borderSubtle, lineWidth: 1))
+        .allowsHitTesting(false)
     }
 
-    // MARK: - Disconnected / Waiting Empty State
+    // MARK: - Disconnected / Ready Empty State
 
     private var emptyStageView: some View {
         VStack(spacing: 18) {
             PebbleMascotView(
                 size: 72,
-                mood: client.connectionError != nil ? .error : (client.isConnected ? .connected : .idle)
+                mood: client.connectionError != nil ? .error : (session.isConnected ? .connected : .idle)
             )
 
             VStack(spacing: 6) {
@@ -193,7 +142,7 @@ struct RemoteDesktopView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: client.connectionError != nil ? "arrow.clockwise" : "bolt.fill")
-                        Text(client.connectionError != nil ? "Retry" : (client.isConnected ? "Reconnect" : "Connect"))
+                        Text(client.connectionError != nil ? "Retry" : "Connect")
                             .font(PebbleTheme.bodyFont(.semibold))
                     }
                     .foregroundStyle(PebbleTheme.bgPrimary)
@@ -233,9 +182,6 @@ struct RemoteDesktopView: View {
         if client.connectionError != nil {
             return "Connection Interrupted"
         }
-        if client.isConnected {
-            return "Waiting for Desktop Frame…"
-        }
         return "Ready to Stream Desktop"
     }
 
@@ -244,7 +190,7 @@ struct RemoteDesktopView: View {
     private var fullscreenTopOverlay: some View {
         HStack {
             HStack(spacing: 8) {
-                PebbleMascotView(size: 20, mood: client.isConnected ? .connected : .idle)
+                PebbleMascotView(size: 20, mood: session.isConnected ? .connected : .idle)
                 Text(client.hostInfo?.hostname ?? "Remote Host")
                     .font(PebbleTheme.captionFont(.semibold))
                     .foregroundStyle(PebbleTheme.textPrimary)
@@ -270,6 +216,29 @@ struct RemoteDesktopView: View {
             .buttonStyle(.plain)
         }
     }
+
+    // MARK: - iOS Zoom Reset Pill
+
+    #if os(iOS)
+    private var zoomResetPill: some View {
+        Button {
+            session.resetZoom()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.left.and.down.right.magnifyingglass")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(String(format: "%.1f× · Reset Zoom", session.viewport.scale))
+                    .font(PebbleTheme.monoFont(11, weight: .semibold))
+            }
+            .foregroundStyle(PebbleTheme.textPrimary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(PebbleTheme.surfaceGlass, in: Capsule())
+            .overlay(Capsule().stroke(PebbleTheme.borderSubtle, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+    #endif
 
     // MARK: - Soft Keyboard & Quick Keys Bar
 
@@ -354,7 +323,7 @@ struct RemoteDesktopView: View {
 
     private func quickKeyButton(title: String, key: String) -> some View {
         Button {
-            client.sendKey(key: key, modifiers: Array(activeModifiers))
+            session.sendKey(key: key, modifiers: Array(activeModifiers))
             activeModifiers.removeAll()
         } label: {
             Text(title)
@@ -375,24 +344,34 @@ struct RemoteDesktopView: View {
         let text = draftText
         guard !text.isEmpty else { return }
         if !activeModifiers.isEmpty && text.count == 1 {
-            client.sendKey(key: text.lowercased(), modifiers: Array(activeModifiers))
+            session.sendKey(key: text.lowercased(), modifiers: Array(activeModifiers))
             activeModifiers.removeAll()
         } else {
-            client.sendTypeText(text)
+            session.sendTypeText(text)
         }
         draftText = ""
     }
 
-    // MARK: - Floating Glass Bottom Control Bar
+    // MARK: - Live Telemetry Pill & Floating Glass Bottom Control Bar
+
+    private var telemetryLabel: String {
+        guard session.isConnected else { return "Offline" }
+        var parts: [String] = [session.codecLabel]
+        parts.append(String(format: "%.0f FPS", session.fps))
+        if let rtt = session.rttMs {
+            parts.append("\(rtt)ms")
+        }
+        return parts.joined(separator: " · ")
+    }
 
     private var floatingControlBar: some View {
-        HStack(spacing: 8) {
-            // Live status & FPS pill
-            HStack(spacing: 6) {
+        HStack(spacing: 6) {
+            // Live codec / FPS / RTT telemetry pill
+            HStack(spacing: 5) {
                 Circle()
-                    .fill(client.isConnected ? PebbleTheme.success : PebbleTheme.textMuted)
+                    .fill(session.isConnected ? PebbleTheme.success : PebbleTheme.textMuted)
                     .frame(width: 7, height: 7)
-                Text(client.isConnected ? String(format: "%.0f FPS", client.currentFPS) : "Offline")
+                Text(telemetryLabel)
                     .font(PebbleTheme.monoFont(11, weight: .semibold))
                     .foregroundStyle(PebbleTheme.textPrimary)
                     .lineLimit(1)
@@ -400,16 +379,56 @@ struct RemoteDesktopView: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(PebbleTheme.surfaceElevated.opacity(0.9), in: Capsule())
+            .background(PebbleTheme.surfaceElevated.opacity(0.92), in: Capsule())
 
             Spacer(minLength: 4)
+
+            #if os(iOS)
+            // Direct Touch / Trackpad toggle
+            Button {
+                session.pointerMode = (session.pointerMode == .directTouch) ? .trackpad : .directTouch
+                session.virtualCursor.isVisible = (session.pointerMode == .trackpad)
+            } label: {
+                Image(systemName: session.pointerMode.icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(session.pointerMode == .trackpad ? PebbleTheme.accent : PebbleTheme.textPrimary)
+                    .frame(width: 34, height: 34)
+                    .background(PebbleTheme.surfaceElevated, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(session.pointerMode == .trackpad ? "Switch to Direct Touch" : "Switch to Trackpad")
+            #endif
+
+            // Quality Preset Picker
+            Menu {
+                ForEach(DesktopQualityPreset.allCases) { preset in
+                    Button {
+                        session.setPreset(preset)
+                    } label: {
+                        HStack {
+                            Text(preset.label)
+                            if session.preset == preset {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "sparkles.tv")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                    .frame(width: 34, height: 34)
+                    .background(PebbleTheme.surfaceElevated, in: Circle())
+            }
+            .menuStyle(.borderlessButton)
+            .help("Stream Quality Preset")
 
             // Soft Keyboard Toggle
             Button {
                 showKeyboardBar.toggle()
             } label: {
                 Image(systemName: showKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(showKeyboardBar ? PebbleTheme.accent : PebbleTheme.textPrimary)
                     .frame(width: 34, height: 34)
                     .background(PebbleTheme.surfaceElevated, in: Circle())
@@ -417,19 +436,16 @@ struct RemoteDesktopView: View {
             .buttonStyle(.plain)
             .help("Toggle Keyboard Input")
 
-            // Display Switcher
-            if !client.displays.isEmpty {
+            // Display Switcher (V2 Control WS displays or REST displays)
+            if session.displays.count > 1 {
                 Menu {
-                    ForEach(client.displays) { display in
+                    ForEach(session.displays) { display in
                         Button {
-                            client.selectedDisplayID = display.id
-                            if client.isConnected {
-                                client.connect()
-                            }
+                            session.switchDisplay(display.id)
                         } label: {
                             HStack {
                                 Text("\(display.name) (\(display.width)×\(display.height))")
-                                if client.selectedDisplayID == display.id {
+                                if session.activeDisplayId == display.id {
                                     Image(systemName: "checkmark")
                                 }
                             }
@@ -451,7 +467,7 @@ struct RemoteDesktopView: View {
                 isFullscreen.toggle()
             } label: {
                 Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(PebbleTheme.textPrimary)
                     .frame(width: 34, height: 34)
                     .background(PebbleTheme.surfaceElevated, in: Circle())
@@ -463,16 +479,16 @@ struct RemoteDesktopView: View {
             Button {
                 onOpenAutofill()
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                     Text("Autofill")
                         .font(PebbleTheme.captionFont(.bold))
                         .lineLimit(1)
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(PebbleTheme.bgPrimary)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(PebbleTheme.accent, in: Capsule())
             }
@@ -482,150 +498,10 @@ struct RemoteDesktopView: View {
             .help("Smart Autofill (⌘⇧L)")
             #endif
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .background(PebbleTheme.surfaceGlass, in: Capsule())
         .overlay(Capsule().stroke(PebbleTheme.borderSubtle, lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
     }
-
-    // MARK: - Coordinate Math
-
-    private func fittedFrameRect(imageSize: CGSize, in containerSize: CGSize) -> CGRect {
-        guard imageSize.width > 0, imageSize.height > 0,
-              containerSize.width > 0, containerSize.height > 0 else {
-            return CGRect(origin: .zero, size: containerSize)
-        }
-        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
-        let width = imageSize.width * scale
-        let height = imageSize.height * scale
-        let originX = (containerSize.width - width) * 0.5
-        let originY = (containerSize.height - height) * 0.5
-        return CGRect(x: originX, y: originY, width: width, height: height)
-    }
-
-    private func normalizedPoint(for location: CGPoint, in frameRect: CGRect) -> (Double, Double)? {
-        guard frameRect.width > 0, frameRect.height > 0 else { return nil }
-        let nx = min(max(Double((location.x - frameRect.minX) / frameRect.width), 0.0), 1.0)
-        let ny = min(max(Double((location.y - frameRect.minY) / frameRect.height), 0.0), 1.0)
-        return (nx, ny)
-    }
-
-    private func flashPointer(at point: CGPoint) {
-        pointerIndicator = point
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 280_000_000)
-            if !isDragging {
-                pointerIndicator = nil
-            }
-        }
-    }
 }
-
-// MARK: - Native macOS Mouse & Scroll Bridge
-
-#if os(macOS)
-private final class MacPointerNSView: NSView {
-    var frameRect: CGRect = .zero
-    var onMove: ((Double, Double) -> Void)?
-    var onMouseDown: ((String, Double, Double) -> Void)?
-    var onMouseUp: ((String, Double, Double) -> Void)?
-    var onScroll: ((Double, Double) -> Void)?
-
-    private var trackingArea: NSTrackingArea?
-
-    override var acceptsFirstResponder: Bool { true }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = trackingArea {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    private func normalized(from event: NSEvent) -> (Double, Double)? {
-        guard frameRect.width > 0, frameRect.height > 0 else { return nil }
-        let pt = convert(event.locationInWindow, from: nil)
-        // NSView has bottom-left origin; SwiftUI frameRect has top-left origin.
-        let topLeftY = bounds.height - pt.y
-        let nx = min(max(Double((pt.x - frameRect.minX) / frameRect.width), 0.0), 1.0)
-        let ny = min(max(Double((topLeftY - frameRect.minY) / frameRect.height), 0.0), 1.0)
-        return (nx, ny)
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        if let (nx, ny) = normalized(from: event) {
-            onMove?(nx, ny)
-        }
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        if let (nx, ny) = normalized(from: event) {
-            onMove?(nx, ny)
-        }
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-        if let (nx, ny) = normalized(from: event) {
-            onMouseDown?("left", nx, ny)
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        if let (nx, ny) = normalized(from: event) {
-            onMouseUp?("left", nx, ny)
-        }
-    }
-
-    override func rightMouseDown(with event: NSEvent) {
-        if let (nx, ny) = normalized(from: event) {
-            onMouseDown?("right", nx, ny)
-        }
-    }
-
-    override func rightMouseUp(with event: NSEvent) {
-        if let (nx, ny) = normalized(from: event) {
-            onMouseUp?("right", nx, ny)
-        }
-    }
-
-    override func scrollWheel(with event: NSEvent) {
-        onScroll?(Double(event.scrollingDeltaX), Double(event.scrollingDeltaY))
-    }
-}
-
-private struct MacPointerOverlay: NSViewRepresentable {
-    var frameRect: CGRect
-    var onMove: (Double, Double) -> Void
-    var onMouseDown: (String, Double, Double) -> Void
-    var onMouseUp: (String, Double, Double) -> Void
-    var onScroll: (Double, Double) -> Void
-
-    func makeNSView(context: Context) -> MacPointerNSView {
-        let view = MacPointerNSView()
-        view.frameRect = frameRect
-        view.onMove = onMove
-        view.onMouseDown = onMouseDown
-        view.onMouseUp = onMouseUp
-        view.onScroll = onScroll
-        return view
-    }
-
-    func updateNSView(_ nsView: MacPointerNSView, context: Context) {
-        nsView.frameRect = frameRect
-        nsView.onMove = onMove
-        nsView.onMouseDown = onMouseDown
-        nsView.onMouseUp = onMouseUp
-        nsView.onScroll = onScroll
-    }
-}
-#endif

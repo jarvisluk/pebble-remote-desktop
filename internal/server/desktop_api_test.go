@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/jarvisluk/pebble-kit/desktop"
+	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 )
 
 func floatPtr(v float64) *float64 { return &v }
@@ -330,4 +331,153 @@ func TestDesktopWSAcceptOriginsQualityAndMobileHID(t *testing.T) {
 			t.Fatalf("clamped quality = %d, want 95", gotQ)
 		}
 	})
+}
+
+func TestDesktopV2RoutesControlAndVideo(t *testing.T) {
+	inputCh := make(chan desktop.UnifiedInput, 8)
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini-v2",
+		Hostname: "mac-mini.local",
+		PermissionsFn: func(_ context.Context) PermissionsSummary {
+			return PermissionsSummary{ScreenRecording: true, Accessibility: true}
+		},
+		DisplaysFn: func(_ context.Context) []DisplayInfo {
+			return []DisplayInfo{{ID: "main", Name: "Primary", Width: 1920, Height: 1080, Primary: true}}
+		},
+	})
+	srv.sendInputFn = func(_ context.Context, ev desktop.UnifiedInput) error {
+		inputCh <- ev
+		return nil
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	// Control WS on both mounted routes.
+	for _, route := range []string{"/ws/desktop/control", "/api/desktop/v2/control"} {
+		t.Run("control "+route, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			conn, resp, err := websocket.Dial(ctx, wsBase+route, nil)
+			if err != nil {
+				t.Fatalf("dial %s failed: %v", route, err)
+			}
+			if resp != nil && resp.Body != nil {
+				resp.Body.Close()
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "done")
+
+			// First message should be control hello.
+			_, rawHello, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("read hello failed: %v", err)
+			}
+			var hello v2.ControlHelloMsg
+			if err := json.Unmarshal(rawHello, &hello); err != nil {
+				t.Fatalf("unmarshal hello: %v", err)
+			}
+			if hello.Type != "hello" || hello.Target != "mac-mini-v2" {
+				t.Fatalf("unexpected hello: %+v", hello)
+			}
+			if hello.Permissions.ScreenRecording != "granted" || hello.Permissions.Accessibility != "granted" {
+				t.Fatalf("unexpected permissions in hello: %+v", hello.Permissions)
+			}
+
+			// Send ping -> expect pong.
+			pingRaw, _ := json.Marshal(map[string]any{"type": "ping", "ts": 12345})
+			if err := conn.Write(ctx, websocket.MessageText, pingRaw); err != nil {
+				t.Fatalf("write ping: %v", err)
+			}
+			_, rawPong, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("read pong: %v", err)
+			}
+			var pong v2.PongMsg
+			if err := json.Unmarshal(rawPong, &pong); err != nil || pong.Type != "pong" || pong.TS != 12345 {
+				t.Fatalf("unexpected pong: %s (err=%v)", string(rawPong), err)
+			}
+
+			// Send click -> expect dispatched UnifiedInput and input_ack.
+			clickRaw, _ := json.Marshal(map[string]any{"type": "click", "id": 7, "nx": 0.5, "ny": 0.25})
+			if err := conn.Write(ctx, websocket.MessageText, clickRaw); err != nil {
+				t.Fatalf("write click: %v", err)
+			}
+			select {
+			case ev := <-inputCh:
+				if ev.Kind != "click" || ev.X == nil || *ev.X != 960 || ev.Y == nil || *ev.Y != 270 {
+					t.Fatalf("unexpected dispatched input: %+v", ev)
+				}
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for dispatched input on %s", route)
+			}
+		})
+	}
+
+	// Video WS on both mounted routes with deterministic StillJPEG frame.
+	fakeJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0xff, 0xd9}
+	srv2 := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini-v2",
+		Hostname: "mac-mini.local",
+	})
+	srv2.desktopV2 = v2.NewHandler(v2.Options{
+		Target:          "mac-mini-v2",
+		CanonicalTarget: "mac-mini-v2",
+		StillFrameFunc: func(_ context.Context, _ v2.StillFrameRequest) (v2.StillFrame, error) {
+			return v2.StillFrame{
+				JPEG:          fakeJPEG,
+				ImageWidth:    1280,
+				ImageHeight:   720,
+				LogicalWidth:  1280,
+				LogicalHeight: 720,
+			}, nil
+		},
+	})
+	// Re-mount routes against updated desktopV2 handler.
+	srv2.mux = http.NewServeMux()
+	srv2.registerRoutes()
+	ts2 := httptest.NewServer(srv2.Handler())
+	defer ts2.Close()
+	wsBase2 := "ws" + strings.TrimPrefix(ts2.URL, "http")
+
+	for _, route := range []string{"/ws/desktop/v2?codec=jpeg", "/api/desktop/v2/video?codec=jpeg"} {
+		t.Run("video "+route, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			conn, resp, err := websocket.Dial(ctx, wsBase2+route, nil)
+			if err != nil {
+				t.Fatalf("dial %s failed: %v", route, err)
+			}
+			if resp != nil && resp.Body != nil {
+				resp.Body.Close()
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "done")
+
+			// Read until we get a binary MsgStillJPEG V2 frame (skipping JSON video_ready/status).
+			for {
+				msgType, data, err := conn.Read(ctx)
+				if err != nil {
+					t.Fatalf("read from %s failed: %v", route, err)
+				}
+				if msgType != websocket.MessageBinary {
+					continue
+				}
+				hdr, payload, err := v2.DecodeFrame(data)
+				if err != nil {
+					t.Fatalf("DecodeFrame failed: %v", err)
+				}
+				if hdr.Version != v2.WireVersion || hdr.MsgType != v2.MsgStillJPEG || hdr.Codec != v2.CodecJPEG {
+					t.Fatalf("unexpected V2 frame header: %+v", hdr)
+				}
+				if len(payload) != len(fakeJPEG) {
+					t.Fatalf("payload len = %d, want %d", len(payload), len(fakeJPEG))
+				}
+				break
+			}
+		})
+	}
 }

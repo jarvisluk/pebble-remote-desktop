@@ -1,4 +1,5 @@
 import SwiftUI
+import PebbleDesktopKit
 
 struct HostConnectView: View {
     @EnvironmentObject var client: RemoteClient
@@ -66,6 +67,8 @@ struct HostConnectView: View {
 
                 pairedPeersCard
 
+                lanDiscoveryCard
+
                 #if os(iOS)
                 collapsibleManualSection
                 #else
@@ -97,6 +100,10 @@ struct HostConnectView: View {
             if urlDraft.isEmpty {
                 urlDraft = client.hostURLString
             }
+            client.lanBrowser.start()
+        }
+        .onDisappear {
+            client.lanBrowser.stop()
         }
         .task {
             await client.refreshMeshPeers()
@@ -425,6 +432,79 @@ struct HostConnectView: View {
             RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
         )
+    }
+
+    // MARK: - Bonjour / mDNS LAN Discovery Card
+
+    private var lanDiscoveryCard: some View {
+        let peers = client.lanBrowser.peers
+        return Group {
+            if !peers.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bonjour")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(PebbleTheme.accent)
+                        Text("LAN DISCOVERY")
+                            .font(PebbleTheme.captionFont(.semibold))
+                            .foregroundStyle(PebbleTheme.textMuted)
+                        Spacer()
+                        Text("\(peers.count)")
+                            .font(PebbleTheme.monoFont(11, weight: .semibold))
+                            .foregroundStyle(PebbleTheme.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(PebbleTheme.accentSoft, in: Capsule())
+                    }
+
+                    ForEach(peers) { peer in
+                        let isSelected = client.hostURLString == peer.urlString
+                        Button {
+                            urlDraft = peer.urlString
+                            client.setHostURL(peer.urlString)
+                            client.connect()
+                            onOpenDesktop?()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "desktopcomputer")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(isSelected ? PebbleTheme.accent : PebbleTheme.textSecondary)
+                                    .frame(width: 34, height: 34)
+                                    .background(
+                                        isSelected ? PebbleTheme.accentSoft : PebbleTheme.surfaceElevated,
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(peer.name)
+                                        .font(PebbleTheme.bodyFont(.semibold))
+                                        .foregroundStyle(PebbleTheme.textPrimary)
+                                        .lineLimit(1)
+                                    Text("\(peer.host):\(peer.port)")
+                                        .font(PebbleTheme.monoFont(11))
+                                        .foregroundStyle(PebbleTheme.textMuted)
+                                }
+                                Spacer()
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "bolt.fill")
+                                    .foregroundStyle(PebbleTheme.accent)
+                            }
+                            .padding(10)
+                            .background(PebbleTheme.bgSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(isSelected ? PebbleTheme.accent.opacity(0.6) : PebbleTheme.borderSubtle, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+                .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
+                        .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                )
+            }
+        }
     }
 
     // MARK: - iOS Collapsible Manual / LAN Presets

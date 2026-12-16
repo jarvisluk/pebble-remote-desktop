@@ -86,9 +86,14 @@ struct RootView: View {
             showAutofillSheet = true
         }
         .task {
-            await client.refreshInfo()
-            await client.refreshVault()
-            await client.refreshAudit()
+            if ProcessInfo.processInfo.arguments.contains("--auto-connect") {
+                client.connect()
+            } else {
+                async let info: Void = client.refreshInfo()
+                async let vault: Void = client.refreshVault()
+                async let audit: Void = client.refreshAudit()
+                _ = await (info, vault, audit)
+            }
         }
     }
 

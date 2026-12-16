@@ -15,6 +15,7 @@ import (
 
 	"github.com/jarvisluk/pebble-kit/autofill"
 	"github.com/jarvisluk/pebble-kit/desktop"
+	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
@@ -65,6 +66,7 @@ type Server struct {
 	hostname      string
 	listenAddr    string
 	desktop       *desktop.Engine
+	desktopV2     *v2.Handler
 	vault         *vault.Service
 	autofill      *autofill.Engine
 	prober        autofill.ContextProber
@@ -113,6 +115,49 @@ func New(cfg Config) *Server {
 		displaysFn:    cfg.DisplaysFn,
 		mux:           http.NewServeMux(),
 	}
+	v2Opts := v2.Options{
+		Engine:          s.desktop,
+		Target:          s.nodeID,
+		CanonicalTarget: s.nodeID,
+		SendInput: func(ctx context.Context, ev desktop.UnifiedInput) error {
+			return s.dispatchInput(ctx, ev)
+		},
+		Permissions: func(ctx context.Context) v2.PermissionsState {
+			p := s.getPermissions(ctx)
+			status := func(granted bool) string {
+				if granted {
+					return "granted"
+				}
+				return "denied"
+			}
+			return v2.PermissionsState{
+				ScreenRecording: status(p.ScreenRecording),
+				Accessibility:   status(p.Accessibility),
+			}
+		},
+	}
+	if cfg.DisplaysFn != nil {
+		v2Opts.DisplayMetrics = func(ctx context.Context) desktop.DisplayMetrics {
+			displays := s.getDisplays(ctx)
+			if len(displays) == 0 {
+				return desktop.DisplayMetrics{}
+			}
+			chosen := displays[0]
+			for _, d := range displays {
+				if d.Primary {
+					chosen = d
+					break
+				}
+			}
+			return desktop.DisplayMetrics{
+				LogicalWidth:  float64(chosen.Width),
+				LogicalHeight: float64(chosen.Height),
+				PixelWidth:    chosen.Width,
+				PixelHeight:   chosen.Height,
+			}
+		}
+	}
+	s.desktopV2 = v2.NewHandler(v2Opts)
 	s.registerRoutes()
 	return s
 }
@@ -131,6 +176,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/desktop/displays", s.handleDesktopDisplays)
 	s.mux.HandleFunc("GET /api/desktop/frame", s.handleDesktopFrame)
 	s.mux.HandleFunc("GET /ws/desktop", s.handleDesktopWS)
+	s.mux.HandleFunc("GET /ws/desktop/v2", s.desktopV2.ServeVideoWS)
+	s.mux.HandleFunc("GET /api/desktop/v2/video", s.desktopV2.ServeVideoWS)
+	s.mux.HandleFunc("GET /ws/desktop/control", s.desktopV2.ServeControlWS)
+	s.mux.HandleFunc("GET /api/desktop/v2/control", s.desktopV2.ServeControlWS)
 
 	// Vault CRUD & TOTP (strictly redacted metadata)
 	s.mux.HandleFunc("GET /api/vault/items", s.handleVaultListItems)

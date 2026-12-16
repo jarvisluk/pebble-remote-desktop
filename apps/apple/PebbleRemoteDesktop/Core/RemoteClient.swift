@@ -1,7 +1,7 @@
 import Combine
 import CoreGraphics
 import Foundation
-import ImageIO
+import PebbleDesktopKit
 #if os(iOS)
 import UIKit
 #endif
@@ -23,7 +23,7 @@ enum RemoteClientError: LocalizedError {
     }
 }
 
-/// Pure-Swift URLSession + WebSocket + ImageIO client for `pebble-remote-desktop`.
+/// Pure-Swift client for `pebble-remote-desktop` backed by `PebbleDesktopKit` V2 hardware streaming.
 @MainActor
 final class RemoteClient: ObservableObject {
     private static let hostURLDefaultsKey = "pebble.remoteDesktop.hostURL"
@@ -38,14 +38,19 @@ final class RemoteClient: ObservableObject {
         #endif
     }
 
+    /// High-performance hardware-decoded V2 remote desktop session (HEVC/H.264 + Control WS).
+    let desktopSession = PebbleDesktopSession()
+
+    /// Bonjour / mDNS LAN discovery browser (`_pebble._tcp` + `_pebble-remote._tcp`).
+    let lanBrowser = LANDiscoveryBrowser()
+
     @Published var hostURLString: String
     @Published var hostInfo: HostInfo?
     @Published var displays: [DisplayInfo] = []
     @Published var selectedDisplayID: String = "main"
-    @Published var targetFPS: Int = 30
+    @Published var targetFPS: Int = 60
     @Published var isConnected: Bool = false
     @Published var connectionError: String?
-    @Published var currentFrame: CGImage?
     @Published var currentFPS: Double = 0
     @Published var vaultItems: [VaultItem] = []
     @Published var auditEvents: [AuditEvent] = []
@@ -54,11 +59,8 @@ final class RemoteClient: ObservableObject {
     @Published var pairingStatusMessage: String?
 
     private let session: URLSession
-    private var webSocketTask: URLSessionWebSocketTask?
-    private var streamTask: Task<Void, Never>?
-    private var fallbackPollTask: Task<Void, Never>?
     private var shouldStayConnected: Bool = false
-    private var frameTimestamps: [CFTimeInterval] = []
+    private var cancellables: Set<AnyCancellable> = []
 
     init() {
         let config = URLSessionConfiguration.default
@@ -74,15 +76,39 @@ final class RemoteClient: ObservableObject {
         } else {
             self.hostURLString = Self.defaultHostURL
         }
+
+        bindDesktopSession()
     }
 
-    deinit {
-        streamTask?.cancel()
-        fallbackPollTask?.cancel()
-        webSocketTask?.cancel(with: .goingAway, reason: nil)
+    private func bindDesktopSession() {
+        desktopSession.$isConnected
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] connected in
+                self?.isConnected = connected
+                if connected {
+                    self?.connectionError = nil
+                }
+            }
+            .store(in: &cancellables)
+
+        desktopSession.$fps
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] fps in
+                self?.currentFPS = fps
+            }
+            .store(in: &cancellables)
+
+        desktopSession.$errorMessage
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] err in
+                if let err, !err.isEmpty {
+                    self?.connectionError = err
+                }
+            }
+            .store(in: &cancellables)
     }
 
-    // MARK: - Connection Lifecycle
+    // MARK: - Parallel Non-Blocking Connection Lifecycle
 
     func setHostURL(_ raw: String) {
         let normalized = Self.normalizeBaseURL(raw)
@@ -93,173 +119,43 @@ final class RemoteClient: ObservableObject {
         }
     }
 
+    /// Immediately opens V2 Video WS (`/ws/desktop/v2`) + Control WS (`/ws/desktop/control`) in parallel
+    /// without blocking on `GET /api/info`, while refreshing host info, vault, and mesh peers concurrently.
     func connect() {
-        stopTasks()
         shouldStayConnected = true
         connectionError = nil
 
-        streamTask = Task { [weak self] in
-            guard let self else { return }
-            await self.refreshInfo()
-            await self.runWebSocketLoop()
+        let normalized = Self.normalizeBaseURL(hostURLString)
+        guard let baseURL = URL(string: normalized) else {
+            connectionError = RemoteClientError.invalidURL(hostURLString).localizedDescription
+            isConnected = false
+            return
         }
+
+        let token = UserDefaults.standard.string(forKey: Self.meshSessionTokenDefaultsKey)
+        let config = PebbleDesktopConnectionConfig(
+            hostURL: baseURL,
+            token: token,
+            target: nil,
+            preset: desktopSession.preset,
+            viewOnly: desktopSession.viewOnly,
+            videoPath: "/ws/desktop/v2",
+            controlPath: "/ws/desktop/control",
+            stillSnapshotPath: "/api/desktop/frame"
+        )
+        desktopSession.connect(config: config)
+
+        // Run REST metadata syncs concurrently so they never delay the first video frame.
+        Task { [weak self] in await self?.refreshInfo() }
+        Task { [weak self] in await self?.refreshVault() }
+        Task { [weak self] in await self?.refreshMeshPeers() }
     }
 
     func disconnect() {
         shouldStayConnected = false
-        stopTasks()
+        desktopSession.disconnect()
         isConnected = false
         currentFPS = 0
-        frameTimestamps.removeAll()
-    }
-
-    private func stopTasks() {
-        streamTask?.cancel()
-        streamTask = nil
-        fallbackPollTask?.cancel()
-        fallbackPollTask = nil
-        webSocketTask?.cancel(with: .normalClosure, reason: nil)
-        webSocketTask = nil
-    }
-
-    private func runWebSocketLoop() async {
-        var reconnectDelaySec: Double = 1.0
-
-        while !Task.isCancelled && shouldStayConnected {
-            guard let wsURL = makeWebSocketURL() else {
-                connectionError = RemoteClientError.invalidURL(hostURLString).localizedDescription
-                isConnected = false
-                return
-            }
-
-            let task = session.webSocketTask(with: wsURL)
-            webSocketTask = task
-            task.resume()
-
-            var receivedAnyFrame = false
-
-            do {
-                while !Task.isCancelled && shouldStayConnected {
-                    let message = try await task.receive()
-                    switch message {
-                    case .data(let data):
-                        if let cgImage = await Self.decodeCGImageOffMain(data) {
-                            stopFallbackPolling()
-                            currentFrame = cgImage
-                            isConnected = true
-                            connectionError = nil
-                            receivedAnyFrame = true
-                            reconnectDelaySec = 1.0
-                            recordFrameTimestamp()
-                        }
-                    case .string(let text):
-                        handleServerStatusText(text)
-                    @unknown default:
-                        break
-                    }
-                }
-            } catch {
-                if Task.isCancelled || !shouldStayConnected {
-                    break
-                }
-                isConnected = false
-                currentFPS = 0
-                frameTimestamps.removeAll()
-                connectionError = error.localizedDescription
-
-                // Fall back to HTTP frame polling while waiting to reconnect WebSocket.
-                startFallbackPolling()
-            }
-
-            task.cancel(with: .goingAway, reason: nil)
-            if webSocketTask === task {
-                webSocketTask = nil
-            }
-
-            if !shouldStayConnected || Task.isCancelled {
-                break
-            }
-
-            let delay = receivedAnyFrame ? 1.0 : reconnectDelaySec
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            reconnectDelaySec = min(reconnectDelaySec * 2.0, 5.0)
-        }
-    }
-
-    private func startFallbackPolling() {
-        guard fallbackPollTask == nil, shouldStayConnected else { return }
-        fallbackPollTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled && self.shouldStayConnected && !self.isConnected {
-                if let frame = await self.fetchSingleFrameHTTP() {
-                    self.currentFrame = frame
-                    self.recordFrameTimestamp()
-                }
-                let fps = max(1, min(self.targetFPS, 10))
-                let intervalNs = UInt64((1.0 / Double(fps)) * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: intervalNs)
-            }
-            self.fallbackPollTask = nil
-        }
-    }
-
-    private func stopFallbackPolling() {
-        fallbackPollTask?.cancel()
-        fallbackPollTask = nil
-    }
-
-    private func fetchSingleFrameHTTP() async -> CGImage? {
-        guard let url = makeHTTPURL(
-            path: "/api/desktop/frame",
-            queryItems: [URLQueryItem(name: "display", value: selectedDisplayID)]
-        ) else {
-            return nil
-        }
-        var req = URLRequest(url: url)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (data, response) = try? await session.data(for: req),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              !data.isEmpty else {
-            return nil
-        }
-        return await Self.decodeCGImageOffMain(data)
-    }
-
-    private func handleServerStatusText(_ text: String) {
-        guard let data = text.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return
-        }
-        if let connected = obj["connected"] as? Bool {
-            isConnected = connected
-        }
-        if let err = obj["error"] as? String, !err.isEmpty {
-            connectionError = err
-        }
-    }
-
-    private func recordFrameTimestamp() {
-        let now = CFAbsoluteTimeGetCurrent()
-        frameTimestamps.append(now)
-        let cutoff = now - 1.0
-        while let first = frameTimestamps.first, first < cutoff {
-            frameTimestamps.removeFirst()
-        }
-        currentFPS = Double(frameTimestamps.count)
-    }
-
-    private nonisolated static func decodeCGImageOffMain(_ data: Data) async -> CGImage? {
-        await Task.detached(priority: .userInitiated) {
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-                return nil
-            }
-            let options: [CFString: Any] = [
-                kCGImageSourceShouldCache: false,
-                kCGImageSourceShouldCacheImmediately: true
-            ]
-            return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
-        }.value
     }
 
     // MARK: - Host Info & Vault API
@@ -272,9 +168,13 @@ final class RemoteClient: ObservableObject {
             if !displays.isEmpty && !displays.contains(where: { $0.id == selectedDisplayID }) {
                 selectedDisplayID = displays.first(where: { $0.primary })?.id ?? displays[0].id
             }
-            connectionError = nil
+            if isConnected {
+                connectionError = nil
+            }
         } catch {
-            connectionError = error.localizedDescription
+            if !isConnected {
+                connectionError = error.localizedDescription
+            }
         }
     }
 
@@ -286,7 +186,9 @@ final class RemoteClient: ObservableObject {
             let resp: VaultListResponse = try await requestJSON(method: "GET", path: "/api/vault/items")
             vaultItems = resp.items ?? []
         } catch {
-            connectionError = error.localizedDescription
+            if !isConnected {
+                connectionError = error.localizedDescription
+            }
         }
     }
 
@@ -391,7 +293,7 @@ final class RemoteClient: ObservableObject {
             let resp: AuditListResponse = try await requestJSON(method: "GET", path: "/api/autofill/audit")
             auditEvents = resp.events ?? []
         } catch {
-            connectionError = error.localizedDescription
+            // Keep existing audit events without clobbering stream state.
         }
     }
 
@@ -462,9 +364,6 @@ final class RemoteClient: ObservableObject {
         pairingStatusMessage = "Paired with \(inviterLabel)"
 
         connect()
-        await refreshInfo()
-        await refreshVault()
-        await refreshMeshPeers()
         return bootstrap
     }
 
@@ -524,98 +423,23 @@ final class RemoteClient: ObservableObject {
         #endif
     }
 
-    // MARK: - HID WebSocket Input
-
-    func sendMouseMove(nx: Double, ny: Double) {
-        let cx = Self.clampUnit(nx)
-        let cy = Self.clampUnit(ny)
-        sendHIDPayload([
-            "type": "mouse_move",
-            "nx": cx,
-            "ny": cy,
-            "x": cx,
-            "y": cy
-        ])
-    }
-
-    func sendMouseDown(button: String = "left", nx: Double, ny: Double) {
-        let cx = Self.clampUnit(nx)
-        let cy = Self.clampUnit(ny)
-        sendHIDPayload([
-            "type": "mouse_down",
-            "button": button,
-            "nx": cx,
-            "ny": cy,
-            "x": cx,
-            "y": cy
-        ])
-    }
-
-    func sendMouseUp(button: String = "left", nx: Double, ny: Double) {
-        let cx = Self.clampUnit(nx)
-        let cy = Self.clampUnit(ny)
-        sendHIDPayload([
-            "type": "mouse_up",
-            "button": button,
-            "nx": cx,
-            "ny": cy,
-            "x": cx,
-            "y": cy
-        ])
-    }
-
-    func sendClick(button: String = "left", nx: Double, ny: Double, clickCount: Int = 1) {
-        let cx = Self.clampUnit(nx)
-        let cy = Self.clampUnit(ny)
-        sendHIDPayload([
-            "type": "click",
-            "button": button,
-            "clickCount": max(1, clickCount),
-            "nx": cx,
-            "ny": cy,
-            "x": cx,
-            "y": cy
-        ])
-    }
-
-    func sendWheel(dx: Double, dy: Double) {
-        sendHIDPayload([
-            "type": "mouse_wheel",
-            "dx": dx,
-            "dy": dy,
-            "deltaX": dx,
-            "deltaY": dy
-        ])
-    }
+    // MARK: - HID Convenience Forwarding (to PebbleDesktopSession Control WS)
 
     func sendKey(key: String, modifiers: [String] = []) {
-        let lowered = Set(modifiers.map { $0.lowercased() })
-        sendHIDPayload([
-            "type": "key",
-            "key": key,
-            "modifiers": modifiers,
-            "shift": lowered.contains("shift"),
-            "ctrl": lowered.contains("ctrl") || lowered.contains("control"),
-            "alt": lowered.contains("alt") || lowered.contains("option"),
-            "meta": lowered.contains("meta") || lowered.contains("cmd") || lowered.contains("command")
-        ])
+        let mapped = modifiers.map { mod -> String in
+            switch mod.lowercased() {
+            case "meta", "cmd", "command": return "Meta"
+            case "ctrl", "control": return "Control"
+            case "alt", "option": return "Alt"
+            case "shift": return "Shift"
+            default: return mod
+            }
+        }
+        desktopSession.sendKey(key: key, modifiers: mapped)
     }
 
     func sendTypeText(_ text: String) {
-        guard !text.isEmpty else { return }
-        sendHIDPayload([
-            "type": "type_text",
-            "text": text
-        ])
-    }
-
-    private func sendHIDPayload(_ dict: [String: Any]) {
-        guard let ws = webSocketTask,
-              let data = try? JSONSerialization.data(withJSONObject: dict),
-              let text = String(data: data, encoding: .utf8) else {
-            return
-        }
-        ws.send(.string(text)) { _ in }
+        desktopSession.sendTypeText(text)
     }
 
     // MARK: - HTTP Helpers
@@ -694,28 +518,5 @@ final class RemoteClient: ObservableObject {
             components.queryItems = queryItems
         }
         return components.url
-    }
-
-    private func makeWebSocketURL() -> URL? {
-        let base = Self.normalizeBaseURL(hostURLString)
-        guard var components = URLComponents(string: base + "/ws/desktop") else {
-            return nil
-        }
-        if components.scheme == "https" {
-            components.scheme = "wss"
-        } else {
-            components.scheme = "ws"
-        }
-        let clampedFPS = max(1, min(targetFPS, 30))
-        components.queryItems = [
-            URLQueryItem(name: "display", value: selectedDisplayID),
-            URLQueryItem(name: "fps", value: String(clampedFPS))
-        ]
-        return components.url
-    }
-
-    private static func clampUnit(_ value: Double) -> Double {
-        guard value.isFinite else { return 0.0 }
-        return min(1.0, max(0.0, value))
     }
 }
