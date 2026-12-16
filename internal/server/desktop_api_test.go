@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -990,5 +991,300 @@ func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
 	standalone.Handler().ServeHTTP(recRemoteWS, httptest.NewRequest(http.MethodGet, "/ws/desktop/v2?target=host:predator-a0c1", nil))
 	if recRemoteWS.Code != http.StatusServiceUnavailable {
 		t.Fatalf("standalone remote WS status = %d, want 503", recRemoteWS.Code)
+	}
+}
+
+func TestDesktopFrameSingleflightAndSWR(t *testing.T) {
+	frame1 := []byte{0xff, 0xd8, 0xff, 0xe0, 'F', 'R', 'M', '1', 0xff, 0xd9}
+	frame2 := []byte{0xff, 0xd8, 0xff, 0xe0, 'F', 'R', 'M', '2', 0xff, 0xd9}
+	frame1B64 := base64.StdEncoding.EncodeToString(frame1)
+	frame2B64 := base64.StdEncoding.EncodeToString(frame2)
+
+	var captures atomic.Int32
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+	})
+	srv.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
+		n := captures.Add(1)
+		time.Sleep(15 * time.Millisecond)
+		if n == 1 {
+			return frame1B64, nil
+		}
+		return frame2B64, nil
+	}
+	h := srv.Handler()
+
+	// 1. 32 concurrent requests coalesce into 1 capture call.
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil))
+			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), frame1) {
+				t.Errorf("concurrent frame mismatch: code=%d body=%x", rec.Code, rec.Body.Bytes())
+			}
+		}()
+	}
+	wg.Wait()
+	if got := captures.Load(); got != 1 {
+		t.Fatalf("expected 1 capture across 32 concurrent requests, got %d", got)
+	}
+
+	// 2. Wait past 100ms fresh TTL (still within 500ms SWR window):
+	// serves stale frame1 immediately while asynchronously refreshing to frame2.
+	time.Sleep(120 * time.Millisecond)
+	start := time.Now()
+	recStale := httptest.NewRecorder()
+	h.ServeHTTP(recStale, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil))
+	elapsed := time.Since(start)
+	if recStale.Code != http.StatusOK || !bytes.Equal(recStale.Body.Bytes(), frame1) {
+		t.Fatalf("expected immediate stale frame1, got code=%d body=%x", recStale.Code, recStale.Body.Bytes())
+	}
+	if elapsed > 10*time.Millisecond {
+		t.Fatalf("SWR hit took %v, expected immediate memory serve", elapsed)
+	}
+
+	// 3. Wait for async background refresh to complete, then verify frame2 is served.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		recFresh := httptest.NewRecorder()
+		h.ServeHTTP(recFresh, httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil))
+		if bytes.Equal(recFresh.Body.Bytes(), frame2) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for SWR background refresh to serve frame2 (captures=%d)", captures.Load())
+}
+
+func TestDesktopPermissionsCacheInvalidatedOnRequest(t *testing.T) {
+	var permCalls atomic.Int32
+	var granted atomic.Bool
+
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+	})
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		permCalls.Add(1)
+		status := "denied"
+		if granted.Load() {
+			status = "granted"
+		}
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Name: "Screen Recording", Status: status},
+				{ID: "accessibility", Name: "Accessibility", Status: status},
+			},
+		}, nil
+	}
+	srv.requestPermissionFn = func(_ context.Context, opts desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error) {
+		granted.Store(true)
+		return &desktop.PermissionRequestResult{
+			OK:    true,
+			Item:  desktop.PermissionItem{ID: opts.ID, Status: "granted"},
+			Items: []desktop.PermissionItem{{ID: opts.ID, Status: "granted"}},
+		}, nil
+	}
+	h := srv.Handler()
+
+	// Warm both /api/desktop/permissions and /api/info -> single inspectLocalPermissions call.
+	doJSON(t, h, http.MethodGet, "/api/desktop/permissions", nil)
+	doJSON(t, h, http.MethodGet, "/api/desktop/permissions", nil)
+	doJSON(t, h, http.MethodGet, "/api/info", nil)
+	doJSON(t, h, http.MethodGet, "/api/info", nil)
+	if permCalls.Load() != 1 {
+		t.Fatalf("expected 1 inspectLocalPermissions call while cached, got %d", permCalls.Load())
+	}
+
+	// POST /api/desktop/permissions/request immediately invalidates both caches.
+	recReq := doJSON(t, h, http.MethodPost, "/api/desktop/permissions/request", map[string]any{
+		"permission": "screen_recording",
+	})
+	if recReq.Code != http.StatusOK {
+		t.Fatalf("permission request status = %d", recReq.Code)
+	}
+
+	recInfo := doJSON(t, h, http.MethodGet, "/api/info", nil)
+	var infoResp struct {
+		Permissions PermissionsSummary `json:"permissions"`
+	}
+	if err := json.Unmarshal(recInfo.Body.Bytes(), &infoResp); err != nil {
+		t.Fatalf("unmarshal /api/info: %v", err)
+	}
+	if !infoResp.Permissions.ScreenRecording || !infoResp.Permissions.Accessibility {
+		t.Fatalf("expected refreshed true/true permissions after invalidation, got %+v", infoResp.Permissions)
+	}
+	if permCalls.Load() != 2 {
+		t.Fatalf("expected 2 inspectLocalPermissions calls after invalidation, got %d", permCalls.Load())
+	}
+}
+
+func BenchmarkHandleInfo(b *testing.B) {
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+		DisplaysFn: func(_ context.Context) []DisplayInfo {
+			return []DisplayInfo{{ID: "main", Name: "Primary Display", Width: 2560, Height: 1440, Primary: true}}
+		},
+	})
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Name: "Screen Recording", Status: "granted"},
+				{ID: "accessibility", Name: "Accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+	h := srv.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+
+	// Warm cache.
+	warm := httptest.NewRecorder()
+	h.ServeHTTP(warm, req)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("status = %d", rec.Code)
+		}
+	}
+}
+
+func BenchmarkHandleDesktopPermissions(b *testing.B) {
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+	})
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Name: "Screen Recording", Status: "granted"},
+				{ID: "accessibility", Name: "Accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+	h := srv.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/api/desktop/permissions?target=local", nil)
+
+	warm := httptest.NewRecorder()
+	h.ServeHTTP(warm, req)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("status = %d", rec.Code)
+		}
+	}
+}
+
+func BenchmarkShouldProxyDesktopToPebble(b *testing.B) {
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+		Desktop:  &desktop.Engine{},
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL: "http://127.0.0.1:3789",
+			Token:   "bench-tok",
+		}),
+	})
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "granted"},
+				{ID: "accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+	req := httptest.NewRequest(http.MethodGet, "/ws/desktop/v2", nil)
+	_ = srv.shouldProxyDesktopToPebble(req, "local", true)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if srv.shouldProxyDesktopToPebble(req, "local", true) {
+			b.Fatal("expected false")
+		}
+	}
+}
+
+func BenchmarkHandleDesktopFrameLocal(b *testing.B) {
+	fakeJPEG := bytes.Repeat([]byte{0xff, 0xd8, 0xaa, 0x55}, 13*1024) // ~52KB
+	fakeB64 := base64.StdEncoding.EncodeToString(fakeJPEG)
+
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+	})
+	srv.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
+		return fakeB64, nil
+	}
+	h := srv.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil)
+
+	warm := httptest.NewRecorder()
+	h.ServeHTTP(warm, req)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("status = %d", rec.Code)
+		}
+	}
+}
+
+func BenchmarkHandleDesktopFrameMeshProxy(b *testing.B) {
+	fakeJPEG := bytes.Repeat([]byte{0xff, 0xd8, 0xbb, 0x66}, 4*1024) // ~16KB
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(fakeJPEG)
+	}))
+	defer mockDaemon.Close()
+
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL: mockDaemon.URL,
+			Token:   "bench-tok",
+		}),
+	})
+	h := srv.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1&maxWidth=640", nil)
+
+	warm := httptest.NewRecorder()
+	h.ServeHTTP(warm, req)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("status = %d", rec.Code)
+		}
 	}
 }

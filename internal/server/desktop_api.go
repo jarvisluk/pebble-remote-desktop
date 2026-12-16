@@ -19,40 +19,58 @@ import (
 )
 
 func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
-	if s.displaysFn != nil {
-		d := s.displaysFn(ctx)
-		if d == nil {
-			return []DisplayInfo{}
-		}
-		return d
+	fnPtr := fnPointer(s.displaysFn)
+	now := time.Now().UnixNano()
+	if snap := s.displaysCache.Load(); snap != nil && snap.fnPtr == fnPtr && now < snap.expiresAt {
+		return snap.displays
 	}
-	if s.desktop == nil {
+
+	displays, _ := s.displaysFlight.Do("displays", func() ([]DisplayInfo, error) {
+		var out []DisplayInfo
+		if s.displaysFn != nil {
+			out = s.displaysFn(ctx)
+			if out == nil {
+				out = []DisplayInfo{}
+			}
+		} else if s.desktop == nil {
+			out = []DisplayInfo{}
+		} else {
+			m := s.desktop.DisplayMetrics(ctx)
+			w := m.PixelWidth
+			h := m.PixelHeight
+			if w <= 0 {
+				w = int(math.Round(m.LogicalWidth))
+			}
+			if h <= 0 {
+				h = int(math.Round(m.LogicalHeight))
+			}
+			if w <= 0 {
+				w = 1440
+			}
+			if h <= 0 {
+				h = 900
+			}
+			out = []DisplayInfo{
+				{
+					ID:      "main",
+					Name:    "Primary Display",
+					Width:   w,
+					Height:  h,
+					Primary: true,
+				},
+			}
+		}
+		s.displaysCache.Store(&cachedDisplays{
+			displays:  out,
+			expiresAt: time.Now().Add(displaysCacheTTL).UnixNano(),
+			fnPtr:     fnPtr,
+		})
+		return out, nil
+	})
+	if displays == nil {
 		return []DisplayInfo{}
 	}
-	m := s.desktop.DisplayMetrics(ctx)
-	w := m.PixelWidth
-	h := m.PixelHeight
-	if w <= 0 {
-		w = int(math.Round(m.LogicalWidth))
-	}
-	if h <= 0 {
-		h = int(math.Round(m.LogicalHeight))
-	}
-	if w <= 0 {
-		w = 1440
-	}
-	if h <= 0 {
-		h = 900
-	}
-	return []DisplayInfo{
-		{
-			ID:      "main",
-			Name:    "Primary Display",
-			Width:   w,
-			Height:  h,
-			Primary: true,
-		},
-	}
+	return displays
 }
 
 func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
@@ -135,17 +153,14 @@ func (s *Server) shouldProxyDesktopToPebble(r *http.Request, target string, requ
 	if s.desktop == nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	resp, err := s.inspectLocalPermissions(ctx)
-	if err != nil || resp == nil {
+	snap, err := s.inspectLocalPermissionsCached(context.Background())
+	if err != nil || snap == nil {
 		return true
 	}
-	perms := permissionsSummaryFromResponse(resp)
 	if requireAccessibility {
-		return !perms.Accessibility || !perms.ScreenRecording
+		return !snap.summary.Accessibility || !snap.summary.ScreenRecording
 	}
-	return !perms.ScreenRecording
+	return !snap.summary.ScreenRecording
 }
 
 func (s *Server) handleDesktopVideoWS(w http.ResponseWriter, r *http.Request) {
@@ -271,11 +286,26 @@ func pebbleDaemonErrorStatus(err error) int {
 func writeJPEGFrame(w http.ResponseWriter, imgBytes []byte) {
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(imgBytes)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(imgBytes)
 }
 
-func (s *Server) inspectLocalPermissions(ctx context.Context) (*desktop.PermissionsResponse, error) {
+func cloneLocalPermissionsResponse(in *desktop.PermissionsResponse) *desktop.PermissionsResponse {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if in.Items != nil {
+		cp.Items = make([]desktop.PermissionItem, len(in.Items))
+		copy(cp.Items, in.Items)
+	} else {
+		cp.Items = []desktop.PermissionItem{}
+	}
+	return &cp
+}
+
+func (s *Server) inspectLocalPermissionsUncached(ctx context.Context) (*desktop.PermissionsResponse, error) {
 	if s.listPermissionsFn != nil {
 		return s.listPermissionsFn(ctx)
 	}
@@ -283,6 +313,47 @@ func (s *Server) inspectLocalPermissions(ctx context.Context) (*desktop.Permissi
 		return s.desktop.Permissions(ctx)
 	}
 	return desktop.ListPermissions(ctx)
+}
+
+func (s *Server) inspectLocalPermissionsCached(ctx context.Context) (*cachedLocalPerms, error) {
+	fnPtr := fnPointer(s.listPermissionsFn)
+	now := time.Now().UnixNano()
+	if snap := s.localPermsCache.Load(); snap != nil && snap.fnPtr == fnPtr && now < snap.expiresAt {
+		return snap, nil
+	}
+
+	return s.localPermsFlight.Do("local", func() (*cachedLocalPerms, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+
+		resp, err := s.inspectLocalPermissionsUncached(fetchCtx)
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil {
+			return nil, nil
+		}
+		cloned := cloneLocalPermissionsResponse(resp)
+		snap := &cachedLocalPerms{
+			resp:      cloned,
+			summary:   permissionsSummaryFromResponse(cloned),
+			expiresAt: time.Now().Add(localPermsCacheTTL).UnixNano(),
+			fnPtr:     fnPtr,
+		}
+		s.localPermsCache.Store(snap)
+		return snap, nil
+	})
+}
+
+func (s *Server) inspectLocalPermissions(ctx context.Context) (*desktop.PermissionsResponse, error) {
+	snap, err := s.inspectLocalPermissionsCached(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if snap == nil {
+		return nil, nil
+	}
+	return cloneLocalPermissionsResponse(snap.resp), nil
 }
 
 func (s *Server) requestLocalPermission(ctx context.Context, opts desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error) {
@@ -295,45 +366,47 @@ func (s *Server) requestLocalPermission(ctx context.Context, opts desktop.Permis
 	return desktop.RequestSystemPermissionWithOptions(ctx, opts)
 }
 
-func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
-	maxWidth := parseMaxWidthParam(r, 1440)
-	quality := parseQualityParam(r.URL.Query().Get("quality"), 75)
+func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
+	now := time.Now()
+	entry := &cachedFrameEntry{
+		jpeg:       imgBytes,
+		freshUntil: now.Add(frameFreshTTL).UnixNano(),
+		staleUntil: now.Add(frameStaleTTL).UnixNano(),
+	}
+	s.frameCacheMu.Lock()
+	if s.frameCache == nil {
+		s.frameCache = make(map[frameCacheKey]*cachedFrameEntry, 8)
+	} else if len(s.frameCache) >= maxFrameCacheItems {
+		nowNano := now.UnixNano()
+		for k, v := range s.frameCache {
+			if nowNano >= v.staleUntil {
+				delete(s.frameCache, k)
+			}
+		}
+		if len(s.frameCache) >= maxFrameCacheItems {
+			clear(s.frameCache)
+		}
+	}
+	s.frameCache[key] = entry
+	s.frameCacheMu.Unlock()
+}
 
+func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID string, maxWidth, quality int, hasHop bool) ([]byte, error) {
 	// Remote Mesh target: proxy directly via linked Pebble host-daemon.
 	if isRemoteDesktopTarget(target) {
-		if s.pebbleClient == nil || hasDesktopProxyHop(r) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"error":              "pebble host-daemon is not linked for remote target",
-				"permissionRequired": false,
-			})
-			return
+		if s.pebbleClient == nil || hasHop {
+			return nil, errors.New("pebble host-daemon is not linked for remote target")
 		}
-		imgBytes, err := s.pebbleClient.FetchDesktopFrameJPEG(r.Context(), target, maxWidth, quality)
-		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"error":              err.Error(),
-				"permissionRequired": isPermissionDeniedError(err),
-			})
-			return
-		}
-		writeJPEGFrame(w, imgBytes)
-		return
-	}
-
-	windowID := ""
-	if d := strings.TrimSpace(r.URL.Query().Get("display")); d != "" && d != "main" && d != "primary" && d != "0" {
-		windowID = d
+		return s.pebbleClient.FetchDesktopFrameJPEG(ctx, target, maxWidth, quality)
 	}
 
 	var localErr error
 	if s.hasDesktopBackend() {
-		jpegBase64, err := s.captureFrameBase64(r.Context(), windowID, maxWidth, quality)
+		jpegBase64, err := s.captureFrameBase64(ctx, windowID, maxWidth, quality)
 		if err == nil {
 			imgBytes, decErr := base64.StdEncoding.DecodeString(jpegBase64)
 			if decErr == nil && len(imgBytes) > 0 {
-				writeJPEGFrame(w, imgBytes)
-				return
+				return imgBytes, nil
 			}
 			localErr = errors.New("failed to decode captured frame")
 		} else {
@@ -346,17 +419,87 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	// Automatic fallback to linked local Pebble host-daemon when local capture fails
 	// (e.g., unsigned CLI binary lacks macOS Screen Recording TCC grant) or is unavailable.
 	// Skip fallback if X-Pebble-Desktop-Hop is already present to prevent proxy loops.
-	if s.pebbleClient != nil && !hasDesktopProxyHop(r) {
-		if imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(r.Context(), "local", maxWidth, quality); proxyErr == nil && len(imgBytes) > 0 {
-			writeJPEGFrame(w, imgBytes)
+	if s.pebbleClient != nil && !hasHop {
+		if imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(ctx, "local", maxWidth, quality); proxyErr == nil && len(imgBytes) > 0 {
+			return imgBytes, nil
+		}
+	}
+
+	return nil, localErr
+}
+
+func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	maxWidth := parseMaxWidthParam(r, 1440)
+	quality := parseQualityParam(r.URL.Query().Get("quality"), 75)
+	hasHop := hasDesktopProxyHop(r)
+
+	normTarget := target
+	if normTarget == "" {
+		normTarget = "local"
+	}
+	windowID := ""
+	if !isRemoteDesktopTarget(target) {
+		if d := strings.TrimSpace(r.URL.Query().Get("display")); d != "" && d != "main" && d != "primary" && d != "0" {
+			windowID = d
+		}
+	}
+
+	key := frameCacheKey{
+		target:     normTarget,
+		windowID:   windowID,
+		maxWidth:   maxWidth,
+		quality:    quality,
+		hasHop:     hasHop,
+		frameFnPtr: fnPointer(s.frameFn),
+	}
+
+	now := time.Now().UnixNano()
+	s.frameCacheMu.RLock()
+	entry := s.frameCache[key]
+	s.frameCacheMu.RUnlock()
+
+	if entry != nil {
+		if now < entry.freshUntil {
+			writeJPEGFrame(w, entry.jpeg)
+			return
+		}
+		if now < entry.staleUntil {
+			writeJPEGFrame(w, entry.jpeg)
+			if entry.refreshing.CompareAndSwap(false, true) {
+				go func(e *cachedFrameEntry, k frameCacheKey) {
+					defer e.refreshing.Store(false)
+					bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					if imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop); err == nil && len(imgBytes) > 0 {
+						s.storeFrameCache(k, imgBytes)
+					}
+				}(entry, key)
+			}
 			return
 		}
 	}
 
-	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-		"error":              localErr.Error(),
-		"permissionRequired": isPermissionDeniedError(localErr),
+	imgBytes, err := s.frameFlight.Do(key.flightKey(), func() ([]byte, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		img, fetchErr := s.fetchDesktopFrameUncached(fetchCtx, target, windowID, maxWidth, quality, hasHop)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		if len(img) > 0 {
+			s.storeFrameCache(key, img)
+		}
+		return img, nil
 	})
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":              err.Error(),
+			"permissionRequired": isPermissionDeniedError(err),
+		})
+		return
+	}
+	writeJPEGFrame(w, imgBytes)
 }
 
 func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request) {
@@ -440,6 +583,10 @@ func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.R
 	if target == "" {
 		target = "local"
 	}
+
+	// Immediately invalidate cached permissions & /api/info snapshots on permission request.
+	s.invalidatePermissionsCache()
+	defer s.invalidatePermissionsCache()
 
 	if isRemoteDesktopTarget(target) {
 		if s.pebbleClient == nil {

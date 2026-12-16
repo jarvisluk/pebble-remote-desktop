@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -571,5 +573,177 @@ func TestPebbleDaemonClientProxyDesktopRequestHTTPAndWebSocket(t *testing.T) {
 	}
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("dead proxy status = %d, want 502", rec.Code)
+	}
+}
+
+func TestPebbleDaemonClientCachingAndInvalidation(t *testing.T) {
+	const wantToken = "cache-tok"
+	var permHits, peerHits, vaultListHits, frameHits atomic.Int32
+	var gotRawQuery, gotAccept atomic.Value
+	fakeJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 'F', 'A', 'S', 'T', 0xff, 0xd9}
+
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/desktop/permissions":
+			permHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"target":   r.URL.Query().Get("target"),
+				"platform": "darwin",
+				"items": []map[string]any{
+					{"id": "screen_recording", "status": "granted"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/desktop/permissions/request":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "items": []any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/cluster/status":
+			peerHits.Add(1)
+			time.Sleep(5 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"selfHostId": "mac-mini",
+				"peers": []map[string]any{
+					{"id": "mac-mini", "name": "Mac Mini", "online": true, "isSelf": true, "sourceKind": "host"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/bootstrap":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/vault/items":
+			n := vaultListHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "rev": n})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/vault/items":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"vlt_1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/desktop/frame":
+			frameHits.Add(1)
+			gotRawQuery.Store(r.URL.Query().Get("raw"))
+			gotAccept.Store(r.Header.Get("Accept"))
+			time.Sleep(5 * time.Millisecond)
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(fakeJPEG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mock.Close()
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL:    mock.URL,
+		Token:      wantToken,
+		HTTPClient: mock.Client(),
+	})
+
+	// 1. Permissions cache hit & invalidation on RequestDesktopPermission.
+	if _, err := client.FetchDesktopPermissions(context.Background(), "local"); err != nil {
+		t.Fatalf("FetchDesktopPermissions #1: %v", err)
+	}
+	if _, err := client.FetchDesktopPermissions(context.Background(), "local"); err != nil {
+		t.Fatalf("FetchDesktopPermissions #2: %v", err)
+	}
+	if permHits.Load() != 1 {
+		t.Fatalf("expected 1 upstream permissions hit (cached), got %d", permHits.Load())
+	}
+	if _, err := client.RequestDesktopPermission(context.Background(), "local", "screen_recording", false, false); err != nil {
+		t.Fatalf("RequestDesktopPermission: %v", err)
+	}
+	if _, err := client.FetchDesktopPermissions(context.Background(), "local"); err != nil {
+		t.Fatalf("FetchDesktopPermissions #3: %v", err)
+	}
+	if permHits.Load() != 2 {
+		t.Fatalf("expected permissions cache invalidated after request, got %d hits", permHits.Load())
+	}
+
+	// 2. Mesh peers singleflight coalescing + cache hit.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			peers, err := client.FetchMeshPeers(context.Background())
+			if err != nil || len(peers) != 1 {
+				t.Errorf("FetchMeshPeers: len=%d err=%v", len(peers), err)
+			}
+		}()
+	}
+	wg.Wait()
+	if peerHits.Load() != 1 {
+		t.Fatalf("expected 1 upstream mesh peers hit via singleflight, got %d", peerHits.Load())
+	}
+
+	// 3. Vault read cache + invalidation on POST mutation.
+	for i := 0; i < 3; i++ {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/vault/items", nil)
+		if err := client.ProxyVaultRequest(rec, req); err != nil {
+			t.Fatalf("ProxyVaultRequest GET #%d: %v", i, err)
+		}
+	}
+	if vaultListHits.Load() != 1 {
+		t.Fatalf("expected 1 upstream vault list hit (cached), got %d", vaultListHits.Load())
+	}
+	postRec := httptest.NewRecorder()
+	postReq := httptest.NewRequest(http.MethodPost, "/api/vault/items", strings.NewReader(`{"title":"New"}`))
+	if err := client.ProxyVaultRequest(postRec, postReq); err != nil {
+		t.Fatalf("ProxyVaultRequest POST: %v", err)
+	}
+	afterRec := httptest.NewRecorder()
+	afterReq := httptest.NewRequest(http.MethodGet, "/api/vault/items", nil)
+	if err := client.ProxyVaultRequest(afterRec, afterReq); err != nil {
+		t.Fatalf("ProxyVaultRequest GET after POST: %v", err)
+	}
+	if vaultListHits.Load() != 2 {
+		t.Fatalf("expected vault list cache invalidated on POST, got %d hits", vaultListHits.Load())
+	}
+
+	// 4. Frame fetch raw=1 + Accept: image/jpeg + singleflight coalescing.
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := client.FetchDesktopFrameJPEG(context.Background(), "host:predator-a0c1", 640, 75)
+			if err != nil || !bytes.Equal(got, fakeJPEG) {
+				t.Errorf("FetchDesktopFrameJPEG: len=%d err=%v", len(got), err)
+			}
+		}()
+	}
+	wg.Wait()
+	if frameHits.Load() != 1 {
+		t.Fatalf("expected 1 upstream frame hit via singleflight, got %d", frameHits.Load())
+	}
+	if gotRawQuery.Load() != "1" || gotAccept.Load() != "image/jpeg" {
+		t.Fatalf("expected raw=1 and Accept: image/jpeg, got raw=%v accept=%v", gotRawQuery.Load(), gotAccept.Load())
+	}
+}
+
+func BenchmarkProxyDesktopRequest(b *testing.B) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL: upstream.URL,
+		Token:   "bench-tok",
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/desktop/input?target=host:predator-a0c1", strings.NewReader(`{"kind":"click","x":100,"y":200}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		if err := client.ProxyDesktopRequest(rec, req, "/api/desktop/input"); err != nil {
+			b.Fatalf("ProxyDesktopRequest: %v", err)
+		}
+		if rec.Code != http.StatusOK {
+			b.Fatalf("status = %d, want 200", rec.Code)
+		}
 	}
 }

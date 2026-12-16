@@ -10,8 +10,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
 	"github.com/jarvisluk/pebble-kit/desktop"
@@ -23,7 +28,116 @@ import (
 const (
 	AppName        = "pebble-remote-desktop"
 	DefaultVersion = "0.1.0"
+
+	localPermsCacheTTL = 3 * time.Second
+	displaysCacheTTL   = 3 * time.Second
+	infoCacheTTL       = 2 * time.Second
+	frameFreshTTL      = 100 * time.Millisecond
+	frameStaleTTL      = 500 * time.Millisecond
+	maxFrameCacheItems = 64
 )
+
+type flightCall[V any] struct {
+	done chan struct{}
+	val  V
+	err  error
+}
+
+type flightGroup[V any] struct {
+	mu    sync.Mutex
+	calls map[string]*flightCall[V]
+}
+
+func (g *flightGroup[V]) Do(key string, fn func() (V, error)) (V, error) {
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[string]*flightCall[V])
+	}
+	if c, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		<-c.done
+		return c.val, c.err
+	}
+	c := &flightCall[V]{done: make(chan struct{})}
+	g.calls[key] = c
+	g.mu.Unlock()
+
+	defer func() {
+		g.mu.Lock()
+		delete(g.calls, key)
+		g.mu.Unlock()
+		close(c.done)
+	}()
+
+	c.val, c.err = fn()
+	return c.val, c.err
+}
+
+func fnPointer(fn any) uintptr {
+	if fn == nil {
+		return 0
+	}
+	v := reflect.ValueOf(fn)
+	if v.Kind() != reflect.Func || v.IsNil() {
+		return 0
+	}
+	return v.Pointer()
+}
+
+type cachedLocalPerms struct {
+	resp      *desktop.PermissionsResponse
+	summary   PermissionsSummary
+	expiresAt int64
+	fnPtr     uintptr
+}
+
+type cachedDisplays struct {
+	displays  []DisplayInfo
+	expiresAt int64
+	fnPtr     uintptr
+}
+
+type cachedInfoPayload struct {
+	jsonBytes      []byte
+	expiresAt      int64
+	permsFnPtr     uintptr
+	listPermsFnPtr uintptr
+	displaysFnPtr  uintptr
+}
+
+type frameCacheKey struct {
+	target     string
+	windowID   string
+	maxWidth   int
+	quality    int
+	hasHop     bool
+	frameFnPtr uintptr
+}
+
+func (k frameCacheKey) flightKey() string {
+	hop := "0"
+	if k.hasHop {
+		hop = "1"
+	}
+	return k.target + "|" + k.windowID + "|" + strconv.Itoa(k.maxWidth) + "|" + strconv.Itoa(k.quality) + "|" + hop
+}
+
+type cachedFrameEntry struct {
+	jpeg       []byte
+	freshUntil int64
+	staleUntil int64
+	refreshing atomic.Bool
+}
+
+type infoResponse struct {
+	Hostname     string             `json:"hostname"`
+	OS           string             `json:"os"`
+	Arch         string             `json:"arch"`
+	NodeID       string             `json:"nodeId"`
+	Permissions  PermissionsSummary `json:"permissions"`
+	Displays     []DisplayInfo      `json:"displays"`
+	PebbleLinked bool               `json:"pebbleLinked,omitempty"`
+}
 
 // PermissionsSummary reports OS privacy permissions needed for capture and input.
 type PermissionsSummary struct {
@@ -82,6 +196,19 @@ type Server struct {
 	frameFn             func(ctx context.Context, windowID string, maxWidth, quality int) (string, error)
 	sendInputFn         func(ctx context.Context, ev desktop.UnifiedInput) error
 	mux                 *http.ServeMux
+
+	localPermsCache  atomic.Pointer[cachedLocalPerms]
+	localPermsFlight flightGroup[*cachedLocalPerms]
+
+	displaysCache  atomic.Pointer[cachedDisplays]
+	displaysFlight flightGroup[[]DisplayInfo]
+
+	infoCache  atomic.Pointer[cachedInfoPayload]
+	infoFlight flightGroup[[]byte]
+
+	frameCacheMu sync.RWMutex
+	frameCache   map[frameCacheKey]*cachedFrameEntry
+	frameFlight  flightGroup[[]byte]
 }
 
 // New constructs a Server with all API routes and optional embedded static UI.
@@ -237,22 +364,68 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	perms := s.getPermissions(ctx)
-	displays := s.getDisplays(ctx)
-	resp := map[string]any{
-		"hostname":    s.hostname,
-		"os":          runtime.GOOS,
-		"arch":        runtime.GOARCH,
-		"nodeId":      s.nodeID,
-		"permissions": perms,
-		"displays":    displays,
-	}
+func (s *Server) invalidatePermissionsCache() {
+	s.localPermsCache.Store(nil)
+	s.infoCache.Store(nil)
 	if s.pebbleClient != nil {
-		resp["pebbleLinked"] = true
+		s.pebbleClient.InvalidateDesktopPermissionsCache("")
 	}
-	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	permsPtr := fnPointer(s.permissionsFn)
+	listPermsPtr := fnPointer(s.listPermissionsFn)
+	displaysPtr := fnPointer(s.displaysFn)
+
+	now := time.Now().UnixNano()
+	if snap := s.infoCache.Load(); snap != nil &&
+		now < snap.expiresAt &&
+		snap.permsFnPtr == permsPtr &&
+		snap.listPermsFnPtr == listPermsPtr &&
+		snap.displaysFnPtr == displaysPtr {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(snap.jsonBytes)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(snap.jsonBytes)
+		return
+	}
+
+	raw, err := s.infoFlight.Do("info", func() ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+		defer cancel()
+
+		perms := s.getPermissions(ctx)
+		displays := s.getDisplays(ctx)
+		resp := infoResponse{
+			Hostname:     s.hostname,
+			OS:           runtime.GOOS,
+			Arch:         runtime.GOARCH,
+			NodeID:       s.nodeID,
+			Permissions:  perms,
+			Displays:     displays,
+			PebbleLinked: s.pebbleClient != nil,
+		}
+		encoded, marshalErr := json.Marshal(resp)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		s.infoCache.Store(&cachedInfoPayload{
+			jsonBytes:      encoded,
+			expiresAt:      time.Now().Add(infoCacheTTL).UnixNano(),
+			permsFnPtr:     permsPtr,
+			listPermsFnPtr: listPermsPtr,
+			displaysFnPtr:  displaysPtr,
+		})
+		return encoded, nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
