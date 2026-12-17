@@ -7,6 +7,7 @@ ifeq ($(strip $(VERSION)),)
 VERSION := 0.1.0
 endif
 DIST_DIR := dist
+STAMP_DIR := $(DIST_DIR)/.stamps
 APP_BUNDLE := $(DIST_DIR)/$(APP_NAME).app
 APP_CONFIG ?= Release
 CODESIGN_IDENTITY ?=
@@ -18,12 +19,75 @@ MACOS_DERIVED := $(DIST_DIR)/macos-derived
 IOS_DEVICE ?=
 GO_LDFLAGS ?= -s -w -X main.version=$(VERSION)
 AUTO_RELEASE_THRESHOLD ?= 30
+FORCE_REBUILD ?= 0
+PEBBLE_GO_JOBS ?= $(shell sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+PEBBLE_ABIS ?=
+FAST_ABIS := $(or $(strip $(PEBBLE_ABIS)),arm64-v8a)
+PEBBLE_KIT_EXTRA := $(if $(wildcard ../pebble-kit/go.mod),--extra-path ../pebble-kit,)
 
-.PHONY: build web test-web desktop-wails windows-gui verify-wails app macos-native vet test check-arch check-i18n check-web check-native check-icons check-web-layout check-ui worktree-bootstrap clean ios-install ios-archive ios-export ios-testflight android-apk version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps build web test-web desktop-wails windows-gui verify-wails app app-fast app-ui macos-native vet test test-fast check-arch check-i18n check-web check-native check-icons check-web-layout check-ui clean ios-install ios-archive ios-export ios-testflight android-apk android-fast version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
+
+worktree-bootstrap:
+	./scripts/worktree-bootstrap.sh $(BOOTSTRAP_ARGS)
+
+ensure-web-deps:
+	@set -euo pipefail; \
+	if [ ! -f web/package.json ]; then \
+		echo "Error: web/package.json not found. Route B web app is required for 'make web'." >&2; \
+		exit 1; \
+	fi; \
+	lock_hash=""; \
+	if [ -f web/package-lock.json ]; then \
+		if command -v shasum >/dev/null 2>&1; then \
+			lock_hash=$$(shasum -a 256 web/package-lock.json | awk '{print $$1}'); \
+		elif command -v sha256sum >/dev/null 2>&1; then \
+			lock_hash=$$(sha256sum web/package-lock.json | awk '{print $$1}'); \
+		fi; \
+	fi; \
+	stamp="web/node_modules/.pebble-lock.sha256"; \
+	need_install=0; \
+	if [ ! -d web/node_modules ] || [ ! -f web/node_modules/.package-lock.json ]; then \
+		need_install=1; \
+	elif [ -n "$$lock_hash" ] && [ -f "$$stamp" ] && [ "$$(cat "$$stamp" 2>/dev/null)" != "$$lock_hash" ]; then \
+		need_install=1; \
+	elif [ ! -f "$$stamp" ] && [ -f web/package-lock.json ] && [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; then \
+		need_install=1; \
+	fi; \
+	if [ "$$need_install" = "1" ]; then \
+		if [ ! -d web/node_modules ] && [ -x ./scripts/worktree-bootstrap.sh ]; then \
+			./scripts/worktree-bootstrap.sh --web-only; \
+		fi; \
+		if [ ! -d web/node_modules ] || [ ! -f web/node_modules/.package-lock.json ] || \
+		   { [ -n "$$lock_hash" ] && [ -f "$$stamp" ] && [ "$$(cat "$$stamp" 2>/dev/null)" != "$$lock_hash" ]; } || \
+		   { [ ! -f "$$stamp" ] && [ -f web/package-lock.json ] && [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; }; then \
+			echo "web/node_modules missing or out of sync with web/package-lock.json; installing via 'cd web && npm ci'..." >&2; \
+			(cd web && npm ci); \
+		fi; \
+	fi; \
+	if [ -n "$$lock_hash" ] && [ -d web/node_modules ] && [ "$$(cat "$$stamp" 2>/dev/null)" != "$$lock_hash" ]; then \
+		printf '%s\n' "$$lock_hash" > "$$stamp"; \
+	fi
 
 build:
-	@mkdir -p $(DIST_DIR)
-	go build -trimpath -ldflags "$(GO_LDFLAGS)" -o $(DIST_DIR)/$(BIN_NAME) ./cmd/pebble-remote-desktop
+	@set -euo pipefail; \
+	stamp="$(STAMP_DIR)/go-desktop.stamp"; \
+	key_file="$(STAMP_DIR)/go-desktop.key"; \
+	if FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch \
+		--namespace go-desktop \
+		--git-path cmd/pebble-remote-desktop --git-path internal --git-path ui/embed.go --git-path go.mod --git-path go.sum \
+		--extra-path ui/dist $(PEBBLE_KIT_EXTRA) \
+		--tool-env go --salt "ldflags=$(GO_LDFLAGS)" \
+		--output "$(DIST_DIR)/$(BIN_NAME)" --stamp "$$stamp" --executable --key-out "$$key_file"; then \
+		exit 0; \
+	fi; \
+	mkdir -p "$(DIST_DIR)"; \
+	go build -p "$(PEBBLE_GO_JOBS)" -trimpath -ldflags "$(GO_LDFLAGS)" -o "$(DIST_DIR)/$(BIN_NAME)" ./cmd/pebble-remote-desktop; \
+	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store \
+		--namespace go-desktop --key-file "$$key_file" \
+		--git-path cmd/pebble-remote-desktop --git-path internal --git-path ui/embed.go --git-path go.mod --git-path go.sum \
+		--extra-path ui/dist $(PEBBLE_KIT_EXTRA) \
+		--tool-env go --salt "ldflags=$(GO_LDFLAGS)" \
+		--output "$(DIST_DIR)/$(BIN_NAME)" --stamp "$$stamp" --max-entries 8
 
 web:
 	@set -euo pipefail; \
@@ -31,63 +95,132 @@ web:
 		echo "Error: web/package.json not found. Route B web app is required for 'make web'." >&2; \
 		exit 1; \
 	fi; \
-	if [ ! -d web/node_modules ]; then \
-		(cd web && npm ci); \
+	stamp="$(STAMP_DIR)/web-dist.stamp"; \
+	key_file="$(STAMP_DIR)/web-dist.key"; \
+	if FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch \
+		--namespace web-dist \
+		--git-path web \
+		--tool-env node \
+		--output ui/dist --stamp "$$stamp" --sentinel index.html --key-out "$$key_file"; then \
+		exit 0; \
 	fi; \
-	(cd web && npm run build)
-
-test-web:
-	@set -euo pipefail; \
-	if [ ! -d web/node_modules ]; then \
-		(cd web && npm ci); \
-	fi; \
-	(cd web && npx tsc --noEmit && npm run build)
+	$(MAKE) ensure-web-deps; \
+	(cd web && npm run build); \
+	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store \
+		--namespace web-dist --key-file "$$key_file" \
+		--git-path web \
+		--tool-env node \
+		--output ui/dist --stamp "$$stamp" --sentinel index.html --max-entries 6
 
 desktop-wails:
-	@mkdir -p $(DIST_DIR)
-	go build -trimpath -tags wails -ldflags "$(GO_LDFLAGS)" -o $(DIST_DIR)/$(WAILS_BIN) ./cmd/pebble-remote-desktop-wails
+	@set -euo pipefail; \
+	stamp="$(STAMP_DIR)/go-desktop-wails.stamp"; \
+	key_file="$(STAMP_DIR)/go-desktop-wails.key"; \
+	if FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch \
+		--namespace go-desktop-wails \
+		--git-path cmd/pebble-remote-desktop-wails --git-path internal --git-path ui/embed.go --git-path go.mod --git-path go.sum \
+		--extra-path ui/dist $(PEBBLE_KIT_EXTRA) \
+		--tool-env go --salt "tags=wails" --salt "ldflags=$(GO_LDFLAGS)" \
+		--output "$(DIST_DIR)/$(WAILS_BIN)" --stamp "$$stamp" --executable --key-out "$$key_file"; then \
+		exit 0; \
+	fi; \
+	mkdir -p "$(DIST_DIR)"; \
+	go build -p "$(PEBBLE_GO_JOBS)" -trimpath -tags wails -ldflags "$(GO_LDFLAGS)" -o "$(DIST_DIR)/$(WAILS_BIN)" ./cmd/pebble-remote-desktop-wails; \
+	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store \
+		--namespace go-desktop-wails --key-file "$$key_file" \
+		--git-path cmd/pebble-remote-desktop-wails --git-path internal --git-path ui/embed.go --git-path go.mod --git-path go.sum \
+		--extra-path ui/dist $(PEBBLE_KIT_EXTRA) \
+		--tool-env go --salt "tags=wails" --salt "ldflags=$(GO_LDFLAGS)" \
+		--output "$(DIST_DIR)/$(WAILS_BIN)" --stamp "$$stamp" --max-entries 8
 
 windows-gui: web
-	@mkdir -p $(DIST_DIR)
-	CGO_ENABLED=0 GOOS=windows GOARCH=$(or $(GOARCH),amd64) \
-		go build -trimpath -tags wails -ldflags "$(GO_LDFLAGS) -H=windowsgui" \
-		-o $(DIST_DIR)/$(APP_NAME).exe ./cmd/pebble-remote-desktop-wails
+	@set -euo pipefail; \
+	win_arch="$(or $(GOARCH),amd64)"; \
+	stamp="$(STAMP_DIR)/go-windows-gui-$${win_arch}.stamp"; \
+	key_file="$(STAMP_DIR)/go-windows-gui-$${win_arch}.key"; \
+	if CGO_ENABLED=0 GOOS=windows GOARCH="$$win_arch" FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch \
+		--namespace go-windows-gui \
+		--git-path cmd/pebble-remote-desktop-wails --git-path internal --git-path ui/embed.go --git-path go.mod --git-path go.sum \
+		--extra-path ui/dist $(PEBBLE_KIT_EXTRA) \
+		--tool-env go --salt "tags=wails" --salt "ldflags=$(GO_LDFLAGS) -H=windowsgui" --salt "target=windows/$$win_arch" \
+		--output "$(DIST_DIR)/$(APP_NAME).exe" --stamp "$$stamp" --key-out "$$key_file"; then \
+		exit 0; \
+	fi; \
+	mkdir -p "$(DIST_DIR)"; \
+	CGO_ENABLED=0 GOOS=windows GOARCH="$$win_arch" \
+		go build -p "$(PEBBLE_GO_JOBS)" -trimpath -tags wails -ldflags "$(GO_LDFLAGS) -H=windowsgui" \
+		-o "$(DIST_DIR)/$(APP_NAME).exe" ./cmd/pebble-remote-desktop-wails; \
+	CGO_ENABLED=0 GOOS=windows GOARCH="$$win_arch" FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store \
+		--namespace go-windows-gui --key-file "$$key_file" \
+		--git-path cmd/pebble-remote-desktop-wails --git-path internal --git-path ui/embed.go --git-path go.mod --git-path go.sum \
+		--extra-path ui/dist $(PEBBLE_KIT_EXTRA) \
+		--tool-env go --salt "tags=wails" --salt "ldflags=$(GO_LDFLAGS) -H=windowsgui" --salt "target=windows/$$win_arch" \
+		--output "$(DIST_DIR)/$(APP_NAME).exe" --stamp "$$stamp" --max-entries 6
+
+test-web: ensure-web-deps
+	(cd web && npx tsc --noEmit && npm run build)
 
 verify-wails: web
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p "$(PEBBLE_GO_JOBS)" -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails
 
-app: build
+app:
 	@set -euo pipefail; \
-	echo "Building native macOS $(APP_NAME).app ($(BUNDLE_ID), config=$(APP_CONFIG))..."; \
-	xcodebuild -project "$(APPLE_PROJ)" -scheme "$(MACOS_SCHEME)" -configuration "$(APP_CONFIG)" -derivedDataPath "$(MACOS_DERIVED)" PRODUCT_BUNDLE_IDENTIFIER="$(BUNDLE_ID)" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build; \
-	BUILT_APP="$$(find "$(MACOS_DERIVED)/Build/Products/$(APP_CONFIG)" -maxdepth 1 -name '*.app' -print -quit)"; \
-	if [ -z "$${BUILT_APP}" ] || [ ! -d "$${BUILT_APP}" ]; then \
-		echo "Error: built macOS .app not found under $(MACOS_DERIVED)/Build/Products/$(APP_CONFIG)" >&2; \
-		exit 1; \
-	fi; \
-	rm -rf "$(APP_BUNDLE)"; \
-	mkdir -p "$(DIST_DIR)"; \
-	cp -R "$${BUILT_APP}" "$(APP_BUNDLE)"; \
-	SIDECAR_DIR="$(APP_BUNDLE)/Contents/Resources/bin"; \
-	mkdir -p "$${SIDECAR_DIR}"; \
-	cp "$(DIST_DIR)/$(BIN_NAME)" "$${SIDECAR_DIR}/$(BIN_NAME)"; \
-	chmod +x "$${SIDECAR_DIR}/$(BIN_NAME)"; \
-	IDENTITY="$(CODESIGN_IDENTITY)"; \
-	if [ -z "$${IDENTITY}" ]; then \
-		IDENTITY="$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ {print $$2; exit}')"; \
-	fi; \
-	if [ -z "$${IDENTITY}" ]; then \
-		IDENTITY="$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $$2; exit}')"; \
-	fi; \
-	if [ -z "$${IDENTITY}" ]; then \
-		IDENTITY="-"; \
-		echo "WARNING: No code signing identity found; falling back to ad-hoc signing (-)." >&2; \
-	fi; \
-	codesign --force --sign "$${IDENTITY}" "$${SIDECAR_DIR}/$(BIN_NAME)"; \
-	codesign --force --deep --sign "$${IDENTITY}" "$(APP_BUNDLE)"; \
-	codesign --verify --deep --strict "$(APP_BUNDLE)"; \
-	echo "Built native macOS app with embedded sidecar: $(APP_BUNDLE)"
+	if [ -x ./scripts/build-macos-app.sh ]; then \
+		APP_NAME="$(APP_NAME)" BIN_NAME="$(BIN_NAME)" BUNDLE_ID="$(BUNDLE_ID)" VERSION="$(VERSION)" \
+			DIST_DIR="$(DIST_DIR)" APP_BUNDLE="$(APP_BUNDLE)" APP_CONFIG="$(APP_CONFIG)" \
+			CODESIGN_IDENTITY="$(CODESIGN_IDENTITY)" APPLE_PROJ="$(APPLE_PROJ)" \
+			MACOS_SCHEME="$(MACOS_SCHEME)" MACOS_DERIVED="$(MACOS_DERIVED)" \
+			GO_LDFLAGS="$(GO_LDFLAGS)" FORCE_REBUILD="$(FORCE_REBUILD)" PEBBLE_GO_JOBS="$(PEBBLE_GO_JOBS)" \
+			./scripts/build-macos-app.sh full; \
+	else \
+		$(MAKE) build; \
+		echo "Building native macOS $(APP_NAME).app ($(BUNDLE_ID), config=$(APP_CONFIG))..."; \
+		xcodebuild -project "$(APPLE_PROJ)" -scheme "$(MACOS_SCHEME)" -configuration "$(APP_CONFIG)" -derivedDataPath "$(MACOS_DERIVED)" PRODUCT_BUNDLE_IDENTIFIER="$(BUNDLE_ID)" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build; \
+		BUILT_APP="$$(find "$(MACOS_DERIVED)/Build/Products/$(APP_CONFIG)" -maxdepth 1 -name '*.app' -print -quit)"; \
+		if [ -z "$${BUILT_APP}" ] || [ ! -d "$${BUILT_APP}" ]; then \
+			echo "Error: built macOS .app not found under $(MACOS_DERIVED)/Build/Products/$(APP_CONFIG)" >&2; \
+			exit 1; \
+		fi; \
+		rm -rf "$(APP_BUNDLE)"; \
+		mkdir -p "$(DIST_DIR)"; \
+		cp -R "$${BUILT_APP}" "$(APP_BUNDLE)"; \
+		SIDECAR_DIR="$(APP_BUNDLE)/Contents/Resources/bin"; \
+		mkdir -p "$${SIDECAR_DIR}"; \
+		cp "$(DIST_DIR)/$(BIN_NAME)" "$${SIDECAR_DIR}/$(BIN_NAME)"; \
+		chmod +x "$${SIDECAR_DIR}/$(BIN_NAME)"; \
+		IDENTITY="$(CODESIGN_IDENTITY)"; \
+		if [ -z "$${IDENTITY}" ]; then \
+			IDENTITY="$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ {print $$2; exit}')"; \
+		fi; \
+		if [ -z "$${IDENTITY}" ]; then \
+			IDENTITY="$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $$2; exit}')"; \
+		fi; \
+		if [ -z "$${IDENTITY}" ]; then \
+			IDENTITY="-"; \
+			echo "WARNING: No code signing identity found; falling back to ad-hoc signing (-)." >&2; \
+		fi; \
+		codesign --force --sign "$${IDENTITY}" "$${SIDECAR_DIR}/$(BIN_NAME)"; \
+		codesign --force --deep --sign "$${IDENTITY}" "$(APP_BUNDLE)"; \
+		codesign --verify --deep --strict "$(APP_BUNDLE)"; \
+		echo "Built native macOS app with embedded sidecar: $(APP_BUNDLE)"; \
+	fi
+
+app-fast:
+	$(MAKE) app APP_CONFIG=Debug
+
+app-ui:
+	@set -euo pipefail; \
+	if [ -x ./scripts/build-macos-app.sh ]; then \
+		APP_NAME="$(APP_NAME)" BIN_NAME="$(BIN_NAME)" BUNDLE_ID="$(BUNDLE_ID)" VERSION="$(VERSION)" \
+			DIST_DIR="$(DIST_DIR)" APP_BUNDLE="$(APP_BUNDLE)" APP_CONFIG=Debug \
+			CODESIGN_IDENTITY="$(CODESIGN_IDENTITY)" APPLE_PROJ="$(APPLE_PROJ)" \
+			MACOS_SCHEME="$(MACOS_SCHEME)" MACOS_DERIVED="$(MACOS_DERIVED)" \
+			GO_LDFLAGS="$(GO_LDFLAGS)" FORCE_REBUILD="$(FORCE_REBUILD)" PEBBLE_GO_JOBS="$(PEBBLE_GO_JOBS)" \
+			./scripts/build-macos-app.sh ui; \
+	else \
+		$(MAKE) app APP_CONFIG=Debug; \
+	fi
 
 macos-native: app
 
@@ -96,6 +229,9 @@ vet:
 
 test:
 	go test -race -count=1 ./...
+
+test-fast:
+	go test -p "$(PEBBLE_GO_JOBS)" ./...
 
 check-arch:
 	go test -v ./internal/archcheck
@@ -116,18 +252,6 @@ check-web-layout:
 	node scripts/web-layout-audit.mjs
 
 check-ui: check-native check-web check-i18n check-icons
-
-worktree-bootstrap:
-	@set -euo pipefail; \
-	if [ ! -d ../pebble-kit ]; then \
-		echo "Warning: ../pebble-kit not found relative to worktree; ensure go.work or symlink points to pebble-kit." >&2; \
-	fi; \
-	if [ ! -d web/node_modules ] && [ -f web/package-lock.json ]; then \
-		(cd web && npm ci); \
-	fi; \
-	python3 scripts/version.py check; \
-	python3 scripts/sync_icons.py --check; \
-	echo "Worktree bootstrap OK."
 
 clean:
 	rm -rf $(DIST_DIR)
@@ -162,7 +286,20 @@ ios-testflight:
 	./scripts/release/archive-ios.sh --upload
 
 android-apk:
-	cd apps/android && ./gradlew assembleDebug
+	@set -euo pipefail; \
+	if [ -x ./scripts/build-android-apk.sh ]; then \
+		PEBBLE_ABIS="$(PEBBLE_ABIS)" FORCE_REBUILD="$(FORCE_REBUILD)" ./scripts/build-android-apk.sh; \
+	else \
+		cd apps/android && ./gradlew assembleDebug; \
+	fi
+
+android-fast:
+	@set -euo pipefail; \
+	if [ -x ./scripts/build-android-apk.sh ]; then \
+		PEBBLE_ABIS="$(FAST_ABIS)" FORCE_REBUILD="$(FORCE_REBUILD)" ./scripts/build-android-apk.sh fast; \
+	else \
+		cd apps/android && ./gradlew assembleDebug; \
+	fi
 
 version:
 	python3 scripts/version.py show
