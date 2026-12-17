@@ -63,6 +63,23 @@ func openBrowser(rawURL string) {
 	}
 }
 
+type tcpNoDelayListener struct {
+	net.Listener
+}
+
+func (l tcpNoDelayListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(30 * time.Second)
+	}
+	return conn, nil
+}
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7890", "HTTP listen address")
 	dataDir := flag.String("data-dir", defaultDataDir(), "Directory for encrypted vault and mesh identity")
@@ -163,10 +180,11 @@ func main() {
 		log.Printf("pebble-link: host-daemon client configured (url=%s hasToken=%v)", pebbleClient.BaseURL(), pebbleClient.HasToken())
 	}
 
-	ln, err := net.Listen("tcp", *addr)
+	rawLn, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", *addr, err)
 	}
+	ln := tcpNoDelayListener{Listener: rawLn}
 
 	srv := server.New(server.Config{
 		Version:      version,

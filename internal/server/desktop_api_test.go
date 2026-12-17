@@ -1054,7 +1054,7 @@ func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
 
 			conn, resp, err := websocket.Dial(ctx, wsBase+tc.clientRoute, &websocket.DialOptions{
 				HTTPHeader: http.Header{
-					"Origin": []string{"http://192.168.31.50:7890"},
+					"Origin": []string{ts.URL},
 				},
 			})
 			if err != nil {

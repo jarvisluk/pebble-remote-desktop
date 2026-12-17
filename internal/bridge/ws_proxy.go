@@ -1,0 +1,737 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+)
+
+const (
+	wsProxyReadLimitBytes = 16 << 20 // 16 MiB (accommodates 4K IDR frames & large clipboard syncs)
+	wsProxyMaxPooledBytes = 4 << 20  // Do not retain oversized buffers in sync.Pool
+	wsProxyInitBufBytes   = 64 << 10 // 64 KiB initial pooled frame buffer
+
+	wsProxyVideoDeltaCap    = 3   // ~50ms at 60fps; prevents multi-second P-frame bufferbloat
+	wsProxyVideoPriorityCap = 256 // Text control/handshake/pong messages on video WS
+	wsProxyControlQueueCap  = 512 // HID + control messages on control WS
+	wsProxyAudioQueueCap    = 8   // ~160ms of 20ms PCM packets; drop-oldest under backpressure
+
+	wsProxyVideoWriteTimeout   = 5 * time.Second
+	wsProxyControlWriteTimeout = 3 * time.Second
+	wsProxyAudioWriteTimeout   = 2 * time.Second
+	wsProxyDialTimeout         = 10 * time.Second
+
+	wsProxyKeepaliveInterval = 20 * time.Second
+	wsProxyPingTimeout       = 10 * time.Second
+	wsProxyPLIMinInterval    = 250 * time.Millisecond
+)
+
+var (
+	wsFrameBufPool = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, wsProxyInitBufBytes))
+		},
+	}
+
+	wsCopyScratchPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 32<<10)
+			return &b
+		},
+	}
+
+	pliRequestPayload = []byte(`{"type":"request_keyframe"}`)
+)
+
+func acquireWSFrameBuf() *bytes.Buffer {
+	buf := wsFrameBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func releaseWSFrameBuf(buf *bytes.Buffer) {
+	if buf == nil {
+		return
+	}
+	if buf.Cap() <= wsProxyMaxPooledBytes {
+		buf.Reset()
+		wsFrameBufPool.Put(buf)
+	}
+}
+
+func readWSMessagePooled(ctx context.Context, conn *websocket.Conn) (websocket.MessageType, *bytes.Buffer, error) {
+	msgType, reader, err := conn.Reader(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	buf := acquireWSFrameBuf()
+	scratchPtr := wsCopyScratchPool.Get().(*[]byte)
+	_, copyErr := io.CopyBuffer(buf, reader, *scratchPtr)
+	wsCopyScratchPool.Put(scratchPtr)
+	if copyErr != nil {
+		releaseWSFrameBuf(buf)
+		return 0, nil, copyErr
+	}
+	return msgType, buf, nil
+}
+
+// isWebSocketUpgrade reports whether r is an HTTP WebSocket upgrade request.
+func isWebSocketUpgrade(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	for _, v := range r.Header.Values("Connection") {
+		for _, part := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type wsProxyStreamKind uint8
+
+const (
+	wsProxyKindVideo wsProxyStreamKind = iota
+	wsProxyKindControl
+	wsProxyKindAudio
+)
+
+func classifyWSProxyKind(upstreamPath string) wsProxyStreamKind {
+	p := strings.ToLower(upstreamPath)
+	switch {
+	case strings.Contains(p, "control"):
+		return wsProxyKindControl
+	case strings.Contains(p, "audio"):
+		return wsProxyKindAudio
+	default:
+		return wsProxyKindVideo
+	}
+}
+
+type wsQueuedFrame struct {
+	msgType websocket.MessageType
+	buf     *bytes.Buffer
+}
+
+// WSProxyStats tracks cumulative proxy forwarding and backpressure metrics.
+type WSProxyStats struct {
+	FramesForwarded  uint64
+	PriorityFrames   uint64
+	Keyframes        uint64
+	DeltasDropped    uint64
+	OrphanBytesSaved uint64
+	PLIsSent         uint64
+}
+
+// wsProxyQueue is a lock-light, non-blocking preemptive queue for WebSocket
+// proxy forwarding.
+//
+// Scheduling order (strictly preemptive):
+//  1. priority (text control/handshake/HID/pong/non-V2 frames)
+//  2. pendingConfig (V2 MsgCodecConfig — SPS/PPS/VPS; never overwritten by IDR)
+//  3. pendingKey (V2 IDR Keyframe or MsgStillJPEG)
+//  4. deltas (V2 inter-predicted P-frames, or bounded drop-oldest audio frames)
+//
+// Under backpressure on video streams, stale P-frames are dropped immediately
+// and awaitingIDR is set until the next IDR arrives, eliminating multi-second
+// double-hop bufferbloat.
+type wsProxyQueue struct {
+	mu            sync.Mutex
+	kind          wsProxyStreamKind
+	priority      []wsQueuedFrame
+	priorityCap   int
+	pendingConfig *wsQueuedFrame
+	pendingKey    *wsQueuedFrame
+	deltas        []wsQueuedFrame
+	deltaCap      int
+	awaitingIDR   bool
+	eof           bool
+	closed        bool
+	notifyCh      chan struct{}
+
+	framesForwarded  atomic.Uint64
+	priorityFrames   atomic.Uint64
+	keyframes        atomic.Uint64
+	deltasDropped    atomic.Uint64
+	orphanBytesSaved atomic.Uint64
+}
+
+func newWSProxyQueue(kind wsProxyStreamKind) *wsProxyQueue {
+	prioCap := wsProxyVideoPriorityCap
+	deltaCap := wsProxyVideoDeltaCap
+	switch kind {
+	case wsProxyKindControl:
+		prioCap = wsProxyControlQueueCap
+		deltaCap = 1
+	case wsProxyKindAudio:
+		prioCap = wsProxyVideoPriorityCap
+		deltaCap = wsProxyAudioQueueCap
+	}
+	return &wsProxyQueue{
+		kind:        kind,
+		priority:    make([]wsQueuedFrame, 0, min(prioCap, 64)),
+		priorityCap: prioCap,
+		deltas:      make([]wsQueuedFrame, 0, deltaCap),
+		deltaCap:    deltaCap,
+		notifyCh:    make(chan struct{}, 1),
+	}
+}
+
+func (q *wsProxyQueue) signalLocked() {
+	select {
+	case q.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (q *wsProxyQueue) Notify() <-chan struct{} {
+	return q.notifyCh
+}
+
+// Enqueue classifies and enqueues a pooled frame without blocking the reader.
+// For video streams, returns needPLI=true when delta overflow transitions the
+// queue into awaitingIDR state so the caller can trigger a deduplicated PLI.
+func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer) (needPLI bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.closed {
+		releaseWSFrameBuf(buf)
+		return false
+	}
+
+	// Control stream or any Text frame -> strict priority lane (never blocked by video).
+	if q.kind == wsProxyKindControl || msgType == websocket.MessageText {
+		q.enqueuePriorityLocked(msgType, buf)
+		return false
+	}
+
+	// Audio stream binary packets -> bounded drop-oldest ring so audio stays live.
+	if q.kind == wsProxyKindAudio {
+		if len(q.deltas) >= q.deltaCap {
+			oldest := q.deltas[0]
+			q.deltasDropped.Add(1)
+			if oldest.buf != nil {
+				q.orphanBytesSaved.Add(uint64(oldest.buf.Len()))
+				releaseWSFrameBuf(oldest.buf)
+			}
+			copy(q.deltas, q.deltas[1:])
+			q.deltas[len(q.deltas)-1] = wsQueuedFrame{msgType: msgType, buf: buf}
+		} else {
+			q.deltas = append(q.deltas, wsQueuedFrame{msgType: msgType, buf: buf})
+		}
+		q.signalLocked()
+		return false
+	}
+
+	// Video stream binary frame: inspect 4-byte Desktop V2 header.
+	data := buf.Bytes()
+	if len(data) < v2.FrameHeaderLen || data[0] != v2.WireVersion {
+		// Non-V2 binary payload: preserve in priority lane.
+		q.enqueuePriorityLocked(msgType, buf)
+		return false
+	}
+
+	v2Type := data[1]
+	flags := data[3]
+
+	switch {
+	case v2Type == v2.MsgCodecConfig:
+		if q.pendingConfig != nil {
+			releaseWSFrameBuf(q.pendingConfig.buf)
+		}
+		item := wsQueuedFrame{msgType: msgType, buf: buf}
+		q.pendingConfig = &item
+		q.keyframes.Add(1)
+		q.signalLocked()
+		return false
+
+	case (v2Type == v2.MsgVideoFrame && (flags&v2.FlagKey) != 0) || v2Type == v2.MsgStillJPEG:
+		if q.pendingKey != nil {
+			releaseWSFrameBuf(q.pendingKey.buf)
+		}
+		for i := range q.deltas {
+			if q.deltas[i].buf != nil {
+				q.orphanBytesSaved.Add(uint64(q.deltas[i].buf.Len()))
+				releaseWSFrameBuf(q.deltas[i].buf)
+			}
+		}
+		q.deltas = q.deltas[:0]
+		q.awaitingIDR = false
+		item := wsQueuedFrame{msgType: msgType, buf: buf}
+		q.pendingKey = &item
+		q.keyframes.Add(1)
+		q.signalLocked()
+		return false
+
+	case v2Type == v2.MsgVideoFrame:
+		// Inter-predicted delta P-frame.
+		if q.awaitingIDR {
+			q.deltasDropped.Add(1)
+			q.orphanBytesSaved.Add(uint64(buf.Len()))
+			releaseWSFrameBuf(buf)
+			return false
+		}
+		if len(q.deltas) < q.deltaCap {
+			q.deltas = append(q.deltas, wsQueuedFrame{msgType: msgType, buf: buf})
+			q.signalLocked()
+			return false
+		}
+		// Backpressure: drop all queued stale deltas + current delta and await fresh IDR.
+		for i := range q.deltas {
+			q.deltasDropped.Add(1)
+			if q.deltas[i].buf != nil {
+				q.orphanBytesSaved.Add(uint64(q.deltas[i].buf.Len()))
+				releaseWSFrameBuf(q.deltas[i].buf)
+			}
+		}
+		q.deltas = q.deltas[:0]
+		q.deltasDropped.Add(1)
+		q.orphanBytesSaved.Add(uint64(buf.Len()))
+		releaseWSFrameBuf(buf)
+		q.awaitingIDR = true
+		return true
+
+	default:
+		q.enqueuePriorityLocked(msgType, buf)
+		return false
+	}
+}
+
+func (q *wsProxyQueue) enqueuePriorityLocked(msgType websocket.MessageType, buf *bytes.Buffer) {
+	if len(q.priority) >= q.priorityCap {
+		// Drop oldest to stay strictly non-blocking and bounded in memory.
+		oldest := q.priority[0]
+		if oldest.buf != nil {
+			releaseWSFrameBuf(oldest.buf)
+		}
+		copy(q.priority, q.priority[1:])
+		q.priority[len(q.priority)-1] = wsQueuedFrame{msgType: msgType, buf: buf}
+	} else {
+		q.priority = append(q.priority, wsQueuedFrame{msgType: msgType, buf: buf})
+	}
+	q.priorityFrames.Add(1)
+	q.signalLocked()
+}
+
+func (q *wsProxyQueue) PopNext() (wsQueuedFrame, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if len(q.priority) > 0 {
+		item := q.priority[0]
+		copy(q.priority, q.priority[1:])
+		q.priority[len(q.priority)-1] = wsQueuedFrame{}
+		q.priority = q.priority[:len(q.priority)-1]
+		q.framesForwarded.Add(1)
+		return item, true
+	}
+	if q.pendingConfig != nil {
+		item := *q.pendingConfig
+		q.pendingConfig = nil
+		q.framesForwarded.Add(1)
+		return item, true
+	}
+	if q.pendingKey != nil {
+		item := *q.pendingKey
+		q.pendingKey = nil
+		q.framesForwarded.Add(1)
+		return item, true
+	}
+	if len(q.deltas) > 0 {
+		item := q.deltas[0]
+		copy(q.deltas, q.deltas[1:])
+		q.deltas[len(q.deltas)-1] = wsQueuedFrame{}
+		q.deltas = q.deltas[:len(q.deltas)-1]
+		q.framesForwarded.Add(1)
+		return item, true
+	}
+	return wsQueuedFrame{}, false
+}
+
+func (q *wsProxyQueue) MarkEOF() {
+	q.mu.Lock()
+	q.eof = true
+	q.signalLocked()
+	q.mu.Unlock()
+}
+
+func (q *wsProxyQueue) IsEOF() bool {
+	q.mu.Lock()
+	eof := q.eof || q.closed
+	q.mu.Unlock()
+	return eof
+}
+
+func (q *wsProxyQueue) Close() {
+	q.mu.Lock()
+	q.closed = true
+	for i := range q.priority {
+		releaseWSFrameBuf(q.priority[i].buf)
+		q.priority[i] = wsQueuedFrame{}
+	}
+	q.priority = q.priority[:0]
+	if q.pendingConfig != nil {
+		releaseWSFrameBuf(q.pendingConfig.buf)
+		q.pendingConfig = nil
+	}
+	if q.pendingKey != nil {
+		releaseWSFrameBuf(q.pendingKey.buf)
+		q.pendingKey = nil
+	}
+	for i := range q.deltas {
+		releaseWSFrameBuf(q.deltas[i].buf)
+		q.deltas[i] = wsQueuedFrame{}
+	}
+	q.deltas = q.deltas[:0]
+	q.signalLocked()
+	q.mu.Unlock()
+}
+
+func (q *wsProxyQueue) Stats() WSProxyStats {
+	return WSProxyStats{
+		FramesForwarded:  q.framesForwarded.Load(),
+		PriorityFrames:   q.priorityFrames.Load(),
+		Keyframes:        q.keyframes.Load(),
+		DeltasDropped:    q.deltasDropped.Load(),
+		OrphanBytesSaved: q.orphanBytesSaved.Load(),
+	}
+}
+
+func (c *PebbleDaemonClient) buildUpstreamWSURL(upstreamPath, rawQuery string) (string, error) {
+	if c.parsedBaseURL == nil {
+		return "", fmt.Errorf("%w: invalid pebble daemon base URL %q", ErrPebbleDaemonUnreachable, c.baseURL)
+	}
+	u := *c.parsedBaseURL
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		u.Scheme = "wss"
+	default:
+		u.Scheme = "ws"
+	}
+	u.Path = upstreamPath
+	u.RawPath = ""
+	u.RawQuery = rawQuery
+	return u.String(), nil
+}
+
+func normalizeOriginHostPort(scheme, hostPort string) string {
+	hostPort = strings.TrimSpace(hostPort)
+	if hostPort == "" {
+		return ""
+	}
+	defPort := "80"
+	if scheme == "https" {
+		defPort = "443"
+	}
+	host, port, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		host = strings.Trim(hostPort, "[]")
+		port = defPort
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	port = strings.TrimSpace(port)
+	if port == "" {
+		port = defPort
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// isSameOriginWSRequest allows native clients without an Origin header, and strictly
+// enforces exact same-origin scheme+host:port matching against r.Host whenever an
+// Origin header is present (matching internal/server/auth.go isSameOriginRequest).
+func isSameOriginWSRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	rawOrigin := strings.TrimSpace(r.Header.Get("Origin"))
+	if rawOrigin == "" {
+		return true
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if reqHost == "" {
+		return false
+	}
+	u, err := url.Parse(rawOrigin)
+	if err != nil {
+		return false
+	}
+	originScheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if originScheme != "http" && originScheme != "https" {
+		return false
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return false
+	}
+	reqScheme := "http"
+	if r.TLS != nil {
+		reqScheme = "https"
+	}
+	if originScheme != reqScheme {
+		return false
+	}
+	return normalizeOriginHostPort(originScheme, u.Host) == normalizeOriginHostPort(reqScheme, reqHost)
+}
+
+// proxyDesktopWebSocket performs a zero-copy / pooled, V2-frame-aware WebSocket
+// proxy between a client connected to pebble-remote-desktop and the linked local
+// Pebble host-daemon.
+func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *http.Request, upstreamPath string) error {
+	if !isSameOriginWSRequest(r) {
+		http.Error(w, "websocket origin not allowed", http.StatusForbidden)
+		return errors.New("bridge: websocket origin not allowed")
+	}
+
+	wsURL, err := c.buildUpstreamWSURL(upstreamPath, r.URL.RawQuery)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("pebble daemon proxy error: %v", err), http.StatusBadGateway)
+		return err
+	}
+
+	upHeaders := http.Header{}
+	if c.token != "" {
+		upHeaders.Set("Authorization", "Bearer "+c.token)
+	}
+	upHeaders.Set(DesktopProxyHopHeader, "1")
+	upHeaders.Set("Origin", c.baseURL)
+	for _, hdr := range []string{"X-Pebble-Client", "X-Pebble-Client-Id", "X-Pebble-Protocol", "User-Agent"} {
+		if val := strings.TrimSpace(r.Header.Get(hdr)); val != "" {
+			upHeaders.Set(hdr, val)
+		}
+	}
+
+	var subprotocols []string
+	for _, raw := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, p := range strings.Split(raw, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				subprotocols = append(subprotocols, p)
+			}
+		}
+	}
+
+	dialCtx, dialCancel := context.WithTimeout(r.Context(), wsProxyDialTimeout)
+	upstreamConn, upResp, dialErr := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		HTTPClient:      c.wsHTTPClient,
+		HTTPHeader:      upHeaders,
+		Subprotocols:    subprotocols,
+		CompressionMode: websocket.CompressionDisabled,
+	})
+	dialCancel()
+	if dialErr != nil {
+		if upResp != nil && upResp.Body != nil {
+			defer upResp.Body.Close()
+			if upResp.StatusCode >= 400 && upResp.StatusCode < 600 {
+				if ct := upResp.Header.Get("Content-Type"); ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				w.WriteHeader(upResp.StatusCode)
+				_, _ = io.Copy(w, io.LimitReader(upResp.Body, 64<<10))
+				return fmt.Errorf("%w: upstream status %d", ErrPebbleDaemonUnreachable, upResp.StatusCode)
+			}
+		}
+		if errors.Is(dialErr, context.Canceled) {
+			return dialErr
+		}
+		http.Error(w, fmt.Sprintf("pebble daemon proxy error: %v", dialErr), http.StatusBadGateway)
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, dialErr)
+	}
+	if upResp != nil && upResp.Body != nil {
+		_ = upResp.Body.Close()
+	}
+
+	var acceptSubprotocols []string
+	if negotiated := strings.TrimSpace(upstreamConn.Subprotocol()); negotiated != "" {
+		acceptSubprotocols = []string{negotiated}
+	}
+	clientConn, acceptErr := websocket.Accept(w, r, &websocket.AcceptOptions{
+		Subprotocols:    acceptSubprotocols,
+		CompressionMode: websocket.CompressionDisabled,
+	})
+	if acceptErr != nil {
+		_ = upstreamConn.Close(websocket.StatusInternalError, "client accept failed")
+		return acceptErr
+	}
+
+	upstreamConn.SetReadLimit(wsProxyReadLimitBytes)
+	clientConn.SetReadLimit(wsProxyReadLimitBytes)
+
+	kind := classifyWSProxyKind(upstreamPath)
+	writeTimeout := wsProxyVideoWriteTimeout
+	switch kind {
+	case wsProxyKindControl:
+		writeTimeout = wsProxyControlWriteTimeout
+	case wsProxyKindAudio:
+		writeTimeout = wsProxyAudioWriteTimeout
+	}
+
+	sessionCtx, sessionCancel := context.WithCancel(r.Context())
+	defer sessionCancel()
+
+	// Downstream queue: upstream (host-daemon) -> client (PebbleRemoteDesktop.app).
+	// Uses V2 frame-aware scheduling (HID/text > CodecConfig > IDR > bounded deltas).
+	downQ := newWSProxyQueue(kind)
+	// Upstream queue: client -> upstream (HID/control/PLI/ping; always strict priority).
+	upQ := newWSProxyQueue(wsProxyKindControl)
+
+	var lastPLINano atomic.Int64
+	sendPLI := func() {
+		now := time.Now().UnixNano()
+		prev := lastPLINano.Load()
+		if now-prev < wsProxyPLIMinInterval.Nanoseconds() {
+			return
+		}
+		if !lastPLINano.CompareAndSwap(prev, now) {
+			return
+		}
+		buf := acquireWSFrameBuf()
+		_, _ = buf.Write(pliRequestPayload)
+		upQ.Enqueue(websocket.MessageText, buf)
+	}
+
+	var (
+		closeOnce sync.Once
+		wg        sync.WaitGroup
+	)
+	shutdown := func() {
+		closeOnce.Do(func() {
+			sessionCancel()
+			downQ.Close()
+			upQ.Close()
+			_ = clientConn.Close(websocket.StatusNormalClosure, "")
+			_ = upstreamConn.Close(websocket.StatusNormalClosure, "")
+		})
+	}
+	defer shutdown()
+
+	// 1. Upstream reader: continuously drains 127.0.0.1:3789 without ever blocking on client writes.
+	// On EOF/close, marks downQ EOF so the downstream writer drains any final queued messages
+	// (e.g. terminal error frames or echo replies) before closing clientConn.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer downQ.MarkEOF()
+		for {
+			msgType, buf, err := readWSMessagePooled(sessionCtx, upstreamConn)
+			if err != nil {
+				return
+			}
+			if needPLI := downQ.Enqueue(msgType, buf); needPLI {
+				sendPLI()
+			}
+		}
+	}()
+
+	// 2. Downstream writer: strictly pops priority > CodecConfig > IDR > deltas and writes to client.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer shutdown()
+		for {
+			for {
+				item, ok := downQ.PopNext()
+				if !ok {
+					break
+				}
+				wCtx, wCancel := context.WithTimeout(sessionCtx, writeTimeout)
+				err := clientConn.Write(wCtx, item.msgType, item.buf.Bytes())
+				wCancel()
+				releaseWSFrameBuf(item.buf)
+				if err != nil {
+					return
+				}
+			}
+			if downQ.IsEOF() {
+				return
+			}
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-downQ.Notify():
+			}
+		}
+	}()
+
+	// 3. Client reader: immediately forwards HID/control/PLI/ping from client to upQ.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer shutdown()
+		for {
+			msgType, buf, err := readWSMessagePooled(sessionCtx, clientConn)
+			if err != nil {
+				return
+			}
+			upQ.Enqueue(msgType, buf)
+		}
+	}()
+
+	// 4. Upstream writer: flushes client HID/control/PLI messages immediately to 127.0.0.1:3789.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer shutdown()
+		for {
+			for {
+				item, ok := upQ.PopNext()
+				if !ok {
+					break
+				}
+				wCtx, wCancel := context.WithTimeout(sessionCtx, wsProxyControlWriteTimeout)
+				err := upstreamConn.Write(wCtx, item.msgType, item.buf.Bytes())
+				wCancel()
+				releaseWSFrameBuf(item.buf)
+				if err != nil {
+					return
+				}
+			}
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-upQ.Notify():
+			}
+		}
+	}()
+
+	// 5. Keepalive ping loop: detects half-open TCP drops and keeps long 10+ minute sessions healthy.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(wsProxyKeepaliveInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-ticker.C:
+				pCtx, pCancel := context.WithTimeout(sessionCtx, wsProxyPingTimeout)
+				errUp := upstreamConn.Ping(pCtx)
+				errClient := clientConn.Ping(pCtx)
+				pCancel()
+				if errUp != nil || errClient != nil {
+					shutdown()
+					return
+				}
+			}
+		}
+	}()
+
+	wg.Wait()
+	return nil
+}

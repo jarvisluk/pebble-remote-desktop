@@ -32,15 +32,18 @@ const (
 	AppName        = "pebble-remote-desktop"
 	DefaultVersion = "0.1.0"
 
-	localPermsCacheTTL          = 3 * time.Second
-	displaysCacheTTL            = 3 * time.Second
-	infoCacheTTL                = 2 * time.Second
-	bootstrapCacheTTL           = 1 * time.Second
-	peersRespCacheTTL           = 1 * time.Second
-	frameFreshTTL               = 100 * time.Millisecond
-	frameStaleTTL               = 500 * time.Millisecond
-	maxFrameCacheItems          = 64
-	defaultSlowHTTPAPIThreshold = 500 * time.Millisecond
+	localPermsCacheTTL              = 3 * time.Second
+	displaysCacheTTL                = 3 * time.Second
+	infoCacheTTL                    = 2 * time.Second
+	bootstrapCacheTTL               = 1 * time.Second
+	peersRespCacheTTL               = 1 * time.Second
+	frameFreshTTL                   = 100 * time.Millisecond
+	frameStaleTTL                   = 500 * time.Millisecond
+	activeStreamFrameMaxAge         = 5 * time.Minute
+	otherTargetActiveStreamFreshTTL = 10 * time.Second
+	otherTargetActiveStreamStaleTTL = 30 * time.Second
+	maxFrameCacheItems              = 64
+	defaultSlowHTTPAPIThreshold     = 500 * time.Millisecond
 )
 
 type flightCall[V any] struct {
@@ -153,9 +156,16 @@ func (k frameCacheKey) flightKey() string {
 
 type cachedFrameEntry struct {
 	jpeg       []byte
+	storedAt   int64
 	freshUntil int64
 	staleUntil int64
 	refreshing atomic.Bool
+}
+
+type activeStreamEntry struct {
+	cancel context.CancelFunc
+	target string
+	mode   string
 }
 
 type infoResponse struct {
@@ -264,10 +274,12 @@ type Server struct {
 
 	healthJSON []byte
 
-	activeStreamsMu    sync.Mutex
-	activeStreams      map[uint64]context.CancelFunc
-	activeStreamsCount atomic.Int64
-	nextStreamID       uint64
+	activeStreamsMu     sync.Mutex
+	activeStreams       map[uint64]activeStreamEntry
+	activeStreamTargets map[string]int
+	activeStreamsCount  atomic.Int64
+	activeVideoStreams  atomic.Int64
+	nextStreamID        uint64
 
 	frameCacheMu sync.RWMutex
 	frameCache   map[frameCacheKey]*cachedFrameEntry
@@ -535,13 +547,31 @@ func (s *Server) invalidatePermissionsCache() {
 }
 
 func (s *Server) registerActiveStream(cancel context.CancelFunc) uint64 {
+	return s.registerActiveStreamForTarget("", "", cancel)
+}
+
+func (s *Server) registerActiveStreamForTarget(target, mode string, cancel context.CancelFunc) uint64 {
+	normTarget := strings.TrimSpace(target)
 	s.activeStreamsMu.Lock()
 	if s.activeStreams == nil {
-		s.activeStreams = make(map[uint64]context.CancelFunc)
+		s.activeStreams = make(map[uint64]activeStreamEntry)
 	}
 	s.nextStreamID++
 	id := s.nextStreamID
-	s.activeStreams[id] = cancel
+	s.activeStreams[id] = activeStreamEntry{
+		cancel: cancel,
+		target: normTarget,
+		mode:   mode,
+	}
+	if mode == "video" {
+		if s.activeStreamTargets == nil {
+			s.activeStreamTargets = make(map[string]int, 4)
+		}
+		if normTarget != "" {
+			s.activeStreamTargets[normTarget]++
+		}
+		s.activeVideoStreams.Add(1)
+	}
 	s.activeStreamsCount.Store(int64(len(s.activeStreams)))
 	s.activeStreamsMu.Unlock()
 	return id
@@ -549,11 +579,39 @@ func (s *Server) registerActiveStream(cancel context.CancelFunc) uint64 {
 
 func (s *Server) unregisterActiveStream(id uint64) {
 	s.activeStreamsMu.Lock()
-	if _, ok := s.activeStreams[id]; ok {
+	if entry, ok := s.activeStreams[id]; ok {
 		delete(s.activeStreams, id)
+		if entry.mode == "video" {
+			if entry.target != "" && s.activeStreamTargets != nil {
+				if n := s.activeStreamTargets[entry.target] - 1; n <= 0 {
+					delete(s.activeStreamTargets, entry.target)
+				} else {
+					s.activeStreamTargets[entry.target] = n
+				}
+			}
+			s.activeVideoStreams.Add(-1)
+		}
 		s.activeStreamsCount.Store(int64(len(s.activeStreams)))
 	}
 	s.activeStreamsMu.Unlock()
+}
+
+func (s *Server) hasActiveVideoStreamForTarget(target string) bool {
+	if s.activeVideoStreams.Load() <= 0 {
+		return false
+	}
+	normTarget := strings.TrimSpace(target)
+	if normTarget == "" {
+		normTarget = "local"
+	}
+	s.activeStreamsMu.Lock()
+	active := s.activeStreamTargets[normTarget] > 0
+	s.activeStreamsMu.Unlock()
+	return active
+}
+
+func (s *Server) hasAnyActiveVideoStream() bool {
+	return s.activeVideoStreams.Load() > 0
 }
 
 func (s *Server) disconnectActiveStreams() int {
@@ -563,16 +621,22 @@ func (s *Server) disconnectActiveStreams() int {
 	s.activeStreamsMu.Lock()
 	if len(s.activeStreams) == 0 {
 		s.activeStreamsCount.Store(0)
+		s.activeVideoStreams.Store(0)
+		clear(s.activeStreamTargets)
 		s.activeStreamsMu.Unlock()
 		return 0
 	}
 	old := s.activeStreams
 	s.activeStreams = nil
+	clear(s.activeStreamTargets)
 	s.activeStreamsCount.Store(0)
+	s.activeVideoStreams.Store(0)
 	s.activeStreamsMu.Unlock()
 
-	for _, fn := range old {
-		fn()
+	for _, entry := range old {
+		if entry.cancel != nil {
+			entry.cancel()
+		}
 	}
 	return len(old)
 }

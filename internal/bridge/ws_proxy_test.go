@@ -1,0 +1,491 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+)
+
+func makeV2TestFrame(msgType, codec, flags uint8, seq uint32, payloadSize int) *bytes.Buffer {
+	buf := acquireWSFrameBuf()
+	raw := make([]byte, v2.FrameHeaderLen+payloadSize)
+	_ = v2.EncodeFrameHeader(raw[:v2.FrameHeaderLen], v2.FrameHeader{
+		Version:    v2.WireVersion,
+		MsgType:    msgType,
+		Codec:      codec,
+		Flags:      flags,
+		Seq:        seq,
+		PayloadLen: uint32(payloadSize),
+		Width:      1920,
+		Height:     1080,
+	})
+	for i := v2.FrameHeaderLen; i < len(raw); i++ {
+		raw[i] = byte(seq)
+	}
+	_, _ = buf.Write(raw)
+	return buf
+}
+
+func makeTextTestBuf(s string) *bytes.Buffer {
+	buf := acquireWSFrameBuf()
+	_, _ = buf.WriteString(s)
+	return buf
+}
+
+func TestWSProxyQueuePriorityAndDropToIDR(t *testing.T) {
+	q := newWSProxyQueue(wsProxyKindVideo)
+	defer q.Close()
+
+	// Enqueue CodecConfig, IDR, and a text control message:
+	// Priority order MUST be: Text/HID > CodecConfig > IDR > Deltas.
+	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgCodecConfig, v2.CodecHEVC, 0, 1, 64))
+	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, v2.FlagKey, 2, 1024))
+	q.Enqueue(websocket.MessageText, makeTextTestBuf(`{"type":"pong","ts":42}`))
+
+	// 1. Text control/pong must preempt CodecConfig and IDR.
+	item, ok := q.PopNext()
+	if !ok || item.msgType != websocket.MessageText || item.buf.String() != `{"type":"pong","ts":42}` {
+		t.Fatalf("expected text pong first, got ok=%v type=%v data=%q", ok, item.msgType, item.buf.String())
+	}
+	releaseWSFrameBuf(item.buf)
+
+	// 2. CodecConfig must NOT be overwritten by IDR and must be popped before IDR.
+	item, ok = q.PopNext()
+	if !ok || item.msgType != websocket.MessageBinary || item.buf.Bytes()[1] != v2.MsgCodecConfig {
+		t.Fatalf("expected CodecConfig second, got ok=%v msgType=%v v2Type=0x%02x", ok, item.msgType, item.buf.Bytes()[1])
+	}
+	releaseWSFrameBuf(item.buf)
+
+	// 3. IDR keyframe popped third.
+	item, ok = q.PopNext()
+	if !ok || item.msgType != websocket.MessageBinary || item.buf.Bytes()[1] != v2.MsgVideoFrame || (item.buf.Bytes()[3]&v2.FlagKey) == 0 {
+		t.Fatalf("expected IDR keyframe third, got ok=%v", ok)
+	}
+	releaseWSFrameBuf(item.buf)
+
+	// 4. Fill delta cap and overflow -> must drop stale deltas, return needPLI=true, and skip orphaned deltas until next IDR.
+	var sawPLI bool
+	for seq := uint32(10); seq < 20; seq++ {
+		if q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, seq, 512)) {
+			sawPLI = true
+		}
+	}
+	if !sawPLI {
+		t.Fatalf("expected delta overflow to trigger needPLI=true")
+	}
+	if _, ok := q.PopNext(); ok {
+		t.Fatalf("expected queue to be empty while awaitingIDR")
+	}
+
+	// Next IDR clears awaitingIDR and is delivered immediately.
+	if q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, v2.FlagKey, 21, 2048)) {
+		t.Fatalf("IDR must not request PLI")
+	}
+	item, ok = q.PopNext()
+	if !ok || (item.buf.Bytes()[3]&v2.FlagKey) == 0 {
+		t.Fatalf("expected recovery IDR after awaitingIDR, got ok=%v", ok)
+	}
+	releaseWSFrameBuf(item.buf)
+
+	stats := q.Stats()
+	if stats.DeltasDropped != 10 {
+		t.Fatalf("DeltasDropped = %d, want 10", stats.DeltasDropped)
+	}
+	if stats.OrphanBytesSaved == 0 {
+		t.Fatalf("expected OrphanBytesSaved > 0")
+	}
+}
+
+func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
+	pliForUpstream := make(chan struct{}, 1)
+	pliObservedByTest := make(chan struct{}, 1)
+	releaseUpstream := make(chan struct{})
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		conn.SetReadLimit(wsProxyReadLimitBytes)
+
+		ctx := r.Context()
+		// Read PLI requests from proxy.
+		go func() {
+			for {
+				mt, data, err := conn.Read(ctx)
+				if err != nil {
+					return
+				}
+				if mt == websocket.MessageText && strings.Contains(string(data), "request_keyframe") {
+					select {
+					case pliForUpstream <- struct{}{}:
+					default:
+					}
+					select {
+					case pliObservedByTest <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}()
+
+		// Blast CodecConfig + IDR + 80 large delta P-frames to saturate client socket & trigger drop-to-IDR.
+		sendFrame := func(msgType, flags uint8, seq uint32, payloadSize int) error {
+			buf := makeV2TestFrame(msgType, v2.CodecHEVC, flags, seq, payloadSize)
+			defer releaseWSFrameBuf(buf)
+			return conn.Write(ctx, websocket.MessageBinary, buf.Bytes())
+		}
+		_ = sendFrame(v2.MsgCodecConfig, 0, 1, 64)
+		_ = sendFrame(v2.MsgVideoFrame, v2.FlagKey, 2, 16<<10)
+		for seq := uint32(3); seq <= 82; seq++ {
+			if err := sendFrame(v2.MsgVideoFrame, 0, seq, 32<<10); err != nil {
+				return
+			}
+		}
+
+		// Wait until proxy triggers PLI or test releases.
+		select {
+		case <-pliForUpstream:
+			_ = sendFrame(v2.MsgVideoFrame, v2.FlagKey, 100, 1024)
+			_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"pong","ts":999}`))
+		case <-releaseUpstream:
+		case <-ctx.Done():
+			return
+		}
+		<-ctx.Done()
+	}))
+	defer upstream.Close()
+	defer close(releaseUpstream)
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL: upstream.URL,
+		Token:   "soak-tok",
+	})
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = client.ProxyDesktopRequest(w, r, "/api/desktop/v2/video/ws")
+	}))
+	defer proxySrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(proxySrv.URL, "http") + "/ws/desktop/v2?target=host:mac-mini"
+	conn, resp, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial proxy failed: %v", err)
+	}
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+	conn.SetReadLimit(wsProxyReadLimitBytes)
+
+	// Wait until upstream observes the proxy's PLI (proving backpressure triggered drop-to-IDR
+	// while the client wasn't reading yet).
+	select {
+	case <-pliObservedByTest:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for proxy PLI under backpressure")
+	}
+
+	// Drain until we see the recovery IDR (seq=100) and priority pong; count total delta frames received.
+	var (
+		deltasReceived int
+		gotRecoveryIDR bool
+		gotPong        bool
+	)
+	for !(gotRecoveryIDR && gotPong) {
+		mt, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read failed (deltas=%d idr=%v pong=%v): %v", deltasReceived, gotRecoveryIDR, gotPong, err)
+		}
+		if mt == websocket.MessageText {
+			var msg map[string]any
+			if json.Unmarshal(data, &msg) == nil && msg["type"] == "pong" {
+				gotPong = true
+			}
+			continue
+		}
+		hdr, _, err := v2.DecodeFrame(data)
+		if err != nil {
+			t.Fatalf("DecodeFrame failed: %v", err)
+		}
+		if hdr.MsgType == v2.MsgVideoFrame && (hdr.Flags&v2.FlagKey) == 0 {
+			deltasReceived++
+		}
+		if hdr.MsgType == v2.MsgVideoFrame && (hdr.Flags&v2.FlagKey) != 0 && hdr.Seq == 100 {
+			gotRecoveryIDR = true
+		}
+	}
+
+	if deltasReceived >= 80 {
+		t.Fatalf("expected stale deltas to be dropped under backpressure, but received %d/80", deltasReceived)
+	}
+}
+
+func TestWSProxySustainedHighRateSoakZeroGoroutineLeak(t *testing.T) {
+	const (
+		totalVideoFrames = 600 // Equivalent to 10s @ 60fps burst at full speed
+		totalControlMsgs = 120
+	)
+
+	var upstreamReceivedHID atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		conn.SetReadLimit(wsProxyReadLimitBytes)
+
+		ctx := r.Context()
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mt, data, err := conn.Read(ctx)
+				if err != nil {
+					return
+				}
+				if mt == websocket.MessageText && strings.Contains(string(data), "hid") {
+					upstreamReceivedHID.Add(1)
+					_ = conn.Write(ctx, websocket.MessageText, data)
+				}
+			}
+		}()
+
+		for i := uint32(1); i <= totalVideoFrames; i++ {
+			msgType := v2.MsgVideoFrame
+			flags := uint8(0)
+			if i == 1 {
+				msgType = v2.MsgCodecConfig
+			} else if i%60 == 2 {
+				flags = v2.FlagKey
+			}
+			buf := makeV2TestFrame(msgType, v2.CodecHEVC, flags, i, 8<<10)
+			err := conn.Write(ctx, websocket.MessageBinary, buf.Bytes())
+			releaseWSFrameBuf(buf)
+			if err != nil {
+				break
+			}
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"done"}`))
+		wg.Wait()
+	}))
+	defer upstream.Close()
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL: upstream.URL,
+		Token:   "soak-tok",
+	})
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = client.ProxyDesktopRequest(w, r, "/api/desktop/v2/video/ws")
+	}))
+	defer proxySrv.Close()
+
+	// Stabilize baseline goroutine count.
+	runtime.GC()
+	runtime.Gosched()
+	baseGoroutines := runtime.NumGoroutine()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(proxySrv.URL, "http") + "/ws/desktop/v2?target=host:mac-mini"
+	conn, resp, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial proxy failed: %v", err)
+	}
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	conn.SetReadLimit(wsProxyReadLimitBytes)
+
+	// Concurrently write HID/control messages upstream while reading video downstream.
+	var writeWG sync.WaitGroup
+	writeWG.Add(1)
+	go func() {
+		defer writeWG.Done()
+		for i := 0; i < totalControlMsgs; i++ {
+			if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hid","seq":1}`)); err != nil {
+				return
+			}
+		}
+	}()
+
+	var (
+		binCount  int
+		hidEchoes int
+		sawDone   bool
+	)
+	for !(sawDone && hidEchoes >= totalControlMsgs) {
+		mt, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("soak read failed (bin=%d hid=%d done=%v): %v", binCount, hidEchoes, sawDone, err)
+		}
+		if mt == websocket.MessageBinary {
+			binCount++
+			continue
+		}
+		s := string(data)
+		if strings.Contains(s, `"done"`) {
+			sawDone = true
+		} else if strings.Contains(s, `"hid"`) {
+			hidEchoes++
+		}
+	}
+	writeWG.Wait()
+	_ = conn.Close(websocket.StatusNormalClosure, "soak complete")
+
+	if binCount == 0 {
+		t.Fatalf("expected binary video frames forwarded during soak, got 0")
+	}
+	if upstreamReceivedHID.Load() != totalControlMsgs {
+		t.Fatalf("upstreamReceivedHID = %d, want %d", upstreamReceivedHID.Load(), totalControlMsgs)
+	}
+
+	// Wait briefly for proxy goroutines to exit cleanly and check for leaks.
+	deadline := time.Now().Add(2 * time.Second)
+	pollTicker := time.NewTicker(10 * time.Millisecond)
+	defer pollTicker.Stop()
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		if runtime.NumGoroutine() <= baseGoroutines+4 {
+			break
+		}
+		<-pollTicker.C
+	}
+	afterGoroutines := runtime.NumGoroutine()
+	if afterGoroutines > baseGoroutines+6 {
+		t.Fatalf("potential goroutine leak after WS proxy close: before=%d after=%d", baseGoroutines, afterGoroutines)
+	}
+}
+
+func TestWSProxyOriginValidationBeforeUpstreamDial(t *testing.T) {
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"ok"}`))
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL: upstream.URL,
+		Token:   "origin-tok",
+	})
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = client.ProxyDesktopRequest(w, r, "/api/desktop/v2/video/ws")
+	}))
+	defer proxySrv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(proxySrv.URL, "http") + "/ws/desktop/v2?target=host:mac-mini"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Cross-origin Origin must be rejected with 403 Forbidden WITHOUT dialing upstream.
+	_, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Origin": []string{"https://evil.example"},
+		},
+	})
+	if err == nil {
+		t.Fatalf("expected cross-origin WS upgrade to fail, but it succeeded")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		code := 0
+		if resp != nil {
+			code = resp.StatusCode
+		}
+		t.Fatalf("cross-origin status = %d, want 403 Forbidden (err=%v)", code, err)
+	}
+	if resp.Body != nil {
+		resp.Body.Close()
+	}
+	if hits := upstreamHits.Load(); hits != 0 {
+		t.Fatalf("upstream was dialed %d times on rejected cross-origin upgrade, want 0", hits)
+	}
+
+	// 2. Empty Origin (native clients) must succeed.
+	connEmpty, respEmpty, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("empty Origin WS dial failed: %v", err)
+	}
+	if respEmpty != nil && respEmpty.Body != nil {
+		respEmpty.Body.Close()
+	}
+	mt, data, err := connEmpty.Read(ctx)
+	if err != nil || mt != websocket.MessageText || string(data) != `{"type":"ok"}` {
+		t.Fatalf("empty Origin read = (%v, %q, %v), want ok", mt, string(data), err)
+	}
+	_ = connEmpty.Close(websocket.StatusNormalClosure, "done")
+
+	// 3. Same-origin Origin must succeed.
+	connSame, respSame, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Origin": []string{proxySrv.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("same-origin WS dial failed: %v", err)
+	}
+	if respSame != nil && respSame.Body != nil {
+		respSame.Body.Close()
+	}
+	mt, data, err = connSame.Read(ctx)
+	if err != nil || mt != websocket.MessageText || string(data) != `{"type":"ok"}` {
+		t.Fatalf("same-origin read = (%v, %q, %v), want ok", mt, string(data), err)
+	}
+	_ = connSame.Close(websocket.StatusNormalClosure, "done")
+
+	if hits := upstreamHits.Load(); hits != 2 {
+		t.Fatalf("expected 2 upstream dials (empty + same-origin), got %d", hits)
+	}
+}
+
+func BenchmarkWSProxyQueueEnqueuePop(b *testing.B) {
+	q := newWSProxyQueue(wsProxyKindVideo)
+	defer q.Close()
+
+	rawDelta := make([]byte, v2.FrameHeaderLen+4096)
+	_ = v2.EncodeFrameHeader(rawDelta[:v2.FrameHeaderLen], v2.FrameHeader{
+		Version:    v2.WireVersion,
+		MsgType:    v2.MsgVideoFrame,
+		Codec:      v2.CodecHEVC,
+		Flags:      0,
+		Seq:        1,
+		PayloadLen: 4096,
+		Width:      1920,
+		Height:     1080,
+	})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		buf := acquireWSFrameBuf()
+		_, _ = buf.Write(rawDelta)
+		q.Enqueue(websocket.MessageBinary, buf)
+		if item, ok := q.PopNext(); ok {
+			releaseWSFrameBuf(item.buf)
+		}
+	}
+}

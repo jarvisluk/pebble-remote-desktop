@@ -298,15 +298,14 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 	defer s.bgWG.Done()
 
 	ctx, cancel := context.WithCancel(r.Context())
-	streamID := s.registerActiveStream(cancel)
-	unreg := s.peerSessions.register(requestPeerID(r), cancel)
-
 	target := strings.TrimSpace(r.URL.Query().Get("target"))
 	normTarget := target
 	if normTarget == "" {
 		normTarget = "local"
 	}
 	mode := desktopStreamMode(upstreamPath)
+	streamID := s.registerActiveStreamForTarget(normTarget, mode, cancel)
+	unreg := s.peerSessions.register(requestPeerID(r), cancel)
 	proxied := s.shouldProxyDesktopToPebble(r, target, requireAccessibility)
 	transport := "ws"
 	if proxied {
@@ -610,8 +609,10 @@ func (s *Server) requestLocalPermission(ctx context.Context, opts desktop.Permis
 
 func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	now := time.Now()
+	nowNano := now.UnixNano()
 	entry := &cachedFrameEntry{
 		jpeg:       imgBytes,
+		storedAt:   nowNano,
 		freshUntil: now.Add(frameFreshTTL).UnixNano(),
 		staleUntil: now.Add(frameStaleTTL).UnixNano(),
 	}
@@ -619,9 +620,8 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	if s.frameCache == nil {
 		s.frameCache = make(map[frameCacheKey]*cachedFrameEntry, 8)
 	} else if len(s.frameCache) >= maxFrameCacheItems {
-		nowNano := now.UnixNano()
 		for k, v := range s.frameCache {
-			if nowNano >= v.staleUntil {
+			if nowNano >= v.staleUntil && !s.hasActiveVideoStreamForTarget(k.target) {
 				delete(s.frameCache, k)
 			}
 		}
@@ -631,6 +631,23 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	}
 	s.frameCache[key] = entry
 	s.frameCacheMu.Unlock()
+}
+
+func (s *Server) lookupAnyTargetFrameCacheLocked(normTarget string, frameFnPtr uintptr, now int64, maxAge time.Duration) *cachedFrameEntry {
+	var best *cachedFrameEntry
+	maxAgeNano := maxAge.Nanoseconds()
+	for k, v := range s.frameCache {
+		if k.target != normTarget || k.frameFnPtr != frameFnPtr || v == nil || len(v.jpeg) == 0 {
+			continue
+		}
+		if now-v.storedAt > maxAgeNano {
+			continue
+		}
+		if best == nil || v.storedAt > best.storedAt {
+			best = v
+		}
+	}
+	return best
 }
 
 func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID string, maxWidth, quality int, hasHop bool) ([]byte, error) {
@@ -700,9 +717,58 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UnixNano()
+	activeForTarget := s.hasActiveVideoStreamForTarget(normTarget)
+	anyActiveVideo := activeForTarget || s.hasAnyActiveVideoStream()
+
 	s.frameCacheMu.RLock()
 	entry := s.frameCache[key]
+	if entry == nil && activeForTarget {
+		entry = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, now, activeStreamFrameMaxAge)
+	}
 	s.frameCacheMu.RUnlock()
+
+	// Pause background /api/desktop/frame polling for any target with an active live V2 video
+	// stream so thumbnail captures never contend with the live hardware encoder or QUIC stream.
+	if activeForTarget && entry != nil && now-entry.storedAt <= activeStreamFrameMaxAge.Nanoseconds() {
+		w.Header().Set("X-Pebble-Frame-Throttled", "active-stream")
+		writeJPEGFrame(w, entry.jpeg)
+		return
+	}
+
+	// While another target has an active live V2 video stream, throttle background remote
+	// thumbnail polling (10s fresh / 30s stale) to avoid saturating the local host-daemon or LAN.
+	if !activeForTarget && anyActiveVideo && isRemoteDesktopTarget(target) && entry != nil {
+		age := now - entry.storedAt
+		if age <= otherTargetActiveStreamFreshTTL.Nanoseconds() {
+			w.Header().Set("X-Pebble-Frame-Throttled", "other-active-stream")
+			writeJPEGFrame(w, entry.jpeg)
+			return
+		}
+		if age <= otherTargetActiveStreamStaleTTL.Nanoseconds() {
+			w.Header().Set("X-Pebble-Frame-Throttled", "other-active-stream")
+			writeJPEGFrame(w, entry.jpeg)
+			if entry.refreshing.CompareAndSwap(false, true) {
+				if s.trackBG() {
+					go func(e *cachedFrameEntry, k frameCacheKey) {
+						defer s.bgWG.Done()
+						defer e.refreshing.Store(false)
+						parentCtx := s.closeCtx
+						if parentCtx == nil {
+							parentCtx = context.Background()
+						}
+						bgCtx, cancel := context.WithTimeout(parentCtx, 2*time.Second)
+						defer cancel()
+						if imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop); err == nil && len(imgBytes) > 0 {
+							s.storeFrameCache(k, imgBytes)
+						}
+					}(entry, key)
+				} else {
+					entry.refreshing.Store(false)
+				}
+			}
+			return
+		}
+	}
 
 	if entry != nil {
 		if now < entry.freshUntil {
@@ -734,11 +800,24 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	start := time.Now()
 	imgBytes, err := s.frameFlight.Do(key.flightKey(), func() ([]byte, error) {
+		start := time.Now()
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		defer cancel()
 		img, fetchErr := s.fetchDesktopFrameUncached(fetchCtx, target, windowID, maxWidth, quality, hasHop)
+		if dur := time.Since(start); dur >= slowDesktopFrameThreshold {
+			fields := map[string]string{
+				"target": normTarget,
+				"durMs":  strconv.FormatInt(dur.Milliseconds(), 10),
+				"bytes":  strconv.Itoa(len(img)),
+				"status": "ok",
+			}
+			if fetchErr != nil {
+				fields["status"] = "error"
+				fields["err"] = fetchErr.Error()
+			}
+			s.logDiag("warn", "desktop", fmt.Sprintf("desktop_frame_perf slow frame target=%s (%dms)", normTarget, dur.Milliseconds()), fields)
+		}
 		if fetchErr != nil {
 			return nil, fetchErr
 		}
@@ -747,19 +826,6 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		}
 		return img, nil
 	})
-	if dur := time.Since(start); dur >= slowDesktopFrameThreshold {
-		fields := map[string]string{
-			"target": normTarget,
-			"durMs":  strconv.FormatInt(dur.Milliseconds(), 10),
-			"bytes":  strconv.Itoa(len(imgBytes)),
-			"status": "ok",
-		}
-		if err != nil {
-			fields["status"] = "error"
-			fields["err"] = err.Error()
-		}
-		s.logDiag("warn", "desktop", fmt.Sprintf("desktop_frame_perf slow frame target=%s (%dms)", normTarget, dur.Milliseconds()), fields)
-	}
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error":              err.Error(),
