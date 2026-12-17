@@ -1,5 +1,6 @@
 package com.jarvislu.pebbleremotedesktop.data
 
+import okio.ByteString
 import java.nio.ByteBuffer
 
 /**
@@ -54,6 +55,79 @@ object DesktopV2Wire {
         CODEC_HEVC -> "HEVC"
         CODEC_JPEG -> "JPEG"
         else -> "UNKNOWN"
+    }
+
+    /**
+     * Zero-copy header parser for Okio [ByteString] frames received on the WebSocket thread,
+     * avoiding a full-frame `toByteArray()` copy on every 60fps video frame.
+     */
+    fun parseHeader(bytes: ByteString): DesktopV2FrameHeader? {
+        val totalLen = bytes.size
+        if (totalLen < HEADER_SIZE) return null
+
+        val version = bytes[0].toInt() and 0xFF
+        if (version != WIRE_VERSION) return null
+
+        val msgType = bytes[1].toInt() and 0xFF
+        if (msgType != MSG_CODEC_CONFIG && msgType != MSG_VIDEO_FRAME && msgType != MSG_STILL_JPEG) {
+            return null
+        }
+
+        val codec = bytes[2].toInt() and 0xFF
+        if (codec != CODEC_H264 && codec != CODEC_HEVC && codec != CODEC_JPEG) {
+            return null
+        }
+
+        if (msgType == MSG_STILL_JPEG && codec != CODEC_JPEG) return null
+        if ((msgType == MSG_CODEC_CONFIG || msgType == MSG_VIDEO_FRAME) && codec == CODEC_JPEG) return null
+
+        val flags = bytes[3].toInt() and 0xFF
+        val streamEpoch = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
+        val reserved = ((bytes[6].toInt() and 0xFF) shl 8) or (bytes[7].toInt() and 0xFF)
+        val ptsUs = ((bytes[8].toLong() and 0xFFL) shl 56) or
+            ((bytes[9].toLong() and 0xFFL) shl 48) or
+            ((bytes[10].toLong() and 0xFFL) shl 40) or
+            ((bytes[11].toLong() and 0xFFL) shl 32) or
+            ((bytes[12].toLong() and 0xFFL) shl 24) or
+            ((bytes[13].toLong() and 0xFFL) shl 16) or
+            ((bytes[14].toLong() and 0xFFL) shl 8) or
+            (bytes[15].toLong() and 0xFFL)
+        val seq = ((bytes[16].toLong() and 0xFFL) shl 24) or
+            ((bytes[17].toLong() and 0xFFL) shl 16) or
+            ((bytes[18].toLong() and 0xFFL) shl 8) or
+            (bytes[19].toLong() and 0xFFL)
+        val payloadLen = ((bytes[20].toLong() and 0xFFL) shl 24) or
+            ((bytes[21].toLong() and 0xFFL) shl 16) or
+            ((bytes[22].toLong() and 0xFFL) shl 8) or
+            (bytes[23].toLong() and 0xFFL)
+        if (totalLen.toLong() != HEADER_SIZE.toLong() + payloadLen) return null
+
+        val width = ((bytes[24].toInt() and 0xFF) shl 8) or (bytes[25].toInt() and 0xFF)
+        val height = ((bytes[26].toInt() and 0xFF) shl 8) or (bytes[27].toInt() and 0xFF)
+        if (width <= 0 || height <= 0) return null
+
+        val logicalW = ((bytes[28].toInt() and 0xFF) shl 8) or (bytes[29].toInt() and 0xFF)
+        val logicalH = ((bytes[30].toInt() and 0xFF) shl 8) or (bytes[31].toInt() and 0xFF)
+        val logicalX = (((bytes[32].toInt() and 0xFF) shl 8) or (bytes[33].toInt() and 0xFF)).toShort().toInt()
+        val logicalY = (((bytes[34].toInt() and 0xFF) shl 8) or (bytes[35].toInt() and 0xFF)).toShort().toInt()
+
+        return DesktopV2FrameHeader(
+            version = version,
+            msgType = msgType,
+            codec = codec,
+            flags = flags,
+            streamEpoch = streamEpoch,
+            reserved = reserved,
+            ptsUs = ptsUs,
+            seq = seq,
+            payloadLen = payloadLen,
+            width = width,
+            height = height,
+            logicalW = logicalW,
+            logicalH = logicalH,
+            logicalX = logicalX,
+            logicalY = logicalY,
+        )
     }
 
     fun parseHeader(
@@ -240,6 +314,56 @@ object DesktopV2Wire {
             }
             csd0 to csd1
         }
+    }
+
+    /**
+     * Zero-copy overload converting 4-byte length-prefixed AVCC/HVCC NALUs directly from a
+     * read-only [ByteBuffer] (e.g. `okio.ByteString.asByteBuffer()`) into `dst` without an
+     * intermediate `ByteArray` copy.
+     */
+    fun writeLengthPrefixedAsAnnexB(
+        src: ByteBuffer,
+        offset: Int,
+        length: Int,
+        dst: ByteBuffer,
+    ): Int {
+        if (offset < 0 || length <= 4 || offset + length > src.limit() || dst.remaining() < length) {
+            return -1
+        }
+        val startPos = dst.position()
+        val end = offset + length
+        var pos = offset
+        var count = 0
+        val dup = src.duplicate()
+        while (pos < end) {
+            if (pos + 4 > end) {
+                dst.position(startPos)
+                return -1
+            }
+            val nalLen = ((src.get(pos).toLong() and 0xFFL) shl 24) or
+                ((src.get(pos + 1).toLong() and 0xFFL) shl 16) or
+                ((src.get(pos + 2).toLong() and 0xFFL) shl 8) or
+                (src.get(pos + 3).toLong() and 0xFFL)
+            if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) {
+                dst.position(startPos)
+                return -1
+            }
+            val lenInt = nalLen.toInt()
+            dst.put(0x00.toByte())
+            dst.put(0x00.toByte())
+            dst.put(0x00.toByte())
+            dst.put(0x01.toByte())
+            dup.limit(pos + 4 + lenInt)
+            dup.position(pos + 4)
+            dst.put(dup)
+            pos += 4 + lenInt
+            count += 1
+        }
+        if (count <= 0 || pos != end) {
+            dst.position(startPos)
+            return -1
+        }
+        return length
     }
 
     /**

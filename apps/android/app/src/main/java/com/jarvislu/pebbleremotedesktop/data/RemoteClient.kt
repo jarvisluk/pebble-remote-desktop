@@ -41,6 +41,7 @@ data class V2StreamCallbacks(
     val onControlOpen: () -> Unit = {},
     val onCodecConfig: (DesktopV2FrameHeader, DesktopV2CodecConfig) -> Unit = { _, _ -> },
     val onVideoFrame: (DesktopV2FrameHeader, ByteArray, Int, Int) -> Unit = { _, _, _, _ -> },
+    val onVideoFrameBuffer: ((DesktopV2FrameHeader, java.nio.ByteBuffer, Int, Int) -> Unit)? = null,
     val onStillJpeg: (DesktopV2FrameHeader, ByteArray, Int, Int) -> Unit = { _, _, _, _ -> },
     val onTelemetry: (codec: String?, fps: Int?, bitrateKbps: Int?, width: Int?, height: Int?) -> Unit = { _, _, _, _, _ -> },
     val onRttMs: (Int) -> Unit = {},
@@ -831,10 +832,11 @@ class RemoteClient(
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                         if (connectionGen.get() != gen) return
-                        val raw = bytes.toByteArray()
-                        val header = DesktopV2Wire.parseHeader(raw) ?: return
+                        // Zero-copy header parse directly on Okio ByteString (no full-frame copy)
+                        val header = DesktopV2Wire.parseHeader(bytes) ?: return
                         when (header.msgType) {
                             DesktopV2Wire.MSG_CODEC_CONFIG -> {
+                                val raw = bytes.toByteArray()
                                 val cfg = DesktopV2Wire.parseCodecConfig(
                                     raw,
                                     offset = DesktopV2Wire.HEADER_SIZE,
@@ -844,15 +846,27 @@ class RemoteClient(
                             }
 
                             DesktopV2Wire.MSG_VIDEO_FRAME -> {
-                                callbacks.onVideoFrame(
-                                    header,
-                                    raw,
-                                    DesktopV2Wire.HEADER_SIZE,
-                                    header.payloadLen.toInt(),
-                                )
+                                val bufCallback = callbacks.onVideoFrameBuffer
+                                if (bufCallback != null) {
+                                    bufCallback(
+                                        header,
+                                        bytes.asByteBuffer(),
+                                        DesktopV2Wire.HEADER_SIZE,
+                                        header.payloadLen.toInt(),
+                                    )
+                                } else {
+                                    val raw = bytes.toByteArray()
+                                    callbacks.onVideoFrame(
+                                        header,
+                                        raw,
+                                        DesktopV2Wire.HEADER_SIZE,
+                                        header.payloadLen.toInt(),
+                                    )
+                                }
                             }
 
                             DesktopV2Wire.MSG_STILL_JPEG -> {
+                                val raw = bytes.toByteArray()
                                 callbacks.onStillJpeg(
                                     header,
                                     raw,

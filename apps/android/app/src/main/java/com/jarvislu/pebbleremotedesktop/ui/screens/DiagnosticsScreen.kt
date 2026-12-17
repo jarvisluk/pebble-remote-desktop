@@ -566,9 +566,13 @@ private fun formatUptime(seconds: Long): String {
     }.joinToString(" ")
 }
 
-private fun formatLogTime(tsMs: Long): String {
+private val logTimeFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+}
+
+internal fun formatLogTime(tsMs: Long): String {
     if (tsMs <= 0L) return "--:--:--"
     return runCatching {
-        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(tsMs))
+        logTimeFormatThreadLocal.get()!!.format(Date(tsMs))
     }.getOrDefault("--:--:--")
 }

@@ -1,0 +1,156 @@
+package com.jarvislu.pebbleremotedesktop.data
+
+import com.jarvislu.pebbleremotedesktop.ui.screens.formatLogTime
+import okio.ByteString.Companion.toByteString
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class DesktopV2WirePerfTest {
+
+    private fun buildAvccPayload(nalSize: Int): ByteArray {
+        val payload = ByteArray(4 + nalSize)
+        payload[0] = ((nalSize ushr 24) and 0xFF).toByte()
+        payload[1] = ((nalSize ushr 16) and 0xFF).toByte()
+        payload[2] = ((nalSize ushr 8) and 0xFF).toByte()
+        payload[3] = (nalSize and 0xFF).toByte()
+        for (i in 4 until payload.size) {
+            payload[i] = (i and 0x7F).toByte()
+        }
+        return payload
+    }
+
+    @Test
+    fun zeroCopyByteStringParseAndAnnexBMatchByteArrayBitForBit() {
+        val payload = buildAvccPayload(4096)
+        val header = DesktopV2FrameHeader(
+            msgType = DesktopV2Wire.MSG_VIDEO_FRAME,
+            codec = DesktopV2Wire.CODEC_HEVC,
+            flags = DesktopV2Wire.FLAG_KEY,
+            streamEpoch = 5,
+            ptsUs = 1_000_000L,
+            seq = 123L,
+            payloadLen = payload.size.toLong(),
+            width = 2560,
+            height = 1440,
+            logicalW = 1280,
+            logicalH = 720,
+            logicalX = -1280,
+            logicalY = -360,
+        )
+        val encoded = DesktopV2Wire.encodeFrame(header, payload)
+        val byteString = encoded.toByteString()
+
+        val parsedLegacy = DesktopV2Wire.parseHeader(encoded)
+        val parsedZeroCopy = DesktopV2Wire.parseHeader(byteString)
+        assertNotNull(parsedZeroCopy)
+        assertEquals(parsedLegacy, parsedZeroCopy)
+
+        val dstLegacy = ByteBuffer.allocate(payload.size)
+        val dstZeroCopy = ByteBuffer.allocate(payload.size)
+        val writtenLegacy = DesktopV2Wire.writeLengthPrefixedAsAnnexB(
+            encoded,
+            DesktopV2Wire.HEADER_SIZE,
+            payload.size,
+            dstLegacy,
+        )
+        val writtenZeroCopy = DesktopV2Wire.writeLengthPrefixedAsAnnexB(
+            byteString.asByteBuffer(),
+            DesktopV2Wire.HEADER_SIZE,
+            payload.size,
+            dstZeroCopy,
+        )
+        assertEquals(writtenLegacy, writtenZeroCopy)
+        assertArrayEquals(dstLegacy.array(), dstZeroCopy.array())
+    }
+
+    @Test
+    fun benchmarkZeroCopyV2FramePipelineAndLogTimeFormat() {
+        val payload = buildAvccPayload(256 * 1024)
+        val header = DesktopV2FrameHeader(
+            msgType = DesktopV2Wire.MSG_VIDEO_FRAME,
+            codec = DesktopV2Wire.CODEC_H264,
+            flags = DesktopV2Wire.FLAG_KEY,
+            streamEpoch = 1,
+            ptsUs = 16_666L,
+            seq = 1L,
+            payloadLen = payload.size.toLong(),
+            width = 1920,
+            height = 1080,
+        )
+        val byteString = DesktopV2Wire.encodeFrame(header, payload).toByteString()
+        val dst = ByteBuffer.allocateDirect(payload.size + 64)
+
+        // Warmup
+        repeat(200) {
+            val raw = byteString.toByteArray()
+            val h = DesktopV2Wire.parseHeader(raw)!!
+            dst.clear()
+            DesktopV2Wire.writeLengthPrefixedAsAnnexB(raw, DesktopV2Wire.HEADER_SIZE, h.payloadLen.toInt(), dst)
+            val hz = DesktopV2Wire.parseHeader(byteString)!!
+            dst.clear()
+            DesktopV2Wire.writeLengthPrefixedAsAnnexB(byteString.asByteBuffer(), DesktopV2Wire.HEADER_SIZE, hz.payloadLen.toInt(), dst)
+        }
+
+        val frameIters = 1_500
+        var sink = 0L
+
+        val t0 = System.nanoTime()
+        repeat(frameIters) {
+            val raw = byteString.toByteArray()
+            val h = DesktopV2Wire.parseHeader(raw)!!
+            dst.clear()
+            sink += DesktopV2Wire.writeLengthPrefixedAsAnnexB(raw, DesktopV2Wire.HEADER_SIZE, h.payloadLen.toInt(), dst)
+        }
+        val legacyFrameMs = (System.nanoTime() - t0) / 1_000_000.0
+
+        val t1 = System.nanoTime()
+        repeat(frameIters) {
+            val h = DesktopV2Wire.parseHeader(byteString)!!
+            dst.clear()
+            sink += DesktopV2Wire.writeLengthPrefixedAsAnnexB(byteString.asByteBuffer(), DesktopV2Wire.HEADER_SIZE, h.payloadLen.toInt(), dst)
+        }
+        val zeroCopyFrameMs = (System.nanoTime() - t1) / 1_000_000.0
+
+        // Benchmark log time formatter (10,000 rows)
+        val fmtIters = 10_000
+        val baseTs = 1_766_016_000_000L
+        repeat(500) {
+            SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(baseTs + it * 1000L))
+            formatLogTime(baseTs + it * 1000L)
+        }
+
+        val t2 = System.nanoTime()
+        repeat(fmtIters) {
+            sink += SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(baseTs + it * 1000L)).length
+        }
+        val legacyFmtMs = (System.nanoTime() - t2) / 1_000_000.0
+
+        val t3 = System.nanoTime()
+        repeat(fmtIters) {
+            sink += formatLogTime(baseTs + it * 1000L).length
+        }
+        val cachedFmtMs = (System.nanoTime() - t3) / 1_000_000.0
+
+        println(
+            "[ANDROID BENCH] V2 frame parse+AnnexB ($frameIters x 256KB): " +
+                "before=${"%.2f".format(legacyFrameMs)}ms after=${"%.2f".format(zeroCopyFrameMs)}ms " +
+                "speedup=${"%.2f".format(legacyFrameMs / zeroCopyFrameMs)}x"
+        )
+        println(
+            "[ANDROID BENCH] formatLogTime ($fmtIters rows): " +
+                "before=${"%.2f".format(legacyFmtMs)}ms after=${"%.2f".format(cachedFmtMs)}ms " +
+                "speedup=${"%.2f".format(legacyFmtMs / cachedFmtMs)}x"
+        )
+
+        assertTrue(sink > 0L)
+        assertTrue("Expected zero-copy V2 pipeline to be faster", zeroCopyFrameMs < legacyFrameMs)
+        assertTrue("Expected cached ThreadLocal SimpleDateFormat to be faster", cachedFmtMs < legacyFmtMs)
+    }
+}

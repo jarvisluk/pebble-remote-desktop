@@ -925,6 +925,10 @@ class RemoteAppState(
                     if (!isInDesktopSession) return@V2StreamCallbacks
                     videoController.onVideoFrame(header, raw, offset, length)
                 },
+                onVideoFrameBuffer = { header, buffer, offset, length ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
+                    videoController.onVideoFrameBuffer(header, buffer, offset, length)
+                },
                 onStillJpeg = { header, raw, offset, length ->
                     if (!isInDesktopSession) return@V2StreamCallbacks
                     videoController.onStillJpeg(header, raw, offset, length)

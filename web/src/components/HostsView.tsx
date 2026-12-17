@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson, cleanPeerName, formatOSLabel, hasMissingMacOSPermissions } from '../lib/api';
+import { formatShortTime } from '../lib/timeFormat';
 import type { HostInfo, MeshInvite, MeshPeer, PermissionsSummary } from '../types/api';
 import {
   IconClose,
@@ -338,11 +339,7 @@ export function HostsView({
                       {t('hostsInviteUses')}: {activeInvite.usedCount}/{activeInvite.maxUses}
                     </span>
                     <span className="badge mono">
-                      {t('hostsInviteExpires')}:{' '}
-                      {new Date(activeInvite.expiresAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                      {t('hostsInviteExpires')}: {formatShortTime(activeInvite.expiresAt)}
                     </span>
                   </div>
                   <div className="page-actions">

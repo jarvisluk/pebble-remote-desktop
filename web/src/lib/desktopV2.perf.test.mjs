@@ -1,0 +1,235 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+import {
+  CODEC_H264,
+  FLAG_KEY,
+  MSG_VIDEO_FRAME,
+  V2_HEADER_LEN,
+  V2_WIRE_VERSION,
+  createJpegBlob,
+  createV2FrameHeader,
+  normalizeCanvasCoords,
+  parseV2CodecConfig,
+  parseV2Frame,
+  parseV2FrameInto,
+} from './desktopV2.ts';
+import { formatLogTime, formatShortTime } from './timeFormat.ts';
+
+function buildV2Buffer(payloadSize = 65536) {
+  const buf = new ArrayBuffer(V2_HEADER_LEN + payloadSize);
+  const view = new DataView(buf);
+  view.setUint8(0, V2_WIRE_VERSION);
+  view.setUint8(1, MSG_VIDEO_FRAME);
+  view.setUint8(2, CODEC_H264);
+  view.setUint8(3, FLAG_KEY);
+  view.setUint16(4, 3, false);
+  view.setUint32(8, 0, false);
+  view.setUint32(12, 16666, false);
+  view.setUint32(16, 42, false);
+  view.setUint32(20, payloadSize, false);
+  view.setUint16(24, 2560, false);
+  view.setUint16(26, 1440, false);
+  view.setUint16(28, 1280, false);
+  view.setUint16(30, 720, false);
+  view.setInt16(32, -1280, false);
+  view.setInt16(34, -360, false);
+  const bytes = new Uint8Array(buf, V2_HEADER_LEN);
+  bytes.fill(0xab);
+  return buf;
+}
+
+// Legacy baseline implementations for apples-to-apples benchmarking
+function legacyParseV2Frame(buf) {
+  if (buf.byteLength < V2_HEADER_LEN) return null;
+  const view = new DataView(buf);
+  const version = view.getUint8(0);
+  if (version !== V2_WIRE_VERSION) return null;
+  const msgType = view.getUint8(1);
+  const codec = view.getUint8(2);
+  const flags = view.getUint8(3);
+  const streamEpoch = view.getUint16(4, false);
+  const ptsHi = view.getUint32(8, false);
+  const ptsLo = view.getUint32(12, false);
+  const ptsUs = ptsHi * 4294967296 + ptsLo;
+  const seq = view.getUint32(16, false);
+  const payloadLen = view.getUint32(20, false);
+  const width = view.getUint16(24, false);
+  const height = view.getUint16(26, false);
+  const logicalW = view.getUint16(28, false);
+  const logicalH = view.getUint16(30, false);
+  const logicalX = view.getInt16(32, false);
+  const logicalY = view.getInt16(34, false);
+  const payloadEnd = Math.min(buf.byteLength, V2_HEADER_LEN + payloadLen);
+  const payload = new Uint8Array(buf, V2_HEADER_LEN, Math.max(0, payloadEnd - V2_HEADER_LEN));
+  return {
+    header: {
+      version, msgType, codec, flags, streamEpoch, ptsUs, seq, payloadLen,
+      width, height, logicalW, logicalH, logicalX, logicalY,
+    },
+    payload,
+  };
+}
+
+function legacyCreateJpegBlob(current) {
+  const copy = new Uint8Array(current.byteLength);
+  copy.set(current);
+  return new Blob([copy], { type: 'image/jpeg' });
+}
+
+function legacyNormalizeCoords(clientX, clientY, rect) {
+  if (!rect.width || !rect.height) return null;
+  const x = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  const y = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+  return { x: Number(x.toFixed(5)), y: Number(y.toFixed(5)) };
+}
+
+test('parseV2FrameInto matches parseV2Frame bit-for-bit including signed logical coordinates', () => {
+  const buf = buildV2Buffer(1024);
+  const parsed = parseV2Frame(buf);
+  assert.ok(parsed);
+  const out = createV2FrameHeader();
+  const payload = parseV2FrameInto(buf, out);
+  assert.ok(payload);
+  assert.deepEqual(out, parsed.header);
+  assert.equal(out.logicalX, -1280);
+  assert.equal(out.logicalY, -360);
+  assert.equal(payload.byteLength, 1024);
+  assert.equal(payload.buffer, buf);
+});
+
+test('parseV2CodecConfig decodes codec string and description', () => {
+  const codec = new TextEncoder().encode('avc1.640028');
+  const desc = new Uint8Array([1, 2, 3, 4]);
+  const payload = new Uint8Array(1 + codec.length + 2 + desc.length);
+  payload[0] = codec.length;
+  payload.set(codec, 1);
+  payload[1 + codec.length] = 0;
+  payload[2 + codec.length] = desc.length;
+  payload.set(desc, 3 + codec.length);
+
+  const cfg = parseV2CodecConfig(payload);
+  assert.ok(cfg);
+  assert.equal(cfg.codecStr, 'avc1.640028');
+  assert.deepEqual(Array.from(cfg.description), [1, 2, 3, 4]);
+});
+
+test('normalizeCanvasCoords matches legacy toFixed(5) rounding', () => {
+  const rect = { left: 100, top: 50, width: 1280, height: 720 };
+  for (const [cx, cy] of [[100, 50], [740, 410], [512.34, 333.77], [-10, 9999]]) {
+    assert.deepEqual(
+      normalizeCanvasCoords(cx, cy, rect),
+      legacyNormalizeCoords(cx, cy, rect)
+    );
+  }
+});
+
+test('formatLogTime and formatShortTime produce formatted time strings', () => {
+  const ts = Date.UTC(2026, 11, 18, 9, 30, 45);
+  assert.match(formatLogTime(ts), /^\d{2}:\d{2}:\d{2}$/);
+  assert.ok(formatShortTime(ts).length >= 4);
+});
+
+test('benchmarks: web client hot paths', () => {
+  // 1. V2 binary frame header parsing (200k frames)
+  const buf = buildV2Buffer(65536);
+  const out = createV2FrameHeader();
+  const N_PARSE = 200_000;
+  let sink = 0;
+
+  // Warmup
+  for (let i = 0; i < 10_000; i++) {
+    sink += legacyParseV2Frame(buf).header.seq;
+    parseV2FrameInto(buf, out);
+    sink += out.seq;
+  }
+
+  const t0 = performance.now();
+  for (let i = 0; i < N_PARSE; i++) {
+    const r = legacyParseV2Frame(buf);
+    sink += r.header.seq + r.payload.byteLength;
+  }
+  const legacyParseMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  for (let i = 0; i < N_PARSE; i++) {
+    const p = parseV2FrameInto(buf, out);
+    sink += out.seq + p.byteLength;
+  }
+  const fastParseMs = performance.now() - t1;
+
+  // 2. JPEG Blob creation without redundant full-frame copy (2,000 x 512KB frames)
+  const jpegBytes = new Uint8Array(512 * 1024);
+  jpegBytes.fill(0x55);
+  const N_JPEG = 2_000;
+  for (let i = 0; i < 50; i++) {
+    sink += createJpegBlob(jpegBytes).size;
+    sink += legacyCreateJpegBlob(jpegBytes).size;
+  }
+
+  const t3 = performance.now();
+  for (let i = 0; i < N_JPEG; i++) {
+    sink += createJpegBlob(jpegBytes).size;
+  }
+  const fastJpegMs = performance.now() - t3;
+
+  const t2 = performance.now();
+  for (let i = 0; i < N_JPEG; i++) {
+    sink += legacyCreateJpegBlob(jpegBytes).size;
+  }
+  const legacyJpegMs = performance.now() - t2;
+
+  // 3. Cached Intl.DateTimeFormat vs per-row toLocaleTimeString (5,000 log rows)
+  const N_FMT = 5_000;
+  const baseTs = Date.UTC(2026, 11, 18, 9, 0, 0);
+  const t4 = performance.now();
+  for (let i = 0; i < N_FMT; i++) {
+    sink += new Date(baseTs + i * 1000).toLocaleTimeString([], {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).length;
+  }
+  const legacyFmtMs = performance.now() - t4;
+
+  const t5 = performance.now();
+  for (let i = 0; i < N_FMT; i++) {
+    sink += formatLogTime(baseTs + i * 1000).length;
+  }
+  const fastFmtMs = performance.now() - t5;
+
+  // 4. Pointer coordinate normalization (200k mousemove events)
+  const rect = { left: 100, top: 50, width: 1280, height: 720 };
+  const N_COORDS = 200_000;
+  const t6 = performance.now();
+  for (let i = 0; i < N_COORDS; i++) {
+    const c = legacyNormalizeCoords(100 + (i % 1280), 50 + (i % 720), rect);
+    sink += c.x;
+  }
+  const legacyCoordsMs = performance.now() - t6;
+
+  const t7 = performance.now();
+  for (let i = 0; i < N_COORDS; i++) {
+    const c = normalizeCanvasCoords(100 + (i % 1280), 50 + (i % 720), rect);
+    sink += c.x;
+  }
+  const fastCoordsMs = performance.now() - t7;
+
+  assert.ok(sink > 0);
+  console.log(
+    `[WEB BENCH] parseV2Frame (${N_PARSE}): before=${legacyParseMs.toFixed(2)}ms after=${fastParseMs.toFixed(2)}ms speedup=${(legacyParseMs / fastParseMs).toFixed(2)}x`
+  );
+  console.log(
+    `[WEB BENCH] createJpegBlob (${N_JPEG} x 512KB): before=${legacyJpegMs.toFixed(2)}ms after=${fastJpegMs.toFixed(2)}ms speedup=${(legacyJpegMs / fastJpegMs).toFixed(2)}x`
+  );
+  console.log(
+    `[WEB BENCH] formatLogTime (${N_FMT} rows): before=${legacyFmtMs.toFixed(2)}ms after=${fastFmtMs.toFixed(2)}ms speedup=${(legacyFmtMs / fastFmtMs).toFixed(2)}x`
+  );
+  console.log(
+    `[WEB BENCH] normalizeCanvasCoords (${N_COORDS}): before=${legacyCoordsMs.toFixed(2)}ms after=${fastCoordsMs.toFixed(2)}ms speedup=${(legacyCoordsMs / fastCoordsMs).toFixed(2)}x`
+  );
+
+  assert.ok(fastFmtMs < legacyFmtMs, 'cached Intl.DateTimeFormat should be faster');
+  assert.ok(fastCoordsMs < legacyCoordsMs, 'arithmetic coord normalization should be faster');
+});

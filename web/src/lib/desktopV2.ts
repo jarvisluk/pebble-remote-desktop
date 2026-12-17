@@ -44,50 +44,99 @@ export interface V2CodecConfig {
   description: Uint8Array;
 }
 
-export function parseV2Frame(buf: ArrayBuffer): { header: V2FrameHeader; payload: Uint8Array } | null {
-  if (buf.byteLength < V2_HEADER_LEN) return null;
-  const view = new DataView(buf);
-  const version = view.getUint8(0);
+const utf8Decoder = new TextDecoder();
+
+export function createV2FrameHeader(): V2FrameHeader {
+  return {
+    version: 0,
+    msgType: 0,
+    codec: 0,
+    flags: 0,
+    streamEpoch: 0,
+    ptsUs: 0,
+    seq: 0,
+    payloadLen: 0,
+    width: 0,
+    height: 0,
+    logicalW: 0,
+    logicalH: 0,
+    logicalX: 0,
+    logicalY: 0,
+  };
+}
+
+/**
+ * Zero-allocation hot-path parser for 36-byte big-endian Desktop V2 binary frames.
+ * Populates `out` in place and returns a zero-copy Uint8Array subarray for the payload,
+ * avoiding per-frame DataView, header object, and wrapper object allocations.
+ */
+export function parseV2FrameInto(buf: ArrayBuffer, out: V2FrameHeader): Uint8Array | null {
+  const byteLength = buf.byteLength;
+  if (byteLength < V2_HEADER_LEN) return null;
+  const bytes = new Uint8Array(buf);
+  const version = bytes[0];
   if (version !== V2_WIRE_VERSION) return null;
 
-  const msgType = view.getUint8(1);
-  const codec = view.getUint8(2);
-  const flags = view.getUint8(3);
-  const streamEpoch = view.getUint16(4, false);
+  out.version = version;
+  out.msgType = bytes[1];
+  out.codec = bytes[2];
+  out.flags = bytes[3];
+  out.streamEpoch = (bytes[4] << 8) | bytes[5];
   // [6..7] reserved
-  const ptsHi = view.getUint32(8, false);
-  const ptsLo = view.getUint32(12, false);
-  const ptsUs = ptsHi * 4294967296 + ptsLo;
-  const seq = view.getUint32(16, false);
-  const payloadLen = view.getUint32(20, false);
-  const width = view.getUint16(24, false);
-  const height = view.getUint16(26, false);
-  const logicalW = view.getUint16(28, false);
-  const logicalH = view.getUint16(30, false);
-  const logicalX = view.getInt16(32, false);
-  const logicalY = view.getInt16(34, false);
+  const ptsHi = ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
+  const ptsLo = ((bytes[12] << 24) | (bytes[13] << 16) | (bytes[14] << 8) | bytes[15]) >>> 0;
+  out.ptsUs = ptsHi * 4294967296 + ptsLo;
+  out.seq = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+  const payloadLen = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+  out.payloadLen = payloadLen;
+  out.width = (bytes[24] << 8) | bytes[25];
+  out.height = (bytes[26] << 8) | bytes[27];
+  out.logicalW = (bytes[28] << 8) | bytes[29];
+  out.logicalH = (bytes[30] << 8) | bytes[31];
+  out.logicalX = (((bytes[32] << 8) | bytes[33]) << 16) >> 16;
+  out.logicalY = (((bytes[34] << 8) | bytes[35]) << 16) >> 16;
 
-  const payloadEnd = Math.min(buf.byteLength, V2_HEADER_LEN + payloadLen);
-  const payload = new Uint8Array(buf, V2_HEADER_LEN, Math.max(0, payloadEnd - V2_HEADER_LEN));
+  const payloadEnd = byteLength < V2_HEADER_LEN + payloadLen ? byteLength : V2_HEADER_LEN + payloadLen;
+  return bytes.subarray(V2_HEADER_LEN, payloadEnd);
+}
 
+export function parseV2Frame(buf: ArrayBuffer): { header: V2FrameHeader; payload: Uint8Array } | null {
+  const header = createV2FrameHeader();
+  const payload = parseV2FrameInto(buf, header);
+  if (!payload) return null;
+  return { header, payload };
+}
+
+/**
+ * Wraps JPEG bytes into a Blob without an extra intermediate full-frame Uint8Array copy.
+ */
+export function createJpegBlob(bytes: Uint8Array): Blob {
+  const part: BlobPart =
+    bytes.buffer instanceof ArrayBuffer
+      ? (bytes as Uint8Array<ArrayBuffer>)
+      : new Uint8Array(bytes);
+  return new Blob([part], { type: 'image/jpeg' });
+}
+
+/**
+ * Normalizes pointer coordinates against a canvas rect to [0, 1] rounded to 5 decimals
+ * using pure arithmetic (zero string allocations).
+ */
+export function normalizeCanvasCoords(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number }
+): { x: number; y: number } | null {
+  if (!rect.width || !rect.height) return null;
+  let x = (clientX - rect.left) / rect.width;
+  let y = (clientY - rect.top) / rect.height;
+  if (x < 0) x = 0;
+  else if (x > 1) x = 1;
+  if (y < 0) y = 0;
+  else if (y > 1) y = 1;
   return {
-    header: {
-      version,
-      msgType,
-      codec,
-      flags,
-      streamEpoch,
-      ptsUs,
-      seq,
-      payloadLen,
-      width,
-      height,
-      logicalW,
-      logicalH,
-      logicalX,
-      logicalY,
-    },
-    payload,
+    x: Math.round(x * 100000) / 100000,
+    y: Math.round(y * 100000) / 100000,
   };
 }
 
@@ -97,7 +146,7 @@ export function parseV2CodecConfig(payload: Uint8Array): V2CodecConfig | null {
   const codecStrLen = payload[off++];
   if (codecStrLen === 0 || off + codecStrLen + 2 > payload.byteLength) return null;
 
-  const codecStr = new TextDecoder().decode(payload.subarray(off, off + codecStrLen));
+  const codecStr = utf8Decoder.decode(payload.subarray(off, off + codecStrLen));
   off += codecStrLen;
 
   const descLen = (payload[off] << 8) | payload[off + 1];

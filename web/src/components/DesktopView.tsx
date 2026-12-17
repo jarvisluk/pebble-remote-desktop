@@ -4,14 +4,18 @@ import { apiJson, buildWsUrl, getSessionToken, isMacOSPlatform } from '../lib/ap
 import { diagLogger } from '../lib/diagnosticsLogger';
 import {
   CODEC_JPEG,
+  createJpegBlob,
+  createV2FrameHeader,
   getCachedWebCodec,
   MSG_CODEC_CONFIG,
   MSG_STILL_JPEG,
   MSG_VIDEO_FRAME,
-  parseV2Frame,
+  normalizeCanvasCoords,
+  parseV2FrameInto,
   probeBestWebCodec,
   V2WebCodecsDecoder,
   type PreferredCodec,
+  type V2FrameHeader,
 } from '../lib/desktopV2';
 import type {
   AuditEvent,
@@ -78,9 +82,12 @@ export function DesktopView({
   const decoderRef = useRef<V2WebCodecsDecoder | null>(null);
   const inputSeqRef = useRef(0);
   const mouseRafRef = useRef(0);
-  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingMoveRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
+  const v2HeaderRef = useRef<V2FrameHeader>(createV2FrameHeader());
   const frameCounterRef = useRef({ count: 0, lastTick: performance.now() });
   const httpPollRef = useRef<number | null>(null);
+  const httpVisListenerRef = useRef<(() => void) | null>(null);
   const httpAbortRef = useRef<AbortController | null>(null);
   const httpInFlightRef = useRef(false);
   const hasFrameRef = useRef(false);
@@ -240,9 +247,7 @@ export function DesktopView({
       let current: Uint8Array | null = bytes;
       try {
         while (current && !disconnectedRef.current) {
-          const copy = new Uint8Array(current.byteLength);
-          copy.set(current);
-          const blob = new Blob([copy], { type: 'image/jpeg' });
+          const blob = createJpegBlob(current);
           if (typeof createImageBitmap === 'function') {
             const bmp = await createImageBitmap(blob);
             if (!disconnectedRef.current) {
@@ -282,6 +287,10 @@ export function DesktopView({
     if (httpPollRef.current !== null) {
       window.clearInterval(httpPollRef.current);
       httpPollRef.current = null;
+    }
+    if (httpVisListenerRef.current) {
+      document.removeEventListener('visibilitychange', httpVisListenerRef.current);
+      httpVisListenerRef.current = null;
     }
     if (httpAbortRef.current) {
       httpAbortRef.current.abort();
@@ -360,7 +369,7 @@ export function DesktopView({
     const intervalMs = Math.max(160, Math.round(1000 / Math.min(fps, 8)));
 
     const pollOnce = async () => {
-      if (disconnectedRef.current || httpInFlightRef.current) return;
+      if (disconnectedRef.current || httpInFlightRef.current || document.hidden) return;
       httpInFlightRef.current = true;
       const controller = new AbortController();
       httpAbortRef.current = controller;
@@ -401,6 +410,13 @@ export function DesktopView({
 
     pollOnce();
     httpPollRef.current = window.setInterval(pollOnce, intervalMs);
+    const onVisChange = () => {
+      if (!document.hidden) {
+        void pollOnce();
+      }
+    };
+    httpVisListenerRef.current = onVisChange;
+    document.addEventListener('visibilitychange', onVisChange);
   }, [fps, renderJpegBytes, selectedDisplay, target]);
 
   // Connect Video + Control WebSockets with WebCodecs -> JPEG automatic downgrade
@@ -590,14 +606,16 @@ export function DesktopView({
         const buf = ev.data instanceof Blob ? await ev.data.arrayBuffer() : (ev.data as ArrayBuffer);
         if (cancelled || disconnectedRef.current || !(buf instanceof ArrayBuffer) || buf.byteLength === 0) return;
 
-        const parsed = parseV2Frame(buf);
-        if (parsed) {
-          const { header, payload } = parsed;
+        const header = v2HeaderRef.current;
+        const payload = parseV2FrameInto(buf, header);
+        if (payload) {
           if (header.msgType === MSG_STILL_JPEG || header.codec === CODEC_JPEG) {
             void renderJpegBytes(payload);
           } else if (header.msgType === MSG_CODEC_CONFIG) {
             if (decoderRef.current) {
-              const ok = await decoderRef.current.configure(header, payload);
+              // Snapshot header dimensions/epoch since configure() is async
+              const cfgHeader: V2FrameHeader = { ...header };
+              const ok = await decoderRef.current.configure(cfgHeader, payload);
               if (!ok && !cancelled && !disconnectedRef.current) {
                 downgradeToJpeg('Codec configuration unsupported');
               }
@@ -676,11 +694,29 @@ export function DesktopView({
     target,
   ]);
 
-  // Fullscreen listener
+  // Fullscreen & canvas bounding rect cache invalidation
   useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const invalidateRect = () => {
+      canvasRectRef.current = null;
+    };
+    const onFs = () => {
+      canvasRectRef.current = null;
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
     document.addEventListener('fullscreenchange', onFs);
-    return () => document.removeEventListener('fullscreenchange', onFs);
+    window.addEventListener('resize', invalidateRect, { passive: true });
+    window.addEventListener('scroll', invalidateRect, { passive: true, capture: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && canvasRef.current) {
+      ro = new ResizeObserver(invalidateRect);
+      ro.observe(canvasRef.current);
+    }
+    return () => {
+      document.removeEventListener('fullscreenchange', onFs);
+      window.removeEventListener('resize', invalidateRect);
+      window.removeEventListener('scroll', invalidateRect, true);
+      ro?.disconnect();
+    };
   }, []);
 
   const sendControl = useCallback((msg: Record<string, unknown>) => {
@@ -703,26 +739,28 @@ export function DesktopView({
   const getNormCoords = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
-    const x = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    const y = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
-    return { x: Number(x.toFixed(5)), y: Number(y.toFixed(5)) };
+    let rect = canvasRectRef.current;
+    if (!rect) {
+      rect = canvas.getBoundingClientRect();
+      canvasRectRef.current = rect;
+    }
+    return normalizeCanvasCoords(clientX, clientY, rect);
   };
 
   const mapButton = (b: number) => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left');
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const coords = getNormCoords(e.clientX, e.clientY);
-    if (!coords) return;
-    pendingMoveRef.current = coords;
+    pendingMoveRef.current = { clientX: e.clientX, clientY: e.clientY };
     if (!mouseRafRef.current) {
       mouseRafRef.current = requestAnimationFrame(() => {
         mouseRafRef.current = 0;
         const p = pendingMoveRef.current;
         if (p) {
-          sendControl({ type: 'mouse_move', nx: p.x, ny: p.y });
           pendingMoveRef.current = null;
+          const coords = getNormCoords(p.clientX, p.clientY);
+          if (coords) {
+            sendControl({ type: 'mouse_move', nx: coords.x, ny: coords.y });
+          }
         }
       });
     }

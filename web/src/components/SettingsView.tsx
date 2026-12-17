@@ -17,6 +17,7 @@ import {
   runSpeedtestProbe,
   type SpeedtestResult,
 } from '../lib/speedtest';
+import { formatLogTime } from '../lib/timeFormat';
 import type {
   DiagnosticsResponse,
   HostCapabilities,
@@ -619,12 +620,7 @@ export function SettingsView({
           ) : (
             <div className="diag-logs-list mono">
               {debugLogs.map((entry) => {
-                const timeStr = new Date(entry.ts).toLocaleTimeString([], {
-                  hour12: false,
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                });
+                const timeStr = formatLogTime(entry.ts);
                 const fieldEntries = entry.fields ? Object.entries(entry.fields) : [];
                 return (
                   <div key={`${entry.seq}-${entry.ts}`} className={`diag-log-row diag-log-${entry.level}`}>

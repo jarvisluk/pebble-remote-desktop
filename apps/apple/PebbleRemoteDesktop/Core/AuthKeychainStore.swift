@@ -11,9 +11,11 @@ final class AuthKeychainStore: @unchecked Sendable {
     private let legacySessionTokenKey = "pebble.remoteDesktop.meshSessionToken"
     private let legacyHostURLKey = "pebble.remoteDesktop.hostURL"
     private let legacyGlobalSessionAccount = "session.token.default"
+    private let migrationDoneDefaultsKey = "pebble.remoteDesktop.authMigratedV1"
 
     private let cacheLock = NSLock()
     private var tokenCache: [String: String?] = [:]
+    private var hasMigratedInProcess = false
 
     private init() {
         migrateLegacyTokenIfNeeded()
@@ -54,7 +56,20 @@ final class AuthKeychainStore: @unchecked Sendable {
     // MARK: - Legacy Migration
 
     func migrateLegacyTokenIfNeeded() {
+        cacheLock.lock()
+        if hasMigratedInProcess {
+            cacheLock.unlock()
+            return
+        }
+        hasMigratedInProcess = true
+        cacheLock.unlock()
+
         let defaults = UserDefaults.standard
+        let hasLegacyDefaultsToken = defaults.object(forKey: legacySessionTokenKey) != nil
+        if defaults.bool(forKey: migrationDoneDefaultsKey) && !hasLegacyDefaultsToken {
+            return
+        }
+
         let savedHost = defaults.string(forKey: legacyHostURLKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -65,7 +80,7 @@ final class AuthKeychainStore: @unchecked Sendable {
            readString(account: account) == nil {
             writeString(legacy, account: account)
         }
-        if defaults.object(forKey: legacySessionTokenKey) != nil {
+        if hasLegacyDefaultsToken {
             defaults.removeObject(forKey: legacySessionTokenKey)
         }
 
@@ -77,6 +92,7 @@ final class AuthKeychainStore: @unchecked Sendable {
             writeString(legacyGlobal, account: account)
         }
         deleteItem(account: legacyGlobalSessionAccount)
+        defaults.set(true, forKey: migrationDoneDefaultsKey)
     }
 
     // MARK: - Low-Level SecItem Helpers

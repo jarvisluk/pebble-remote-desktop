@@ -25,6 +25,7 @@ import com.jarvislu.pebbleremotedesktop.data.DesktopV2FrameHeader
 import com.jarvislu.pebbleremotedesktop.data.DesktopV2Wire
 import java.nio.ByteBuffer
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Hardware MediaCodec (HEVC/H.264) + V2 StillJPEG surface controller.
@@ -56,6 +57,10 @@ class DesktopVideoDecoderController {
         attachedView?.enqueueVideoFrame(header, raw, offset, length)
     }
 
+    fun onVideoFrameBuffer(header: DesktopV2FrameHeader, buffer: ByteBuffer, offset: Int, length: Int) {
+        attachedView?.enqueueVideoFrameBuffer(header, buffer, offset, length)
+    }
+
     fun onStillJpeg(header: DesktopV2FrameHeader, raw: ByteArray, offset: Int, length: Int) {
         attachedView?.enqueueStillJpeg(header, raw, offset, length)
     }
@@ -76,23 +81,30 @@ class DesktopVideoDecoderController {
             }.getOrDefault(false)
         }
 
-        internal fun selectHardwareDecoderName(mime: String): String? = runCatching {
-            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-            var fallback: String? = null
-            for (info in list.codecInfos) {
-                if (info.isEncoder) continue
-                if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
-                val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    info.isHardwareAccelerated && !info.isSoftwareOnly
-                } else {
-                    val lower = info.name.lowercase()
-                    !lower.startsWith("omx.google.") && !lower.startsWith("c2.android.")
+        private val hardwareDecoderCache = ConcurrentHashMap<String, String>()
+
+        internal fun selectHardwareDecoderName(mime: String): String? {
+            hardwareDecoderCache[mime]?.let { return it.ifEmpty { null } }
+            val resolved = runCatching {
+                val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                var fallback: String? = null
+                for (info in list.codecInfos) {
+                    if (info.isEncoder) continue
+                    if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+                    val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        info.isHardwareAccelerated && !info.isSoftwareOnly
+                    } else {
+                        val lower = info.name.lowercase()
+                        !lower.startsWith("omx.google.") && !lower.startsWith("c2.android.")
+                    }
+                    if (isHw) return@runCatching info.name
+                    if (fallback == null) fallback = info.name
                 }
-                if (isHw) return@runCatching info.name
-                if (fallback == null) fallback = info.name
-            }
-            fallback
-        }.getOrNull()
+                fallback
+            }.getOrNull()
+            hardwareDecoderCache[mime] = resolved ?: ""
+            return resolved
+        }
     }
 }
 
@@ -117,9 +129,10 @@ internal class HardwareDesktopNativeView(
     private val controller: DesktopVideoDecoderController,
 ) : FrameLayout(context), TextureView.SurfaceTextureListener {
 
-    private data class PendingVideoFrame(
+    private class PendingVideoFrame(
         val header: DesktopV2FrameHeader,
-        val raw: ByteArray,
+        val raw: ByteArray?,
+        val buffer: ByteBuffer?,
         val offset: Int,
         val length: Int,
     )
@@ -165,6 +178,10 @@ internal class HardwareDesktopNativeView(
 
     private var videoW: Int = 0
     private var videoH: Int = 0
+    private var decodeReportedW: Int = 0
+    private var decodeReportedH: Int = 0
+    private var decodeShowingTexture: Boolean = true
+    private val transformMatrix = Matrix()
     private var lastRenderedFrameMs: Long = 0L
     private var lastStallReportedMs: Long = 0L
 
@@ -333,9 +350,16 @@ internal class HardwareDesktopNativeView(
     }
 
     fun enqueueVideoFrame(header: DesktopV2FrameHeader, raw: ByteArray, offset: Int, length: Int) {
-        val frame = PendingVideoFrame(header, raw, offset, length)
+        enqueuePendingVideoFrame(PendingVideoFrame(header, raw = raw, buffer = null, offset = offset, length = length))
+    }
+
+    fun enqueueVideoFrameBuffer(header: DesktopV2FrameHeader, buffer: ByteBuffer, offset: Int, length: Int) {
+        enqueuePendingVideoFrame(PendingVideoFrame(header, raw = null, buffer = buffer, offset = offset, length = length))
+    }
+
+    private fun enqueuePendingVideoFrame(frame: PendingVideoFrame) {
         postDecode {
-            if (header.isKey) {
+            if (frame.header.isKey) {
                 pendingKeyFrame = frame
             }
             if (pendingFrames.size >= 8) {
@@ -378,6 +402,9 @@ internal class HardwareDesktopNativeView(
 
             val w = next.header.width.takeIf { it > 0 } ?: bmp.width
             val h = next.header.height.takeIf { it > 0 } ?: bmp.height
+            decodeShowingTexture = false
+            decodeReportedW = w
+            decodeReportedH = h
             if (isDetached) return
             mainHandler.post {
                 if (isDetached) return@post
@@ -424,6 +451,9 @@ internal class HardwareDesktopNativeView(
             configuredW = w
             configuredH = h
             needKeyframe = true
+            decodeReportedW = w
+            decodeReportedH = h
+            decodeShowingTexture = true
             mainHandler.post {
                 videoW = w
                 videoH = h
@@ -468,12 +498,21 @@ internal class HardwareDesktopNativeView(
                 val inputBuf = activeCodec.getInputBuffer(inIdx)
                 if (inputBuf != null) {
                     inputBuf.clear()
-                    val written = DesktopV2Wire.writeLengthPrefixedAsAnnexB(
-                        frame.raw,
-                        frame.offset,
-                        frame.length,
-                        inputBuf,
-                    )
+                    val written = when {
+                        frame.buffer != null -> DesktopV2Wire.writeLengthPrefixedAsAnnexB(
+                            frame.buffer,
+                            frame.offset,
+                            frame.length,
+                            inputBuf,
+                        )
+                        frame.raw != null -> DesktopV2Wire.writeLengthPrefixedAsAnnexB(
+                            frame.raw,
+                            frame.offset,
+                            frame.length,
+                            inputBuf,
+                        )
+                        else -> -1
+                    }
                     if (written > 0) {
                         val pts = if (frame.header.ptsUs > 0L) {
                             frame.header.ptsUs
@@ -518,20 +557,27 @@ internal class HardwareDesktopNativeView(
                 val h = frame.header.height.takeIf { it > 0 } ?: configuredH
                 val codecLabel = frame.header.codecName
                 val isHeartbeat = frame.header.isIdleHeartbeat
-                mainHandler.post {
-                    if (isDetached) return@post
-                    if (videoW != w || videoH != h) {
-                        videoW = w
-                        videoH = h
-                        updateAspectFitTransform()
+                // Only hop to the main thread when view dimensions or visibility actually change,
+                // avoiding 60fps mainHandler.post + closure allocations on steady-state frames.
+                if (decodeReportedW != w || decodeReportedH != h || !decodeShowingTexture) {
+                    decodeReportedW = w
+                    decodeReportedH = h
+                    decodeShowingTexture = true
+                    mainHandler.post {
+                        if (isDetached) return@post
+                        if (videoW != w || videoH != h) {
+                            videoW = w
+                            videoH = h
+                            updateAspectFitTransform()
+                        }
+                        if (textureView.visibility != View.VISIBLE) {
+                            textureView.visibility = View.VISIBLE
+                            jpegImageView.visibility = View.GONE
+                        }
                     }
-                    if (textureView.visibility != View.VISIBLE) {
-                        textureView.visibility = View.VISIBLE
-                        jpegImageView.visibility = View.GONE
-                    }
-                    checkFrameStall(codecLabel, isHeartbeat)
-                    controller.onFrameRendered?.invoke(w, h, codecLabel, isHeartbeat)
                 }
+                checkFrameStall(codecLabel, isHeartbeat)
+                controller.onFrameRendered?.invoke(w, h, codecLabel, isHeartbeat)
             }
         } catch (t: Throwable) {
             releaseCodecLocked()
@@ -573,9 +619,9 @@ internal class HardwareDesktopNativeView(
             scaleX = videoAspect / viewAspect
             scaleY = 1f
         }
-        val matrix = Matrix()
-        matrix.setScale(scaleX, scaleY, vw / 2f, vh / 2f)
-        textureView.setTransform(matrix)
+        transformMatrix.reset()
+        transformMatrix.setScale(scaleX, scaleY, vw / 2f, vh / 2f)
+        textureView.setTransform(transformMatrix)
     }
 
     private fun nullableBytesEqual(a: ByteArray?, b: ByteArray?): Boolean {

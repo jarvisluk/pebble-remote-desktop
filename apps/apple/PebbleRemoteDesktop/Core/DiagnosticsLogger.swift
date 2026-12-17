@@ -90,7 +90,7 @@ extension RemoteClient: DiagLogTransport {
                 )
             }
         )
-        req.httpBody = try JSONEncoder().encode(payload)
+        req.httpBody = try RemoteClient.sharedJSONEncoder.encode(payload)
         let resp: DiagLogsUploadResponse = try await executeAuthenticatedJSONRequest(req)
         return resp.accepted ?? entries.count
     }

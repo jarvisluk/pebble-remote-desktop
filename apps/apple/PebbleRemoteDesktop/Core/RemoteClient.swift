@@ -33,6 +33,9 @@ enum RemoteConnectionState: Equatable, Sendable {
 /// Pure-Swift iOS/iPadOS client for `pebble-remote-desktop` backed by `PebbleDesktopKit` V2 hardware streaming.
 @MainActor
 final class RemoteClient: ObservableObject {
+    static let sharedJSONDecoder = JSONDecoder()
+    static let sharedJSONEncoder = JSONEncoder()
+
     private static let hostURLDefaultsKey = "pebble.remoteDesktop.hostURL"
     private static let savedHostsDefaultsKey = "pebble.remoteDesktop.savedHosts"
     private static let localPeerIDDefaultsKey = "pebble.remoteDesktop.localPeerID"
@@ -147,13 +150,10 @@ final class RemoteClient: ObservableObject {
         config.waitsForConnectivity = false
         self.session = URLSession(configuration: config)
 
-        // Ensure legacy UserDefaults sessionToken is migrated into Keychain and removed from plaintext.
-        AuthKeychainStore.shared.migrateLegacyTokenIfNeeded()
-
-        // Load saved hosts
+        // Load saved hosts (AuthKeychainStore.shared runs one-time legacy migration in its init)
         var loadedHosts: [SavedHost] = []
         if let data = UserDefaults.standard.data(forKey: Self.savedHostsDefaultsKey),
-           let decoded = try? JSONDecoder().decode([SavedHost].self, from: data) {
+           let decoded = try? Self.sharedJSONDecoder.decode([SavedHost].self, from: data) {
             loadedHosts = decoded
         }
 
@@ -171,7 +171,7 @@ final class RemoteClient: ObservableObject {
 
         // Load local cached RemoteSettings
         if let data = UserDefaults.standard.data(forKey: Self.remoteSettingsDefaultsKey),
-           let decoded = try? JSONDecoder().decode(RemoteSettings.self, from: data) {
+           let decoded = try? Self.sharedJSONDecoder.decode(RemoteSettings.self, from: data) {
             self.remoteSettings = decoded
         } else {
             self.remoteSettings = RemoteSettings()
@@ -200,7 +200,7 @@ final class RemoteClient: ObservableObject {
         self.biometricLockEnabled = UserDefaults.standard.bool(forKey: Self.biometricLockEnabledDefaultsKey)
 
         if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
-           let cached = try? JSONDecoder().decode([MeshPeer].self, from: data) {
+           let cached = try? Self.sharedJSONDecoder.decode([MeshPeer].self, from: data) {
             self.meshPeers = Self.deduplicatedComputerPeers(cached)
         }
 
@@ -481,7 +481,7 @@ final class RemoteClient: ObservableObject {
     }
 
     private func persistSavedHosts() {
-        if let data = try? JSONEncoder().encode(savedHosts) {
+        if let data = try? Self.sharedJSONEncoder.encode(savedHosts) {
             UserDefaults.standard.set(data, forKey: Self.savedHostsDefaultsKey)
         }
     }
@@ -803,7 +803,7 @@ final class RemoteClient: ObservableObject {
     }
 
     private func persistLocalSettings(_ settings: RemoteSettings) {
-        if let data = try? JSONEncoder().encode(settings) {
+        if let data = try? Self.sharedJSONEncoder.encode(settings) {
             UserDefaults.standard.set(data, forKey: Self.remoteSettingsDefaultsKey)
         }
     }
@@ -1081,7 +1081,7 @@ final class RemoteClient: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         // Never attach Authorization header on unauthenticated /api/mesh/join.
-        req.httpBody = try JSONEncoder().encode(payload)
+        req.httpBody = try Self.sharedJSONEncoder.encode(payload)
 
         pendingPairingSASCode = nil
         defer { pendingPairingSASCode = nil }
@@ -1217,7 +1217,7 @@ final class RemoteClient: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = try JSONEncoder().encode(payload)
+        req.httpBody = try Self.sharedJSONEncoder.encode(payload)
 
         pendingPairingSASCode = nil
         pendingPairingHostName = displayName
@@ -1667,7 +1667,7 @@ final class RemoteClient: ObservableObject {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             applyAuthHeader(to: &req)
-            req.httpBody = try? JSONEncoder().encode(LeaveRequest())
+            req.httpBody = try? Self.sharedJSONEncoder.encode(LeaveRequest())
             let urlSession = self.session
             Task.detached(priority: .utility) {
                 _ = try? await urlSession.data(for: req)
@@ -1857,7 +1857,7 @@ final class RemoteClient: ObservableObject {
         pairedPeers = peers
         let computers = Self.deduplicatedComputerPeers(peers)
         meshPeers = computers
-        if let encoded = try? JSONEncoder().encode(computers) {
+        if let encoded = try? Self.sharedJSONEncoder.encode(computers) {
             UserDefaults.standard.set(encoded, forKey: Self.cachedMeshPeersDefaultsKey)
         }
     }
@@ -1990,23 +1990,23 @@ final class RemoteClient: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         applyAuthHeader(to: &req)
-        req.httpBody = try JSONEncoder().encode(body)
+        req.httpBody = try Self.sharedJSONEncoder.encode(body)
         return try await executeRequest(req)
     }
 
     private func resolvedSessionToken(for hostURL: String) -> String? {
         let normalized = Self.normalizeBaseURL(hostURL)
         guard !normalized.isEmpty else { return nil }
+        // Check in-memory-cached Keychain token first to avoid synchronous main-thread disk I/O
+        // on every loopback API request; stale loopback tokens auto-refresh on HTTP 401.
+        if let saved = keychain.sessionToken(for: normalized), !saved.isEmpty {
+            return saved
+        }
         if Self.isLoopbackURLString(normalized),
            let liveToken = platformReadLocalHostSessionToken(),
            !liveToken.isEmpty {
-            if keychain.sessionToken(for: normalized) != liveToken {
-                keychain.saveSessionToken(liveToken, for: normalized)
-            }
+            keychain.saveSessionToken(liveToken, for: normalized)
             return liveToken
-        }
-        if let saved = keychain.sessionToken(for: normalized), !saved.isEmpty {
-            return saved
         }
         return nil
     }
@@ -2070,7 +2070,7 @@ final class RemoteClient: ObservableObject {
         if isUnauthorized {
             isUnauthorized = false
         }
-        return try JSONDecoder().decode(Response.self, from: data)
+        return try Self.sharedJSONDecoder.decode(Response.self, from: data)
     }
 
     private static func extractErrorMessage(from data: Data) -> String {

@@ -202,7 +202,7 @@ extension RemoteClient {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             throw RemoteClientError.serverError(statusCode: code, message: "Speedtest uplink failed (HTTP \(code))")
         }
-        let decoded = try? JSONDecoder().decode(SpeedtestUplinkProbeResponse.self, from: data)
+        let decoded = try? RemoteClient.sharedJSONDecoder.decode(SpeedtestUplinkProbeResponse.self, from: data)
         return (decoded?.bytes ?? bytes, max(0.001, elapsedMs), decoded?.uplinkMbps)
     }
 
@@ -215,7 +215,7 @@ extension RemoteClient {
             return
         }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        guard let encoded = try? JSONEncoder().encode(result) else { return }
+        guard let encoded = try? RemoteClient.sharedJSONEncoder.encode(result) else { return }
         req.httpBody = encoded
         _ = try? await performRawRequest(req)
     }

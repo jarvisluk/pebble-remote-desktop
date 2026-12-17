@@ -367,11 +367,17 @@ private struct DiagnosticsContentView: View {
         }
     }
 
-    private func formatLogTime(_ tsMs: Int64) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000.0)
+    private static let logTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
-        return f.string(from: date)
+        return f
+    }()
+
+    private static let reportISOFormatter = ISO8601DateFormatter()
+
+    private func formatLogTime(_ tsMs: Int64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000.0)
+        return Self.logTimeFormatter.string(from: date)
     }
 
     private func formatUptime(_ seconds: Int) -> String {
@@ -393,7 +399,7 @@ private struct DiagnosticsContentView: View {
         let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         var lines: [String] = [
             "Pebble Remote Desktop — Diagnostic Report",
-            "Generated: \(ISO8601DateFormatter().string(from: Date()))",
+            "Generated: \(Self.reportISOFormatter.string(from: Date()))",
             "Client: \(platformClientDescription(version: appVersion, build: buildNumber))",
             "",
             "[Connection]",

@@ -402,9 +402,12 @@ final class FastLANDiscoveryBrowser: NSObject {
         }
     }
 
+    private static let cacheJSONDecoder = JSONDecoder()
+    private static let cacheJSONEncoder = JSONEncoder()
+
     private func loadCachedPeers() {
         guard let data = userDefaults.data(forKey: Self.cacheDefaultsKey),
-              let decoded = try? JSONDecoder().decode([FastLANDiscoveredPeer].self, from: data) else {
+              let decoded = try? Self.cacheJSONDecoder.decode([FastLANDiscoveredPeer].self, from: data) else {
             return
         }
         let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
@@ -426,7 +429,7 @@ final class FastLANDiscoveryBrowser: NSObject {
             userDefaults.removeObject(forKey: Self.cacheDefaultsKey)
             return
         }
-        if let data = try? JSONEncoder().encode(toSave) {
+        if let data = try? Self.cacheJSONEncoder.encode(toSave) {
             userDefaults.set(data, forKey: Self.cacheDefaultsKey)
         }
     }

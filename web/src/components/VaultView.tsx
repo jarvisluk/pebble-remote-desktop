@@ -125,6 +125,7 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
     }
     fetchTotp(selectedItem.id);
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       setTotp((cur) => {
         if (!cur || cur.itemId !== selectedItem.id) return cur;
         if (cur.remainingSec <= 1) {
@@ -134,7 +135,16 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
         return { ...cur, remainingSec: cur.remainingSec - 1 };
       });
     }, 1000);
-    return () => window.clearInterval(timer);
+    const onVisChange = () => {
+      if (!document.hidden) {
+        fetchTotp(selectedItem.id);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
   }, [fetchTotp, selectedItem?.hasTotp, selectedItem?.id]);
 
   const handleReveal = async (item: VaultItemDTO) => {
