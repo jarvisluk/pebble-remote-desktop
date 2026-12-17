@@ -32,6 +32,7 @@ struct PairingOnboardingView: View {
     @State private var pairingFromScan: Bool = false
     @State private var pairingTask: Task<Void, Never>? = nil
     @State private var hostPendingDelete: SavedHost? = nil
+    @State private var pendingConflictURI: ParsedPairingURI? = nil
 
     private var uniqueLANPeers: [FastLANDiscoveredPeer] {
         deduplicatedLANPeers(client.lanBrowser.peers)
@@ -101,6 +102,33 @@ struct PairingOnboardingView: View {
             }
         } message: { host in
             Text("Remove \"\(host.displayName)\" (\(host.url)) from saved hosts?")
+        }
+        .confirmationDialog(
+            "Choose Mesh Network",
+            isPresented: Binding(
+                get: { pendingConflictURI != nil },
+                set: { if !$0 { pendingConflictURI = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let parsed = pendingConflictURI {
+                let targetName = parsed.hostname.isEmpty ? "Scanned Mesh" : parsed.hostname
+                Button("Join \(targetName) (\(parsed.meshSize) devices)") {
+                    let target = parsed
+                    pendingConflictURI = nil
+                    executeJoinPairingURI(target.rawURI, fromScan: pairingFromScan)
+                }
+                Button("Add \(targetName) to My Mesh (\(client.currentMeshSize) devices)") {
+                    let target = parsed
+                    pendingConflictURI = nil
+                    executePullPairingURI(target, fromScan: pairingFromScan)
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingConflictURI = nil
+                }
+            }
+        } message: {
+            Text("Both devices already belong to different multi-device Mesh networks. Choose which network to keep.")
         }
     }
 
@@ -1001,6 +1029,30 @@ struct PairingOnboardingView: View {
     }
 
     private func joinPairingURI(_ uri: String, fromScan: Bool) {
+        guard let parsed = ParsedPairingURI.parse(uri) else {
+            errorMessage = "Not a valid Pebble pairing QR code."
+            return
+        }
+        let direction = resolvePairingDirection(
+            localMeshID: client.currentMeshID,
+            localMeshSize: client.currentMeshSize,
+            targetMeshID: parsed.meshId,
+            targetMeshSize: parsed.meshSize
+        )
+        switch direction {
+        case .sameMesh:
+            infoHint = "This device is already in your Mesh network."
+        case .joinTarget:
+            executeJoinPairingURI(parsed.rawURI, fromScan: fromScan)
+        case .pullTarget:
+            executePullPairingURI(parsed, fromScan: fromScan)
+        case .choose:
+            pairingFromScan = fromScan
+            pendingConflictURI = parsed
+        }
+    }
+
+    private func executeJoinPairingURI(_ uri: String, fromScan: Bool) {
         pairingTask?.cancel()
         pairingFromScan = fromScan
         isSubmitting = true
@@ -1009,6 +1061,35 @@ struct PairingOnboardingView: View {
         pairingTask = Task {
             do {
                 _ = try await client.joinViaPairingURI(uri)
+                guard !Task.isCancelled else { return }
+                platformHapticNotification(.success)
+                isSubmitting = false
+                pairingFromScan = false
+                pairingTask = nil
+                if !isGate {
+                    dismiss()
+                }
+                onConnected?()
+            } catch {
+                guard !Task.isCancelled else { return }
+                platformHapticNotification(.error)
+                isSubmitting = false
+                pairingFromScan = false
+                pairingTask = nil
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func executePullPairingURI(_ parsed: ParsedPairingURI, fromScan: Bool) {
+        pairingTask?.cancel()
+        pairingFromScan = fromScan
+        isSubmitting = true
+        errorMessage = ""
+
+        pairingTask = Task {
+            do {
+                _ = try await client.pullHostIntoCurrentMesh(parsed)
                 guard !Task.isCancelled else { return }
                 platformHapticNotification(.success)
                 isSubmitting = false

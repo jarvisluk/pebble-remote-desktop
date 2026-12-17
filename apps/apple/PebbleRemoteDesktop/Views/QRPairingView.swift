@@ -258,6 +258,7 @@ struct PebbleQRScannerSheet: View {
     @State private var manualURIDraft: String = ""
     @State private var isJoining: Bool = false
     @State private var scannerError: String? = nil
+    @State private var pendingConflictURI: ParsedPairingURI? = nil
     @State private var didRequestInitialPermission: Bool = false
     @State private var handledCode: Bool = false
 
@@ -315,6 +316,34 @@ struct PebbleQRScannerSheet: View {
             if phase == .active {
                 refreshCameraState()
             }
+        }
+        .confirmationDialog(
+            "Choose Mesh Network",
+            isPresented: Binding(
+                get: { pendingConflictURI != nil },
+                set: { if !$0 { pendingConflictURI = nil; handledCode = false } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let parsed = pendingConflictURI {
+                let targetName = parsed.hostname.isEmpty ? "Scanned Mesh" : parsed.hostname
+                Button("Join \(targetName) (\(parsed.meshSize) devices)") {
+                    let target = parsed
+                    pendingConflictURI = nil
+                    executeJoin(target)
+                }
+                Button("Add \(targetName) to My Mesh (\(client.currentMeshSize) devices)") {
+                    let target = parsed
+                    pendingConflictURI = nil
+                    executePull(target)
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingConflictURI = nil
+                    handledCode = false
+                }
+            }
+        } message: {
+            Text("Both devices already belong to different multi-device Mesh networks. Choose which network to keep.")
         }
         .onDisappear {
             torchOn = false
@@ -584,16 +613,54 @@ struct PebbleQRScannerSheet: View {
 
     private func joinWithURI(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ParsedPairingURI.isValid(trimmed) else {
+        guard let parsed = ParsedPairingURI.parse(trimmed) else {
             scannerError = "Invalid pairing URI. Expected pebble://pair?..."
             handledCode = false
             return
         }
         scannerError = nil
+        let direction = resolvePairingDirection(
+            localMeshID: client.currentMeshID,
+            localMeshSize: client.currentMeshSize,
+            targetMeshID: parsed.meshId,
+            targetMeshSize: parsed.meshSize
+        )
+        switch direction {
+        case .sameMesh:
+            scannerError = "This device is already in your Mesh network."
+            handledCode = false
+        case .joinTarget:
+            executeJoin(parsed)
+        case .pullTarget:
+            executePull(parsed)
+        case .choose:
+            pendingConflictURI = parsed
+        }
+    }
+
+    private func executeJoin(_ parsed: ParsedPairingURI) {
         isJoining = true
         Task {
             do {
-                let bootstrap = try await client.joinViaPairingURI(trimmed)
+                let bootstrap = try await client.joinViaPairingURI(parsed.rawURI)
+                platformHapticNotification(.success)
+                isJoining = false
+                onPaired?(bootstrap)
+                dismiss()
+            } catch {
+                platformHapticNotification(.error)
+                isJoining = false
+                handledCode = false
+                scannerError = error.localizedDescription
+            }
+        }
+    }
+
+    private func executePull(_ parsed: ParsedPairingURI) {
+        isJoining = true
+        Task {
+            do {
+                let bootstrap = try await client.pullHostIntoCurrentMesh(parsed)
                 platformHapticNotification(.success)
                 isJoining = false
                 onPaired?(bootstrap)

@@ -200,7 +200,7 @@ struct AutofillSheetView: View {
                         .foregroundStyle(PebbleTheme.textPrimary)
                 }
             }
-            .tint(PebbleTheme.accent)
+            .tint(PebbleTheme.success)
         }
         .padding(14)
         .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous))

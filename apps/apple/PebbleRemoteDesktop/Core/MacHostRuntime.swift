@@ -797,6 +797,7 @@ struct MacHostSettingsSectionView: View {
     var body: some View {
         Section("macOS Host & Menu Bar") {
             Toggle("Show Menu Bar Icon", isOn: $showMenuBarIcon)
+                .tint(PebbleTheme.success)
                 .onChange(of: showMenuBarIcon) { _, next in
                     MacStatusBarController.shared.showMenuBarIcon = next
                 }
@@ -808,6 +809,7 @@ struct MacHostSettingsSectionView: View {
                     showMenuBarIcon = MacStatusBarController.shared.showMenuBarIcon
                 }
             ))
+            .tint(PebbleTheme.success)
 
             VStack(alignment: .leading, spacing: 2) {
                 Toggle("Start Without Window", isOn: Binding(
@@ -817,6 +819,7 @@ struct MacHostSettingsSectionView: View {
                         showMenuBarIcon = MacStatusBarController.shared.showMenuBarIcon
                     }
                 ))
+                .tint(PebbleTheme.success)
                 .disabled(!launchManager.isEnabled)
                 Text("Starts in the menu bar without opening a window at login.")
                     .font(AppFont.font(.caption))

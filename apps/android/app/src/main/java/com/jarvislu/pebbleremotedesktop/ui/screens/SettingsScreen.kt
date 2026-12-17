@@ -67,6 +67,7 @@ import com.jarvislu.pebbleremotedesktop.data.hostDisplayLabel
 import com.jarvislu.pebbleremotedesktop.data.normalizeMeshHostUrl
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
 import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
+import com.jarvislu.pebbleremotedesktop.ui.theme.pebbleSwitchColors
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleDimens
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
@@ -549,6 +550,7 @@ fun SettingsScreen(
                                 onCheckedChange = { enabled ->
                                     state.updateSettings(syncToHost = true) { it.copy(audioEnabled = enabled) }
                                 },
+                                colors = pebbleSwitchColors(),
                             )
                         },
                         colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
@@ -563,6 +565,7 @@ fun SettingsScreen(
                                 onCheckedChange = { enabled ->
                                     state.updateSettings(syncToHost = true) { it.copy(curtainEnabled = enabled) }
                                 },
+                                colors = pebbleSwitchColors(),
                             )
                         },
                         colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
@@ -589,6 +592,7 @@ fun SettingsScreen(
                                     BiometricSessionCache.invalidate()
                                     state.updateSettings(syncToHost = false) { it.copy(requireBiometricLock = enabled) }
                                 },
+                                colors = pebbleSwitchColors(),
                             )
                         },
                         colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
@@ -618,6 +622,7 @@ fun SettingsScreen(
                                 onCheckedChange = { enabled ->
                                     state.updateSettings(syncToHost = false) { it.copy(screenSecurityEnabled = enabled) }
                                 },
+                                colors = pebbleSwitchColors(),
                             )
                         },
                         colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
@@ -648,6 +653,7 @@ fun SettingsScreen(
                                     onCheckedChange = { enabled ->
                                         state.updateSettings(syncToHost = false) { it.copy(dynamicColorEnabled = enabled) }
                                     },
+                                    colors = pebbleSwitchColors(),
                                 )
                             },
                             colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),

@@ -633,6 +633,39 @@ data class MeshRevokeResponse(
     val ok: Boolean = false,
 )
 
+enum class PairingDirection(val wireValue: String) {
+    SameMesh("same_mesh"),
+    JoinTarget("join_target"),
+    PullTarget("pull_target"),
+    Choose("choose"),
+}
+
+/**
+ * Decides automatic pairing direction from both sides' Mesh identity and peer counts
+ * (matches pebble-kit ResolvePairingDirection).
+ */
+fun resolvePairingDirection(
+    localMeshId: String,
+    localMeshSize: Int,
+    targetMeshId: String,
+    targetMeshSize: Int,
+): PairingDirection {
+    val lm = localMeshId.trim()
+    val tm = targetMeshId.trim()
+    if (lm.isNotEmpty() && tm.isNotEmpty() && lm.equals(tm, ignoreCase = true)) {
+        return PairingDirection.SameMesh
+    }
+    val lSize = maxOf(1, localMeshSize)
+    val tSize = maxOf(1, targetMeshSize)
+    if (lSize <= 1) {
+        return PairingDirection.JoinTarget
+    }
+    if (tSize <= 1) {
+        return PairingDirection.PullTarget
+    }
+    return PairingDirection.Choose
+}
+
 data class ParsedPairingUri(
     val rawUri: String,
     val hostUrl: String,
@@ -640,6 +673,8 @@ data class ParsedPairingUri(
     val peerId: String,
     val hostname: String,
     val inviteId: String,
+    val meshId: String = "",
+    val meshSize: Int = 1,
 ) {
     companion object {
         fun parse(raw: String): Result<ParsedPairingUri> {
@@ -668,7 +703,7 @@ data class ParsedPairingUri(
                 if (part.isEmpty()) continue
                 val idx = part.indexOf('=')
                 if (idx <= 0) continue
-                val key = URLDecoder.decode(part.substring(0, idx), StandardCharsets.UTF_8.name())
+                val key = URLDecoder.decode(part.substring(0, idx), StandardCharsets.UTF_8.name()).lowercase()
                 val value = URLDecoder.decode(part.substring(idx + 1), StandardCharsets.UTF_8.name())
                 params[key] = value.trim()
             }
@@ -678,6 +713,9 @@ data class ParsedPairingUri(
             val peerId = params["peer"].orEmpty()
             val hostname = params["name"].orEmpty()
             val inviteId = params["invite"].orEmpty()
+            val meshId = (params["mesh"] ?: params["m"]).orEmpty()
+            val rawSize = (params["size"] ?: params["s"]).orEmpty()
+            val meshSize = maxOf(1, rawSize.toIntOrNull() ?: 1)
 
             if (rawHost.isBlank()) {
                 return Result.failure(IllegalArgumentException("缺少必需参数: host"))
@@ -709,6 +747,8 @@ data class ParsedPairingUri(
                     peerId = peerId,
                     hostname = hostname.ifBlank { hostCheck.host.orEmpty() },
                     inviteId = inviteId,
+                    meshId = meshId,
+                    meshSize = meshSize,
                 ),
             )
         }
