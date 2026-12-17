@@ -5,6 +5,7 @@ struct SettingsView: View {
     @EnvironmentObject var client: RemoteClient
 
     @State private var showAddHostSheet: Bool = false
+    @State private var showAdvancedConnection: Bool = false
     @State private var hostPendingDelete: SavedHost? = nil
     @State private var peerPendingRevoke: MeshPeer? = nil
     @State private var revokingPeerID: String? = nil
@@ -50,10 +51,7 @@ struct SettingsView: View {
                 }
             }
 
-            // MARK: - Section 1: Hosts & Connection
-            hostsAndConnectionSection
-
-            // MARK: - Section 1.5: macOS System Permissions (Shared Pebble Flow)
+            // MARK: - Section 1: macOS System Permissions (Shared Pebble Flow)
             if let info = client.hostInfo, info.isMacOSHost {
                 DesktopPermissionsSectionView()
             }
@@ -140,17 +138,18 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Section 1: Hosts & Connection
+    // MARK: - Advanced Connection Rows (Folded into Network & Membership on Mobile)
 
-    private var hostsAndConnectionSection: some View {
-        Section {
-            if client.savedHosts.isEmpty {
-                Text("No saved hosts yet. Scan a QR code or add a host address to connect.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(client.savedHosts) { host in
-                    let isSelected = host.url.lowercased() == client.hostURLString.lowercased()
+    @ViewBuilder
+    private var advancedConnectionRows: some View {
+        if client.savedHosts.isEmpty {
+            Text("No saved hosts yet. Scan a QR code or add a host address to connect.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(client.savedHosts) { host in
+                let isSelected = host.url.lowercased() == client.hostURLString.lowercased()
+                HStack(spacing: 12) {
                     Button {
                         client.selectSavedHost(host)
                     } label: {
@@ -178,42 +177,53 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button {
+
+                    Menu {
+                        if !isSelected {
+                            Button {
+                                client.selectSavedHost(host)
+                            } label: {
+                                Label("Connect", systemImage: "arrow.right.circle")
+                            }
+                        }
+                        Button(role: .destructive) {
                             hostPendingDelete = host
                         } label: {
                             Label("Remove", systemImage: "trash")
                         }
-                        .tint(.red)
-                    }
-                }
-            }
-
-            Button {
-                showAddHostSheet = true
-            } label: {
-                Label("Add Host", systemImage: "plus.circle.fill")
-                    .foregroundStyle(PebbleTheme.accent)
-            }
-            .buttonStyle(.borderless)
-
-            if client.hasConfiguredHost {
-                HStack {
-                    Label("Connection", systemImage: "antenna.radiowaves.left.and.right")
-                    Spacer()
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(connectionStatusColor)
-                            .frame(width: 8, height: 8)
-                        Text(connectionStatusText)
-                            .font(.subheadline)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(AppFont.font(.title))
                             .foregroundStyle(.secondary)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("Actions for \(host.displayName)")
                 }
             }
+        }
 
-        } header: {
-            Text("Hosts & Connection")
+        Button {
+            showAddHostSheet = true
+        } label: {
+            Label("Add Host", systemImage: "plus.circle.fill")
+                .foregroundStyle(PebbleTheme.accent)
+        }
+        .buttonStyle(.borderless)
+
+        if client.hasConfiguredHost {
+            HStack {
+                Label("Connection", systemImage: "antenna.radiowaves.left.and.right")
+                Spacer()
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(connectionStatusColor)
+                        .frame(width: 8, height: 8)
+                    Text(connectionStatusText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -411,6 +421,14 @@ struct SettingsView: View {
 
     private var networkMembershipSection: some View {
         Section {
+            if !platformHasLocalHostDaemon {
+                DisclosureGroup(isExpanded: $showAdvancedConnection) {
+                    advancedConnectionRows
+                } label: {
+                    Label("Advanced Connection", systemImage: "network")
+                }
+            }
+
             Button(role: .destructive) {
                 showLeaveNetworkConfirm = true
             } label: {
