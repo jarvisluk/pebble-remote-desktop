@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.1.3] - 2026-12-17
+
+### Features
+- **telemetry**: sync diaglog/perf telemetry and add remote desktop speedtest debug (`aadb861`)
+- **mascot**: lock primary & opening Pebble to canonical App Icon silhouette (`9004276`)
+- **windows**: frameless Win11 chrome, Fluent caption controls, and full Cobalt Sky Stone icon sync (`eb4c716`)
+- **ui**: add host pairing approval modal and surface 6-digit SAS on iOS/Android (`b51cf70`)
+- **discovery,mesh**: add LAN mDNS advertiser, SWR mesh peer cache, /api/peers & /api/hosts aliases, and fix GET SSE broadcast loop (`ca55a48`)
+
+### Bug Fixes
+- **apple**: enforce Mesh SAS pairing onboarding and align macOS sidebar UI with Pebble (`cc0cfce`)
+- **build**: remove duplicate test-web target and align Apple CI cache paths (`1fb782b`)
+- **discovery**: filter local host from LAN discovery on Apple and Android (`f999e9c`)
+- **web**: harden Windows/Web font-metric layout & add zero-dep layout audit (`eb6c4c2`)
+- **icons,theme**: add macOS squircle + MenuBar + Android legacy/splash icons, unify Cobalt accent, and verify .syso in CI (`b63845f`)
+- guard macOS permissions & platform leaks on Windows/Linux, default 60fps and audio on (`2e4cf73`)
+- **android**: pass hostUrl to withBearerAuth and clear per-host tokens in SecureStorage (`b7b373a`)
+- **windows**: detect WebView2 shell and send wails:runtime:ready for caption controls (`b4ec0b8`)
+- **ci**: use JDK 21 for Android release and disable xcodebuild signing in make app (`431f3c3`)
+- **icons**: upgrade Android adaptive icons to safe-zone PNGs and Cobalt Sky Stone (`6e392fe`)
+- **clients**: clean LAN hostnames, fix iPhone Air QR button shift, hydrate Pebble Mesh, and speed up discovery (`47d4f8e`)
+
+### Performance
+- **build**: 5-track full build & compilation acceleration (L1/L2 APFS cache, parallel Vite/TS, parallel Xcode+CAS, Gradle cache, CI/Release) (`8b1f812`)
+- **clients**: fix iOS close button stall and make all remote desktop buttons 0ms instant across Apple, Android, and Web (`833c3d4`)
+- **apple**: add parallel/CAS build-macos-app.sh and optimize iOS archive/package builds (`5ee7359`)
+- **ci,release**: parallelize desktop builds, add path gating, and maximize toolchain caching (`7b05d86`)
+- **mdns**: eliminate LAN double-advertising, deduplicate Bonjour (2), and cache mDNS packets (`1023625`)
+- **server**: accelerate pairing, long-poll approval, and lock-free peer auth (`908fc80`)
+
+### Maintenance
+- **android**: add shared Gradle build cache, fastRelease, and L1/L2 cached APK build script (`2286b7b`)
+- **web**: enable incremental tsc, parallel build, and optimized Vite/esbuild config (`b789342`)
+- **web**: rebuild embedded ui/dist after layout and icon updates (`08f4dec`)
+- **sync**: refresh icons.manifest.json and version targets after main merge (`3d1bb49`)
+- add L1/L2 content-addressed cache, APFS worktree bootstrap, and Makefile acceleration (`a1b4a12`)
+- **audit**: upgrade static guards, icon sync SSOT, CI/release gates, and docs (`c2b1af5`)
+- bump pebble-kit to 60111e7 (Windows mDNS discovery fix) (`60feaf1`)
+- **release**: switch Apple release runners from macos-26 to xcode-27 (`858cfd7`)
+- bump pebble-kit to 5286ef5 (dedup macOS Bonjour mDNS) (`a82e135`)
+- bump pebble-kit to ecaaf39 for fast Bonjour mDNS discovery (`956b5a2`)
+- enforce host confirmation, OS owner auth, and close P0/P1 gaps (`7212b4a`)
+
 ## [v1.1.0] - 2026-12-17
 
 ### Features
