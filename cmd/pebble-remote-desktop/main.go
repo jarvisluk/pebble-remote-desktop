@@ -159,6 +159,7 @@ func main() {
 		pebbleClient = bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
 			BaseURL: strings.TrimSpace(*pebbleURL),
 		})
+		pebbleClient.WarmMeshPeersCache(context.Background())
 		log.Printf("pebble-link: host-daemon client configured (url=%s hasToken=%v)", pebbleClient.BaseURL(), pebbleClient.HasToken())
 	}
 
@@ -189,6 +190,14 @@ func main() {
 
 	uiURL := "http://" + ln.Addr().String()
 	log.Printf("pebble-remote-desktop %s listening on %s (node=%s, data=%s)", version, uiURL, nodeID, stateDir)
+
+	lanAdv, advErr := srv.StartLANAdvertiser()
+	if advErr != nil {
+		log.Printf("warning: LAN mDNS advertiser unavailable: %v", advErr)
+	} else if lanAdv != nil {
+		defer func() { _ = lanAdv.Close() }()
+		log.Printf("mdns: advertising _pebble-remote._tcp + _pebble-desktop._tcp on LAN (name=%s)", mesh.CleanDisplayHostname(hostname))
+	}
 
 	if *openUI {
 		go func() {

@@ -139,11 +139,9 @@ struct MeshPeer: Codable, Identifiable, Hashable, Sendable {
 
     var cleanDisplayName: String {
         let raw = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        var base = raw.isEmpty ? (peerId.isEmpty ? id : peerId) : raw
-        if base.lowercased().hasPrefix("host:") {
-            base = String(base.dropFirst(5))
-        }
-        return base.hasSuffix(".local") ? String(base.dropLast(6)) : base
+        let base = raw.isEmpty ? (peerId.isEmpty ? id : peerId) : raw
+        let cleaned = PebbleHostNameCleaner.clean(base)
+        return cleaned.isEmpty ? base : cleaned
     }
 
     var isMobileOS: Bool {

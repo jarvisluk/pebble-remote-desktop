@@ -32,9 +32,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -58,11 +62,13 @@ import kotlin.random.Random
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.jarvislu.pebbleremotedesktop.data.DiscoveredLanHost
 import com.jarvislu.pebbleremotedesktop.data.MeshPeer
 import com.jarvislu.pebbleremotedesktop.data.ParsedPairingUri
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
@@ -232,271 +238,283 @@ fun HostsScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(p.page)
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        // L1 Top Bar: Mascot + Computers title + Add (+) + Host Settings (⚙)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PebbleMascot(
-                    mood = state.mascotMood,
-                    size = 34.dp,
-                    interactive = true,
-                    showStatusDot = true,
-                )
-                Text(
-                    text = "Computers",
-                    color = p.text,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
-                )
-            }
+    val isEmptyOnboarding = state.savedHosts.isEmpty() && state.hostUrl.isBlank()
 
+    if (isEmptyOnboarding) {
+        EmptyOnboardingHero(
+            state = state,
+            onOpenPair = { state.openPairingModal() },
+            onOpenManualHost = { showAddSheet = true },
+        )
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(p.page)
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // L1 Top Bar: Mascot + Computers title + Add (+)
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(p.s1)
-                        .border(0.75.dp, p.s2, CircleShape)
-                        .clickable { showAddSheet = true },
-                    contentAlignment = Alignment.Center,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.Add,
-                        contentDescription = "Add Computer",
-                        tint = p.text,
-                        size = 20.dp,
+                    PebbleMascot(
+                        mood = state.mascotMood,
+                        size = 34.dp,
+                        interactive = true,
+                        showStatusDot = true,
+                    )
+                    Text(
+                        text = "Computers",
+                        color = p.text,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp,
                     )
                 }
-            }
-        }
 
-        // Primary 16:9 Screen Tile for Active Host (or Empty Onboarding Card when none configured)
-        if (state.hostUrl.isBlank()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(PebbleDimens.cardShape)
-                    .background(p.card)
-                    .border(0.75.dp, p.s2, PebbleDimens.cardShape)
-                    .padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                PebbleMascot(mood = PebbleMascotMood.Idle, size = 64.dp, interactive = true)
-                Text(
-                    text = "Connect Your First Computer",
-                    color = p.text,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "Pair via QR Mesh link, discover a Pebble host on your LAN, or enter a host address manually.",
-                    color = p.text2,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                )
-                Button(
-                    onClick = { state.openPairingModal() },
-                    colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
-                    shape = PebbleDimens.pillShape,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    PebbleIcon(PebbleIcons.Hub, contentDescription = null, tint = p.eye, size = 18.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("QR Mesh Pair", fontWeight = FontWeight.SemiBold)
-                }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(
-                        onClick = { showAddSheet = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = p.s1, contentColor = p.text),
-                        shape = PebbleDimens.pillShape,
-                        modifier = Modifier.weight(1f),
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(p.s1)
+                            .border(0.75.dp, p.s2, CircleShape)
+                            .clickable { showAddSheet = true },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text("Manual Host", fontSize = 13.sp)
-                    }
-                    Button(
-                        onClick = onOpenSettings,
-                        colors = ButtonDefaults.buttonColors(containerColor = p.s1, contentColor = p.text),
-                        shape = PebbleDimens.pillShape,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("LAN Scan", fontSize = 13.sp)
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Add,
+                            contentDescription = "Add Computer",
+                            tint = p.text,
+                            size = 20.dp,
+                        )
                     }
                 }
             }
-        } else {
-            val selfPeer = state.meshPeers.firstOrNull { it.isSelf }
-            val primaryName = cleanDeviceLabel(
-                state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
-                    ?: selfPeer?.displayName?.takeIf { it.isNotBlank() }
-                    ?: hostShortLabel(state.hostUrl),
-            )
-            val primaryOs = formatOsBadge(
-                state.hostInfo?.os?.takeIf { it.isNotBlank() }
-                    ?: selfPeer?.os.orEmpty(),
-            )
-            val primaryStatusLabel = when (state.streamStatus) {
-                StreamStatus.Connected -> "Online"
-                StreamStatus.Connecting -> "Connecting"
-                StreamStatus.PermissionDenied -> "Permission Needed"
-                StreamStatus.Error -> "Offline"
-                StreamStatus.Disconnected -> if (state.hostInfo != null && state.hostError == null) "Online" else "Offline"
-            }
-            val primaryDotColor = when (state.streamStatus) {
-                StreamStatus.Connected -> p.brand
-                StreamStatus.Connecting -> p.busy
-                StreamStatus.PermissionDenied -> p.busy
-                StreamStatus.Error -> p.danger
-                StreamStatus.Disconnected -> if (state.hostInfo != null && state.hostError == null) p.brand else p.mute
-            }
-            ScreenTileCard(
-                name = primaryName,
-                osLabel = primaryOs,
-                statusLabel = primaryStatusLabel,
-                dotColor = primaryDotColor,
-                previewBitmap = primaryPreview,
-                stageActors = stageActors.filter { it.cardId == "primary" },
-                isLoading = state.streamStatus == StreamStatus.Connecting,
-                onClick = {
-                    state.clearPeerSwitchStatus()
-                    state.selectDesktopTarget(target = null, name = primaryName)
-                    onOpenDesktop()
-                },
-            )
-        }
 
-        val switchNotice = state.peerSwitchStatusMessage
-        if (!switchNotice.isNullOrBlank()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(PebbleDimens.rowShape)
-                    .background(p.amberBg)
-                    .border(0.75.dp, p.busy.copy(alpha = 0.45f), PebbleDimens.rowShape)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PebbleIcon(
-                    iconRes = PebbleIcons.Warning,
-                    contentDescription = null,
-                    tint = p.busyInk,
-                    size = 16.dp,
-                )
-                Text(
-                    text = switchNotice,
-                    color = p.busyInk,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
+            // Clear 401 Re-pair Banner (preserves saved hosts list while guiding user to re-pair)
+            if (state.authRequired) {
+                Column(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { state.clearPeerSwitchStatus() }
-                        .padding(4.dp),
+                        .fillMaxWidth()
+                        .clip(PebbleDimens.cardShape)
+                        .background(p.amberBg)
+                        .border(0.75.dp, p.busy.copy(alpha = 0.55f), PebbleDimens.cardShape)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Warning,
+                            contentDescription = null,
+                            tint = p.busyInk,
+                            size = 20.dp,
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = "Pairing Expired (401)",
+                                color = p.busyInk,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = state.authErrorMessage
+                                    ?: "Session expired or device access was revoked. Your saved computers are kept — please scan the QR code on your computer to pair again.",
+                                color = p.busyInk.copy(alpha = 0.9f),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { state.openPairingModal() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = p.brand,
+                            contentColor = p.eye,
+                        ),
+                        shape = PebbleDimens.pillShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        PebbleIcon(PebbleIcons.Hub, contentDescription = null, tint = p.eye, size = 16.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Re-pair via QR Code", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // Primary 16:9 Screen Tile for Active Host
+            if (state.hostUrl.isNotBlank()) {
+                val selfPeer = state.meshPeers.firstOrNull { it.isSelf }
+                val primaryName = cleanDeviceLabel(
+                    state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
+                        ?: selfPeer?.displayName?.takeIf { it.isNotBlank() }
+                        ?: hostShortLabel(state.hostUrl),
+                )
+                val primaryOs = formatOsBadge(
+                    state.hostInfo?.os?.takeIf { it.isNotBlank() }
+                        ?: selfPeer?.os.orEmpty(),
+                )
+                val primaryStatusLabel = when {
+                    state.authRequired -> "Re-pair Needed"
+                    state.streamStatus == StreamStatus.Connected -> "Online"
+                    state.streamStatus == StreamStatus.Connecting -> "Connecting"
+                    state.streamStatus == StreamStatus.PermissionDenied -> "Permission Needed"
+                    state.streamStatus == StreamStatus.Error -> "Offline"
+                    else -> if (state.hostInfo != null && state.hostError == null) "Online" else "Offline"
+                }
+                val primaryDotColor = when {
+                    state.authRequired -> p.busy
+                    state.streamStatus == StreamStatus.Connected -> p.brand
+                    state.streamStatus == StreamStatus.Connecting -> p.busy
+                    state.streamStatus == StreamStatus.PermissionDenied -> p.busy
+                    state.streamStatus == StreamStatus.Error -> p.danger
+                    else -> if (state.hostInfo != null && state.hostError == null) p.brand else p.mute
+                }
+                ScreenTileCard(
+                    name = primaryName,
+                    osLabel = primaryOs,
+                    statusLabel = primaryStatusLabel,
+                    dotColor = primaryDotColor,
+                    previewBitmap = primaryPreview,
+                    stageActors = stageActors.filter { it.cardId == "primary" },
+                    isLoading = state.streamStatus == StreamStatus.Connecting,
+                    onClick = {
+                        state.clearPeerSwitchStatus()
+                        state.selectDesktopTarget(target = null, name = primaryName)
+                        onOpenDesktop()
+                    },
+                )
+            }
+
+            val switchNotice = state.peerSwitchStatusMessage
+            if (!switchNotice.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(PebbleDimens.rowShape)
+                        .background(p.amberBg)
+                        .border(0.75.dp, p.busy.copy(alpha = 0.45f), PebbleDimens.rowShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PebbleIcon(
-                        iconRes = PebbleIcons.Close,
-                        contentDescription = "Dismiss",
+                        iconRes = PebbleIcons.Warning,
+                        contentDescription = null,
                         tint = p.busyInk,
-                        size = 14.dp,
+                        size = 16.dp,
                     )
-                }
-            }
-        }
-
-        // Synced Pebble Mesh Computers as Clean 16:9 Screen Tiles
-        if (syncedMeshComputers.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Pebble Mesh",
-                    color = p.mute,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-                syncedMeshComputers.forEach { peer ->
-                    val peerKey = peer.canonicalId.ifBlank { peer.normalizedHostUrl }
-                    val cardId = "mesh-$peerKey"
-                    val isConnecting = state.connectingPeerId == peerKey
-                    val dotColor = when {
-                        isConnecting -> p.busy
-                        peer.online -> p.brand
-                        else -> p.mute
+                    Text(
+                        text = switchNotice,
+                        color = p.busyInk,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { state.clearPeerSwitchStatus() }
+                            .padding(4.dp),
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Close,
+                            contentDescription = "Dismiss",
+                            tint = p.busyInk,
+                            size = 14.dp,
+                        )
                     }
-                    val statusLabel = when {
-                        isConnecting -> "Connecting"
-                        peer.online -> "Online"
-                        else -> "Offline"
+                }
+            }
+
+            // Synced Pebble Mesh Computers as Clean 16:9 Screen Tiles
+            if (syncedMeshComputers.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Pebble Mesh",
+                        color = p.mute,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                    syncedMeshComputers.forEach { peer ->
+                        val peerKey = peer.canonicalId.ifBlank { peer.normalizedHostUrl }
+                        val cardId = "mesh-$peerKey"
+                        val isConnecting = state.connectingPeerId == peerKey
+                        val dotColor = when {
+                            isConnecting -> p.busy
+                            peer.online -> p.brand
+                            else -> p.mute
+                        }
+                        val statusLabel = when {
+                            isConnecting -> "Connecting"
+                            peer.online -> "Online"
+                            else -> "Offline"
+                        }
+                        ScreenTileCard(
+                            name = peer.displayName,
+                            osLabel = peer.osBadge,
+                            statusLabel = statusLabel,
+                            dotColor = dotColor,
+                            previewBitmap = if (peer.online) state.previewFrames[cardId] else null,
+                            stageActors = stageActors.filter { it.cardId == cardId },
+                            isLoading = isConnecting,
+                            onClick = {
+                                state.connectToMeshPeer(peer, onOpenDesktop = onOpenDesktop)
+                            },
+                        )
                     }
-                    ScreenTileCard(
-                        name = peer.displayName,
-                        osLabel = peer.osBadge,
-                        statusLabel = statusLabel,
-                        dotColor = dotColor,
-                        previewBitmap = if (peer.online) state.previewFrames[cardId] else null,
-                        stageActors = stageActors.filter { it.cardId == cardId },
-                        isLoading = isConnecting,
-                        onClick = {
-                            state.connectToMeshPeer(peer, onOpenDesktop = onOpenDesktop)
-                        },
-                    )
                 }
             }
-        }
 
-        // Additional Saved Hosts as Clean 16:9 Screen Tiles
-        if (secondarySavedHosts.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Saved Computers",
-                    color = p.mute,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-                secondarySavedHosts.forEach { saved ->
-                    val cardId = "saved-${saved.id}"
-                    ScreenTileCard(
-                        name = cleanDeviceLabel(saved.name),
-                        osLabel = "",
-                        statusLabel = "Saved",
-                        dotColor = p.mute,
-                        previewBitmap = null,
-                        stageActors = stageActors.filter { it.cardId == cardId },
-                        onClick = {
-                            state.selectSavedHost(saved)
-                            onOpenDesktop()
-                        },
+            // Additional Saved Hosts as Clean 16:9 Screen Tiles
+            if (secondarySavedHosts.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Saved Computers",
+                        color = p.mute,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 4.dp),
                     )
+                    secondarySavedHosts.forEach { saved ->
+                        val cardId = "saved-${saved.id}"
+                        ScreenTileCard(
+                            name = cleanDeviceLabel(saved.name),
+                            osLabel = "",
+                            statusLabel = "Saved",
+                            dotColor = p.mute,
+                            previewBitmap = null,
+                            stageActors = stageActors.filter { it.cardId == cardId },
+                            onClick = {
+                                state.selectSavedHost(saved)
+                                onOpenDesktop()
+                            },
+                        )
+                    }
                 }
             }
-        }
 
-        Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(12.dp))
+        }
     }
 
     if (showAddSheet) {
@@ -520,6 +538,268 @@ fun HostsScreen(
             onDismiss = { state.closePairingModal() },
             onPaired = { onOpenDesktop() },
         )
+    }
+}
+
+/**
+ * Pebble-aligned centered Hero onboarding page shown when no hosts are saved yet.
+ * Automatically starts LAN NsdManager discovery and surfaces nearby computers as one-tap cards.
+ */
+@Composable
+private fun EmptyOnboardingHero(
+    state: RemoteAppState,
+    onOpenPair: () -> Unit,
+    onOpenManualHost: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val discoveredHosts by state.lanDiscovery.discoveredHosts.collectAsState()
+    val isScanning by state.lanDiscovery.isScanning.collectAsState()
+    val lanError by state.lanDiscovery.error.collectAsState()
+
+    DisposableEffect(Unit) {
+        state.lanDiscovery.startScan()
+        onDispose { state.lanDiscovery.stopScan() }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(p.page)
+            .statusBarsPadding(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = maxHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            PebbleMascot(
+                mood = PebbleMascotMood.Idle,
+                size = 84.dp,
+                interactive = true,
+            )
+
+            Spacer(Modifier.height(18.dp))
+
+            Text(
+                text = "Pebble Remote Desktop",
+                color = p.text,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = "Low-latency remote desktop and zero-clipboard Vault for your computers.",
+                color = p.text2,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+
+            Spacer(Modifier.height(24.dp))
+
+            // Auto-discovered nearby LAN computers card
+            NearbyLanHostsCard(
+                hosts = discoveredHosts,
+                isScanning = isScanning,
+                error = lanError,
+                onRescan = { state.lanDiscovery.startScan() },
+                onConnectHost = { host ->
+                    state.connectToDiscoveredLanHost(host)
+                },
+            )
+
+            Spacer(Modifier.height(20.dp))
+
+            // Primary CTA: Scan / Paste Pairing Link
+            Button(
+                onClick = onOpenPair,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = p.brand,
+                    contentColor = p.eye,
+                ),
+                shape = PebbleDimens.pillShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                PebbleIcon(PebbleIcons.Hub, contentDescription = null, tint = p.eye, size = 19.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Scan or Paste Pairing Link",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Secondary CTA: Manual Host Address
+            OutlinedButton(
+                onClick = onOpenManualHost,
+                shape = PebbleDimens.pillShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text(
+                    text = "Enter Address Manually",
+                    color = p.text,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NearbyLanHostsCard(
+    hosts: List<DiscoveredLanHost>,
+    isScanning: Boolean,
+    error: String?,
+    onRescan: () -> Unit,
+    onConnectHost: (DiscoveredLanHost) -> Unit,
+) {
+    val p = LocalPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(PebbleDimens.cardShape)
+            .background(p.card)
+            .border(0.75.dp, p.s2, PebbleDimens.cardShape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PebbleIcon(
+                    iconRes = PebbleIcons.Search,
+                    contentDescription = null,
+                    tint = p.brand,
+                    size = 16.dp,
+                )
+                Text(
+                    text = "Nearby on LAN",
+                    color = p.text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            if (isScanning) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.75.dp,
+                        color = p.brand,
+                    )
+                    Text(
+                        text = "Scanning…",
+                        color = p.mute,
+                        fontSize = 11.sp,
+                    )
+                }
+            } else {
+                Text(
+                    text = "Rescan",
+                    color = p.brand,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(PebbleDimens.pillShape)
+                        .clickable(onClick = onRescan)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        if (hosts.isEmpty()) {
+            Text(
+                text = when {
+                    !error.isNullOrBlank() -> error
+                    isScanning -> "Looking for Pebble computers on your local Wi-Fi network…"
+                    else -> "No nearby computers detected yet. Make sure Pebble is running on the same Wi-Fi."
+                },
+                color = p.mute,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+        } else {
+            hosts.forEachIndexed { idx, found ->
+                if (idx > 0) {
+                    HorizontalDivider(color = p.s2.copy(alpha = 0.7f), thickness = 0.75.dp)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(PebbleDimens.rowShape)
+                        .background(p.s1)
+                        .clickable { onConnectHost(found) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(p.sage),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Computer,
+                            contentDescription = null,
+                            tint = p.sageInk,
+                            size = 18.dp,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = found.displayName,
+                            color = p.text,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(PebbleDimens.pillShape)
+                            .background(p.brand)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Connect",
+                            color = p.eye,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

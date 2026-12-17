@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jarvislu.pebbleremotedesktop.BuildConfig
+import com.jarvislu.pebbleremotedesktop.data.BiometricSessionCache
 import com.jarvislu.pebbleremotedesktop.data.MeshPeer
 import com.jarvislu.pebbleremotedesktop.data.QualityPreset
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
@@ -95,6 +96,7 @@ fun SettingsScreen(
     var showAddHostDialog by remember { mutableStateOf(false) }
     var pendingDeleteHost by remember { mutableStateOf<SavedHost?>(null) }
     var pendingRevokePeer by remember { mutableStateOf<MeshPeer?>(null) }
+    var showLeaveNetworkDialog by remember { mutableStateOf(false) }
 
     var showQualityDialog by remember { mutableStateOf(false) }
     var showFpsDialog by remember { mutableStateOf(false) }
@@ -575,7 +577,7 @@ fun SettingsScreen(
                 SettingsCard {
                     ListItem(
                         headlineContent = { Text("Biometric Lock") },
-                        supportingContent = { Text("Require biometric or device credential for Vault reveal & Autofill") },
+                        supportingContent = { Text("This device only · Require biometrics or PIN for Vault & Autofill (5 min session)") },
                         leadingContent = {
                             PebbleIcon(iconRes = PebbleIcons.VpnKey, contentDescription = null, tint = cs.onSurfaceVariant)
                         },
@@ -583,7 +585,8 @@ fun SettingsScreen(
                             Switch(
                                 checked = state.requireBiometricLock,
                                 onCheckedChange = { enabled ->
-                                    state.updateSettings(syncToHost = true) { it.copy(requireBiometricLock = enabled) }
+                                    BiometricSessionCache.invalidate()
+                                    state.updateSettings(syncToHost = false) { it.copy(requireBiometricLock = enabled) }
                                 },
                             )
                         },
@@ -670,6 +673,51 @@ fun SettingsScreen(
                         colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
                     )
                 }
+            }
+
+            // =================================================================
+            // Group 6: Network & Membership (Danger Action + Two-Step AlertDialog)
+            // =================================================================
+            item(key = "group-network-membership") {
+                SettingsSectionHeader(title = "Network & Membership")
+                SettingsCard {
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                text = "Leave Network",
+                                color = cs.error,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        },
+                        supportingContent = {
+                            Text("Disconnect active sessions, clear paired devices and saved network credentials.")
+                        },
+                        leadingContent = {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.Hub,
+                                contentDescription = null,
+                                tint = cs.error,
+                            )
+                        },
+                        trailingContent = {
+                            if (state.isLeavingNetwork) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = cs.error,
+                                )
+                            } else {
+                                TextButton(
+                                    onClick = { showLeaveNetworkDialog = true },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = cs.error),
+                                ) {
+                                    Text("Leave")
+                                }
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }
@@ -731,6 +779,30 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingRevokePeer = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showLeaveNetworkDialog) {
+        AlertDialog(
+            onDismissRequest = { showLeaveNetworkDialog = false },
+            title = { Text("Leave Network?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Leaving disconnects active sessions and clears paired devices and network credentials. You will need to pair again to rejoin.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLeaveNetworkDialog = false
+                        state.leaveNetwork()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                ) {
+                    Text("Leave")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveNetworkDialog = false }) { Text("Cancel") }
             },
         )
     }

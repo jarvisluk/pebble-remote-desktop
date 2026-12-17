@@ -1,4 +1,4 @@
-dist/
+/dist/
 build/
 *.test
 *.out
@@ -10,3 +10,5 @@ apps/apple/build-ios/
 apps/apple/build-macos/
 apps/apple/build-sim/
 worktrees/
+node_modules/
+web/dist/

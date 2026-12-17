@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -147,12 +150,18 @@ type persistedMeshPeers struct {
 }
 
 type meshPairingStore struct {
-	mu           sync.Mutex
-	dataDir      string
-	invites      map[string]*MeshInvite
-	peers        map[string]*MeshPeer
-	peerIDs      map[string]struct{}
-	pendingJoins map[string]*PendingJoinRequest
+	mu             sync.RWMutex
+	dataDir        string
+	invites        map[string]*MeshInvite
+	peers          map[string]*MeshPeer
+	peerIDs        map[string]struct{}
+	pendingJoins   map[string]*PendingJoinRequest
+	tokenHashIndex map[string]string
+	peerIDIndex    map[string]string
+	enforcedTokens atomic.Int64
+	persistedEmpty bool
+	dirEnsured     bool
+	tmpSeq         atomic.Uint64
 
 	// Lock-free immutable index mapping raw SHA-256(sessionToken) -> peerAuthEntry.
 	tokenIndex atomic.Pointer[map[[32]byte]peerAuthEntry]
@@ -172,13 +181,22 @@ type meshPairingStore struct {
 	lanIPsFn func() []net.IP
 }
 
+var meshPeersEncodePool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 0, 16*1024)
+		return &buf
+	},
+}
+
 func newMeshPairingStore(dataDir string) *meshPairingStore {
 	st := &meshPairingStore{
-		dataDir:      strings.TrimSpace(dataDir),
-		invites:      make(map[string]*MeshInvite),
-		peers:        make(map[string]*MeshPeer),
-		peerIDs:      make(map[string]struct{}),
-		pendingJoins: make(map[string]*PendingJoinRequest),
+		dataDir:        strings.TrimSpace(dataDir),
+		invites:        make(map[string]*MeshInvite),
+		peers:          make(map[string]*MeshPeer),
+		peerIDs:        make(map[string]struct{}),
+		pendingJoins:   make(map[string]*PendingJoinRequest),
+		tokenHashIndex: make(map[string]string),
+		peerIDIndex:    make(map[string]string),
 	}
 	for i := range st.rateShards {
 		st.rateShards[i].attempts = make(map[string][]time.Time)
@@ -187,6 +205,71 @@ func newMeshPairingStore(dataDir string) *meshPairingStore {
 	st.tokenIndex.Store(&emptyIdx)
 	st.loadPeersBestEffort()
 	return st
+}
+
+func (st *meshPairingStore) putPeerLocked(p *MeshPeer) {
+	if p == nil || p.ID == "" {
+		return
+	}
+	if old, ok := st.peers[p.ID]; ok && old != nil {
+		if old.SessionTokenHash != "" {
+			if st.tokenHashIndex[old.SessionTokenHash] == p.ID {
+				delete(st.tokenHashIndex, old.SessionTokenHash)
+			}
+			st.enforcedTokens.Add(-1)
+		}
+		if old.PeerID != "" && st.peerIDIndex[old.PeerID] == p.ID {
+			delete(st.peerIDIndex, old.PeerID)
+		}
+	}
+	st.peers[p.ID] = p
+	if p.SessionTokenHash != "" {
+		st.tokenHashIndex[p.SessionTokenHash] = p.ID
+		st.enforcedTokens.Add(1)
+	}
+	if p.PeerID != "" {
+		st.peerIDIndex[p.PeerID] = p.ID
+	}
+	st.persistedEmpty = false
+}
+
+func (st *meshPairingStore) deletePeerLocked(id string) *MeshPeer {
+	p, ok := st.peers[id]
+	if !ok {
+		return nil
+	}
+	delete(st.peers, id)
+	if p != nil {
+		if p.SessionTokenHash != "" {
+			if st.tokenHashIndex[p.SessionTokenHash] == id {
+				delete(st.tokenHashIndex, p.SessionTokenHash)
+			}
+			st.enforcedTokens.Add(-1)
+		}
+		if p.PeerID != "" && st.peerIDIndex[p.PeerID] == id {
+			delete(st.peerIDIndex, p.PeerID)
+		}
+	}
+	return p
+}
+
+func (st *meshPairingStore) rebuildIndexesLocked() {
+	clear(st.tokenHashIndex)
+	clear(st.peerIDIndex)
+	var enforced int64
+	for id, p := range st.peers {
+		if p == nil {
+			continue
+		}
+		if p.SessionTokenHash != "" {
+			st.tokenHashIndex[p.SessionTokenHash] = id
+			enforced++
+		}
+		if p.PeerID != "" {
+			st.peerIDIndex[p.PeerID] = id
+		}
+	}
+	st.enforcedTokens.Store(enforced)
 }
 
 func (st *meshPairingStore) now() time.Time {
@@ -213,10 +296,14 @@ func (st *meshPairingStore) peersFilePath() string {
 func (st *meshPairingStore) loadPeersBestEffort() {
 	path := st.peersFilePath()
 	if path == "" {
+		st.persistedEmpty = true
 		return
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			st.persistedEmpty = true
+		}
 		return
 	}
 	var doc persistedMeshPeers
@@ -228,13 +315,95 @@ func (st *meshPairingStore) loadPeersBestEffort() {
 			continue
 		}
 		cp := p
-		st.peers[cp.ID] = &cp
+		st.putPeerLocked(&cp)
 		st.peerIDs[cp.ID] = struct{}{}
 		if cp.PeerID != "" {
 			st.peerIDs[cp.PeerID] = struct{}{}
 		}
 	}
 	st.rebuildTokenIndexLocked()
+	st.persistedEmpty = len(st.peers) == 0
+}
+
+func appendJSONString(b []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == '"' || c == '\\' || c >= 0x80 {
+			encoded, err := json.Marshal(s)
+			if err != nil {
+				return append(b, `""`...)
+			}
+			return append(b, encoded...)
+		}
+	}
+	b = append(b, '"')
+	b = append(b, s...)
+	b = append(b, '"')
+	return b
+}
+
+func appendMeshPeerJSON(b []byte, p *MeshPeer) []byte {
+	b = append(b, `{"id":`...)
+	b = appendJSONString(b, p.ID)
+	b = append(b, `,"peerId":`...)
+	b = appendJSONString(b, p.PeerID)
+	b = append(b, `,"deviceName":`...)
+	b = appendJSONString(b, p.DeviceName)
+	if p.OS != "" {
+		b = append(b, `,"os":`...)
+		b = appendJSONString(b, p.OS)
+	}
+	if p.Arch != "" {
+		b = append(b, `,"arch":`...)
+		b = appendJSONString(b, p.Arch)
+	}
+	b = append(b, `,"joinedAt":`...)
+	b = appendJSONString(b, p.JoinedAt)
+	b = append(b, `,"lastSeenAt":`...)
+	b = appendJSONString(b, p.LastSeenAt)
+	if p.Online != nil {
+		b = append(b, `,"online":`...)
+		b = strconv.AppendBool(b, *p.Online)
+	}
+	if p.IsSelf {
+		b = append(b, `,"isSelf":true`...)
+	}
+	if p.HostURL != "" {
+		b = append(b, `,"hostUrl":`...)
+		b = appendJSONString(b, p.HostURL)
+	}
+	if p.DesktopTarget != "" {
+		b = append(b, `,"desktopTarget":`...)
+		b = appendJSONString(b, p.DesktopTarget)
+	}
+	if p.Source != "" {
+		b = append(b, `,"source":`...)
+		b = appendJSONString(b, p.Source)
+	}
+	if p.AllowPeerView {
+		b = append(b, `,"allowPeerView":true`...)
+	}
+	if p.AllowPeerControl {
+		b = append(b, `,"allowPeerControl":true`...)
+	}
+	if p.SessionTokenHash != "" {
+		b = append(b, `,"sessionTokenHash":`...)
+		b = appendJSONString(b, p.SessionTokenHash)
+	}
+	b = append(b, '}')
+	return b
+}
+
+func appendPersistedPeersSliceJSON(b []byte, peers []MeshPeer) []byte {
+	b = append(b, `{"version":1,"peers":[`...)
+	for i := range peers {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = appendMeshPeerJSON(b, &peers[i])
+	}
+	b = append(b, "]}\n"...)
+	return b
 }
 
 func (st *meshPairingStore) rebuildTokenIndexLocked() {
@@ -251,29 +420,60 @@ func (st *meshPairingStore) rebuildTokenIndexLocked() {
 	st.tokenIndex.Store(&idx)
 }
 
+func (st *meshPairingStore) persistPeersLocked() error {
+	peers := st.snapshotPeersForDiskLocked()
+	st.persistMu.Lock()
+	defer st.persistMu.Unlock()
+	return st.writePeersFile(peers)
+}
+
 func (st *meshPairingStore) writePeersFile(peers []MeshPeer) error {
 	path := st.peersFilePath()
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+	if len(peers) == 0 {
+		if st.persistedEmpty {
+			return nil
+		}
+		err := os.Remove(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		st.persistedEmpty = true
+		return nil
 	}
-	doc := persistedMeshPeers{
-		Version: 1,
-		Peers:   peers,
-	}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), "mesh-peers-*.tmp")
-	if err != nil {
-		return err
+	dir := filepath.Dir(path)
+	if !st.dirEnsured {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		st.dirEnsured = true
 	}
-	tmpPath := tmp.Name()
+
+	bufPtr := meshPeersEncodePool.Get().(*[]byte)
+	data := appendPersistedPeersSliceJSON((*bufPtr)[:0], peers)
+	defer func() {
+		if cap(data) <= 4<<20 {
+			*bufPtr = data[:0]
+			meshPeersEncodePool.Put(bufPtr)
+		}
+	}()
+
+	tmpPath := filepath.Join(dir, ".mesh-peers-"+strconv.FormatUint(st.tmpSeq.Add(1), 10)+".tmp")
+	tmp, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+				return mkErr
+			}
+			tmp, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	cleanup := true
 	defer func() {
 		if cleanup {
@@ -284,14 +484,6 @@ func (st *meshPairingStore) writePeersFile(peers []MeshPeer) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -299,6 +491,7 @@ func (st *meshPairingStore) writePeersFile(peers []MeshPeer) error {
 		return err
 	}
 	cleanup = false
+	st.persistedEmpty = false
 	return nil
 }
 
@@ -494,6 +687,38 @@ func (st *meshPairingStore) validateSessionTokenPeer(token string) (string, bool
 func (st *meshPairingStore) validateSessionToken(token string) bool {
 	_, ok := st.validateSessionTokenPeer(token)
 	return ok
+}
+
+func (st *meshPairingStore) validateSessionTokenHash(candidate string) bool {
+	if candidate == "" {
+		return false
+	}
+	st.mu.RLock()
+	key, _ := st.findPeerByTokenHashLocked(candidate)
+	st.mu.RUnlock()
+	return key != ""
+}
+
+func (st *meshPairingStore) findPeerByTokenHashLocked(candidate string) (string, *MeshPeer) {
+	if candidate == "" {
+		return "", nil
+	}
+	if id, ok := st.tokenHashIndex[candidate]; ok {
+		if p := st.peers[id]; p != nil && subtle.ConstantTimeCompare([]byte(candidate), []byte(p.SessionTokenHash)) == 1 {
+			return id, p
+		}
+	}
+	if len(st.tokenHashIndex) < len(st.peers) {
+		for k, p := range st.peers {
+			if p == nil || p.SessionTokenHash == "" {
+				continue
+			}
+			if subtle.ConstantTimeCompare([]byte(candidate), []byte(p.SessionTokenHash)) == 1 {
+				return k, p
+			}
+		}
+	}
+	return "", nil
 }
 
 func generateSASCode() (string, error) {
@@ -1093,7 +1318,7 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 		LastSeenAt:       nowStr,
 		SessionTokenHash: tokenHash,
 	}
-	s.meshPairing.peers[createdID] = newPeer
+	s.meshPairing.putPeerLocked(newPeer)
 	s.meshPairing.peerIDs[createdID] = struct{}{}
 	if peerID != "" {
 		s.meshPairing.peerIDs[peerID] = struct{}{}
@@ -1216,9 +1441,9 @@ func (s *Server) handleMeshJoinRequestReject(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
-	s.meshPairing.mu.Lock()
+	s.meshPairing.mu.RLock()
 	peers := s.meshPairing.snapshotPeersLocked()
-	s.meshPairing.mu.Unlock()
+	s.meshPairing.mu.RUnlock()
 
 	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
 
@@ -1348,6 +1573,11 @@ func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
 	if p, ok := s.meshPairing.peers[id]; ok {
 		targetKey = id
 		removed = p
+	} else if mappedID, ok := s.meshPairing.peerIDIndex[id]; ok {
+		if p, exists := s.meshPairing.peers[mappedID]; exists {
+			targetKey = mappedID
+			removed = p
+		}
 	} else {
 		for k, p := range s.meshPairing.peers {
 			if p.PeerID == id {
@@ -1363,7 +1593,7 @@ func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	delete(s.meshPairing.peers, targetKey)
+	s.meshPairing.deletePeerLocked(targetKey)
 	delete(s.meshPairing.peerIDs, targetKey)
 	if removed.PeerID != "" {
 		delete(s.meshPairing.peerIDs, removed.PeerID)
@@ -1387,4 +1617,226 @@ func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
 	})
+}
+
+var (
+	leaveBodyEmptyObj     = []byte(`{}`)
+	leaveBodyScopeNetwork = []byte(`{"scope":"network"}`)
+	leaveBodyScopeSelf    = []byte(`{"scope":"self"}`)
+)
+
+func decodeMeshLeaveScope(r *http.Request) (string, error) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return "network", nil
+	}
+	defer r.Body.Close()
+
+	var stackBuf [256]byte
+	n, err := io.ReadFull(io.LimitReader(r.Body, 2<<20), stackBuf[:])
+	if err == io.EOF {
+		return "network", nil
+	}
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return "", err
+	}
+
+	var raw []byte
+	if err == io.ErrUnexpectedEOF {
+		raw = bytes.TrimSpace(stackBuf[:n])
+	} else {
+		rest, readErr := io.ReadAll(io.LimitReader(r.Body, (2<<20)-int64(n)))
+		if readErr != nil {
+			return "", readErr
+		}
+		combined := make([]byte, n+len(rest))
+		copy(combined, stackBuf[:n])
+		copy(combined[n:], rest)
+		raw = bytes.TrimSpace(combined)
+	}
+
+	if len(raw) == 0 || bytes.Equal(raw, leaveBodyEmptyObj) || bytes.Equal(raw, leaveBodyScopeNetwork) {
+		return "network", nil
+	}
+	if bytes.Equal(raw, leaveBodyScopeSelf) {
+		return "self", nil
+	}
+
+	var body struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return "", err
+	}
+	scope := strings.ToLower(strings.TrimSpace(body.Scope))
+	if scope == "" {
+		scope = "network"
+	}
+	return scope, nil
+}
+
+func writeMeshLeaveResponse(w http.ResponseWriter, scope string, clearedPeers, clearedInvites, disconnectedStreams int, leftAt string) {
+	var buf [256]byte
+	b := buf[:0]
+	b = append(b, `{"ok":true,"scope":"`...)
+	b = append(b, scope...)
+	b = append(b, `","clearedPeers":`...)
+	b = strconv.AppendInt(b, int64(clearedPeers), 10)
+	b = append(b, `,"clearedInvites":`...)
+	b = strconv.AppendInt(b, int64(clearedInvites), 10)
+	b = append(b, `,"disconnectedStreams":`...)
+	b = strconv.AppendInt(b, int64(disconnectedStreams), 10)
+	b = append(b, `,"leftAt":"`...)
+	b = append(b, leftAt...)
+	b = append(b, "\"}\n"...)
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+}
+
+func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
+	isHost := isHostRequest(r)
+	tokenHash, hasVerified := r.Context().Value(verifiedTokenHashCtxKey{}).(string)
+	if !isHost && !hasVerified {
+		tokenHash = hashSessionToken(extractRequestToken(r))
+		if !s.meshPairing.validateSessionTokenHash(tokenHash) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": "authentication required to leave network",
+				"code":  "unauthorized",
+			})
+			return
+		}
+	}
+
+	scope, err := decodeMeshLeaveScope(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "invalid json body",
+			"code":  "invalid_json",
+		})
+		return
+	}
+	if scope != "network" && scope != "self" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "invalid scope: must be network or self",
+			"code":  "invalid_scope",
+		})
+		return
+	}
+
+	var timeBuf [32]byte
+	nowStr := string(s.meshPairing.now().AppendFormat(timeBuf[:0], time.RFC3339))
+
+	if scope == "self" {
+		if tokenHash == "" {
+			tokenHash = hashSessionToken(extractRequestToken(r))
+		}
+		if tokenHash == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "session token required for self leave",
+				"code":  "session_token_required",
+			})
+			return
+		}
+		s.meshPairing.mu.Lock()
+		targetKey, removed := s.meshPairing.findPeerByTokenHashLocked(tokenHash)
+		if targetKey == "" || removed == nil {
+			s.meshPairing.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "session token required for self leave",
+				"code":  "session_token_required",
+			})
+			return
+		}
+		s.meshPairing.deletePeerLocked(targetKey)
+		delete(s.meshPairing.peerIDs, targetKey)
+		if removed.PeerID != "" {
+			delete(s.meshPairing.peerIDs, removed.PeerID)
+		}
+		s.meshPairing.rebuildTokenIndexLocked()
+		if err := s.meshPairing.persistPeersLocked(); err != nil {
+			s.meshPairing.putPeerLocked(removed)
+			s.meshPairing.peerIDs[targetKey] = struct{}{}
+			if removed.PeerID != "" {
+				s.meshPairing.peerIDs[removed.PeerID] = struct{}{}
+			}
+			s.meshPairing.rebuildTokenIndexLocked()
+			s.meshPairing.mu.Unlock()
+			writeError(w, http.StatusInternalServerError, "failed to persist paired peers")
+			return
+		}
+		removedPeerID := removed.PeerID
+		s.meshPairing.mu.Unlock()
+
+		s.peerSessions.revoke(targetKey)
+		if removedPeerID != "" && removedPeerID != targetKey {
+			s.peerSessions.revoke(removedPeerID)
+		}
+
+		if s.events != nil && s.events.subCount.Load() > 0 {
+			var evBuf [128]byte
+			evPayload := evBuf[:0]
+			evPayload = append(evPayload, `{"reason":"peer_left","peerId":`...)
+			evPayload = appendJSONString(evPayload, targetKey)
+			evPayload = append(evPayload, '}')
+			s.broadcastRawEvent("peers_updated", evPayload)
+		}
+
+		writeMeshLeaveResponse(w, "self", 1, 0, 0, nowStr)
+		return
+	}
+
+	// Full mesh network teardown: clear all paired peers, active invites, and persisted membership state.
+	var clearedPeers, clearedInvites int
+	s.meshPairing.mu.Lock()
+	clearedPeers = len(s.meshPairing.peers)
+	clearedInvites = len(s.meshPairing.invites)
+	if clearedPeers > 0 || clearedInvites > 0 || !s.meshPairing.persistedEmpty {
+		prevPeers := s.meshPairing.peers
+		prevInvites := s.meshPairing.invites
+		prevPersistedEmpty := s.meshPairing.persistedEmpty
+
+		if clearedPeers > 0 {
+			s.meshPairing.peers = make(map[string]*MeshPeer)
+			clear(s.meshPairing.peerIDs)
+			clear(s.meshPairing.tokenHashIndex)
+			clear(s.meshPairing.peerIDIndex)
+			s.meshPairing.enforcedTokens.Store(0)
+			s.meshPairing.rebuildTokenIndexLocked()
+		}
+		if clearedInvites > 0 {
+			s.meshPairing.invites = make(map[string]*MeshInvite)
+		}
+		if err := s.meshPairing.persistPeersLocked(); err != nil {
+			s.meshPairing.peers = prevPeers
+			s.meshPairing.invites = prevInvites
+			s.meshPairing.persistedEmpty = prevPersistedEmpty
+			s.meshPairing.rebuildIndexesLocked()
+			for id, p := range prevPeers {
+				s.meshPairing.peerIDs[id] = struct{}{}
+				if p != nil && p.PeerID != "" {
+					s.meshPairing.peerIDs[p.PeerID] = struct{}{}
+				}
+			}
+			s.meshPairing.rebuildTokenIndexLocked()
+			s.meshPairing.mu.Unlock()
+			writeError(w, http.StatusInternalServerError, "failed to clear persisted network state")
+			return
+		}
+	}
+	s.meshPairing.mu.Unlock()
+
+	s.clearFrameCache()
+	disconnectedStreams := s.disconnectActiveStreams()
+	var sseDisconnected int
+	if s.events != nil && s.events.subCount.Load() > 0 {
+		var evBuf [96]byte
+		evPayload := evBuf[:0]
+		evPayload = append(evPayload, `{"reason":"network_left","leftAt":"`...)
+		evPayload = append(evPayload, nowStr...)
+		evPayload = append(evPayload, `"}`...)
+		sseDisconnected = s.broadcastRawEventAndDisconnect("mesh_left", evPayload)
+	}
+
+	writeMeshLeaveResponse(w, "network", clearedPeers, clearedInvites, disconnectedStreams+sseDisconnected, nowStr)
 }

@@ -8,6 +8,8 @@ struct SettingsView: View {
     @State private var hostPendingDelete: SavedHost? = nil
     @State private var peerPendingRevoke: MeshPeer? = nil
     @State private var revokingPeerID: String? = nil
+    @State private var showLeaveNetworkConfirm: Bool = false
+    @State private var isLeavingNetwork: Bool = false
     @State private var requestingPermissionID: String? = nil
     @State private var actionError: String? = nil
 
@@ -63,13 +65,19 @@ struct SettingsView: View {
 
             // MARK: - Section 5: Appearance, Diagnostics & About
             appearanceDiagnosticsAboutSection
+
+            // MARK: - Section 6: Network & Membership
+            networkMembershipSection
+
+            // MARK: - Section 7: macOS Host & Menu Bar (EmptyView on iOS)
+            PlatformMacHostSettingsSection()
         }
         .formStyle(.grouped)
         .refreshable {
             await refreshAll()
         }
         .sheet(isPresented: $showAddHostSheet) {
-            AddDeviceSheetView()
+            PairingOnboardingView(isGate: false)
                 .environmentObject(client)
         }
         .task {
@@ -111,6 +119,20 @@ struct SettingsView: View {
             }
         } message: { peer in
             Text("Are you sure you want to revoke access for \"\(peer.cleanDisplayName)\"? It will need to scan a new QR code to reconnect.")
+        }
+        .alert(
+            "Leave Network?",
+            isPresented: $showLeaveNetworkConfirm
+        ) {
+            Button("Cancel", role: .cancel) {
+                showLeaveNetworkConfirm = false
+            }
+            Button("Leave", role: .destructive) {
+                showLeaveNetworkConfirm = false
+                Task { await performLeaveNetwork() }
+            }
+        } message: {
+            Text("Leaving disconnects active sessions and clears paired devices and network credentials. You will need to pair again to rejoin.")
         }
     }
 
@@ -261,7 +283,7 @@ struct SettingsView: View {
                 ForEach(client.pairedPeers) { peer in
                     HStack(spacing: 12) {
                         Image(systemName: peer.iconName)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(AppFont.font(.cardTitle, weight: .semibold))
                             .foregroundStyle(PebbleTheme.accent)
                             .frame(width: 28, height: 28)
                             .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -294,9 +316,10 @@ struct SettingsView: View {
                                 }
                             } label: {
                                 Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 18))
+                                    .font(AppFont.font(.title))
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 32, height: 32)
+                                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                    .contentShape(Rectangle())
                             }
                             .accessibilityLabel("Actions for \(peer.cleanDisplayName)")
                         }
@@ -383,8 +406,8 @@ struct SettingsView: View {
     private var securityAndPrivacySection: some View {
         Section {
             let biometry = BiometricGuard.availableBiometry
-            Toggle(isOn: settingBinding(\.requireBiometricAutofill)) {
-                Label("\(biometry.displayName) Protection", systemImage: biometry.systemImage)
+            Toggle(isOn: $client.biometricLockEnabled) {
+                Label("Lock Vault Secrets with \(biometry.displayName)", systemImage: biometry.systemImage)
             }
 
             Picker("Auto-Clear Clipboard", selection: settingBinding(\.clipboardClearSeconds)) {
@@ -395,7 +418,7 @@ struct SettingsView: View {
         } header: {
             Text("Security & Privacy")
         } footer: {
-            Text("Sensitive secrets copied from Vault stay local-only (excluded from Universal Clipboard) and expire automatically.")
+            Text("Applies to this device only. Once unlocked, access remains valid for 5 minutes until you leave the app. Copied secrets stay local-only and expire automatically.")
         }
     }
 
@@ -417,6 +440,30 @@ struct SettingsView: View {
             }
 
             LabeledContent("Version", value: appVersionLabel)
+        }
+    }
+
+    // MARK: - Section 6: Network & Membership
+
+    private var networkMembershipSection: some View {
+        Section {
+            Button(role: .destructive) {
+                showLeaveNetworkConfirm = true
+            } label: {
+                HStack {
+                    Label("Leave Network", systemImage: "rectangle.portrait.and.arrow.right")
+                    Spacer()
+                    if isLeavingNetwork {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .disabled(isLeavingNetwork)
+        } header: {
+            Text("Network & Membership")
+        } footer: {
+            Text("Disconnect active sessions, clear paired devices and saved network credentials.")
         }
     }
 
@@ -464,5 +511,12 @@ struct SettingsView: View {
             actionError = error.localizedDescription
         }
         requestingPermissionID = nil
+    }
+
+    private func performLeaveNetwork() async {
+        isLeavingNetwork = true
+        actionError = nil
+        await client.leaveNetwork()
+        isLeavingNetwork = false
     }
 }

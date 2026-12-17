@@ -2,8 +2,10 @@ import Foundation
 import LocalAuthentication
 
 /// Face ID / Touch ID / device passcode gate for Vault secret reveals and Autofill confirmation.
+/// Caches biometry availability once at startup and maintains a 5-minute in-memory unlock session
+/// that automatically resets when the app resigns active or enters the background.
 enum BiometricGuard {
-    enum BiometryKind {
+    enum BiometryKind: Sendable {
         case faceID
         case touchID
         case opticID
@@ -28,7 +30,8 @@ enum BiometricGuard {
         }
     }
 
-    static var availableBiometry: BiometryKind {
+    /// Lazily evaluated once so SwiftUI `body` renders never call `LAContext` synchronously.
+    private static let cachedBiometry: BiometryKind = {
         let context = LAContext()
         var error: NSError?
         _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
@@ -42,12 +45,74 @@ enum BiometricGuard {
         default:
             return .passcodeOnly
         }
+    }()
+
+    static var availableBiometry: BiometryKind {
+        cachedBiometry
+    }
+
+    /// Session unlock validity window (5 minutes).
+    private static let sessionValidityInterval: TimeInterval = 5 * 60
+
+    @MainActor
+    private static var lastAuthenticatedAt: Date?
+
+    @MainActor
+    private static var lifecycleObserversInstalled = false
+
+    @MainActor
+    private static func installLifecycleObserversIfNeeded() {
+        guard !lifecycleObserversInstalled else { return }
+        lifecycleObserversInstalled = true
+
+        let center = NotificationCenter.default
+        center.addObserver(
+            forName: platformAppWillResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                BiometricGuard.invalidateSession()
+            }
+        }
+        center.addObserver(
+            forName: platformAppDidEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                BiometricGuard.invalidateSession()
+            }
+        }
+    }
+
+    /// Returns `true` if the user has authenticated within the last 5 minutes and the app has stayed active.
+    @MainActor
+    static var isSessionUnlocked: Bool {
+        installLifecycleObserversIfNeeded()
+        guard let lastAuthenticatedAt else { return false }
+        if Date().timeIntervalSince(lastAuthenticatedAt) < sessionValidityInterval {
+            return true
+        }
+        self.lastAuthenticatedAt = nil
+        return false
+    }
+
+    /// Immediately locks the session so the next protected action requires authentication again.
+    @MainActor
+    static func invalidateSession() {
+        lastAuthenticatedAt = nil
     }
 
     /// Evaluates `.deviceOwnerAuthentication` (biometrics with automatic passcode fallback).
     /// Returns `true` when authenticated, or `false` when cancelled, failed, or unavailable (fail-closed).
     @MainActor
     static func authenticate(reason: String) async -> Bool {
+        installLifecycleObserversIfNeeded()
+        if isSessionUnlocked {
+            return true
+        }
+
         let context = LAContext()
         context.localizedFallbackTitle = "Use Passcode"
 
@@ -57,10 +122,15 @@ enum BiometricGuard {
             return false
         }
 
-        return await withCheckedContinuation { continuation in
-            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
-                continuation.resume(returning: success)
+        let success: Bool = await withCheckedContinuation { continuation in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
+                continuation.resume(returning: ok)
             }
         }
+
+        if success {
+            lastAuthenticatedAt = Date()
+        }
+        return success
     }
 }

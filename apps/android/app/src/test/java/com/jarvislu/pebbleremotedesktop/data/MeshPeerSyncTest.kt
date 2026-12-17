@@ -178,7 +178,10 @@ class MeshPeerSyncTest {
 
     @Test
     fun cleansDeviceLabelAndFormatsOsBadgeAndDesktopTarget() {
-        assertEquals("predator-a0c1", cleanDeviceLabel("host:predator-a0c1"))
+        assertEquals("predator", cleanDeviceLabel("host:predator-a0c1"))
+        assertEquals("predator", cleanDeviceLabel("predator-a0c1-5d43350874"))
+        assertEquals("workstation-7", cleanDeviceLabel("workstation-7"))
+        assertEquals("Mac-Mini", cleanDeviceLabel("Mac-Mini.local."))
         assertEquals("Mac Studio", cleanDeviceLabel("Mac Studio"))
         assertEquals("Mesh Computer", cleanDeviceLabel("host:"))
 
@@ -195,7 +198,7 @@ class MeshPeerSyncTest {
             os = "linux",
             desktopTarget = "host:predator-a0c1",
         )
-        assertEquals("predator-a0c1", peerWithTarget.displayName)
+        assertEquals("predator", peerWithTarget.displayName)
         assertEquals("Linux", peerWithTarget.osBadge)
         assertEquals("host:predator-a0c1", peerWithTarget.resolvedDesktopTarget)
 

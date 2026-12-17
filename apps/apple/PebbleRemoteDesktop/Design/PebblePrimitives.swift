@@ -6,13 +6,13 @@ struct PebblePressButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.96 : 1.0)
-            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.90 : 1.0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
-/// Compact Pebble-styled glass pill badge for connection status, FPS, permissions, and tags.
+/// Compact Pebble-styled pill badge for connection status, FPS, permissions, and tags.
 struct PebbleStatusPill: View {
     let text: String
     let color: Color
@@ -37,7 +37,7 @@ struct PebbleStatusPill: View {
         HStack(spacing: 6) {
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(color)
             } else if showDot {
                 Circle()
@@ -46,7 +46,7 @@ struct PebbleStatusPill: View {
                     .accessibilityHidden(true)
             }
             Text(text)
-                .font(PebbleTheme.captionFont(.semibold))
+                .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(PebbleTheme.textPrimary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
@@ -100,18 +100,18 @@ struct PebbleCard<Content: View>: View {
                 HStack(spacing: 8) {
                     if let systemImage {
                         Image(systemName: systemImage)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(AppFont.font(.cardTitle, weight: .semibold))
                             .foregroundStyle(PebbleTheme.accent)
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         if let title {
                             Text(title)
-                                .font(PebbleTheme.headlineFont(.semibold))
+                                .font(AppFont.font(.cardTitle, weight: .semibold))
                                 .foregroundStyle(PebbleTheme.textPrimary)
                         }
                         if let subtitle, !subtitle.isEmpty {
                             Text(subtitle)
-                                .font(PebbleTheme.captionFont(.regular))
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(PebbleTheme.textMuted)
                         }
                     }
@@ -134,7 +134,7 @@ struct PebbleCard<Content: View>: View {
     }
 }
 
-/// Prominent Pebble-styled primary action button compatible with iOS 17+ and macOS 14+.
+/// Native prominent action button backed by `.borderedProminent` with guaranteed platform hit targets.
 struct PebblePrimaryButton: View {
     let title: String
     let systemImage: String?
@@ -185,35 +185,29 @@ struct PebblePrimaryButton: View {
             HStack(spacing: 8) {
                 if isLoading {
                     ProgressView()
-                        .controlSize(.small)
+                        .controlSize(platformInlineProgressControlSize)
                         .tint(PebbleTheme.onAccent)
                 } else if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(AppFont.font(.secondary, weight: .semibold))
                 }
                 Text(title)
-                    .font(PebbleTheme.bodyFont(.semibold))
+                    .font(AppFont.font(.body, weight: .semibold))
                     .lineLimit(1)
             }
             .foregroundStyle(PebbleTheme.onAccent)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: fullWidth ? .infinity : nil)
-            .background(
-                Capsule()
-                    .fill(isDisabled ? PebbleTheme.surfaceElevated : tint)
-            )
-            .overlay(
-                Capsule()
-                    .stroke(isDisabled ? PebbleTheme.borderSubtle : tint.opacity(0.25), lineWidth: 1)
-            )
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: platformIsTouch ? 28 : 20)
         }
-        .buttonStyle(PebblePressButtonStyle())
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .controlSize(platformControlSize)
+        .tint(tint)
+        .frame(minHeight: platformMinHitTarget)
         .disabled(isDisabled || isLoading)
     }
 }
 
-/// Pebble-styled translucent glass icon button for floating desktop HUDs and toolbars.
+/// Native bordered/prominent icon button with guaranteed platform hit target (>= 44pt on iOS).
 struct PebbleGlassIconButton: View {
     let systemImage: String
     let label: String?
@@ -225,9 +219,9 @@ struct PebbleGlassIconButton: View {
     init(
         systemImage: String,
         label: String? = nil,
-        tint: Color = PebbleTheme.textPrimary,
+        tint: Color = PebbleTheme.accent,
         isActive: Bool = false,
-        size: CGFloat = 36,
+        size: CGFloat = platformMinHitTarget,
         action: @escaping () -> Void
     ) {
         self.systemImage = systemImage
@@ -239,34 +233,39 @@ struct PebbleGlassIconButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 14, weight: .semibold))
-                if let label, !label.isEmpty {
-                    Text(label)
-                        .font(PebbleTheme.captionFont(.semibold))
-                        .lineLimit(1)
+        let hit = max(size, platformMinHitTarget)
+        Group {
+            if isActive {
+                Button(action: action) {
+                    buttonContent
+                        .foregroundStyle(PebbleTheme.onAccent)
                 }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(tint)
+            } else {
+                Button(action: action) {
+                    buttonContent
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .tint(tint)
             }
-            .foregroundStyle(isActive ? Color(hex: "#171717") : tint)
-            .padding(.horizontal, label == nil ? 0 : 12)
-            .frame(minWidth: size, minHeight: size)
-            .background(
-                Group {
-                    if isActive {
-                        Capsule().fill(PebbleTheme.accent)
-                    } else {
-                        Capsule().fill(PebbleTheme.surfaceGlass)
-                    }
-                }
-            )
-            .overlay(
-                Capsule()
-                    .stroke(isActive ? PebbleTheme.accent : PebbleTheme.borderSubtle, lineWidth: 1)
-            )
         }
-        .buttonStyle(PebblePressButtonStyle())
+        .controlSize(platformControlSize)
+        .frame(minWidth: hit, minHeight: hit)
         .accessibilityLabel(label ?? systemImage)
+    }
+
+    private var buttonContent: some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(AppFont.font(.secondary, weight: .semibold))
+            if let label, !label.isEmpty {
+                Text(label)
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .lineLimit(1)
+            }
+        }
     }
 }

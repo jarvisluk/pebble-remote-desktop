@@ -1,6 +1,5 @@
 import PebbleDesktopKit
 import SwiftUI
-import UIKit
 
 // MARK: - Plan A: L1 Computers Home (Clean 16:9 Screen Tile Wall)
 
@@ -23,6 +22,7 @@ struct HostConnectView: View {
     @EnvironmentObject var client: RemoteClient
     var onOpenDesktop: (() -> Void)? = nil
     var onOpenAddDevice: (() -> Void)? = nil
+    var onRePairScan: (() -> Void)? = nil
     var onOpenHostSettings: (() -> Void)? = nil
 
     @State private var stageActors: [PebbleStageActor] = []
@@ -61,13 +61,15 @@ struct HostConnectView: View {
 
         let configuredName: String = {
             if let raw = client.hostInfo?.hostname, !raw.isEmpty {
-                return raw.hasSuffix(".local") ? String(raw.dropLast(6)) : raw
+                let cleaned = PebbleHostNameCleaner.clean(raw)
+                return cleaned.isEmpty ? raw : cleaned
             }
             if let selfPeer = matchingSelfPeer {
                 return selfPeer.cleanDisplayName
             }
             if let host = URL(string: configuredURL)?.host, !host.isEmpty {
-                return host.hasSuffix(".local") ? String(host.dropLast(6)) : host
+                let cleaned = PebbleHostNameCleaner.clean(host)
+                return cleaned.isEmpty ? host : cleaned
             }
             return "Remote Computer"
         }()
@@ -174,6 +176,10 @@ struct HostConnectView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if client.isUnauthorized {
+                    unauthorizedBanner
+                }
+
                 if let status = client.pairingStatusMessage, !status.isEmpty {
                     pairingSuccessBanner(status)
                 }
@@ -183,7 +189,7 @@ struct HostConnectView: View {
                 }
 
                 if tileItems.isEmpty {
-                    emptyComputersState
+                    PairingOnboardingView(isGate: true)
                 } else {
                     LazyVGrid(columns: gridColumns, spacing: 14) {
                         ForEach(tileItems) { item in
@@ -223,63 +229,40 @@ struct HostConnectView: View {
         }
     }
 
-    private var emptyComputersState: some View {
-        VStack(spacing: 18) {
-            ContentUnavailableView {
-                Label("No Computers Yet", systemImage: "display")
-            } description: {
-                Text("Scan your computer's Pebble Mesh QR code or add a host address on your local network.")
-            } actions: {
-                Button {
+    private var unauthorizedBanner: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .foregroundStyle(PebbleTheme.warning)
+                Text("Session Expired or Unauthorized")
+                    .font(PebbleTheme.headlineFont(.semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Spacer()
+            }
+            Text("Your saved host list is intact, but this device needs a fresh pairing token. Scan your computer's QR code to reconnect.")
+                .font(PebbleTheme.captionFont())
+                .foregroundStyle(.secondary)
+            Button {
+                if let onRePairScan {
+                    onRePairScan()
+                } else {
                     onOpenAddDevice?()
-                } label: {
-                    Label("Add Computer", systemImage: "qrcode.viewfinder")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(PebbleTheme.accent)
+            } label: {
+                Label("Scan QR to Re-Pair", systemImage: "qrcode.viewfinder")
+                    .foregroundStyle(PebbleTheme.onAccent)
             }
-            .padding(.top, 20)
-
-            let uniqueLAN = deduplicatedLANPeers(client.lanBrowser.peers)
-            if !uniqueLAN.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("NEARBY ON LOCAL NETWORK")
-                        .font(PebbleTheme.captionFont(.semibold))
-                        .foregroundStyle(PebbleTheme.textMuted)
-
-                    ForEach(uniqueLAN) { peer in
-                        Button {
-                            client.setHostURL(peer.urlString, displayName: peer.name)
-                            client.connect()
-                            onOpenDesktop?()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "bonjour")
-                                    .foregroundStyle(PebbleTheme.accent)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(peer.name)
-                                        .font(PebbleTheme.bodyFont(.semibold))
-                                        .foregroundStyle(PebbleTheme.textPrimary)
-                                    Text("\(peer.host):\(peer.port)")
-                                        .font(PebbleTheme.monoFont(11))
-                                        .foregroundStyle(PebbleTheme.textMuted)
-                                }
-                                Spacer()
-                                Image(systemName: "arrow.right.circle.fill")
-                                    .foregroundStyle(PebbleTheme.accent)
-                            }
-                            .padding(12)
-                            .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(PebblePressButtonStyle())
-                    }
-                }
-            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(PebbleTheme.accent)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PebbleTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(PebbleTheme.warning.opacity(0.35), lineWidth: 1)
+        )
     }
 
     private var offlineTileIDs: [String] {
@@ -396,12 +379,12 @@ struct HostConnectView: View {
                                 .fill(item.isOnline ? PebbleTheme.success : Color(hex: "#948e88"))
                                 .frame(width: 6, height: 6)
                             Text(statusText)
-                                .font(PebbleTheme.monoFont(9, weight: .bold))
+                                .font(AppFont.mono(.caption, weight: .bold))
                                 .foregroundStyle(item.isOnline ? Color(hex: "#f3f1ee") : Color(hex: "#b5b0aa"))
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(PebbleTheme.surfaceGlass, in: Capsule())
+                        .background(PebbleTheme.stageGlass, in: Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
                     }
                     .padding(10)
@@ -411,7 +394,7 @@ struct HostConnectView: View {
                     HStack(spacing: 8) {
                         HStack(spacing: 6) {
                             Image(systemName: item.iconName)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(AppFont.font(.caption, weight: .semibold))
                                 .foregroundStyle(Color(hex: "#ccc7c1"))
                             Text(item.title)
                                 .font(PebbleTheme.captionFont(.semibold))
@@ -420,26 +403,26 @@ struct HostConnectView: View {
                         }
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
-                        .background(PebbleTheme.surfaceGlass, in: Capsule())
+                        .background(PebbleTheme.stageGlass, in: Capsule())
                         .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
 
                         Spacer(minLength: 4)
 
                         if probingTileID == item.id {
                             ProgressView()
-                                .controlSize(.small)
+                                .controlSize(platformInlineProgressControlSize)
                                 .tint(.white)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
-                                .background(PebbleTheme.surfaceGlass, in: Capsule())
+                                .background(PebbleTheme.stageGlass, in: Capsule())
                                 .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
                         } else if !item.osBadgeLabel.isEmpty {
                             Text(item.osBadgeLabel)
-                                .font(PebbleTheme.monoFont(10, weight: .semibold))
+                                .font(AppFont.mono(.caption, weight: .semibold))
                                 .foregroundStyle(Color(hex: "#ccc7c1"))
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
-                                .background(PebbleTheme.surfaceGlass, in: Capsule())
+                                .background(PebbleTheme.stageGlass, in: Capsule())
                                 .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.75))
                         }
                     }
@@ -665,8 +648,7 @@ struct HostConnectView: View {
     }
 
     private static func decodedImage(from data: Data) -> Image? {
-        guard let uiImage = UIImage(data: data) else { return nil }
-        return Image(uiImage: uiImage)
+        decodePlatformImage(from: data)
     }
 
     private func pairingSuccessBanner(_ message: String) -> some View {
@@ -682,14 +664,16 @@ struct HostConnectView: View {
                 client.pairingStatusMessage = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(AppFont.font(.caption, weight: .bold))
                     .foregroundStyle(PebbleTheme.textMuted)
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
         .background(PebbleTheme.sageSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -698,10 +682,9 @@ struct HostConnectView: View {
     }
 
     private func hostStatusBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: "info.circle.fill")
                 .foregroundStyle(PebbleTheme.warning)
-                .padding(.top, 1)
             Text(message)
                 .font(PebbleTheme.captionFont(.medium))
                 .foregroundStyle(PebbleTheme.textPrimary)
@@ -711,14 +694,16 @@ struct HostConnectView: View {
                 tileStatusBanner = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(AppFont.font(.caption, weight: .bold))
                     .foregroundStyle(PebbleTheme.textMuted)
-                    .frame(width: 24, height: 24)
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 6)
         .background(PebbleTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -727,169 +712,13 @@ struct HostConnectView: View {
     }
 }
 
-// MARK: - Add Device Sheet (QR Pairing + LAN Discovery + Saved Hosts + Manual Endpoint)
+// MARK: - Add Device Sheet (Delegates to Pebble-Aligned PairingOnboardingView)
 
 struct AddDeviceSheetView: View {
-    @EnvironmentObject var client: RemoteClient
-    @Environment(\.dismiss) private var dismiss
     var onConnected: (() -> Void)? = nil
 
-    @State private var urlDraft: String = ""
-    @State private var nameDraft: String = ""
-    @State private var showQRScanner: Bool = false
-
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Button {
-                        showQRScanner = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "qrcode.viewfinder")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(PebbleTheme.onAccent)
-                                .frame(width: 38, height: 38)
-                                .background(PebbleTheme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Scan QR to Pair")
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
-                                Text("Scan your computer's Pebble Mesh QR code")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-
-                Section {
-                    TextField("Host Name (optional)", text: $nameDraft)
-                        .autocorrectionDisabled(true)
-
-                    TextField("http://192.168.x.x:7890", text: $urlDraft)
-                        .font(.body.monospaced())
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled(true)
-                        .onSubmit { connectURL(urlDraft, name: nameDraft) }
-
-                    Button {
-                        connectURL(urlDraft, name: nameDraft)
-                    } label: {
-                        HStack {
-                            Spacer()
-                            Text("Save & Connect")
-                                .fontWeight(.semibold)
-                            Spacer()
-                        }
-                    }
-                    .disabled(urlDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } header: {
-                    Text("Manual Host Address")
-                }
-
-                let uniqueLANPeers = deduplicatedLANPeers(client.lanBrowser.peers)
-                Section("Nearby on Local Network") {
-                    if uniqueLANPeers.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Searching for Pebble hosts via Bonjour…")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        ForEach(uniqueLANPeers) { peer in
-                            Button {
-                                connectURL(peer.urlString, name: peer.name)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "bonjour")
-                                        .foregroundStyle(PebbleTheme.accent)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(peer.name)
-                                            .font(.body.weight(.medium))
-                                            .foregroundStyle(.primary)
-                                        Text("\(peer.host):\(peer.port)")
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "bolt.fill")
-                                        .foregroundStyle(PebbleTheme.accent)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !client.savedHosts.isEmpty {
-                    Section("Saved Hosts") {
-                        ForEach(client.savedHosts) { host in
-                            Button {
-                                connectURL(host.url, name: host.name)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "desktopcomputer")
-                                        .foregroundStyle(PebbleTheme.accent)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(host.displayName)
-                                            .font(.body.weight(.medium))
-                                            .foregroundStyle(.primary)
-                                        Text(host.url)
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                    }
-                                    Spacer()
-                                    if host.url.lowercased() == client.hostURLString.lowercased() {
-                                        Image(systemName: "checkmark")
-                                            .font(.footnote.weight(.bold))
-                                            .foregroundStyle(PebbleTheme.accent)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .formStyle(.grouped)
-            .navigationTitle("Add Computer")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .sheet(isPresented: $showQRScanner) {
-            PebbleQRScannerSheet { _ in
-                dismiss()
-                onConnected?()
-            }
-            .environmentObject(client)
-        }
-        .onAppear {
-            urlDraft = client.hostURLString
-            client.lanBrowser.start()
-        }
-    }
-
-    private func connectURL(_ raw: String, name: String? = nil) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        client.setHostURL(trimmed, displayName: name)
-        client.connect()
-        dismiss()
-        onConnected?()
+        PairingOnboardingView(isGate: false, onConnected: onConnected)
     }
 }
 
@@ -930,7 +759,7 @@ private struct PebbleStageOverlay: View {
                             .position(x: posX, y: floorLineY)
                             .opacity(actor.isVisible ? 1 : 0)
 
-                        PebbleMascotView(size: actor.size, mood: .idle)
+                        PebbleMascotView(size: actor.size, mood: .idle, seed: "stage-\(actor.id)")
                             .rotationEffect(.degrees(actor.tiltDeg))
                             .scaleEffect(
                                 x: actor.isJumping ? 0.91 : 1.05,
@@ -947,14 +776,6 @@ private struct PebbleStageOverlay: View {
     }
 }
 
-private func deduplicatedLANPeers(_ peers: [LANDiscoveredPeer]) -> [LANDiscoveredPeer] {
-    var seen = Set<String>()
-    var result: [LANDiscoveredPeer] = []
-    for peer in peers {
-        let hostKey = "\(peer.host.lowercased()):\(peer.port)"
-        if seen.insert(hostKey).inserted {
-            result.append(peer)
-        }
-    }
-    return result
+func deduplicatedLANPeers(_ peers: [FastLANDiscoveredPeer]) -> [FastLANDiscoveredPeer] {
+    FastLANDiscoveryBrowser.deduplicate(peers)
 }

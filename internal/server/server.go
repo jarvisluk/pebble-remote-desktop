@@ -214,6 +214,11 @@ type Server struct {
 	infoCache  atomic.Pointer[cachedInfoPayload]
 	infoFlight flightGroup[[]byte]
 
+	activeStreamsMu    sync.Mutex
+	activeStreams      map[uint64]context.CancelFunc
+	activeStreamsCount atomic.Int64
+	nextStreamID       uint64
+
 	frameCacheMu sync.RWMutex
 	frameCache   map[frameCacheKey]*cachedFrameEntry
 	frameFlight  flightGroup[[]byte]
@@ -378,7 +383,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/mesh/join-requests/{id}", s.handleMeshJoinRequestPoll)
 	s.mux.HandleFunc("POST /api/mesh/join-requests/{id}/approve", s.handleMeshJoinRequestApprove)
 	s.mux.HandleFunc("POST /api/mesh/join-requests/{id}/reject", s.handleMeshJoinRequestReject)
+	s.mux.HandleFunc("POST /api/mesh/leave", s.handleMeshLeave)
 	s.mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
+	s.mux.HandleFunc("GET /api/peers", s.handleMeshPeersList)
+	s.mux.HandleFunc("GET /api/hosts", s.handleMeshPeersList)
 	s.mux.HandleFunc("DELETE /api/mesh/peers/{id}", s.handleMeshPeerDelete)
 
 	// Embedded Web UI
@@ -405,6 +413,61 @@ func (s *Server) invalidatePermissionsCache() {
 	if s.pebbleClient != nil {
 		s.pebbleClient.InvalidateDesktopPermissionsCache("")
 	}
+}
+
+func (s *Server) registerActiveStream(cancel context.CancelFunc) uint64 {
+	s.activeStreamsMu.Lock()
+	if s.activeStreams == nil {
+		s.activeStreams = make(map[uint64]context.CancelFunc)
+	}
+	s.nextStreamID++
+	id := s.nextStreamID
+	s.activeStreams[id] = cancel
+	s.activeStreamsCount.Store(int64(len(s.activeStreams)))
+	s.activeStreamsMu.Unlock()
+	return id
+}
+
+func (s *Server) unregisterActiveStream(id uint64) {
+	s.activeStreamsMu.Lock()
+	if _, ok := s.activeStreams[id]; ok {
+		delete(s.activeStreams, id)
+		s.activeStreamsCount.Store(int64(len(s.activeStreams)))
+	}
+	s.activeStreamsMu.Unlock()
+}
+
+func (s *Server) disconnectActiveStreams() int {
+	if s.activeStreamsCount.Load() == 0 {
+		return 0
+	}
+	s.activeStreamsMu.Lock()
+	if len(s.activeStreams) == 0 {
+		s.activeStreamsCount.Store(0)
+		s.activeStreamsMu.Unlock()
+		return 0
+	}
+	old := s.activeStreams
+	s.activeStreams = nil
+	s.activeStreamsCount.Store(0)
+	s.activeStreamsMu.Unlock()
+
+	for _, fn := range old {
+		fn()
+	}
+	return len(old)
+}
+
+func (s *Server) clearFrameCache() {
+	s.frameCacheMu.RLock()
+	empty := len(s.frameCache) == 0
+	s.frameCacheMu.RUnlock()
+	if empty {
+		return
+	}
+	s.frameCacheMu.Lock()
+	clear(s.frameCache)
+	s.frameCacheMu.Unlock()
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {

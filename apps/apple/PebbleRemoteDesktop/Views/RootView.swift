@@ -33,6 +33,18 @@ struct RootView: View {
     @State private var isDesktopFullscreen = true
     @State private var showAutofillSheet = false
     @State private var showAddDeviceSheet = false
+    @State private var addDeviceStartScan = false
+
+    private var hasExplicitTabLaunchArg: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("--tab-vault") || args.contains("--tab-settings")
+    }
+
+    private var shouldShowOnboardingGate: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--onboarding") { return true }
+        return !client.hasConfiguredHost && !hasExplicitTabLaunchArg
+    }
 
     @State private var selectedTab: RootDestination = {
         let args = ProcessInfo.processInfo.arguments
@@ -48,36 +60,56 @@ struct RootView: View {
         return .computers
     }()
 
+    private var useWideSplitLayout: Bool {
+        platformDefaultWideLayout || horizontalSizeClass == .regular
+    }
+
     var body: some View {
         Group {
-            if horizontalSizeClass == .regular {
-                iPadSidebarLayout
+            if shouldShowOnboardingGate {
+                PairingOnboardingView(isGate: true)
+            } else if useWideSplitLayout {
+                wideSplitLayout
             } else {
                 compactTabLayout
             }
         }
         .tint(PebbleTheme.accent)
-        .sheet(isPresented: $showAddDeviceSheet) {
-            AddDeviceSheetView(onConnected: {
-                isSessionPresented = true
-            })
+        .sheet(isPresented: $showAddDeviceSheet, onDismiss: {
+            addDeviceStartScan = false
+        }) {
+            PairingOnboardingView(
+                isGate: false,
+                startScan: addDeviceStartScan,
+                onConnected: {
+                    showAddDeviceSheet = false
+                }
+            )
             .environmentObject(client)
+            .pebblePresentationDragIndicatorVisible()
         }
-        .fullScreenCover(isPresented: $isSessionPresented) {
+        .pebbleSessionPresentation(isPresented: $isSessionPresented) {
             RemoteDesktopView(
                 isFullscreen: $isDesktopFullscreen,
                 onOpenAutofill: { showAutofillSheet = true },
                 onExitSession: exitRemoteSession
             )
             .environmentObject(client)
-            .statusBarHidden(true)
             .sheet(isPresented: $showAutofillSheet) {
                 AutofillSheetView()
                     .environmentObject(client)
+                    .pebblePresentationDragIndicatorVisible()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .pebbleOpenAutofill)) { _ in
             showAutofillSheet = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pebbleOpenSettings)) { _ in
+            selectedTab = .settings
+            sidebarSelection = .settings
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pebbleOpenAddComputer)) { _ in
+            showAddDeviceSheet = true
         }
         .task {
             if ProcessInfo.processInfo.arguments.contains("--auto-connect") && client.hasConfiguredHost {
@@ -99,7 +131,7 @@ struct RootView: View {
         isSessionPresented = false
     }
 
-    // MARK: - Compact iPhone TabView
+    // MARK: - Compact TabView (iPhone / Compact Width)
 
     private var compactTabLayout: some View {
         TabView(selection: $selectedTab) {
@@ -114,7 +146,7 @@ struct RootView: View {
             NavigationStack {
                 VaultView(initialSegment: .credentials)
                     .navigationTitle("Vault")
-                    .navigationBarTitleDisplayMode(.large)
+                    .pebbleNavTitleDisplayMode(.large)
             }
             .tag(RootDestination.vault)
             .tabItem {
@@ -124,7 +156,7 @@ struct RootView: View {
             NavigationStack {
                 SettingsView()
                     .navigationTitle("Settings")
-                    .navigationBarTitleDisplayMode(.large)
+                    .pebbleNavTitleDisplayMode(.large)
             }
             .tag(RootDestination.settings)
             .tabItem {
@@ -133,9 +165,9 @@ struct RootView: View {
         }
     }
 
-    // MARK: - Regular iPadOS NavigationSplitView
+    // MARK: - Wide NavigationSplitView (iPadOS Regular & macOS)
 
-    private var iPadSidebarLayout: some View {
+    private var wideSplitLayout: some View {
         NavigationSplitView {
             List(selection: $sidebarSelection) {
                 Section {
@@ -147,9 +179,9 @@ struct RootView: View {
                         .frame(width: 32, height: 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Pebble")
-                                .font(PebbleTheme.headlineFont(.bold))
+                                .font(AppFont.font(.cardTitle, weight: .bold, design: .rounded))
                             Text("Remote Desktop")
-                                .font(PebbleTheme.captionFont())
+                                .font(AppFont.font(.caption))
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -165,8 +197,8 @@ struct RootView: View {
                     }
                 }
             }
-            .listStyle(.sidebar)
             .navigationTitle("Pebble")
+            .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
         } detail: {
             NavigationStack {
                 switch sidebarSelection ?? .computers {
@@ -175,11 +207,11 @@ struct RootView: View {
                 case .vault:
                     VaultView(initialSegment: .credentials)
                         .navigationTitle("Vault")
-                        .navigationBarTitleDisplayMode(.large)
+                        .pebbleNavTitleDisplayMode(.large)
                 case .settings:
                     SettingsView()
                         .navigationTitle("Settings")
-                        .navigationBarTitleDisplayMode(.large)
+                        .pebbleNavTitleDisplayMode(.large)
                 }
             }
         }
@@ -191,6 +223,11 @@ struct RootView: View {
                 isSessionPresented = true
             },
             onOpenAddDevice: {
+                addDeviceStartScan = false
+                showAddDeviceSheet = true
+            },
+            onRePairScan: {
+                addDeviceStartScan = true
                 showAddDeviceSheet = true
             },
             onOpenHostSettings: {
@@ -199,21 +236,14 @@ struct RootView: View {
             }
         )
         .navigationTitle("Computers")
-        .navigationBarTitleDisplayMode(.large)
+        .pebbleNavTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                PebbleMascotView(
-                    size: 26,
-                    mood: client.isConnected ? .connected : (client.connectionError != nil ? .error : .idle)
-                )
-                .frame(width: 26, height: 26)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: platformToolbarTrailingPlacement) {
                 Button {
+                    addDeviceStartScan = false
                     showAddDeviceSheet = true
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 15, weight: .semibold))
+                    Label("Add Computer", systemImage: "plus")
                 }
                 .accessibilityLabel("Add Computer")
             }

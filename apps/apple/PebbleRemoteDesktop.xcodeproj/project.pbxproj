@@ -19,15 +19,44 @@
 		A100000A2C00000100000001 /* AutofillSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000A2C00000100000001 /* AutofillSheetView.swift */; };
 		A100000B2C00000100000001 /* VaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000B2C00000100000001 /* VaultView.swift */; };
 		A100000F2C00000100000001 /* MeshPairingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000F2C00000100000001 /* MeshPairingModels.swift */; };
+		A100001F2C00000100000001 /* FastLANDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001F2C00000100000001 /* FastLANDiscovery.swift */; };
 		A10000102C00000100000001 /* QRPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000102C00000100000001 /* QRPairingView.swift */; };
 		A10000132C00000100000001 /* AuthKeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000132C00000100000001 /* AuthKeychainStore.swift */; };
 		A10000142C00000100000001 /* BiometricGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000142C00000100000001 /* BiometricGuard.swift */; };
 		A10000152C00000100000001 /* SecureClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000152C00000100000001 /* SecureClipboard.swift */; };
 		A10000162C00000100000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000162C00000100000001 /* SettingsView.swift */; };
 		A10000172C00000100000001 /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000172C00000100000001 /* DiagnosticsView.swift */; };
+		A10000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
+		A10000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
+		A100001A2C00000100000001 /* PairingOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001A2C00000100000001 /* PairingOnboardingView.swift */; };
 		A100000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000012C00000100000001 /* PebbleDesktopKit */; };
+		A20000012C00000100000001 /* PebbleRemoteDesktopApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000012C00000100000001 /* PebbleRemoteDesktopApp.swift */; };
+		A20000022C00000100000001 /* PebbleTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000022C00000100000001 /* PebbleTheme.swift */; };
+		A20000032C00000100000001 /* PebbleMascotView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000032C00000100000001 /* PebbleMascotView.swift */; };
+		A20000042C00000100000001 /* PebblePrimitives.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000042C00000100000001 /* PebblePrimitives.swift */; };
+		A20000052C00000100000001 /* RemoteModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000052C00000100000001 /* RemoteModels.swift */; };
+		A20000062C00000100000001 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000062C00000100000001 /* RemoteClient.swift */; };
+		A20000072C00000100000001 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000072C00000100000001 /* RootView.swift */; };
+		A20000082C00000100000001 /* HostConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000082C00000100000001 /* HostConnectView.swift */; };
+		A20000092C00000100000001 /* RemoteDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000092C00000100000001 /* RemoteDesktopView.swift */; };
+		A200000A2C00000100000001 /* AutofillSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000A2C00000100000001 /* AutofillSheetView.swift */; };
+		A200000B2C00000100000001 /* VaultView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000B2C00000100000001 /* VaultView.swift */; };
+		A200000F2C00000100000001 /* MeshPairingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000F2C00000100000001 /* MeshPairingModels.swift */; };
+		A200001F2C00000100000001 /* FastLANDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001F2C00000100000001 /* FastLANDiscovery.swift */; };
+		A20000102C00000100000001 /* QRPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000102C00000100000001 /* QRPairingView.swift */; };
+		A20000132C00000100000001 /* AuthKeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000132C00000100000001 /* AuthKeychainStore.swift */; };
+		A20000142C00000100000001 /* BiometricGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000142C00000100000001 /* BiometricGuard.swift */; };
+		A20000152C00000100000001 /* SecureClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000152C00000100000001 /* SecureClipboard.swift */; };
+		A20000162C00000100000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000162C00000100000001 /* SettingsView.swift */; };
+		A20000172C00000100000001 /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000172C00000100000001 /* DiagnosticsView.swift */; };
+		A20000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
+		A20000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
+		A200001A2C00000100000001 /* PairingOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001A2C00000100000001 /* PairingOnboardingView.swift */; };
+		A200000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
+		A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
+		A20000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000022C00000100000001 /* PebbleDesktopKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -43,16 +72,22 @@
 		B100000A2C00000100000001 /* AutofillSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutofillSheetView.swift; sourceTree = "<group>"; };
 		B100000B2C00000100000001 /* VaultView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultView.swift; sourceTree = "<group>"; };
 		B100000F2C00000100000001 /* MeshPairingModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshPairingModels.swift; sourceTree = "<group>"; };
+		B100001F2C00000100000001 /* FastLANDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastLANDiscovery.swift; sourceTree = "<group>"; };
 		B10000102C00000100000001 /* QRPairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRPairingView.swift; sourceTree = "<group>"; };
 		B10000132C00000100000001 /* AuthKeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthKeychainStore.swift; sourceTree = "<group>"; };
 		B10000142C00000100000001 /* BiometricGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricGuard.swift; sourceTree = "<group>"; };
 		B10000152C00000100000001 /* SecureClipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureClipboard.swift; sourceTree = "<group>"; };
 		B10000162C00000100000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		B10000172C00000100000001 /* DiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsView.swift; sourceTree = "<group>"; };
+		B10000182C00000100000001 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
+		B10000192C00000100000001 /* MacHostRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHostRuntime.swift; sourceTree = "<group>"; };
+		B100001A2C00000100000001 /* PairingOnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingOnboardingView.swift; sourceTree = "<group>"; };
 		B100000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B100000D2C00000100000001 /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
+		B100000E2C00000100000001 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
 		B10000112C00000100000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B20000012C00000100000001 /* PebbleRemoteDesktop.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PebbleRemoteDesktop.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B20000022C00000100000001 /* PebbleRemoteDesktop-macOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PebbleRemoteDesktop.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -61,6 +96,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F10000022C00000100000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000112C00000100000001 /* PebbleDesktopKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -84,6 +127,7 @@
 				D10000042C00000100000001 /* Views */,
 				B100000C2C00000100000001 /* Assets.xcassets */,
 				B100000D2C00000100000001 /* Info-iOS.plist */,
+				B100000E2C00000100000001 /* Info-macOS.plist */,
 				B10000112C00000100000001 /* PrivacyInfo.xcprivacy */,
 			);
 			path = PebbleRemoteDesktop;
@@ -92,6 +136,7 @@
 		D10000022C00000100000001 /* Design */ = {
 			isa = PBXGroup;
 			children = (
+				B10000182C00000100000001 /* Platform.swift */,
 				B10000022C00000100000001 /* PebbleTheme.swift */,
 				B10000032C00000100000001 /* PebbleMascotView.swift */,
 				B10000042C00000100000001 /* PebblePrimitives.swift */,
@@ -104,9 +149,11 @@
 			children = (
 				B10000052C00000100000001 /* RemoteModels.swift */,
 				B100000F2C00000100000001 /* MeshPairingModels.swift */,
+				B100001F2C00000100000001 /* FastLANDiscovery.swift */,
 				B10000132C00000100000001 /* AuthKeychainStore.swift */,
 				B10000142C00000100000001 /* BiometricGuard.swift */,
 				B10000152C00000100000001 /* SecureClipboard.swift */,
+				B10000192C00000100000001 /* MacHostRuntime.swift */,
 				B10000062C00000100000001 /* RemoteClient.swift */,
 			);
 			path = Core;
@@ -118,6 +165,7 @@
 				B10000072C00000100000001 /* RootView.swift */,
 				B10000082C00000100000001 /* HostConnectView.swift */,
 				B10000102C00000100000001 /* QRPairingView.swift */,
+				B100001A2C00000100000001 /* PairingOnboardingView.swift */,
 				B10000092C00000100000001 /* RemoteDesktopView.swift */,
 				B100000A2C00000100000001 /* AutofillSheetView.swift */,
 				B100000B2C00000100000001 /* VaultView.swift */,
@@ -131,6 +179,7 @@
 			isa = PBXGroup;
 			children = (
 				B20000012C00000100000001 /* PebbleRemoteDesktop.app */,
+				B20000022C00000100000001 /* PebbleRemoteDesktop-macOS.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -158,6 +207,26 @@
 			productReference = B20000012C00000100000001 /* PebbleRemoteDesktop.app */;
 			productType = "com.apple.product-type.application";
 		};
+		AA0000022C00000100000001 /* PebbleRemoteDesktop-macOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C10000022C00000100000001 /* Build configuration list for PBXNativeTarget "PebbleRemoteDesktop-macOS" */;
+			buildPhases = (
+				CC0000022C00000100000001 /* Sources */,
+				F10000022C00000100000001 /* Frameworks */,
+				BB0000022C00000100000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "PebbleRemoteDesktop-macOS";
+			packageProductDependencies = (
+				P10000022C00000100000001 /* PebbleDesktopKit */,
+			);
+			productName = "PebbleRemoteDesktop-macOS";
+			productReference = B20000022C00000100000001 /* PebbleRemoteDesktop-macOS.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -169,6 +238,9 @@
 				LastUpgradeCheck = 1540;
 				TargetAttributes = {
 					AA0000012C00000100000001 = {
+						CreatedOnToolsVersion = 15.4;
+					};
+					AA0000022C00000100000001 = {
 						CreatedOnToolsVersion = 15.4;
 					};
 				};
@@ -190,6 +262,7 @@
 			projectRoot = "";
 			targets = (
 				AA0000012C00000100000001 /* PebbleRemoteDesktop-iOS */,
+				AA0000022C00000100000001 /* PebbleRemoteDesktop-macOS */,
 			);
 		};
 /* End PBXProject section */
@@ -204,6 +277,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BB0000022C00000100000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A200000C2C00000100000001 /* Assets.xcassets in Resources */,
+				A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -212,14 +294,17 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000012C00000100000001 /* PebbleRemoteDesktopApp.swift in Sources */,
+				A10000182C00000100000001 /* Platform.swift in Sources */,
 				A10000022C00000100000001 /* PebbleTheme.swift in Sources */,
 				A10000032C00000100000001 /* PebbleMascotView.swift in Sources */,
 				A10000042C00000100000001 /* PebblePrimitives.swift in Sources */,
 				A10000052C00000100000001 /* RemoteModels.swift in Sources */,
 				A100000F2C00000100000001 /* MeshPairingModels.swift in Sources */,
+				A100001F2C00000100000001 /* FastLANDiscovery.swift in Sources */,
 				A10000132C00000100000001 /* AuthKeychainStore.swift in Sources */,
 				A10000142C00000100000001 /* BiometricGuard.swift in Sources */,
 				A10000152C00000100000001 /* SecureClipboard.swift in Sources */,
+				A10000192C00000100000001 /* MacHostRuntime.swift in Sources */,
 				A10000062C00000100000001 /* RemoteClient.swift in Sources */,
 				A10000072C00000100000001 /* RootView.swift in Sources */,
 				A10000082C00000100000001 /* HostConnectView.swift in Sources */,
@@ -229,6 +314,36 @@
 				A100000B2C00000100000001 /* VaultView.swift in Sources */,
 				A10000162C00000100000001 /* SettingsView.swift in Sources */,
 				A10000172C00000100000001 /* DiagnosticsView.swift in Sources */,
+				A100001A2C00000100000001 /* PairingOnboardingView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0000022C00000100000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000012C00000100000001 /* PebbleRemoteDesktopApp.swift in Sources */,
+				A20000182C00000100000001 /* Platform.swift in Sources */,
+				A20000022C00000100000001 /* PebbleTheme.swift in Sources */,
+				A20000032C00000100000001 /* PebbleMascotView.swift in Sources */,
+				A20000042C00000100000001 /* PebblePrimitives.swift in Sources */,
+				A20000052C00000100000001 /* RemoteModels.swift in Sources */,
+				A200000F2C00000100000001 /* MeshPairingModels.swift in Sources */,
+				A200001F2C00000100000001 /* FastLANDiscovery.swift in Sources */,
+				A20000132C00000100000001 /* AuthKeychainStore.swift in Sources */,
+				A20000142C00000100000001 /* BiometricGuard.swift in Sources */,
+				A20000152C00000100000001 /* SecureClipboard.swift in Sources */,
+				A20000192C00000100000001 /* MacHostRuntime.swift in Sources */,
+				A20000062C00000100000001 /* RemoteClient.swift in Sources */,
+				A20000072C00000100000001 /* RootView.swift in Sources */,
+				A20000082C00000100000001 /* HostConnectView.swift in Sources */,
+				A20000102C00000100000001 /* QRPairingView.swift in Sources */,
+				A20000092C00000100000001 /* RemoteDesktopView.swift in Sources */,
+				A200000A2C00000100000001 /* AutofillSheetView.swift in Sources */,
+				A200000B2C00000100000001 /* VaultView.swift in Sources */,
+				A20000162C00000100000001 /* SettingsView.swift in Sources */,
+				A20000172C00000100000001 /* DiagnosticsView.swift in Sources */,
+				A200001A2C00000100000001 /* PairingOnboardingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -354,7 +469,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = 9SK9K2BH23;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -364,7 +479,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.jarvislu.pebble-remote-desktop";
 				PRODUCT_NAME = PebbleRemoteDesktop;
 				SDKROOT = iphoneos;
@@ -379,7 +494,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 7;
 				DEVELOPMENT_TEAM = 9SK9K2BH23;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -389,7 +504,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.jarvislu.pebble-remote-desktop";
 				PRODUCT_NAME = PebbleRemoteDesktop;
 				SDKROOT = iphoneos;
@@ -397,6 +512,58 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		E20000012C00000100000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 7;
+				DEVELOPMENT_TEAM = 9SK9K2BH23;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "PebbleRemoteDesktop/Info-macOS.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.jarvislu.pebble-remote-desktop.macos";
+				PRODUCT_NAME = PebbleRemoteDesktop;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		E20000022C00000100000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 7;
+				DEVELOPMENT_TEAM = 9SK9K2BH23;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "PebbleRemoteDesktop/Info-macOS.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.jarvislu.pebble-remote-desktop.macos";
+				PRODUCT_NAME = PebbleRemoteDesktop;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 			};
 			name = Release;
 		};
@@ -421,6 +588,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		C10000022C00000100000001 /* Build configuration list for PBXNativeTarget "PebbleRemoteDesktop-macOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E20000012C00000100000001 /* Debug */,
+				E20000022C00000100000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -432,6 +608,11 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		P10000012C00000100000001 /* PebbleDesktopKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = P00000012C00000100000001 /* XCLocalSwiftPackageReference "../../../pebble-kit/sdk/apple/PebbleDesktopKit" */;
+			productName = PebbleDesktopKit;
+		};
+		P10000022C00000100000001 /* PebbleDesktopKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = P00000012C00000100000001 /* XCLocalSwiftPackageReference "../../../pebble-kit/sdk/apple/PebbleDesktopKit" */;
 			productName = PebbleDesktopKit;

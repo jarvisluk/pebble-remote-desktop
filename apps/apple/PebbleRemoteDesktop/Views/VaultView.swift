@@ -1,6 +1,5 @@
 import Combine
 import SwiftUI
-import UIKit
 
 enum VaultSegment: String, CaseIterable, Hashable {
     case credentials = "Credentials"
@@ -129,64 +128,77 @@ struct VaultView: View {
     }
 
     var body: some View {
-        List {
-            // Native segmented switcher inside grouped list header
-            Section {
-                Picker("View", selection: $segment) {
-                    ForEach(VaultSegment.allCases, id: \.self) { seg in
-                        Text(segmentTitle(seg)).tag(seg)
-                    }
+        VStack(spacing: 0) {
+            // Standard native segmented control outside List so iOS 26 renders native chrome
+            // without stretching into a full-width accent bar.
+            Picker("View", selection: $segment) {
+                ForEach(VaultSegment.allCases, id: \.self) { seg in
+                    Text(segmentTitle(seg)).tag(seg)
                 }
-                .pickerStyle(.segmented)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                .listRowBackground(Color.clear)
             }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
 
             if let errorMessage, !errorMessage.isEmpty {
-                Section {
-                    Label {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(PebbleTheme.danger)
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(PebbleTheme.danger)
-                    }
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(PebbleTheme.danger)
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(PebbleTheme.danger)
+                    Spacer()
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
 
             if segment == .credentials {
-                credentialsSections
+                if filteredItems.isEmpty {
+                    credentialsEmptyView
+                } else {
+                    List {
+                        credentialsListSection
+                    }
+                    .pebbleGroupedListStyle()
+                    .refreshable {
+                        await reloadVault()
+                    }
+                }
             } else {
-                auditSections
+                if filteredAuditEvents.isEmpty {
+                    auditEmptyView
+                } else {
+                    List {
+                        auditListSection
+                    }
+                    .pebbleGroupedListStyle()
+                    .refreshable {
+                        await reloadVault()
+                    }
+                }
             }
         }
-        .listStyle(.insetGrouped)
-        .searchable(
+        .background(PebbleTheme.bgPrimary.ignoresSafeArea())
+        .pebbleSearchable(
             text: $searchText,
-            placement: .navigationBarDrawer(displayMode: .automatic),
             prompt: segment == .credentials ? "Search credentials, hosts…" : "Search audit log…"
         )
-        .refreshable {
-            await reloadVault()
-        }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: platformToolbarTrailingPlacement) {
                 if segment == .credentials {
                     categoryFilterMenu
                     Button {
                         showAddSheet = true
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 15, weight: .semibold))
+                        Label("Add Credential", systemImage: "plus")
                     }
                     .accessibilityLabel("Add Credential")
                 } else {
                     Button {
                         Task { await reloadVault() }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 15, weight: .medium))
+                        Label("Refresh Audit Log", systemImage: "arrow.clockwise")
                     }
                     .accessibilityLabel("Refresh Audit Log")
                 }
@@ -200,7 +212,7 @@ struct VaultView: View {
             AddCredentialSheetView(defaultCategory: defaultCreateCategory) { request in
                 _ = try await client.createVaultItem(request)
             }
-            .presentationDragIndicator(.visible)
+            .pebblePresentationDragIndicatorVisible()
         }
         .task(id: client.hostURLString) {
             await reloadVault()
@@ -271,101 +283,101 @@ struct VaultView: View {
                     ? "line.3.horizontal.decrease.circle"
                     : "line.3.horizontal.decrease.circle.fill"
             )
-            .font(.system(size: 16, weight: .medium))
             .foregroundStyle(selectedCategory == .all ? PebbleTheme.textPrimary : PebbleTheme.accent)
         }
         .accessibilityLabel("Filter by Category")
     }
 
-    // MARK: - Credentials Sections
+    // MARK: - Credentials Views
 
     @ViewBuilder
-    private var credentialsSections: some View {
-        if filteredItems.isEmpty {
-            Section {
-                if client.vaultItems.isEmpty {
-                    ContentUnavailableView {
-                        Label("Vault is Empty", systemImage: "lock.shield")
-                    } description: {
-                        Text("Secrets remain encrypted on the host and never touch the clipboard.")
-                    } actions: {
-                        Button {
-                            showAddSheet = true
-                        } label: {
-                            Label("Add Credential", systemImage: "plus")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(PebbleTheme.accent)
+    private var credentialsEmptyView: some View {
+        Group {
+            if client.vaultItems.isEmpty {
+                ContentUnavailableView {
+                    Label("Vault is Empty", systemImage: "lock.shield")
+                } description: {
+                    Text("Secrets remain encrypted on the host and never touch the clipboard.")
+                } actions: {
+                    Button {
+                        showAddSheet = true
+                    } label: {
+                        Label("Add Credential", systemImage: "plus")
+                            .foregroundStyle(PebbleTheme.onAccent)
                     }
-                    .listRowBackground(Color.clear)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .tint(PebbleTheme.accent)
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("No Matching Credentials", systemImage: "magnifyingglass")
+                } description: {
+                    Text("Try a different search term or reset the category filter.")
+                } actions: {
+                    Button("Reset Filters") {
+                        searchText = ""
+                        selectedCategory = .all
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var credentialsListSection: some View {
+        Section {
+            ForEach(filteredItems) { item in
+                NavigationLink(value: item) {
+                    vaultItemRow(item)
+                }
+                .listRowBackground(PebbleTheme.surfaceCard)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button {
+                        itemPendingDelete = item
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .tint(PebbleTheme.danger)
+                }
+                .contextMenu {
+                    if item.hasTotp {
+                        Button {
+                            Task { await loadTOTP(for: item.id) }
+                        } label: {
+                            Label(
+                                totpByItemID[item.id] == nil ? "Reveal Live TOTP" : "Refresh TOTP",
+                                systemImage: "clock.badge.checkmark"
+                            )
+                        }
+                        Divider()
+                    }
+                    Button(role: .destructive) {
+                        itemPendingDelete = item
+                    } label: {
+                        Label("Delete Credential", systemImage: "trash")
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                if selectedCategory == .all {
+                    Text("\(filteredItems.count) \(filteredItems.count == 1 ? "Credential" : "Credentials")")
                 } else {
-                    ContentUnavailableView {
-                        Label("No Matching Credentials", systemImage: "magnifyingglass")
-                    } description: {
-                        Text("Try a different search term or reset the category filter.")
-                    } actions: {
-                        Button("Reset Filters") {
-                            searchText = ""
-                            selectedCategory = .all
-                        }
-                        .buttonStyle(.bordered)
+                    Text("\(selectedCategory.rawValue) · \(filteredItems.count)")
+                }
+                Spacer()
+                if selectedCategory != .all {
+                    Button("Show All") {
+                        selectedCategory = .all
                     }
-                    .listRowBackground(Color.clear)
+                    .font(.caption.weight(.semibold))
+                    .textCase(nil)
                 }
             }
-        } else {
-            Section {
-                ForEach(filteredItems) { item in
-                    NavigationLink(value: item) {
-                        vaultItemRow(item)
-                    }
-                    .listRowBackground(PebbleTheme.surfaceCard)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button {
-                            itemPendingDelete = item
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                        .tint(PebbleTheme.danger)
-                    }
-                    .contextMenu {
-                        if item.hasTotp {
-                            Button {
-                                Task { await loadTOTP(for: item.id) }
-                            } label: {
-                                Label(
-                                    totpByItemID[item.id] == nil ? "Reveal Live TOTP" : "Refresh TOTP",
-                                    systemImage: "clock.badge.checkmark"
-                                )
-                            }
-                            Divider()
-                        }
-                        Button(role: .destructive) {
-                            itemPendingDelete = item
-                        } label: {
-                            Label("Delete Credential", systemImage: "trash")
-                        }
-                    }
-                }
-            } header: {
-                HStack {
-                    if selectedCategory == .all {
-                        Text("\(filteredItems.count) \(filteredItems.count == 1 ? "Credential" : "Credentials")")
-                    } else {
-                        Text("\(selectedCategory.rawValue) · \(filteredItems.count)")
-                    }
-                    Spacer()
-                    if selectedCategory != .all {
-                        Button("Show All") {
-                            selectedCategory = .all
-                        }
-                        .font(.caption.weight(.semibold))
-                        .textCase(nil)
-                    }
-                }
-            } footer: {
-                Text("Secrets remain encrypted on the host and are never copied to the clipboard.")
-            }
+        } footer: {
+            Text("Secrets remain encrypted on the host and are never copied to the clipboard.")
         }
     }
 
@@ -373,7 +385,7 @@ struct VaultView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Image(systemName: iconForItem(item))
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
                     .foregroundStyle(PebbleTheme.accent)
                     .frame(width: 36, height: 36)
                     .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -436,13 +448,13 @@ struct VaultView: View {
                         )
                         .rotationEffect(.degrees(-90))
                     Text("\(totp.remainingSec)")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .font(AppFont.mono(.caption, weight: .bold))
                         .foregroundStyle(.secondary)
                 }
                 .frame(width: 24, height: 24)
 
                 Text(formattedTOTP(totp.code))
-                    .font(.system(size: 17, weight: .bold, design: .monospaced))
+                    .font(AppFont.mono(.cardTitle, weight: .bold))
                     .foregroundStyle(PebbleTheme.textPrimary)
                     .tracking(2)
 
@@ -482,35 +494,32 @@ struct VaultView: View {
         .padding(.leading, 48)
     }
 
-    // MARK: - Audit Log Sections
+    // MARK: - Audit Log Views
 
-    @ViewBuilder
-    private var auditSections: some View {
-        if filteredAuditEvents.isEmpty {
-            Section {
-                ContentUnavailableView {
-                    Label(
-                        client.auditEvents.isEmpty ? "No Audit Events Yet" : "No Matching Events",
-                        systemImage: "checkmark.shield"
-                    )
-                } description: {
-                    Text(
-                        client.auditEvents.isEmpty
-                            ? "Every autofill challenge, completion, or security abort is recorded here."
-                            : "Try clearing your search query."
-                    )
-                }
-                .listRowBackground(Color.clear)
+    private var auditEmptyView: some View {
+        ContentUnavailableView {
+            Label(
+                client.auditEvents.isEmpty ? "No Audit Events Yet" : "No Matching Events",
+                systemImage: "checkmark.shield"
+            )
+        } description: {
+            Text(
+                client.auditEvents.isEmpty
+                    ? "Every autofill challenge, completion, or security abort is recorded here."
+                    : "Try clearing your search query."
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var auditListSection: some View {
+        Section {
+            ForEach(filteredAuditEvents) { event in
+                auditEventRow(event)
+                    .listRowBackground(PebbleTheme.surfaceCard)
             }
-        } else {
-            Section {
-                ForEach(filteredAuditEvents) { event in
-                    auditEventRow(event)
-                        .listRowBackground(PebbleTheme.surfaceCard)
-                }
-            } header: {
-                Text("\(filteredAuditEvents.count) \(filteredAuditEvents.count == 1 ? "Event" : "Events")")
-            }
+        } header: {
+            Text("\(filteredAuditEvents.count) \(filteredAuditEvents.count == 1 ? "Event" : "Events")")
         }
     }
 
@@ -527,7 +536,7 @@ struct VaultView: View {
                     .foregroundStyle(PebbleTheme.textPrimary)
 
                 Text(event.outcome.isEmpty ? "RECORDED" : event.outcome.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .font(AppFont.mono(.caption, weight: .bold))
                     .foregroundStyle(outcomeColor)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -696,8 +705,7 @@ private struct AddCredentialSheetView: View {
 
                     if category != .apiEnv {
                         TextField("Username / Email", text: $username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
+                            .pebbleNoAutocap()
                     }
 
                     SecureField(
@@ -707,23 +715,19 @@ private struct AddCredentialSheetView: View {
 
                     if category == .websiteLogin {
                         TextField("URL (https://...)", text: $url)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
+                            .pebbleURLInputSemantics()
                     }
 
                     if category == .sshKey || category == .osPassword || category == .websiteLogin {
                         TextField("Hosts (comma-separated, optional)", text: $hostsCSV)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
+                            .pebbleNoAutocap()
                     }
                 }
 
                 if category == .websiteLogin {
                     Section {
                         SecureField("Base32 TOTP Secret or otpauth:// URI", text: $totpSecret)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
+                            .pebbleNoAutocap()
                     } header: {
                         Text("2FA / TOTP (Optional)")
                     } footer: {
@@ -740,7 +744,7 @@ private struct AddCredentialSheetView: View {
             }
             .formStyle(.grouped)
             .navigationTitle("Add Credential")
-            .navigationBarTitleDisplayMode(.inline)
+            .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -826,7 +830,7 @@ struct VaultItemDetailView: View {
             Section {
                 HStack(spacing: 14) {
                     Image(systemName: detailIconName)
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(AppFont.font(.hero, weight: .semibold))
                         .foregroundStyle(PebbleTheme.accent)
                         .frame(width: 48, height: 48)
                         .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -847,26 +851,41 @@ struct VaultItemDetailView: View {
 
             // Revealed Secrets
             Section {
-                if client.remoteSettings.requireBiometricAutofill && !isUnlocked && revealed == nil {
-                    VStack(alignment: .leading, spacing: 10) {
-                        let biometry = BiometricGuard.availableBiometry
-                        Label("Protected by \(biometry.displayName)", systemImage: biometry.systemImage)
-                            .font(.subheadline.weight(.semibold))
+                if client.biometricLockEnabled && !isUnlocked && revealed == nil {
+                    let biometry = BiometricGuard.availableBiometry
+                    VStack(spacing: 12) {
+                        Image(systemName: biometry.systemImage)
+                            .font(AppFont.font(.hero, weight: .medium))
+                            .foregroundStyle(PebbleTheme.accent)
+
+                        Text("Vault Secret Locked")
+                            .font(.headline)
+                            .foregroundStyle(PebbleTheme.textPrimary)
+
+                        Text("Authenticate once to view secrets for 5 minutes until you leave the app.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+
                         if let errorMessage, !errorMessage.isEmpty {
                             Text(errorMessage)
                                 .font(.caption)
                                 .foregroundStyle(PebbleTheme.danger)
+                                .multilineTextAlignment(.center)
                         }
+
                         Button {
-                            Task { await authenticateAndReveal() }
+                            Task { await unlockAndReveal() }
                         } label: {
-                            Label("Unlock & Reveal", systemImage: biometry.systemImage)
+                            Label("Unlock with \(biometry.displayName)", systemImage: biometry.systemImage)
+                                .foregroundStyle(PebbleTheme.onAccent)
                         }
                         .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .controlSize(.regular)
                         .tint(PebbleTheme.accent)
                     }
-                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
                 } else if isLoading && revealed == nil {
                     HStack(spacing: 10) {
                         ProgressView()
@@ -880,7 +899,7 @@ struct VaultItemDetailView: View {
                             .font(.subheadline)
                             .foregroundStyle(PebbleTheme.danger)
                         Button("Retry") {
-                            Task { await authenticateAndReveal() }
+                            Task { await loadReveal() }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -927,13 +946,13 @@ struct VaultItemDetailView: View {
                                     )
                                     .rotationEffect(.degrees(-90))
                                 Text("\(liveTOTPRemaining)")
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .font(AppFont.mono(.caption, weight: .bold))
                                     .foregroundStyle(.secondary)
                             }
                             .frame(width: 28, height: 28)
 
                             Text(formattedTOTP(liveTOTPCode))
-                                .font(.system(size: 22, weight: .bold, design: .monospaced))
+                                .font(AppFont.mono(.hero, weight: .bold))
                                 .foregroundStyle(PebbleTheme.textPrimary)
                                 .tracking(2)
 
@@ -986,14 +1005,20 @@ struct VaultItemDetailView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationBarTitleDisplayMode(.inline)
+        .pebbleGroupedListStyle()
+        .pebbleNavTitleDisplayMode(.inline)
         .navigationTitle(displayTitle)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button {
-                        Task { await authenticateAndReveal() }
+                        Task {
+                            if client.biometricLockEnabled && !BiometricGuard.isSessionUnlocked {
+                                await unlockAndReveal()
+                            } else {
+                                await loadReveal()
+                            }
+                        }
                     } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
@@ -1009,7 +1034,19 @@ struct VaultItemDetailView: View {
             }
         }
         .task(id: item.id) {
-            await authenticateAndReveal()
+            // Never auto-prompt Face ID on view appear.
+            // If Face ID lock is off (default) or the 5-minute session is already unlocked, reveal immediately.
+            if !client.biometricLockEnabled || BiometricGuard.isSessionUnlocked {
+                isUnlocked = true
+                await loadReveal()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: platformAppWillResignActiveNotification)) { _ in
+            if client.biometricLockEnabled {
+                isUnlocked = false
+                revealed = nil
+                visibleFieldIDs.removeAll()
+            }
         }
         .onReceive(totpTimer) { _ in
             guard !liveTOTPCode.isEmpty else { return }
@@ -1143,9 +1180,10 @@ struct VaultItemDetailView: View {
                     }
                 } label: {
                     Image(systemName: isVisible ? "eye.slash" : "eye")
-                        .font(.system(size: 15))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(isVisible ? "Hide \(label)" : "Show \(label)")
@@ -1155,9 +1193,10 @@ struct VaultItemDetailView: View {
                 triggerCopy(value, fieldID: id, sensitive: sensitive)
             } label: {
                 Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
-                    .font(.system(size: 15))
+                    .font(AppFont.font(.secondary))
                     .foregroundStyle(isCopied ? PebbleTheme.success : PebbleTheme.accent)
-                    .frame(width: 28, height: 28)
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Copy \(label)")
@@ -1185,8 +1224,10 @@ struct VaultItemDetailView: View {
                     triggerCopy(value, fieldID: copyID, sensitive: false)
                 } label: {
                     Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
-                        .font(.system(size: 14))
+                        .font(AppFont.font(.secondary))
                         .foregroundStyle(isCopied ? PebbleTheme.success : .secondary)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
             }
@@ -1252,15 +1293,16 @@ struct VaultItemDetailView: View {
         }
     }
 
-    private func authenticateAndReveal() async {
-        if client.remoteSettings.requireBiometricAutofill && !isUnlocked {
-            let ok = await BiometricGuard.authenticate(reason: "Reveal secret values for \(displayTitle)")
+    private func unlockAndReveal() async {
+        errorMessage = nil
+        if client.biometricLockEnabled && !BiometricGuard.isSessionUnlocked {
+            let ok = await BiometricGuard.authenticate(reason: "Unlock Vault secrets for \(displayTitle)")
             guard ok else {
                 errorMessage = "\(BiometricGuard.availableBiometry.displayName) verification cancelled."
                 return
             }
-            isUnlocked = true
         }
+        isUnlocked = true
         await loadReveal()
     }
 

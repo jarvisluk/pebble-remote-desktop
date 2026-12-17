@@ -65,7 +65,7 @@ struct AutofillSheetView: View {
             }
             .background(PebbleTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Smart Autofill")
-            .navigationBarTitleDisplayMode(.inline)
+            .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
@@ -100,26 +100,13 @@ struct AutofillSheetView: View {
 
             Spacer()
 
-            Button {
+            PebblePrimaryButton(
+                "Probe Focus",
+                systemImage: "scope",
+                isLoading: isLoading
+            ) {
                 Task { await probeAndMatch() }
-            } label: {
-                HStack(spacing: 6) {
-                    if isLoading {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "scope")
-                    }
-                    Text("Probe Live Focus")
-                        .font(PebbleTheme.captionFont(.semibold))
-                }
-                .foregroundStyle(PebbleTheme.onAccent)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(PebbleTheme.accent, in: Capsule())
             }
-            .buttonStyle(.plain)
-            .disabled(isLoading)
         }
         .padding(14)
         .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous))
@@ -181,7 +168,7 @@ struct AutofillSheetView: View {
                 .foregroundStyle(PebbleTheme.textMuted)
                 .frame(width: 90, alignment: .leading)
             Text(value)
-                .font(mono ? PebbleTheme.monoFont(12) : PebbleTheme.bodyFont())
+                .font(mono ? AppFont.mono(.caption) : PebbleTheme.bodyFont())
                 .foregroundStyle(PebbleTheme.textPrimary)
                 .lineLimit(2)
                 .truncationMode(.middle)
@@ -234,7 +221,7 @@ struct AutofillSheetView: View {
                 Spacer()
                 if !match.normalizedHost.isEmpty {
                     Text(match.normalizedHost)
-                        .font(PebbleTheme.monoFont(11))
+                        .font(AppFont.mono(.caption))
                         .foregroundStyle(PebbleTheme.accent)
                 }
             }
@@ -275,7 +262,7 @@ struct AutofillSheetView: View {
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: candidate.item.hasTotp ? "key.viewfinder" : "key.fill")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(AppFont.font(.cardTitle, weight: .semibold))
                                 .foregroundStyle(PebbleTheme.accent)
                                 .frame(width: 36, height: 36)
                                 .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -287,7 +274,7 @@ struct AutofillSheetView: View {
                                         .foregroundStyle(PebbleTheme.textPrimary)
                                     if candidate.item.hasTotp {
                                         Text("TOTP")
-                                            .font(PebbleTheme.monoFont(10, weight: .bold))
+                                            .font(AppFont.mono(.caption, weight: .bold))
                                             .foregroundStyle(PebbleTheme.lilacInk)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
@@ -297,7 +284,7 @@ struct AutofillSheetView: View {
 
                                 if !candidate.item.username.isEmpty {
                                     Text(candidate.item.username)
-                                        .font(PebbleTheme.monoFont(12))
+                                        .font(AppFont.mono(.caption))
                                         .foregroundStyle(PebbleTheme.textSecondary)
                                 }
 
@@ -313,10 +300,10 @@ struct AutofillSheetView: View {
 
                             VStack(alignment: .trailing, spacing: 2) {
                                 Text("\(candidate.score)")
-                                    .font(PebbleTheme.monoFont(13, weight: .bold))
+                                    .font(AppFont.mono(.secondary, weight: .bold))
                                     .foregroundStyle(PebbleTheme.accent)
                                 Text("score")
-                                    .font(.system(size: 10, weight: .medium))
+                                    .font(AppFont.font(.caption, weight: .medium))
                                     .foregroundStyle(PebbleTheme.textMuted)
                             }
                         }
@@ -327,7 +314,7 @@ struct AutofillSheetView: View {
                                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PebblePressButtonStyle())
                 }
             }
         }
@@ -352,7 +339,7 @@ struct AutofillSheetView: View {
                     Image(systemName: "timer")
                     Text("\(remainingTTL)s")
                 }
-                .font(PebbleTheme.monoFont(12, weight: .bold))
+                .font(AppFont.mono(.caption, weight: .bold))
                 .foregroundStyle(remainingTTL <= 5 ? PebbleTheme.danger : PebbleTheme.warning)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
@@ -388,46 +375,24 @@ struct AutofillSheetView: View {
             .background(PebbleTheme.bgSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             HStack(spacing: 10) {
-                Button {
+                Button("Cancel") {
                     activeChallenge = nil
                     selectedCandidate = nil
-                } label: {
-                    Text("Cancel")
-                        .font(PebbleTheme.bodyFont(.semibold))
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-                        )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(platformControlSize)
+                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget)
 
-                Button {
+                PebblePrimaryButton(
+                    remainingTTL == 0 ? "Challenge Expired" : "Confirm & Inject",
+                    systemImage: "checkmark.seal.fill",
+                    isLoading: isExecuting,
+                    isDisabled: remainingTTL == 0,
+                    fullWidth: true
+                ) {
                     Task { await confirmAndExecute(challenge: challenge) }
-                } label: {
-                    HStack(spacing: 6) {
-                        if isExecuting {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "checkmark.seal.fill")
-                        }
-                        Text(remainingTTL == 0 ? "Challenge Expired" : "Confirm & Inject")
-                            .font(PebbleTheme.bodyFont(.bold))
-                    }
-                    .foregroundStyle(PebbleTheme.onAccent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(
-                        remainingTTL == 0 ? PebbleTheme.textMuted : PebbleTheme.accent,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
                 }
-                .buttonStyle(.plain)
-                .disabled(isExecuting || remainingTTL == 0)
             }
         }
         .padding(16)
@@ -466,7 +431,7 @@ struct AutofillSheetView: View {
             if let receipt = result.receipt {
                 if !receipt.receiptId.isEmpty {
                     Text("Receipt ID: \(receipt.receiptId)")
-                        .font(PebbleTheme.monoFont(11))
+                        .font(AppFont.mono(.caption))
                         .foregroundStyle(PebbleTheme.textSecondary)
                 }
                 if !receipt.stepsExecuted.isEmpty {
@@ -566,7 +531,7 @@ struct AutofillSheetView: View {
         errorMessage = nil
         defer { isExecuting = false }
 
-        if client.remoteSettings.requireBiometricAutofill {
+        if client.biometricLockEnabled {
             let authenticated = await BiometricGuard.authenticate(
                 reason: "Confirm zero-clipboard autofill injection"
             )
@@ -579,7 +544,7 @@ struct AutofillSheetView: View {
         do {
             let res = try await client.executeFill(
                 challenge: challenge,
-                confirmedBy: "ios-user",
+                confirmedBy: "\(platformOSName)-user",
                 submit: autoSubmit
             )
             executeResult = res

@@ -31,9 +31,11 @@ jobs:
         with:
           go-version-file: pebble-remote-desktop/go.mod
 
-      - name: Verify version metadata
+      - name: Verify version metadata and release scripts
         working-directory: pebble-remote-desktop
-        run: python3 scripts/version.py check
+        run: |
+          python3 scripts/version.py check
+          python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Run Go vet and tests
         working-directory: pebble-remote-desktop

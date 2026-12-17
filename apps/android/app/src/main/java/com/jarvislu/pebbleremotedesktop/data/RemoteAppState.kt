@@ -109,6 +109,10 @@ class RemoteAppState(
     var touchMode by mutableStateOf(TouchInputMode.fromWire(localSettings.defaultTouchMode))
     var hostError by mutableStateOf<String?>(null)
         private set
+    var authRequired by mutableStateOf(false)
+        private set
+    var authErrorMessage by mutableStateOf<String?>(null)
+        private set
     var isRefreshingHost by mutableStateOf(false)
         private set
 
@@ -213,6 +217,7 @@ class RemoteAppState(
     var meshPeersError by mutableStateOf<String?>(null)
         private set
     var revokingPeerIds by mutableStateOf<Set<String>>(emptySet())
+    var isLeavingNetwork by mutableStateOf(false)
         private set
     var connectingPeerId by mutableStateOf<String?>(null)
         private set
@@ -241,7 +246,7 @@ class RemoteAppState(
     val mascotMood: PebbleMascotMood
         get() = when {
             activeChallenge != null || isProbingAutofill || isExecutingChallenge -> PebbleMascotMood.Autofill
-            streamStatus == StreamStatus.PermissionDenied -> PebbleMascotMood.Locked
+            authRequired || streamStatus == StreamStatus.PermissionDenied -> PebbleMascotMood.Locked
             streamStatus == StreamStatus.Error || hostError != null -> PebbleMascotMood.Error
             streamStatus == StreamStatus.Connected || (hostInfo != null && hostError == null) -> PebbleMascotMood.Connected
             else -> PebbleMascotMood.Idle
@@ -261,6 +266,7 @@ class RemoteAppState(
 
     fun stop() {
         exitDesktopSession()
+        BiometricSessionCache.invalidate()
         totpTickerJob?.cancel()
         challengeTimerJob?.cancel()
         previewRefreshJob?.cancel()
@@ -268,6 +274,8 @@ class RemoteAppState(
     }
 
     fun onAppBackground() {
+        // Reset the 5-minute biometric unlock window whenever the app moves to background (ON_STOP).
+        BiometricSessionCache.invalidate()
         if (isInDesktopSession) {
             disconnectStreamsKeepSessionFlag()
         }
@@ -360,6 +368,22 @@ class RemoteAppState(
         peerSwitchStatusMessage = null
     }
 
+    fun clearAuthError() {
+        authRequired = false
+        authErrorMessage = null
+    }
+
+    private fun handleApiError(e: Throwable): Boolean {
+        val is401 = (e is RemoteApiException && e.statusCode == 401) ||
+            (e.message?.contains("401") == true)
+        if (is401) {
+            authRequired = true
+            authErrorMessage = "Pairing expired or device access was revoked (401). Your saved computers are kept — please scan the QR code on your computer to pair again."
+            return true
+        }
+        return false
+    }
+
     // -------------------------------------------------------------------------
     // Multi-Host Management
     // -------------------------------------------------------------------------
@@ -369,15 +393,25 @@ class RemoteAppState(
             showToast("Please enter a valid host address")
             return
         }
+        val cleanName = cleanDeviceLabel(name.trim().ifBlank { hostDisplayLabel(normalized) })
         savedHosts = storage.upsertHost(
             SavedHost(
                 id = UUID.randomUUID().toString(),
-                name = name.trim().ifBlank { hostDisplayLabel(normalized) },
+                name = cleanName,
                 url = normalized,
                 addedAt = System.currentTimeMillis(),
             ),
         )
-        updateHostUrl(normalized, displayName = name.trim().takeIf { it.isNotBlank() })
+        updateHostUrl(normalized, displayName = cleanName)
+    }
+
+    fun connectToDiscoveredLanHost(host: DiscoveredLanHost) {
+        lanDiscovery.stopScan()
+        val cleanName = host.displayName
+        scope.launch {
+            val bestUrl = client.raceHealthyDesktopEndpoint(host.candidateUrls) ?: host.url
+            addAndSelectHost(cleanName, bestUrl)
+        }
     }
 
     fun selectSavedHost(host: SavedHost) {
@@ -406,6 +440,7 @@ class RemoteAppState(
 
     fun updateHostUrl(newUrl: String, displayName: String? = null) {
         peerSwitchStatusMessage = null
+        clearAuthError()
         activeDesktopTarget = null
         activeComputerName = displayName
         previewFrames.clear()
@@ -461,6 +496,7 @@ class RemoteAppState(
         hostError = null
         try {
             val info = client.getInfo(hostUrl)
+            clearAuthError()
             hostInfo = info
             if (activeDesktopTarget == null && info.hostname.isNotBlank()) {
                 activeComputerName = cleanDeviceLabel(info.hostname)
@@ -486,7 +522,11 @@ class RemoteAppState(
             }
             refreshDesktopPreviews()
         } catch (e: Exception) {
-            hostError = e.message ?: "Unable to reach host"
+            if (handleApiError(e)) {
+                hostError = authErrorMessage
+            } else {
+                hostError = e.message ?: "Unable to reach host"
+            }
             if (isInDesktopSession) {
                 streamStatus = StreamStatus.Error
                 streamError = hostError
@@ -766,6 +806,10 @@ class RemoteAppState(
                 },
                 onError = { err ->
                     scope.launch(Dispatchers.Main) {
+                        if (err.contains("401")) {
+                            authRequired = true
+                            authErrorMessage = "Pairing expired or device access was revoked (401). Your saved computers are kept — please scan the QR code on your computer to pair again."
+                        }
                         streamStatus = StreamStatus.Error
                         streamError = err
                     }
@@ -966,7 +1010,8 @@ class RemoteAppState(
                 vaultItems = items
                 items.filter { it.hasTotp }.forEach { refreshTotp(it.id) }
             } catch (e: Exception) {
-                vaultError = e.message ?: "Unable to load vault"
+                handleApiError(e)
+                vaultError = if (authRequired) authErrorMessage else (e.message ?: "Unable to load vault")
             } finally {
                 isLoadingVault = false
             }
@@ -1116,6 +1161,7 @@ class RemoteAppState(
                     meshPeers = bootstrap.peers
                 }
                 showToast("已加入组网 · $inviterLabel")
+                clearAuthError()
                 showPairingModal = false
                 pendingPairingUri = null
                 refreshMetadataOnly()
@@ -1142,7 +1188,8 @@ class RemoteAppState(
                 meshPeers = client.refreshMeshPeers(hostUrl)
                 refreshDesktopPreviews()
             } catch (e: Exception) {
-                meshPeersError = e.message ?: "无法获取已配对设备"
+                handleApiError(e)
+                meshPeersError = if (authRequired) authErrorMessage else (e.message ?: "无法获取已配对设备")
             } finally {
                 isLoadingMeshPeers = false
             }
@@ -1292,6 +1339,38 @@ class RemoteAppState(
                 showToast("移除失败: ${e.message}")
             } finally {
                 revokingPeerIds = revokingPeerIds - id
+            }
+        }
+    }
+
+    fun leaveNetwork() {
+        if (isLeavingNetwork) return
+        scope.launch {
+            isLeavingNetwork = true
+            try {
+                val activeUrl = hostUrl.trim()
+                if (activeUrl.isNotBlank()) {
+                    runCatching { client.leaveMeshNetwork(activeUrl) }
+                }
+                exitDesktopSession()
+                storage.clearNetworkCredentials()
+                hostUrl = ""
+                savedHosts = emptyList()
+                hostInfo = null
+                displays = emptyList()
+                meshPeers = emptyList()
+                vaultItems = emptyList()
+                auditEvents = emptyList()
+                previewFrames.clear()
+                activeDesktopTarget = null
+                activeComputerName = null
+                hostError = null
+                meshPeersError = null
+                peerSwitchStatusMessage = null
+                clearAuthError()
+                showToast("Left network")
+            } finally {
+                isLeavingNetwork = false
             }
         }
     }

@@ -571,17 +571,14 @@ private fun ChallengeConfirmationStep(
             } else {
                 Button(
                     onClick = {
-                        if (state.requireBiometricLock) {
-                            BiometricAuthHelper.authenticate(
-                                context = context,
-                                title = "Confirm Autofill",
-                                subtitle = "Authenticate to inject ${item.title.ifBlank { item.id }}",
-                                onSuccess = { state.executeActiveChallenge() },
-                                onError = { err -> state.showToast(err) },
-                            )
-                        } else {
-                            state.executeActiveChallenge()
-                        }
+                        BiometricAuthHelper.authenticateIfNeeded(
+                            context = context,
+                            requireLock = state.requireBiometricLock,
+                            title = "Confirm Autofill",
+                            subtitle = "Authenticate to inject ${item.title.ifBlank { item.id }}",
+                            onSuccess = { state.executeActiveChallenge() },
+                            onError = { err -> state.showToast(err) },
+                        )
                     },
                     enabled = !state.isExecutingChallenge,
                     colors = ButtonDefaults.buttonColors(containerColor = p.sageInk, contentColor = p.eye),

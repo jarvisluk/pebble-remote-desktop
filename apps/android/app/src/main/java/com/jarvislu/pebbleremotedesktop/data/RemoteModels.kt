@@ -205,6 +205,7 @@ data class LocalAppSettings(
     fun toRemoteSettings(
         allowPeerView: Boolean = true,
         allowPeerControl: Boolean = true,
+        requireBiometricAutofill: Boolean = false,
     ): RemoteSettings = RemoteSettings(
         defaultPreset = defaultPreset,
         defaultFps = defaultFps,
@@ -212,7 +213,7 @@ data class LocalAppSettings(
         curtainEnabled = curtainEnabled,
         allowPeerView = allowPeerView,
         allowPeerControl = allowPeerControl,
-        requireBiometricAutofill = requireBiometricLock,
+        requireBiometricAutofill = requireBiometricAutofill,
         clipboardClearSeconds = clipboardClearSeconds,
     )
 
@@ -221,7 +222,7 @@ data class LocalAppSettings(
         defaultFps = if (remote.defaultFps in listOf(15, 30, 60)) remote.defaultFps else defaultFps,
         audioEnabled = remote.audioEnabled,
         curtainEnabled = remote.curtainEnabled,
-        requireBiometricLock = remote.requireBiometricAutofill,
+        // Keep requireBiometricLock strictly local-only; never overwrite from remote /api/settings.
         clipboardClearSeconds = remote.clipboardClearSeconds.coerceAtLeast(0),
     )
 }
@@ -471,14 +472,34 @@ data class MeshPeer(
         }
 }
 
+private val PEER_ID_TAIL_REGEX = Regex("-[0-9a-fA-F]{4,}$")
+
 fun cleanDeviceLabel(raw: String): String {
-    val trimmed = raw.trim()
-    val stripped = if (trimmed.startsWith("host:", ignoreCase = true)) {
-        trimmed.substringAfter(':').trim()
-    } else {
-        trimmed
+    var s = raw.trim()
+    if (s.startsWith("host:", ignoreCase = true)) {
+        s = s.substringAfter(':').trim()
     }
-    return stripped.ifBlank { "Mesh Computer" }
+    while (s.endsWith(".local.", ignoreCase = true) || s.endsWith(".local", ignoreCase = true)) {
+        s = if (s.endsWith(".local.", ignoreCase = true)) {
+            s.dropLast(7).trim()
+        } else {
+            s.dropLast(6).trim()
+        }
+    }
+    if (s.endsWith(".")) {
+        s = s.dropLast(1).trim()
+    }
+    while (true) {
+        val match = PEER_ID_TAIL_REGEX.find(s) ?: break
+        val candidate = s.substring(0, match.range.first).trim()
+        if (candidate.isEmpty()) break
+        val tail = match.value.drop(1)
+        val hasDigit = tail.any { it.isDigit() }
+        val isPureLongHex = tail.length >= 6 && tail.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        if (!hasDigit && !isPureLongHex) break
+        s = candidate
+    }
+    return s.ifBlank { "Mesh Computer" }
 }
 
 fun formatOsBadge(os: String): String {

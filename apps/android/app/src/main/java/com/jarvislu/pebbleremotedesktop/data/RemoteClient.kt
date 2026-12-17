@@ -3,7 +3,13 @@ package com.jarvislu.pebbleremotedesktop.data
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import okhttp3.ConnectionPool
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -67,10 +73,18 @@ class RemoteClient(
     }
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(12, 60, TimeUnit.SECONDS))
+        .build()
+
+    private val probeHttpClient = OkHttpClient.Builder()
+        .connectTimeout(1200, TimeUnit.MILLISECONDS)
+        .readTimeout(1500, TimeUnit.MILLISECONDS)
+        .writeTimeout(1500, TimeUnit.MILLISECONDS)
+        .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
         .build()
 
     private val longPollHttpClient by lazy {
@@ -253,8 +267,67 @@ class RemoteClient(
         }
     }
 
-    suspend fun getInfo(baseUrl: String): HostInfoResponse =
-        requestJson(baseUrl, "GET", "/api/info")
+    suspend fun raceHealthyDesktopEndpoint(candidates: List<String>): String? = withContext(Dispatchers.IO) {
+        val unique = candidates.map { normalizeBaseUrl(it) }.filter { it.isNotBlank() }.distinct()
+        if (unique.isEmpty()) return@withContext null
+        if (unique.size == 1) return@withContext unique.first()
+
+        // Probe all candidates in parallel, preferring desktop (:7890 / /api/info) over Pebble Bot (:3789 / /api/bootstrap)
+        val results = coroutineScope {
+            unique.mapIndexed { idx, url ->
+                async {
+                    val isDesktop = probeUrl(url, "/api/info")
+                    if (isDesktop) return@async Triple(0, idx, url)
+                    val isPebbleBot = probeUrl(url, "/api/bootstrap") || probeUrl(url, "/api/health")
+                    if (isPebbleBot) return@async Triple(1, idx, url)
+                    null
+                }
+            }.awaitAll().filterNotNull()
+        }
+        results.sortedWith(compareBy<Triple<Int, Int, String>> { it.first }.thenBy { it.second })
+            .firstOrNull()?.third ?: unique.first()
+    }
+
+    private fun probeUrl(baseUrl: String, path: String): Boolean {
+        val req = Request.Builder()
+            .url("$baseUrl$path")
+            .withBearerAuth()
+            .get()
+            .build()
+        return runCatching {
+            probeHttpClient.newCall(req).execute().use { resp ->
+                resp.isSuccessful || resp.code == 401
+            }
+        }.getOrDefault(false)
+    }
+
+    suspend fun getInfo(baseUrl: String): HostInfoResponse {
+        return try {
+            requestJson(baseUrl, "GET", "/api/info")
+        } catch (err: RemoteApiException) {
+            if (err.statusCode != 404) throw err
+            // Fallback for Pebble Bot host-daemon (:3789) which exposes /api/bootstrap and /api/health
+            fetchPebbleBotHostInfo(baseUrl) ?: throw err
+        }
+    }
+
+    private suspend fun fetchPebbleBotHostInfo(baseUrl: String): HostInfoResponse? = withContext(Dispatchers.IO) {
+        val bootRaw = fetchRawJson(baseUrl, "/api/bootstrap") ?: fetchRawJson(baseUrl, "/api/health") ?: return@withContext null
+        val obj = runCatching { json.parseToJsonElement(bootRaw).jsonObject }.getOrNull() ?: return@withContext null
+        val selfObj = obj["self"] as? JsonObject ?: obj["node"] as? JsonObject ?: obj
+        val hostname = firstString(selfObj, "hostname", "deviceName", "name", "displayName", "label")
+            .ifBlank { firstString(obj, "hostname", "hostName", "name") }
+        val nodeId = firstString(selfObj, "nodeId", "peerId", "id")
+            .ifBlank { firstString(obj, "nodeId", "peerId", "id") }
+        val os = firstString(selfObj, "os", "platform").ifBlank { firstString(obj, "os", "platform") }
+        val arch = firstString(selfObj, "arch").ifBlank { firstString(obj, "arch") }
+        HostInfoResponse(
+            hostname = cleanDeviceLabel(hostname.ifBlank { nodeId.ifBlank { hostDisplayLabel(baseUrl) } }),
+            os = os,
+            arch = arch,
+            nodeId = nodeId,
+        )
+    }
 
     suspend fun getDisplays(baseUrl: String): List<DisplayInfo> =
         requestJson<DisplaysResponse>(baseUrl, "GET", "/api/desktop/displays").displays
@@ -485,12 +558,124 @@ class RemoteClient(
         throw RemoteApiException("Pairing confirmation timed out", 408)
     }
 
-    suspend fun refreshMeshPeers(baseUrl: String = getSavedHostUrl()): List<MeshPeer> =
-        requestJson<MeshPeersResponse>(baseUrl, "GET", "/api/mesh/peers").peers
+    suspend fun refreshMeshPeers(baseUrl: String = getSavedHostUrl()): List<MeshPeer> {
+        return try {
+            val peers = requestJson<MeshPeersResponse>(baseUrl, "GET", "/api/mesh/peers").peers
+            if (peers.isNotEmpty()) return peers
+            // If empty on desktop daemon, still try Pebble Bot fallback if reachable
+            val botPeers = fetchPebbleDaemonMeshPeers(baseUrl)
+            botPeers.ifEmpty { peers }
+        } catch (err: RemoteApiException) {
+            if (err.statusCode != 404) throw err
+            fetchPebbleDaemonMeshPeers(baseUrl)
+        }
+    }
+
+    private suspend fun fetchRawJson(baseUrl: String, path: String): String? = withContext(Dispatchers.IO) {
+        val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isBlank()) return@withContext null
+        val req = Request.Builder()
+            .url("$normalized$path")
+            .withBearerAuth()
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun fetchPebbleDaemonMeshPeers(baseUrl: String): List<MeshPeer> = coroutineScope {
+        val clusterDeferred = async { fetchRawJson(baseUrl, "/api/cluster/status") }
+        val bootDeferred = async { fetchRawJson(baseUrl, "/api/bootstrap") }
+        val clusterRaw = clusterDeferred.await()
+        val bootRaw = bootDeferred.await()
+        parsePebbleDaemonMeshPeers(clusterRaw, bootRaw)
+    }
+
+    private fun parsePebbleDaemonMeshPeers(clusterRaw: String?, bootRaw: String?): List<MeshPeer> {
+        val peers = mutableListOf<MeshPeer>()
+        val seen = mutableSetOf<String>()
+
+        fun addNode(obj: JsonObject, isSelfHint: Boolean = false) {
+            val id = firstString(obj, "peerId", "nodeId", "id", "hostId")
+            val rawName = firstString(obj, "deviceName", "hostname", "name", "displayName", "label")
+            val hostUrl = firstString(obj, "desktopUrl", "remoteDesktopUrl", "hostUrl", "url", "endpoint", "lanUrl")
+            val os = firstString(obj, "os", "platform")
+            val arch = firstString(obj, "arch")
+            val online = obj["online"]?.jsonPrimitive?.booleanOrNull
+                ?: obj["connected"]?.jsonPrimitive?.booleanOrNull
+                ?: (firstString(obj, "status", "state").lowercase() in setOf("online", "connected", "ready", "active"))
+            val isSelf = isSelfHint || (obj["isSelf"]?.jsonPrimitive?.booleanOrNull == true) ||
+                (obj["self"]?.jsonPrimitive?.booleanOrNull == true)
+            val key = (id.ifBlank { rawName.ifBlank { hostUrl } }).lowercase()
+            if (key.isBlank() || !seen.add(key)) return
+            val desktopTarget = firstString(obj, "desktopTarget").ifBlank {
+                if (id.isNotBlank()) "host:$id" else ""
+            }
+            peers.add(
+                MeshPeer(
+                    id = id.ifBlank { key },
+                    peerId = id.ifBlank { key },
+                    deviceName = cleanDeviceLabel(rawName.ifBlank { id }),
+                    os = os,
+                    arch = arch,
+                    online = online || isSelf,
+                    isSelf = isSelf,
+                    hostUrl = hostUrl,
+                    desktopTarget = desktopTarget,
+                    source = "pebble-mesh",
+                    allowPeerView = true,
+                    allowPeerControl = true,
+                ),
+            )
+        }
+
+        fun extractFromRoot(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+            (root["self"] as? JsonObject)?.let { addNode(it, isSelfHint = true) }
+            val arrayKeys = listOf("peers", "nodes", "hosts", "members", "meshEntryLinks", "entries")
+            for (k in arrayKeys) {
+                val arr = root[k] as? JsonArray ?: continue
+                for (el in arr) {
+                    (el as? JsonObject)?.let { addNode(it) }
+                }
+            }
+            val clusterObj = root["cluster"] as? JsonObject
+            if (clusterObj != null) {
+                (clusterObj["self"] as? JsonObject)?.let { addNode(it, isSelfHint = true) }
+                for (k in arrayKeys) {
+                    val arr = clusterObj[k] as? JsonArray ?: continue
+                    for (el in arr) {
+                        (el as? JsonObject)?.let { addNode(it) }
+                    }
+                }
+            }
+        }
+
+        extractFromRoot(clusterRaw)
+        extractFromRoot(bootRaw)
+        return peers
+    }
+
+    private fun firstString(obj: JsonObject, vararg keys: String): String {
+        for (k in keys) {
+            val v = runCatching { obj[k]?.jsonPrimitive?.content?.trim() }.getOrNull()
+            if (!v.isNullOrBlank()) return v
+        }
+        return ""
+    }
 
     suspend fun revokeMeshPeer(id: String, baseUrl: String = getSavedHostUrl()): Boolean {
         val enc = URLEncoder.encode(id, "UTF-8")
         return requestJson<MeshRevokeResponse>(baseUrl, "DELETE", "/api/mesh/peers/$enc").ok
+    }
+
+    suspend fun leaveMeshNetwork(baseUrl: String = getSavedHostUrl()): Boolean {
+        return requestJson<MeshRevokeResponse>(baseUrl, "POST", "/api/mesh/leave", "{}").ok
     }
 
     // -------------------------------------------------------------------------
@@ -573,7 +758,12 @@ class RemoteClient(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     if (connectionGen.get() != gen) return
-                    callbacks.onError(t.message ?: "V2 video WebSocket connection failed")
+                    val msg = if (response?.code == 401) {
+                        "HTTP 401: Unauthorized — please re-pair via QR code"
+                    } else {
+                        t.message ?: "V2 video WebSocket connection failed"
+                    }
+                    callbacks.onError(msg)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

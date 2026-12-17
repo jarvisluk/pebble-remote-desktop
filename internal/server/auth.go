@@ -19,6 +19,8 @@ const (
 	localTokenHeaderName   = "X-Pebble-Local-Token"
 )
 
+type verifiedTokenHashCtxKey struct{}
+
 type authPrincipal struct {
 	IsHost bool
 	PeerID string
@@ -370,6 +372,10 @@ func (s *Server) maybeSetLocalSessionCookie(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func isStrictAuthRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/mesh/leave"
+}
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isAuthWhitelistedRequest(r) {
@@ -383,7 +389,11 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 		token := extractRequestToken(r)
 		if peerID, ok := s.meshPairing.validateSessionTokenPeer(token); ok {
-			next.ServeHTTP(w, r.WithContext(withAuthPrincipal(r.Context(), authPrincipal{IsHost: false, PeerID: peerID})))
+			ctx := withAuthPrincipal(r.Context(), authPrincipal{IsHost: false, PeerID: peerID})
+			if isStrictAuthRequest(r) {
+				ctx = context.WithValue(ctx, verifiedTokenHashCtxKey{}, hashSessionToken(token))
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		writeJSON(w, http.StatusUnauthorized, map[string]any{

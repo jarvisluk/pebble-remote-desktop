@@ -168,11 +168,92 @@ class SecureStorageTest {
         assertEquals(30, merged.defaultFps)
         assertFalse(merged.audioEnabled)
         assertTrue(merged.curtainEnabled)
-        assertFalse(merged.requireBiometricLock)
+        // Biometric lock is strictly local-only and must not be overwritten by remote /api/settings
+        assertTrue(merged.requireBiometricLock)
         assertEquals(120, merged.clipboardClearSeconds)
         // Local-only UI fields stay untouched
         assertEquals("light", merged.themeMode)
         assertEquals("trackpad", merged.defaultTouchMode)
         assertEquals(1.8f, merged.trackpadSensitivity, 0.001f)
+
+        // Remote settings payload never pushes local biometric lock
+        val remotePayload = initial.toRemoteSettings()
+        assertFalse(remotePayload.requireBiometricAutofill)
+    }
+
+    @Test
+    fun biometricLockDefaultsToFalseEvenWithLegacySyncedJson() {
+        val securePrefs = InMemorySharedPreferences()
+        // Simulate legacy JSON where requireBiometricLock=true was synced from remote
+        securePrefs.edit()
+            .putString("local_app_settings", """{"requireBiometricLock":true,"defaultFps":60}""")
+            .apply()
+        val storage = SecureStorage(securePrefs, legacyPrefs = null, cipher = FakeAeadCipher())
+
+        assertFalse(storage.isBiometricLockEnabled())
+        assertFalse(storage.getLocalSettings().requireBiometricLock)
+        assertEquals(60, storage.getLocalSettings().defaultFps)
+
+        storage.setBiometricLockEnabled(true)
+        assertTrue(storage.isBiometricLockEnabled())
+        assertTrue(storage.getLocalSettings().requireBiometricLock)
+    }
+
+    @Test
+    fun biometricSessionCacheHonorsFiveMinuteWindowAndInvalidation() {
+        var fakeNow = 1_000_000L
+        BiometricSessionCache.clockMs = { fakeNow }
+        try {
+            BiometricSessionCache.invalidate()
+            assertFalse(BiometricSessionCache.isUnlocked())
+            assertEquals(0L, BiometricSessionCache.remainingMs())
+
+            BiometricSessionCache.markUnlocked()
+            assertTrue(BiometricSessionCache.isUnlocked())
+            assertEquals(5L * 60L * 1000L, BiometricSessionCache.remainingMs())
+
+            // Still unlocked after 4m59s
+            fakeNow += 4L * 60L * 1000L + 59_000L
+            assertTrue(BiometricSessionCache.isUnlocked())
+            assertEquals(1_000L, BiometricSessionCache.remainingMs())
+
+            // Expires at 5m00s
+            fakeNow += 1_000L
+            assertFalse(BiometricSessionCache.isUnlocked())
+            assertEquals(0L, BiometricSessionCache.remainingMs())
+
+            // Invalidate resets immediately (simulating ON_STOP backgrounding)
+            BiometricSessionCache.markUnlocked()
+            assertTrue(BiometricSessionCache.isUnlocked())
+            BiometricSessionCache.invalidate()
+            assertFalse(BiometricSessionCache.isUnlocked())
+        } finally {
+            BiometricSessionCache.invalidate()
+            BiometricSessionCache.clockMs = { System.currentTimeMillis() }
+        }
+    }
+
+    @Test
+    fun clearNetworkCredentialsPreservesLocalPreferences() {
+        val securePrefs = InMemorySharedPreferences()
+        val storage = SecureStorage(securePrefs, legacyPrefs = null, cipher = FakeAeadCipher())
+
+        val peerId = storage.getOrCreateLocalPeerId()
+        storage.saveMeshSession("mesh-42", "tok-secret-999")
+        storage.saveActiveHostUrl("http://192.168.1.10:7890")
+        storage.upsertHost(SavedHost(id = "h1", name = "Mac Mini", url = "http://192.168.1.10:7890"))
+        storage.saveLocalSettings(LocalAppSettings(defaultFps = 60, requireBiometricLock = true, themeMode = "dark"))
+
+        storage.clearNetworkCredentials()
+
+        assertEquals("", storage.getSessionToken())
+        assertEquals("", storage.getMeshId())
+        assertEquals("", storage.getActiveHostUrl())
+        assertTrue(storage.getSavedHosts().isEmpty())
+        // Local preferences and stable peer ID must remain intact
+        assertEquals(peerId, storage.getOrCreateLocalPeerId())
+        assertEquals(60, storage.getLocalSettings().defaultFps)
+        assertTrue(storage.getLocalSettings().requireBiometricLock)
+        assertEquals("dark", storage.getLocalSettings().themeMode)
     }
 }

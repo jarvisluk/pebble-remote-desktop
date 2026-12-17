@@ -3,7 +3,6 @@ import Combine
 import CoreGraphics
 import Foundation
 import PebbleDesktopKit
-import UIKit
 
 enum RemoteClientError: LocalizedError {
     case invalidURL(String)
@@ -43,12 +42,14 @@ final class RemoteClient: ObservableObject {
     private static let pointerModeDefaultsKey = "pebble.remoteDesktop.pointerMode"
     private static let trackpadSensitivityDefaultsKey = "pebble.remoteDesktop.trackpadSensitivity"
     private static let keyRemapModeDefaultsKey = "pebble.remoteDesktop.keyRemapMode"
+    private static let biometricLockEnabledDefaultsKey = "pebble.remoteDesktop.biometricLockEnabled"
 
     /// High-performance hardware-decoded V2 remote desktop session (HEVC/H.264 + Control WS).
     let desktopSession = PebbleDesktopSession()
 
-    /// Bonjour / mDNS LAN discovery browser (`_pebble._tcp` + `_pebble-remote._tcp`).
-    let lanBrowser = LANDiscoveryBrowser()
+    /// High-speed Bonjour / mDNS LAN discovery browser with 0ms launch cache
+    /// (`_pebble-desktop._tcp`, `_pebble-remote._tcp`, `_pebble._tcp`).
+    let lanBrowser = FastLANDiscoveryBrowser()
 
     @Published var hostURLString: String
     @Published var savedHosts: [SavedHost] = []
@@ -61,6 +62,7 @@ final class RemoteClient: ObservableObject {
     @Published var isConnected: Bool = false
     @Published var connectionState: RemoteConnectionState = .disconnected
     @Published var connectionError: String?
+    @Published var isUnauthorized: Bool = false
     @Published var currentFPS: Double = 0
     @Published var vaultItems: [VaultItem] = []
     @Published var auditEvents: [AuditEvent] = []
@@ -99,6 +101,16 @@ final class RemoteClient: ObservableObject {
             desktopSession.keyRemapMode = defaultKeyRemapMode
         }
     }
+    /// Pure device-local Face ID / Touch ID preference for Vault secret reveals & autofill.
+    /// Defaults to `false` and is never synced to the remote Mac's `/api/settings`.
+    @Published var biometricLockEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(biometricLockEnabled, forKey: Self.biometricLockEnabledDefaultsKey)
+            if !biometricLockEnabled {
+                BiometricGuard.invalidateSession()
+            }
+        }
+    }
 
     private let session: URLSession
     private let keychain = AuthKeychainStore.shared
@@ -111,8 +123,10 @@ final class RemoteClient: ObservableObject {
 
     init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 30
+        config.httpMaximumConnectionsPerHost = 12
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.waitsForConnectivity = false
         self.session = URLSession(configuration: config)
 
@@ -148,7 +162,14 @@ final class RemoteClient: ObservableObject {
 
         // Load local appearance & input preferences
         let rawAppearance = UserDefaults.standard.string(forKey: Self.appearanceDefaultsKey) ?? AppAppearance.system.rawValue
-        self.appAppearance = AppAppearance(rawValue: rawAppearance) ?? .system
+        let launchArgs = ProcessInfo.processInfo.arguments
+        if launchArgs.contains("--appearance-light") {
+            self.appAppearance = .light
+        } else if launchArgs.contains("--appearance-dark") {
+            self.appAppearance = .dark
+        } else {
+            self.appAppearance = AppAppearance(rawValue: rawAppearance) ?? .system
+        }
 
         let rawPointer = UserDefaults.standard.string(forKey: Self.pointerModeDefaultsKey) ?? DesktopPointerMode.directTouch.rawValue
         self.defaultPointerMode = DesktopPointerMode(rawValue: rawPointer) ?? .directTouch
@@ -158,6 +179,8 @@ final class RemoteClient: ObservableObject {
 
         let rawRemap = UserDefaults.standard.string(forKey: Self.keyRemapModeDefaultsKey) ?? DesktopKeyRemapMode.auto.rawValue
         self.defaultKeyRemapMode = DesktopKeyRemapMode(rawValue: rawRemap) ?? .auto
+
+        self.biometricLockEnabled = UserDefaults.standard.bool(forKey: Self.biometricLockEnabledDefaultsKey)
 
         if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
            let cached = try? JSONDecoder().decode([MeshPeer].self, from: data) {
@@ -224,7 +247,7 @@ final class RemoteClient: ObservableObject {
 
     // MARK: - Multi-Host Management
 
-    func setHostURL(_ raw: String, displayName: String? = nil) {
+    func setHostURL(_ raw: String, displayName: String? = nil, token: String? = nil) {
         let normalized = Self.normalizeBaseURL(raw)
         guard !normalized.isEmpty else { return }
 
@@ -234,7 +257,12 @@ final class RemoteClient: ObservableObject {
         hostInfo = nil
         hostDiagnostics = nil
         settingsSyncNotice = nil
+        isUnauthorized = false
         UserDefaults.standard.set(normalized, forKey: Self.hostURLDefaultsKey)
+
+        if let cleanToken = token?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanToken.isEmpty {
+            keychain.saveSessionToken(cleanToken, for: normalized)
+        }
 
         upsertSavedHost(url: normalized, name: displayName)
 
@@ -345,6 +373,67 @@ final class RemoteClient: ObservableObject {
         selectDesktopTarget(target: target, name: peer.cleanDisplayName, os: peer.os)
     }
 
+    /// Connects to a LAN-discovered peer with parallel endpoint racing:
+    /// - If discovered on Pebble Bot port :3789 (`_pebble._tcp`), races `http://<host>:7890/api/info`
+    ///   against `:3789` so machines running both Pebble Bot and Pebble Remote Desktop promote to :7890
+    ///   in milliseconds, while Pebble-Bot-only machines still hydrate all Pebble Mesh peers via
+    ///   `/api/cluster/status` + `/api/bootstrap`.
+    func connectToDiscoveredPeer(_ peer: FastLANDiscoveredPeer) {
+        let primaryURL = Self.normalizeBaseURL(peer.urlString)
+        guard !primaryURL.isEmpty else { return }
+
+        var candidates: [String] = []
+        if peer.port == 3789 && !peer.host.isEmpty {
+            candidates.append(Self.normalizeBaseURL("http://\(peer.host):7890"))
+        }
+        for alt in peer.alternateURLs {
+            let norm = Self.normalizeBaseURL(alt)
+            if !norm.isEmpty && !candidates.contains(where: { $0.lowercased() == norm.lowercased() }) {
+                candidates.append(norm)
+            }
+        }
+        if !candidates.contains(where: { $0.lowercased() == primaryURL.lowercased() }) {
+            candidates.append(primaryURL)
+        }
+
+        // Start connecting immediately so the UI transitions at 0ms.
+        setHostURL(primaryURL, displayName: peer.displayName)
+        connect()
+
+        // Race desktop endpoint (:7890 or alternateURLs) in parallel when primary is Pebble Bot (:3789).
+        let raceTargets = candidates.filter { $0.lowercased() != primaryURL.lowercased() }
+        guard !raceTargets.isEmpty else { return }
+
+        Task { [weak self] in
+            guard let self else { return }
+            let promoted = await self.raceHealthyDesktopEndpoint(candidates: raceTargets, timeout: 1.5)
+            guard let promoted,
+                  Self.normalizeBaseURL(self.hostURLString).lowercased() == primaryURL.lowercased() else {
+                return
+            }
+            self.setHostURL(promoted, displayName: peer.displayName)
+            self.connect()
+        }
+    }
+
+    private func raceHealthyDesktopEndpoint(candidates: [String], timeout: TimeInterval) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            for urlString in candidates {
+                group.addTask { [weak self] in
+                    let ok = await self?.probeRemoteDesktopHost(urlString: urlString, timeout: timeout) ?? false
+                    return ok ? urlString : nil
+                }
+            }
+            for await winner in group {
+                if let winner {
+                    group.cancelAll()
+                    return winner
+                }
+            }
+            return nil
+        }
+    }
+
     /// Immediately opens V2 Video WS (`/ws/desktop/v2`) + Control WS (`/ws/desktop/control`) in parallel
     /// without blocking on `GET /api/info`, while refreshing host info, vault, settings, and mesh peers concurrently.
     func connect() {
@@ -402,16 +491,10 @@ final class RemoteClient: ObservableObject {
         currentFPS = 0
     }
 
-    /// Configures `AVAudioSession` for playback before toggling remote desktop audio on iOS/iPadOS.
+    /// Configures audio playback before toggling remote desktop audio on touch platforms.
     func setRemoteAudioEnabled(_ enabled: Bool) {
         if enabled {
-            do {
-                let audioSession = AVAudioSession.sharedInstance()
-                try audioSession.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                try audioSession.setActive(true)
-            } catch {
-                // Continue even if AVAudioSession throws on simulator.
-            }
+            platformConfigureAudioSessionForPlayback()
         }
         desktopSession.setAudioEnabled(enabled)
     }
@@ -510,7 +593,16 @@ final class RemoteClient: ObservableObject {
     func refreshInfo() async {
         guard hasConfiguredHost else { return }
         do {
-            let info: HostInfo = try await requestJSON(method: "GET", path: "/api/info")
+            let info: HostInfo
+            do {
+                info = try await requestJSON(method: "GET", path: "/api/info")
+            } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
+                if let fallbackInfo = await fetchPebbleDaemonFallbackInfo() {
+                    info = fallbackInfo
+                } else {
+                    throw RemoteClientError.serverError(statusCode: code, message: "")
+                }
+            }
             hostInfo = info
             displays = info.displays
             if !info.hostname.isEmpty {
@@ -771,6 +863,7 @@ final class RemoteClient: ObservableObject {
         hostURLString = resolvedHost
         activeDesktopTarget = nil
         activeComputerName = nil
+        isUnauthorized = false
         UserDefaults.standard.set(resolvedHost, forKey: Self.hostURLDefaultsKey)
         upsertSavedHost(url: resolvedHost, name: inviterLabel)
 
@@ -836,16 +929,211 @@ final class RemoteClient: ObservableObject {
         struct PeersListResponse: Decodable {
             var peers: [MeshPeer]?
         }
+        var resolvedPeers: [MeshPeer] = []
         do {
             let resp: PeersListResponse = try await requestJSON(method: "GET", path: "/api/mesh/peers")
-            applyPairedPeers(resp.peers ?? [])
+            resolvedPeers = resp.peers ?? []
+        } catch {
+            // Fall through to Pebble Bot native mesh endpoints (/api/cluster/status + /api/bootstrap).
+        }
+
+        // If /api/mesh/peers failed (e.g. direct connection to Pebble Bot :3789) or returned no computers,
+        // hydrate the full Pebble Mesh peer list from Pebble Bot's native cluster/bootstrap endpoints.
+        if Self.deduplicatedComputerPeers(resolvedPeers).isEmpty {
+            let fallbackPeers = await fetchPebbleDaemonMeshPeers()
+            if !fallbackPeers.isEmpty {
+                resolvedPeers = fallbackPeers
+            }
+        }
+
+        if !resolvedPeers.isEmpty {
+            applyPairedPeers(resolvedPeers)
             Task { [weak self] in
                 await self?.probeMeshComputerReachability()
                 await self?.refreshMeshThumbnails()
             }
-        } catch {
-            // Keep existing peers list without clobbering primary desktop connection error.
         }
+    }
+
+    /// Fallback host-info loader when connected directly to a Pebble Bot host-daemon (:3789)
+    /// that exposes `/api/bootstrap` or `/api/health` instead of `/api/info`.
+    private func fetchPebbleDaemonFallbackInfo() async -> HostInfo? {
+        for path in ["/api/bootstrap", "/api/health"] {
+            guard let obj = await fetchRawJSONObject(path: path) else { continue }
+            let hostname = (obj["hostname"] as? String)
+                ?? (obj["hostName"] as? String)
+                ?? (obj["name"] as? String)
+                ?? ((obj["self"] as? [String: Any])?["hostname"] as? String)
+                ?? ((obj["node"] as? [String: Any])?["hostname"] as? String)
+                ?? ""
+            let os = (obj["os"] as? String)
+                ?? ((obj["self"] as? [String: Any])?["os"] as? String)
+                ?? ""
+            let arch = (obj["arch"] as? String)
+                ?? ((obj["self"] as? [String: Any])?["arch"] as? String)
+                ?? ""
+            let nodeId = (obj["nodeId"] as? String)
+                ?? (obj["peerId"] as? String)
+                ?? (obj["id"] as? String)
+                ?? ((obj["self"] as? [String: Any])?["peerId"] as? String)
+                ?? ""
+            if !hostname.isEmpty || !nodeId.isEmpty {
+                return HostInfo(
+                    hostname: PebbleHostNameCleaner.clean(hostname.isEmpty ? nodeId : hostname),
+                    os: os,
+                    arch: arch,
+                    nodeId: nodeId
+                )
+            }
+        }
+        return nil
+    }
+
+    /// Queries Pebble Bot's `/api/cluster/status` and `/api/bootstrap` in parallel and normalizes
+    /// all Pebble Mesh computers into `[MeshPeer]`.
+    private func fetchPebbleDaemonMeshPeers() async -> [MeshPeer] {
+        async let clusterObj = fetchRawJSONObject(path: "/api/cluster/status")
+        async let bootstrapObj = fetchRawJSONObject(path: "/api/bootstrap")
+        let (cluster, bootstrap) = await (clusterObj, bootstrapObj)
+        return Self.parsePebbleDaemonMeshPeers(cluster: cluster, bootstrap: bootstrap)
+    }
+
+    private func fetchRawJSONObject(path: String) async -> [String: Any]? {
+        guard let url = makeHTTPURL(path: path) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 4.0
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthHeader(to: &req)
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else { return nil }
+            if http.statusCode == 401 {
+                isUnauthorized = true
+                connectionError = "Session expired or unauthorized. Scan your computer's QR code to re-pair."
+                return nil
+            }
+            guard (200..<300).contains(http.statusCode) else { return nil }
+            return try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        } catch {
+            return nil
+        }
+    }
+
+    static func parsePebbleDaemonMeshPeers(
+        cluster: [String: Any]?,
+        bootstrap: [String: Any]?
+    ) -> [MeshPeer] {
+        var ipByPeerID: [String: String] = [:]
+        if let links = bootstrap?["meshEntryLinks"] as? [[String: Any]] {
+            for link in links {
+                let pid = (link["peerId"] as? String ?? link["nodeId"] as? String ?? link["id"] as? String ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                let rawURL = (link["url"] as? String ?? link["hostUrl"] as? String ?? link["addr"] as? String ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !pid.isEmpty, let parsed = URL(string: normalizeBaseURL(rawURL)), let host = parsed.host, !host.isEmpty {
+                    ipByPeerID[pid] = host
+                }
+            }
+        }
+
+        var rawNodes: [[String: Any]] = []
+        for container in [cluster, bootstrap] {
+            guard let container else { continue }
+            for key in ["nodes", "peers", "hosts", "members"] {
+                if let list = container[key] as? [[String: Any]] {
+                    rawNodes.append(contentsOf: list)
+                }
+            }
+            if let selfNode = container["self"] as? [String: Any] {
+                var copy = selfNode
+                copy["isSelf"] = true
+                rawNodes.append(copy)
+            }
+        }
+
+        let selfNodeID = (
+            (cluster?["selfNodeId"] as? String)
+            ?? (cluster?["nodeId"] as? String)
+            ?? (bootstrap?["nodeId"] as? String)
+            ?? (bootstrap?["peerId"] as? String)
+            ?? ""
+        ).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        var peers: [MeshPeer] = []
+        for node in rawNodes {
+            let peerID = (node["peerId"] as? String ?? node["nodeId"] as? String ?? node["id"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = (node["id"] as? String ?? peerID).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty || !peerID.isEmpty else { continue }
+
+            let rawName = (node["deviceName"] as? String)
+                ?? (node["hostname"] as? String)
+                ?? (node["hostName"] as? String)
+                ?? (node["name"] as? String)
+                ?? peerID
+            let cleanName = PebbleHostNameCleaner.clean(rawName)
+            let os = (node["os"] as? String ?? node["platform"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let arch = (node["arch"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let online: Bool = {
+                if let b = node["online"] as? Bool { return b }
+                if let b = node["connected"] as? Bool { return b }
+                if let status = (node["status"] as? String)?.lowercased() {
+                    return status == "online" || status == "connected" || status == "ready"
+                }
+                return false
+            }()
+
+            let isSelf: Bool = {
+                if let b = node["isSelf"] as? Bool { return b }
+                if let b = node["self"] as? Bool { return b }
+                if !selfNodeID.isEmpty {
+                    return peerID.lowercased() == selfNodeID || id.lowercased() == selfNodeID
+                }
+                return false
+            }()
+
+            var hostURL = (node["hostUrl"] as? String ?? node["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if hostURL.isEmpty {
+                let ip = (node["lanIp"] as? String)
+                    ?? (node["ip"] as? String)
+                    ?? (node["addr"] as? String)
+                    ?? ipByPeerID[peerID.lowercased()]
+                    ?? ipByPeerID[id.lowercased()]
+                    ?? ""
+                let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanIP.isEmpty {
+                    hostURL = cleanIP.contains("://") ? cleanIP : "http://\(cleanIP):7890"
+                }
+            }
+
+            let rawTarget = (node["desktopTarget"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let canonicalID = peerID.isEmpty ? id : peerID
+            let desktopTarget = !rawTarget.isEmpty
+                ? rawTarget
+                : (isSelf ? "local" : (canonicalID.lowercased().hasPrefix("host:") ? canonicalID : "host:\(canonicalID)"))
+
+            peers.append(
+                MeshPeer(
+                    id: id.isEmpty ? peerID : id,
+                    peerId: canonicalID,
+                    deviceName: cleanName.isEmpty ? canonicalID : cleanName,
+                    os: os,
+                    arch: arch,
+                    online: online || isSelf,
+                    isSelf: isSelf,
+                    hostUrl: hostURL.isEmpty ? nil : normalizeBaseURL(hostURL),
+                    desktopTarget: desktopTarget,
+                    source: "pebble-mesh",
+                    allowPeerView: node["allowPeerView"] as? Bool ?? true,
+                    allowPeerControl: node["allowPeerControl"] as? Bool ?? true
+                )
+            )
+        }
+
+        return deduplicatedComputerPeers(peers)
     }
 
     func revokeMeshPeer(id: String) async throws {
@@ -856,6 +1144,52 @@ final class RemoteClient: ObservableObject {
         let _: RevokeResponse = try await requestJSON(method: "DELETE", path: "/api/mesh/peers/\(escaped)")
         let remaining = pairedPeers.filter { $0.id != id }
         applyPairedPeers(remaining)
+    }
+
+    /// Leaves the current mesh network: notifies the connected host via `POST /api/mesh/leave`
+    /// (best-effort if the host is unreachable), disconnects active streams, clears all saved
+    /// hosts, Keychain session tokens, and cached peer state, and returns to onboarding.
+    func leaveNetwork() async {
+        struct LeaveRequest: Encodable {
+            var scope: String = "network"
+        }
+        struct LeaveResponse: Decodable {
+            var ok: Bool?
+        }
+
+        if hasConfiguredHost {
+            let _: LeaveResponse? = try? await requestJSON(
+                method: "POST",
+                path: "/api/mesh/leave",
+                body: LeaveRequest()
+            )
+        }
+
+        disconnect()
+
+        for host in savedHosts {
+            keychain.deleteSessionToken(for: host.url)
+        }
+        if !hostURLString.isEmpty {
+            keychain.deleteSessionToken(for: hostURLString)
+        }
+        keychain.deleteSessionToken(for: nil)
+
+        savedHosts = []
+        hostURLString = ""
+        hostInfo = nil
+        hostDiagnostics = nil
+        pairedPeers = []
+        meshPeers = []
+        vaultItems = []
+        activeDesktopTarget = nil
+        activeComputerName = ""
+        connectionError = nil
+        settingsSyncNotice = nil
+
+        UserDefaults.standard.removeObject(forKey: Self.hostURLDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: Self.savedHostsDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: Self.cachedMeshPeersDefaultsKey)
     }
 
     /// Fetches a live 16:9 screen thumbnail for a single Mesh target (`local` or `peer.desktopTarget`)
@@ -1058,11 +1392,11 @@ final class RemoteClient: ObservableObject {
     }
 
     private static func localDeviceName() -> String {
-        UIDevice.current.name
+        platformDeviceName
     }
 
     private static func localOSName() -> String {
-        UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        platformOSName
     }
 
     private static func localArchName() -> String {
@@ -1141,7 +1475,14 @@ final class RemoteClient: ObservableObject {
         }
         guard (200..<300).contains(http.statusCode) else {
             let msg = Self.extractErrorMessage(from: data)
+            if http.statusCode == 401 {
+                isUnauthorized = true
+                connectionError = "Session expired or unauthorized. Scan your computer's QR code to re-pair."
+            }
             throw RemoteClientError.serverError(statusCode: http.statusCode, message: msg)
+        }
+        if isUnauthorized {
+            isUnauthorized = false
         }
         return try JSONDecoder().decode(Response.self, from: data)
     }

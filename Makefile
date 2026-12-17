@@ -1,82 +1,98 @@
-APP_NAME := Pebble Remote Desktop
+APP_NAME := PebbleRemoteDesktop
 BIN_NAME := pebble-remote-desktop
-VERSION ?= 0.1.0
+WAILS_BIN := pebble-remote-desktop-wails
+BUNDLE_ID := com.jarvislu.pebble-remote-desktop
+VERSION ?= $(shell sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' version.json 2>/dev/null | head -n 1)
+ifeq ($(strip $(VERSION)),)
+VERSION := 0.1.0
+endif
 DIST_DIR := dist
 APP_BUNDLE := $(DIST_DIR)/$(APP_NAME).app
-MACOS_DIR := $(APP_BUNDLE)/Contents/MacOS
-RESOURCES_DIR := $(APP_BUNDLE)/Contents/Resources
+APP_CONFIG ?= Release
+CODESIGN_IDENTITY ?=
 APPLE_PROJ := apps/apple/PebbleRemoteDesktop.xcodeproj
 IOS_SCHEME := PebbleRemoteDesktop-iOS
 MACOS_SCHEME := PebbleRemoteDesktop-macOS
 IOS_DERIVED := $(DIST_DIR)/ios-derived
 MACOS_DERIVED := $(DIST_DIR)/macos-derived
 IOS_DEVICE ?=
+GO_LDFLAGS ?= -s -w -X main.version=$(VERSION)
+AUTO_RELEASE_THRESHOLD ?= 30
 
-.PHONY: build app test clean ios-install ios-archive ios-export ios-testflight macos-native android-apk
+.PHONY: build web desktop-wails app macos-native vet test check-arch check-i18n check-web check-native check-ui clean ios-install ios-archive ios-export ios-testflight android-apk version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
 
 build:
 	@mkdir -p $(DIST_DIR)
-	go build -ldflags "-s -w -X main.version=$(VERSION)" -o $(DIST_DIR)/$(BIN_NAME) ./cmd/pebble-remote-desktop
+	go build -trimpath -ldflags "$(GO_LDFLAGS)" -o $(DIST_DIR)/$(BIN_NAME) ./cmd/pebble-remote-desktop
+
+web:
+	@set -euo pipefail; \
+	if [ ! -f web/package.json ]; then \
+		echo "Error: web/package.json not found. Route B web app is required for 'make web'." >&2; \
+		exit 1; \
+	fi; \
+	if [ ! -d web/node_modules ]; then \
+		(cd web && npm ci); \
+	fi; \
+	(cd web && npm run build)
+
+desktop-wails:
+	@mkdir -p $(DIST_DIR)
+	go build -trimpath -tags wails -ldflags "$(GO_LDFLAGS)" -o $(DIST_DIR)/$(WAILS_BIN) ./cmd/pebble-remote-desktop-wails
 
 app: build
-	@rm -rf "$(APP_BUNDLE)"
-	@mkdir -p "$(MACOS_DIR)" "$(RESOURCES_DIR)"
-	@cp "$(DIST_DIR)/$(BIN_NAME)" "$(MACOS_DIR)/$(BIN_NAME)"
-	@chmod +x "$(MACOS_DIR)/$(BIN_NAME)"
-	@printf '%s\n' \
-		'#!/usr/bin/env bash' \
-		'set -euo pipefail' \
-		'DIR="$$(cd "$$(dirname "$$0")" && pwd)"' \
-		'ADDR="0.0.0.0:7890"' \
-		'URL="http://127.0.0.1:7890"' \
-		'DATA_DIR="$${HOME}/.pebble-remote-desktop"' \
-		'mkdir -p "$${DATA_DIR}"' \
-		'if ! curl -sf "$${URL}/api/health" >/dev/null 2>&1; then' \
-		'  nohup "$${DIR}/pebble-remote-desktop" --addr "$${ADDR}" --data-dir "$${DATA_DIR}" >>"$${DATA_DIR}/daemon.log" 2>&1 &' \
-		'  for _ in $$(seq 1 30); do' \
-		'    if curl -sf "$${URL}/api/health" >/dev/null 2>&1; then break; fi' \
-		'    sleep 0.1' \
-		'  done' \
-		'fi' \
-		'open "$${URL}"' \
-		> "$(MACOS_DIR)/pebble-remote-desktop-launcher"
-	@chmod +x "$(MACOS_DIR)/pebble-remote-desktop-launcher"
-	@printf '%s\n' \
-		'<?xml version="1.0" encoding="UTF-8"?>' \
-		'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
-		'<plist version="1.0">' \
-		'<dict>' \
-		'  <key>CFBundleDevelopmentRegion</key>' \
-		'  <string>en</string>' \
-		'  <key>CFBundleDisplayName</key>' \
-		'  <string>Pebble Remote Desktop</string>' \
-		'  <key>CFBundleExecutable</key>' \
-		'  <string>pebble-remote-desktop-launcher</string>' \
-		'  <key>CFBundleIdentifier</key>' \
-		'  <string>com.jarvisluk.pebble-remote-desktop</string>' \
-		'  <key>CFBundleInfoDictionaryVersion</key>' \
-		'  <string>6.0</string>' \
-		'  <key>CFBundleName</key>' \
-		'  <string>Pebble Remote Desktop</string>' \
-		'  <key>CFBundlePackageType</key>' \
-		'  <string>APPL</string>' \
-		'  <key>CFBundleShortVersionString</key>' \
-		'  <string>$(VERSION)</string>' \
-		'  <key>CFBundleVersion</key>' \
-		'  <string>$(VERSION)</string>' \
-		'  <key>LSMinimumSystemVersion</key>' \
-		'  <string>13.0</string>' \
-		'  <key>LSUIElement</key>' \
-		'  <true/>' \
-		'  <key>NSHighResolutionCapable</key>' \
-		'  <true/>' \
-		'</dict>' \
-		'</plist>' \
-		> "$(APP_BUNDLE)/Contents/Info.plist"
-	@echo "Built $(APP_BUNDLE)"
+	@set -euo pipefail; \
+	echo "Building native macOS $(APP_NAME).app ($(BUNDLE_ID), config=$(APP_CONFIG))..."; \
+	xcodebuild -project "$(APPLE_PROJ)" -scheme "$(MACOS_SCHEME)" -configuration "$(APP_CONFIG)" -derivedDataPath "$(MACOS_DERIVED)" PRODUCT_BUNDLE_IDENTIFIER="$(BUNDLE_ID)" build; \
+	BUILT_APP="$$(find "$(MACOS_DERIVED)/Build/Products/$(APP_CONFIG)" -maxdepth 1 -name '*.app' -print -quit)"; \
+	if [ -z "$${BUILT_APP}" ] || [ ! -d "$${BUILT_APP}" ]; then \
+		echo "Error: built macOS .app not found under $(MACOS_DERIVED)/Build/Products/$(APP_CONFIG)" >&2; \
+		exit 1; \
+	fi; \
+	rm -rf "$(APP_BUNDLE)"; \
+	mkdir -p "$(DIST_DIR)"; \
+	cp -R "$${BUILT_APP}" "$(APP_BUNDLE)"; \
+	SIDECAR_DIR="$(APP_BUNDLE)/Contents/Resources/bin"; \
+	mkdir -p "$${SIDECAR_DIR}"; \
+	cp "$(DIST_DIR)/$(BIN_NAME)" "$${SIDECAR_DIR}/$(BIN_NAME)"; \
+	chmod +x "$${SIDECAR_DIR}/$(BIN_NAME)"; \
+	IDENTITY="$(CODESIGN_IDENTITY)"; \
+	if [ -z "$${IDENTITY}" ]; then \
+		IDENTITY="$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ {print $$2; exit}')"; \
+	fi; \
+	if [ -z "$${IDENTITY}" ]; then \
+		IDENTITY="$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $$2; exit}')"; \
+	fi; \
+	if [ -z "$${IDENTITY}" ]; then \
+		IDENTITY="-"; \
+		echo "WARNING: No code signing identity found; falling back to ad-hoc signing (-)." >&2; \
+	fi; \
+	codesign --force --sign "$${IDENTITY}" "$${SIDECAR_DIR}/$(BIN_NAME)"; \
+	codesign --force --deep --sign "$${IDENTITY}" "$(APP_BUNDLE)"; \
+	codesign --verify --deep --strict "$(APP_BUNDLE)"; \
+	echo "Built native macOS app with embedded sidecar: $(APP_BUNDLE)"
+
+macos-native: app
+
+vet:
+	go vet ./...
 
 test:
 	go test -race -count=1 ./...
+
+check-arch:
+	go test -v ./internal/archcheck
+
+check-i18n:
+	go test -v ./internal/i18ncheck
+
+check-web:
+	go test -v ./internal/webcheck
+
+check-native:
+	go test -v ./internal/nativecheck
+
+check-ui: check-native check-web check-i18n
 
 clean:
 	rm -rf $(DIST_DIR)
@@ -110,8 +126,42 @@ ios-export:
 ios-testflight:
 	./scripts/release/archive-ios.sh --upload
 
-macos-native:
-	xcodebuild -project "$(APPLE_PROJ)" -scheme "$(MACOS_SCHEME)" -configuration Release -derivedDataPath "$(MACOS_DERIVED)" build
-
 android-apk:
 	cd apps/android && ./gradlew assembleDebug
+
+version:
+	python3 scripts/version.py show
+
+version-check:
+	python3 scripts/version.py check
+
+version-sync:
+	python3 scripts/version.py sync
+
+version-plan:
+	python3 scripts/version.py plan --auto-release-threshold "$(AUTO_RELEASE_THRESHOLD)"
+
+bump:
+	python3 scripts/version.py bump "$(or $(BUMP),patch)" $(BUMP_ARGS)
+
+release-prepare:
+	@if [ -z "$(BUMP)" ]; then \
+		echo "Usage: make release-prepare BUMP=<patch|minor|major|alpha|beta|rc|build|current|X.Y.Z[-pre]>" >&2; \
+		exit 1; \
+	fi
+	./scripts/release/prepare.sh "$(BUMP)" $(RELEASE_ARGS)
+
+release-desktop:
+	./scripts/release/build-desktop.sh
+
+release-android:
+	./scripts/release/package-android.sh
+
+release-ios:
+	./scripts/release/archive-ios.sh
+
+release-ios-ipa:
+	./scripts/release/package-ios.sh
+
+release-checksums:
+	./scripts/release/checksums.sh

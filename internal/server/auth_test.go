@@ -119,7 +119,7 @@ func TestAuthMiddlewareLoopbackRequiresSessionTokenAndCookieBootstrap(t *testing
 		}
 	}
 
-	// Protected API endpoints reject non-loopback requests without token with 401 {"error":"unauthorized"}.
+	// Protected API endpoints reject non-loopback (both LAN and public) requests without token with 401.
 	for _, ep := range []struct {
 		method string
 		path   string
@@ -239,7 +239,11 @@ func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 		t.Fatalf("mesh-peers.json missing expected sessionTokenHash %s", wantHash)
 	}
 
-	// 6. Verify non-loopback requests with wrong token fail (401), valid Bearer succeeds (200).
+	// 6. Verify non-loopback requests without token or with wrong token fail (401), valid Bearer succeeds (200).
+	noTokRec := doRemoteJSON(t, h, http.MethodGet, "/api/info", remote, "", nil)
+	if noTokRec.Code != http.StatusUnauthorized {
+		t.Fatalf("remote without token status = %d, want 401", noTokRec.Code)
+	}
 	badRec := doRemoteJSON(t, h, http.MethodGet, "/api/info", remote, strings.Repeat("a", 64), nil)
 	if badRec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong bearer status = %d, want 401", badRec.Code)

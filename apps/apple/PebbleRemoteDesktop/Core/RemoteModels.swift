@@ -658,10 +658,12 @@ struct SavedHost: Codable, Identifiable, Hashable, Sendable {
     var displayName: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            return trimmed.hasSuffix(".local") ? String(trimmed.dropLast(6)) : trimmed
+            let cleaned = PebbleHostNameCleaner.clean(trimmed)
+            return cleaned.isEmpty ? trimmed : cleaned
         }
         if let host = URL(string: url)?.host, !host.isEmpty {
-            return host.hasSuffix(".local") ? String(host.dropLast(6)) : host
+            let cleaned = PebbleHostNameCleaner.clean(host)
+            return cleaned.isEmpty ? host : cleaned
         }
         return url
     }
@@ -686,7 +688,7 @@ struct RemoteSettings: Codable, Equatable, Sendable {
         curtainEnabled: Bool = false,
         allowPeerView: Bool = true,
         allowPeerControl: Bool = true,
-        requireBiometricAutofill: Bool = true,
+        requireBiometricAutofill: Bool = false,
         clipboardClearSeconds: Int = 60
     ) {
         self.defaultPreset = defaultPreset
@@ -707,7 +709,7 @@ struct RemoteSettings: Codable, Equatable, Sendable {
         curtainEnabled = try c.decodeIfPresent(Bool.self, forKey: .curtainEnabled) ?? false
         allowPeerView = try c.decodeIfPresent(Bool.self, forKey: .allowPeerView) ?? true
         allowPeerControl = try c.decodeIfPresent(Bool.self, forKey: .allowPeerControl) ?? true
-        requireBiometricAutofill = try c.decodeIfPresent(Bool.self, forKey: .requireBiometricAutofill) ?? true
+        requireBiometricAutofill = try c.decodeIfPresent(Bool.self, forKey: .requireBiometricAutofill) ?? false
         clipboardClearSeconds = try c.decodeIfPresent(Int.self, forKey: .clipboardClearSeconds) ?? 60
     }
 }

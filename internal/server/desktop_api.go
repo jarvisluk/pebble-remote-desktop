@@ -259,9 +259,13 @@ func (s *Server) handleDesktopAudioWS(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, upstreamPath string, requireAccessibility bool, localHandler http.HandlerFunc) {
 	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+	streamID := s.registerActiveStream(cancel)
 	unreg := s.peerSessions.register(requestPeerID(r), cancel)
-	defer unreg()
+	defer func() {
+		unreg()
+		s.unregisterActiveStream(streamID)
+		cancel()
+	}()
 	r = r.WithContext(ctx)
 
 	target := strings.TrimSpace(r.URL.Query().Get("target"))
