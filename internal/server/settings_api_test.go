@@ -31,12 +31,15 @@ func TestHostSettingsGetPatchValidateAndPersist(t *testing.T) {
 	if got != want {
 		t.Fatalf("default settings = %+v, want %+v", got, want)
 	}
+	if got.DefaultFPS != 60 || !got.AudioEnabled {
+		t.Fatalf("expected default 60fps and audioEnabled=true, got %+v", got)
+	}
 
-	// 2. PATCH /api/settings supports partial updates and preserves untouched fields.
+	// 2. PATCH /api/settings supports partial updates (including explicit 30fps / audioEnabled=false) and preserves untouched fields.
 	patchRec := doJSON(t, h, http.MethodPatch, "/api/settings", map[string]any{
 		"defaultPreset":         "high",
-		"defaultFps":            60,
-		"audioEnabled":          true,
+		"defaultFps":            30,
+		"audioEnabled":          false,
 		"clipboardClearSeconds": 120,
 	})
 	if patchRec.Code != http.StatusOK {
@@ -46,7 +49,7 @@ func TestHostSettingsGetPatchValidateAndPersist(t *testing.T) {
 	if err := json.Unmarshal(patchRec.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("unmarshal updated: %v", err)
 	}
-	if updated.DefaultPreset != "high" || updated.DefaultFPS != 60 || !updated.AudioEnabled ||
+	if updated.DefaultPreset != "high" || updated.DefaultFPS != 30 || updated.AudioEnabled ||
 		updated.CurtainEnabled != false || updated.AllowPeerView != true || updated.AllowPeerControl != true ||
 		updated.RequireBiometricAutofill != true || updated.ClipboardClearSeconds != 120 {
 		t.Fatalf("unexpected patched settings: %+v", updated)
@@ -75,6 +78,7 @@ func TestHostSettingsGetPatchValidateAndPersist(t *testing.T) {
 	patchRec2 := doJSON(t, h, http.MethodPatch, "/api/settings", map[string]any{
 		"defaultPreset":            "ultra",
 		"defaultFps":               15,
+		"audioEnabled":             true,
 		"curtainEnabled":           true,
 		"allowPeerControl":         false,
 		"requireBiometricAutofill": false,

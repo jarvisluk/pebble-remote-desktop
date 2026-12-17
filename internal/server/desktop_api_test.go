@@ -581,6 +581,171 @@ func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
 	}
 }
 
+func TestDesktopPermissionsNonDarwinPlatform(t *testing.T) {
+	for _, platform := range []string{"windows", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			var requestCalled atomic.Bool
+			srv := New(Config{
+				Version:  "0.1.0",
+				NodeID:   "win-pc",
+				Hostname: "workstation",
+				Desktop:  &desktop.Engine{},
+				PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+					BaseURL: "http://127.0.0.1:3789",
+					Token:   "tok",
+				}),
+			})
+			// Simulate pebble-kit/desktop/permissions_other.go output on non-darwin hosts.
+			srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+				return &desktop.PermissionsResponse{
+					Platform: platform,
+					Items: []desktop.PermissionItem{
+						{ID: "screen_recording", Name: "Screen Recording", Status: "unsupported", CanPrompt: false, CanOpenSettings: false},
+						{ID: "accessibility", Name: "Accessibility", Status: "unsupported", CanPrompt: false, CanOpenSettings: false},
+					},
+				}, nil
+			}
+			srv.requestPermissionFn = func(_ context.Context, _ desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error) {
+				requestCalled.Store(true)
+				return nil, errors.New("should not trigger OS permission prompt on non-darwin")
+			}
+
+			// 1. GET /api/info reports required=false and screenRecording/accessibility=true.
+			recInfo := doJSON(t, hostTestHandler(srv), http.MethodGet, "/api/info", nil)
+			if recInfo.Code != http.StatusOK {
+				t.Fatalf("GET /api/info status = %d, body = %s", recInfo.Code, recInfo.Body.String())
+			}
+			var infoResp struct {
+				Permissions PermissionsSummary `json:"permissions"`
+			}
+			if err := json.Unmarshal(recInfo.Body.Bytes(), &infoResp); err != nil {
+				t.Fatalf("unmarshal /api/info: %v", err)
+			}
+			if infoResp.Permissions.Platform != platform || infoResp.Permissions.Required ||
+				!infoResp.Permissions.ScreenRecording || !infoResp.Permissions.Accessibility {
+				t.Fatalf("unexpected non-darwin /api/info permissions: %+v", infoResp.Permissions)
+			}
+
+			// 2. GET /api/bootstrap reports the same non-darwin permissions summary.
+			recBoot := doJSON(t, hostTestHandler(srv), http.MethodGet, "/api/bootstrap", nil)
+			if recBoot.Code != http.StatusOK {
+				t.Fatalf("GET /api/bootstrap status = %d, body = %s", recBoot.Code, recBoot.Body.String())
+			}
+			var bootResp struct {
+				Permissions PermissionsSummary `json:"permissions"`
+			}
+			if err := json.Unmarshal(recBoot.Body.Bytes(), &bootResp); err != nil {
+				t.Fatalf("unmarshal /api/bootstrap: %v", err)
+			}
+			if bootResp.Permissions.Platform != platform || bootResp.Permissions.Required ||
+				!bootResp.Permissions.ScreenRecording || !bootResp.Permissions.Accessibility {
+				t.Fatalf("unexpected non-darwin /api/bootstrap permissions: %+v", bootResp.Permissions)
+			}
+
+			// 3. GET /api/desktop/permissions normalizes unsupported -> not_required and sets required=false.
+			srvStandalone := New(Config{
+				Version:  "0.1.0",
+				NodeID:   "win-pc",
+				Hostname: "workstation",
+			})
+			srvStandalone.listPermissionsFn = srv.listPermissionsFn
+			srvStandalone.requestPermissionFn = srv.requestPermissionFn
+
+			recPerms := doJSON(t, hostTestHandler(srvStandalone), http.MethodGet, "/api/desktop/permissions?target=local", nil)
+			if recPerms.Code != http.StatusOK {
+				t.Fatalf("GET /api/desktop/permissions status = %d, body = %s", recPerms.Code, recPerms.Body.String())
+			}
+			var permsResp struct {
+				Target   string                   `json:"target"`
+				Platform string                   `json:"platform"`
+				Required bool                     `json:"required"`
+				Items    []desktop.PermissionItem `json:"items"`
+			}
+			if err := json.Unmarshal(recPerms.Body.Bytes(), &permsResp); err != nil {
+				t.Fatalf("unmarshal permissions: %v", err)
+			}
+			if permsResp.Platform != platform || permsResp.Required || len(permsResp.Items) != 2 {
+				t.Fatalf("unexpected non-darwin permissions response: %+v", permsResp)
+			}
+			for _, it := range permsResp.Items {
+				if it.Status != "not_required" || it.CanPrompt || it.CanOpenSettings {
+					t.Fatalf("expected not_required non-promptable item, got %+v", it)
+				}
+			}
+
+			// 4. POST /api/desktop/permissions/request succeeds cleanly with notRequired=true and never prompts OS.
+			recReq := doJSON(t, hostTestHandler(srvStandalone), http.MethodPost, "/api/desktop/permissions/request", map[string]any{
+				"target":       "local",
+				"permission":   "screen_recording",
+				"openSettings": true,
+			})
+			if recReq.Code != http.StatusOK {
+				t.Fatalf("POST /api/desktop/permissions/request status = %d, body = %s", recReq.Code, recReq.Body.String())
+			}
+			var reqResp struct {
+				OK             bool                     `json:"ok"`
+				Platform       string                   `json:"platform"`
+				Required       bool                     `json:"required"`
+				NotRequired    bool                     `json:"notRequired"`
+				Prompted       bool                     `json:"prompted"`
+				OpenedSettings bool                     `json:"openedSettings"`
+				Item           desktop.PermissionItem   `json:"item"`
+				Items          []desktop.PermissionItem `json:"items"`
+			}
+			if err := json.Unmarshal(recReq.Body.Bytes(), &reqResp); err != nil {
+				t.Fatalf("unmarshal permission request: %v", err)
+			}
+			if !reqResp.OK || reqResp.Platform != platform || reqResp.Required || !reqResp.NotRequired ||
+				reqResp.Prompted || reqResp.OpenedSettings || reqResp.Item.Status != "not_required" {
+				t.Fatalf("unexpected non-darwin permission request response: %+v", reqResp)
+			}
+			if requestCalled.Load() {
+				t.Fatalf("requestLocalPermission must not be invoked on %s", platform)
+			}
+
+			// 5. Unknown permission ID still returns 400.
+			recBad := doJSON(t, hostTestHandler(srvStandalone), http.MethodPost, "/api/desktop/permissions/request", map[string]any{
+				"permission": "nonexistent_perm",
+			})
+			if recBad.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for unknown permission on %s, got %d", platform, recBad.Code)
+			}
+
+			// 6. Local non-darwin host with linked Pebble daemon must NOT needlessly proxy local streams.
+			plainReq := httptest.NewRequest(http.MethodGet, "/ws/desktop/v2", nil)
+			if srv.shouldProxyDesktopToPebble(plainReq, "local", false) || srv.shouldProxyDesktopToPebble(plainReq, "", true) {
+				t.Fatalf("expected local non-darwin target NOT to proxy to Pebble daemon")
+			}
+
+			// 7. Desktop V2 control hello reports "not_required" instead of "denied".
+			ts := httptest.NewServer(hostTestHandler(srvStandalone))
+			defer ts.Close()
+			wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/desktop/control"
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			conn, resp, err := websocket.Dial(ctx, wsURL, nil)
+			if err != nil {
+				t.Fatalf("dial control WS failed: %v", err)
+			}
+			if resp != nil && resp.Body != nil {
+				resp.Body.Close()
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "done")
+			_, rawHello, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("read control hello failed: %v", err)
+			}
+			var hello v2.ControlHelloMsg
+			if err := json.Unmarshal(rawHello, &hello); err != nil {
+				t.Fatalf("unmarshal hello: %v", err)
+			}
+			if hello.Permissions.ScreenRecording != "not_required" || hello.Permissions.Accessibility != "not_required" {
+				t.Fatalf("expected not_required in V2 hello on %s, got %+v", platform, hello.Permissions)
+			}
+		})
+	}
+}
+
 func TestShouldProxyDesktopToPebble(t *testing.T) {
 	plainReq := httptest.NewRequest(http.MethodGet, "/ws/desktop/v2", nil)
 	hopReq := httptest.NewRequest(http.MethodGet, "/ws/desktop/v2", nil)

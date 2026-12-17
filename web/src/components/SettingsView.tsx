@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
-import { apiJson, formatOSLabel, getSessionToken, setSessionToken } from '../lib/api';
+import {
+  apiJson,
+  formatOSLabel,
+  getSessionToken,
+  setSessionToken,
+  shouldShowMacOSPermissions,
+} from '../lib/api';
 import type {
   DiagnosticsResponse,
+  HostCapabilities,
   HostSettings,
   Locale,
   PermissionsSummary,
@@ -14,6 +21,8 @@ interface SettingsViewProps {
   t: (k: MessageKey) => string;
   theme: ThemeMode;
   locale: Locale;
+  hostOS?: string;
+  capabilities: HostCapabilities | null;
   settings: HostSettings | null;
   permissions: PermissionsSummary;
   onChangeTheme: (next: ThemeMode) => void;
@@ -38,6 +47,8 @@ export function SettingsView({
   t,
   theme,
   locale,
+  hostOS,
+  capabilities,
   settings,
   permissions,
   onChangeTheme,
@@ -100,6 +111,9 @@ export function SettingsView({
   };
 
   const hasSavedToken = Boolean(getSessionToken());
+  const effectiveOS = hostOS || diag?.os;
+  const showPermissionsCard = shouldShowMacOSPermissions(effectiveOS, permissions);
+  const showCurtainSetting = capabilities ? capabilities.curtain : true;
 
   return (
     <div className="workspace-scroll">
@@ -201,35 +215,37 @@ export function SettingsView({
             )}
           </section>
 
-          {/* System Permissions */}
-          <section className="card">
-            <div className="section-header">
-              <h2 className="section-title">{t('settingsPermissions')}</h2>
-              <button type="button" className="btn btn-sm" onClick={onRequestPermissions}>
-                {t('permRequest')}
-              </button>
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-info">
-                <span className="setting-label">{t('permScreenLabel')}</span>
+          {/* System Permissions (macOS TCC only) */}
+          {showPermissionsCard && (
+            <section className="card">
+              <div className="section-header">
+                <h2 className="section-title">{t('settingsPermissions')}</h2>
+                <button type="button" className="btn btn-sm" onClick={onRequestPermissions}>
+                  {t('permRequest')}
+                </button>
               </div>
-              <span className={`badge ${permissions.screenRecording ? 'badge-ok' : 'badge-danger'}`}>
-                <span className={`status-dot ${permissions.screenRecording ? 'ok' : 'danger'}`} />
-                <span>{permissions.screenRecording ? t('permGranted') : t('permDenied')}</span>
-              </span>
-            </div>
 
-            <div className="setting-row">
-              <div className="setting-info">
-                <span className="setting-label">{t('permAxLabel')}</span>
+              <div className="setting-row">
+                <div className="setting-info">
+                  <span className="setting-label">{t('permScreenLabel')}</span>
+                </div>
+                <span className={`badge ${permissions.screenRecording ? 'badge-ok' : 'badge-danger'}`}>
+                  <span className={`status-dot ${permissions.screenRecording ? 'ok' : 'danger'}`} />
+                  <span>{permissions.screenRecording ? t('permGranted') : t('permDenied')}</span>
+                </span>
               </div>
-              <span className={`badge ${permissions.accessibility ? 'badge-ok' : 'badge-warn'}`}>
-                <span className={`status-dot ${permissions.accessibility ? 'ok' : 'warn'}`} />
-                <span>{permissions.accessibility ? t('permGranted') : t('permDenied')}</span>
-              </span>
-            </div>
-          </section>
+
+              <div className="setting-row">
+                <div className="setting-info">
+                  <span className="setting-label">{t('permAxLabel')}</span>
+                </div>
+                <span className={`badge ${permissions.accessibility ? 'badge-ok' : 'badge-warn'}`}>
+                  <span className={`status-dot ${permissions.accessibility ? 'ok' : 'warn'}`} />
+                  <span>{permissions.accessibility ? t('permGranted') : t('permDenied')}</span>
+                </span>
+              </div>
+            </section>
+          )}
         </div>
 
         {/* Host Stream & Security Preferences */}
@@ -268,7 +284,7 @@ export function SettingsView({
                 className="select select-sm"
                 style={{ width: 140 }}
                 disabled={patching}
-                value={settings.defaultFps}
+                value={settings.defaultFps || 60}
                 onChange={(e) =>
                   patchSetting({ defaultFps: Number(e.target.value) as HostSettings['defaultFps'] })
                 }
@@ -323,29 +339,31 @@ export function SettingsView({
                 role="switch"
                 className="switch"
                 disabled={patching}
-                aria-checked={settings.audioEnabled}
-                onClick={() => patchSetting({ audioEnabled: !settings.audioEnabled })}
+                aria-checked={settings.audioEnabled ?? true}
+                onClick={() => patchSetting({ audioEnabled: !(settings.audioEnabled ?? true) })}
               >
                 <span className="switch-thumb" />
               </button>
             </div>
 
-            <div className="setting-row">
-              <div className="setting-info">
-                <span className="setting-label">{t('settingsCurtain')}</span>
-                <span className="setting-desc">{t('settingsCurtainDesc')}</span>
+            {showCurtainSetting && (
+              <div className="setting-row">
+                <div className="setting-info">
+                  <span className="setting-label">{t('settingsCurtain')}</span>
+                  <span className="setting-desc">{t('settingsCurtainDesc')}</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  className="switch"
+                  disabled={patching}
+                  aria-checked={settings.curtainEnabled}
+                  onClick={() => patchSetting({ curtainEnabled: !settings.curtainEnabled })}
+                >
+                  <span className="switch-thumb" />
+                </button>
               </div>
-              <button
-                type="button"
-                role="switch"
-                className="switch"
-                disabled={patching}
-                aria-checked={settings.curtainEnabled}
-                onClick={() => patchSetting({ curtainEnabled: !settings.curtainEnabled })}
-              >
-                <span className="switch-thumb" />
-              </button>
-            </div>
+            )}
 
             <div className="setting-row">
               <div className="setting-info">

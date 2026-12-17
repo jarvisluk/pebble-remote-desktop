@@ -273,23 +273,24 @@ fun SettingsScreen(
                         }
                     }
 
-                    HorizontalDivider(color = cs.outlineVariant)
-
-                    // Host Permissions
-                    val perms = state.hostInfo?.permissions
-                    HostPermissionListItem(
-                        title = "Screen Recording",
-                        subtitle = "Required for remote desktop capture",
-                        granted = perms?.screenRecording,
-                        onRequest = { state.requestHostPermission("screen_recording") },
-                    )
-                    HorizontalDivider(color = cs.outlineVariant)
-                    HostPermissionListItem(
-                        title = "Accessibility (AX)",
-                        subtitle = "Required for HID control & Smart Autofill",
-                        granted = perms?.accessibility,
-                        onRequest = { state.requestHostPermission("accessibility") },
-                    )
+                    // Host Permissions (macOS TCC only)
+                    val currentHost = state.hostInfo
+                    if (currentHost != null && currentHost.isMacOSHost) {
+                        HorizontalDivider(color = cs.outlineVariant)
+                        HostPermissionListItem(
+                            title = "Screen Recording",
+                            subtitle = "Required for remote desktop capture",
+                            granted = currentHost.permissions.screenRecording,
+                            onRequest = { state.requestHostPermission("screen_recording") },
+                        )
+                        HorizontalDivider(color = cs.outlineVariant)
+                        HostPermissionListItem(
+                            title = "Accessibility (AX)",
+                            subtitle = "Required for HID control & Smart Autofill",
+                            granted = currentHost.permissions.accessibility,
+                            onRequest = { state.requestHostPermission("accessibility") },
+                        )
+                    }
 
                     HorizontalDivider(color = cs.outlineVariant)
 
@@ -826,7 +827,7 @@ fun SettingsScreen(
             options = FPS_OPTIONS.map { it.toString() to "$it FPS" },
             selectedKey = state.localSettings.defaultFps.toString(),
             onSelect = { key ->
-                val fps = key.toIntOrNull() ?: 30
+                val fps = key.toIntOrNull() ?: 60
                 state.updateSettings(syncToHost = true) { it.copy(defaultFps = fps) }
                 showFpsDialog = false
             },

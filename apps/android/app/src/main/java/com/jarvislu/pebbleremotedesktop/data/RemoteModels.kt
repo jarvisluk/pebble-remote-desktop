@@ -28,7 +28,13 @@ data class HostInfoResponse(
     val nodeId: String = "",
     val permissions: PermissionsSummary = PermissionsSummary(),
     val displays: List<DisplayInfo> = emptyList(),
-)
+) {
+    val isMacOSHost: Boolean
+        get() {
+            val clean = os.trim().lowercase()
+            return clean == "darwin" || clean == "macos" || clean == "osx"
+        }
+}
 
 @Serializable
 data class DisplaysResponse(
@@ -179,8 +185,8 @@ enum class QualityPreset(val wireValue: String, val label: String) {
 @Serializable
 data class RemoteSettings(
     val defaultPreset: String = "auto",
-    val defaultFps: Int = 30,
-    val audioEnabled: Boolean = false,
+    val defaultFps: Int = 60,
+    val audioEnabled: Boolean = true,
     val curtainEnabled: Boolean = false,
     val allowPeerView: Boolean = true,
     val allowPeerControl: Boolean = true,
@@ -191,10 +197,10 @@ data class RemoteSettings(
 @Serializable
 data class LocalAppSettings(
     val defaultPreset: String = "auto",
-    val defaultFps: Int = 30,
+    val defaultFps: Int = 60,
     val defaultTouchMode: String = "direct",
     val trackpadSensitivity: Float = 1.35f,
-    val audioEnabled: Boolean = false,
+    val audioEnabled: Boolean = true,
     val curtainEnabled: Boolean = false,
     val requireBiometricLock: Boolean = false,
     val clipboardClearSeconds: Int = 60,

@@ -19,8 +19,10 @@ import {
   apiJson,
   buildEventSourceUrl,
   cleanPeerName,
+  normalizeHostSettings,
   setSessionToken,
   setUnauthorizedHandler,
+  shouldShowMacOSPermissions,
 } from './lib/api';
 import type {
   BootstrapResponse,
@@ -87,6 +89,7 @@ export function App() {
 
   const [desktopTarget, setDesktopTarget] = useState('local');
   const [desktopLabel, setDesktopLabel] = useState('Local Device');
+  const [desktopTargetOs, setDesktopTargetOs] = useState<string | undefined>(undefined);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(0);
@@ -168,7 +171,7 @@ export function App() {
       if (data.capabilities) setCapabilities(data.capabilities);
       if (data.permissions) setPermissions(data.permissions);
       if (Array.isArray(data.peers)) setPeers(data.peers);
-      if (data.settings) setSettings(data.settings);
+      if (data.settings) setSettings(normalizeHostSettings(data.settings));
       if (typeof data.vaultStatus?.totalItems === 'number') {
         setVaultItemCount(data.vaultStatus.totalItems);
       }
@@ -249,7 +252,7 @@ export function App() {
       es.addEventListener('settings_changed', (ev) => {
         try {
           const parsed = JSON.parse((ev as MessageEvent).data) as HostSettings;
-          setSettings(parsed);
+          setSettings(normalizeHostSettings(parsed));
         } catch {
           loadBootstrap();
         }
@@ -263,6 +266,10 @@ export function App() {
   }, [authRequired, loadBootstrap, loadPendingJoins, navigate]);
 
   const handleRequestPermissions = useCallback(async () => {
+    if (!shouldShowMacOSPermissions(info?.os, permissions)) {
+      await loadBootstrap();
+      return;
+    }
     const missing: string[] = [];
     if (!permissions.screenRecording) missing.push('screen_recording');
     if (!permissions.accessibility) missing.push('accessibility');
@@ -282,12 +289,13 @@ export function App() {
     } catch (err) {
       pushToast(t('permBannerTitle'), err instanceof Error ? err.message : 'Failed', 'error');
     }
-  }, [loadBootstrap, permissions.accessibility, permissions.screenRecording, pushToast, t]);
+  }, [info?.os, loadBootstrap, permissions, pushToast, t]);
 
   const handleConnectPeer = useCallback(
-    (target: string, label: string) => {
+    (target: string, label: string, os?: string) => {
       setDesktopTarget(target);
       setDesktopLabel(label);
+      setDesktopTargetOs(os);
       navigate('desktop');
     },
     [navigate]
@@ -302,6 +310,7 @@ export function App() {
     setPeers([]);
     setDesktopTarget('local');
     setDesktopLabel('Local Device');
+    setDesktopTargetOs(undefined);
     navigate('hosts');
     await loadBootstrap();
   }, [loadBootstrap, navigate]);
@@ -405,6 +414,7 @@ export function App() {
             t={t}
             target={desktopTarget}
             targetLabel={desktopLabel}
+            targetOs={desktopTarget === 'local' ? info?.os : desktopTargetOs}
             displays={displays}
             capabilities={capabilities}
             settings={settings}
@@ -426,11 +436,13 @@ export function App() {
             t={t}
             theme={theme}
             locale={locale}
+            hostOS={info?.os}
+            capabilities={capabilities}
             settings={settings}
             permissions={permissions}
             onChangeTheme={setTheme}
             onChangeLocale={setLocale}
-            onSettingsUpdated={setSettings}
+            onSettingsUpdated={(next) => setSettings(normalizeHostSettings(next))}
             onRequestPermissions={handleRequestPermissions}
             onLeaveNetwork={handleLeaveNetwork}
             onRefreshAll={loadBootstrap}

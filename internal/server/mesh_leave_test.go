@@ -176,8 +176,8 @@ func TestMeshLeaveFullTeardownAndPersistence(t *testing.T) {
 	h := srv.Handler()
 	hostH := hostTestHandler(srv)
 
-	// Customize non-network local settings to verify they are preserved across leave.
-	patchReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(`{"defaultFps":60,"audioEnabled":true}`))
+	// Customize non-network local settings (non-default) to verify they are preserved across leave.
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(`{"defaultFps":30,"audioEnabled":false}`))
 	patchReq.RemoteAddr = "127.0.0.1:51000"
 	patchRec := httptest.NewRecorder()
 	hostH.ServeHTTP(patchRec, patchReq)
@@ -342,7 +342,7 @@ func TestMeshLeaveFullTeardownAndPersistence(t *testing.T) {
 		t.Fatalf("expected 0 persisted peers after restart, got %d", len(restartedPeers))
 	}
 	restartedSettings := restarted.settings.Get()
-	if restartedSettings.DefaultFPS != 60 || !restartedSettings.AudioEnabled {
+	if restartedSettings.DefaultFPS != 30 || restartedSettings.AudioEnabled {
 		t.Fatalf("expected non-network settings preserved across leave, got %+v", restartedSettings)
 	}
 }

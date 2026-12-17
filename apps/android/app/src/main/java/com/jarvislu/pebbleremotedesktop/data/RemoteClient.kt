@@ -291,7 +291,7 @@ class RemoteClient(
     private fun probeUrl(baseUrl: String, path: String): Boolean {
         val req = Request.Builder()
             .url("$baseUrl$path")
-            .withBearerAuth()
+            .withBearerAuth(baseUrl)
             .get()
             .build()
         return runCatching {
@@ -576,7 +576,7 @@ class RemoteClient(
         if (normalized.isBlank()) return@withContext null
         val req = Request.Builder()
             .url("$normalized$path")
-            .withBearerAuth()
+            .withBearerAuth(normalized)
             .get()
             .build()
         runCatching {
@@ -686,7 +686,7 @@ class RemoteClient(
         displayId: String,
         codec: String = "auto",
         quality: String = "auto",
-        fps: Int = 30,
+        fps: Int = 60,
         target: String? = null,
         callbacks: V2StreamCallbacks,
     ) {
@@ -882,10 +882,12 @@ class RemoteClient(
                 }
 
                 "hello" -> {
+                    val platform = firstString(obj, "platform", "os").lowercase()
+                    val isExplicitNonMac = platform.isNotEmpty() && platform != "darwin" && platform != "macos" && platform != "osx"
                     val perms = obj["permissions"]?.jsonObject
                     val sr = perms?.get("screenRecording")?.jsonPrimitive?.content?.lowercase().orEmpty()
-                    if (sr == "denied") {
-                        callbacks.onPermissionDenied("Screen Recording permission required on macOS host.")
+                    if (!isExplicitNonMac && sr == "denied") {
+                        callbacks.onPermissionDenied("Screen Recording permission required on host.")
                     }
                     val dm = obj["displayMetrics"]?.jsonObject
                     val w = dm?.get("pixelWidth")?.jsonPrimitive?.intOrNull
@@ -896,9 +898,11 @@ class RemoteClient(
                 }
 
                 "permissions" -> {
+                    val platform = firstString(obj, "platform", "os").lowercase()
+                    val isExplicitNonMac = platform.isNotEmpty() && platform != "darwin" && platform != "macos" && platform != "osx"
                     val sr = obj["screenRecording"]?.jsonPrimitive?.content?.lowercase().orEmpty()
-                    if (sr == "denied") {
-                        callbacks.onPermissionDenied("Screen Recording permission required on macOS host.")
+                    if (!isExplicitNonMac && sr == "denied") {
+                        callbacks.onPermissionDenied("Screen Recording permission required on host.")
                     }
                 }
 
@@ -907,7 +911,7 @@ class RemoteClient(
                     val code = obj["code"]?.jsonPrimitive?.content?.lowercase().orEmpty()
                     val err = obj["error"]?.jsonPrimitive?.content.orEmpty()
                     if (st == "permission_denied" || code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) {
-                        callbacks.onPermissionDenied(err.ifBlank { "Screen Recording permission required on macOS host." })
+                        callbacks.onPermissionDenied(err.ifBlank { "Screen Recording permission required on host." })
                     } else if (st == "offline" || code == DesktopV2Wire.ERR_TARGET_OFFLINE) {
                         callbacks.onError(err.ifBlank { "Target desktop is offline." })
                     }
@@ -918,7 +922,7 @@ class RemoteClient(
                     val err = obj["error"]?.jsonPrimitive?.content.orEmpty()
                     val permReq = obj["permissionRequired"]?.jsonPrimitive?.booleanOrNull == true
                     if (permReq || code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) {
-                        callbacks.onPermissionDenied(err.ifBlank { "Screen Recording permission required on macOS host." })
+                        callbacks.onPermissionDenied(err.ifBlank { "Screen Recording permission required on host." })
                     } else if (err.isNotBlank()) {
                         callbacks.onError(err)
                     }

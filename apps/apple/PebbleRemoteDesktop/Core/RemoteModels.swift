@@ -76,6 +76,11 @@ struct HostInfo: Codable, Hashable, Sendable {
         permissions = try c.decodeIfPresent(HostPermissions.self, forKey: .permissions) ?? HostPermissions()
         displays = try c.decodeIfPresent([DisplayInfo].self, forKey: .displays) ?? []
     }
+
+    var isMacOSHost: Bool {
+        let normalized = os.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized == "darwin" || normalized == "macos" || normalized == "osx"
+    }
 }
 
 // MARK: - Vault Models
@@ -684,7 +689,7 @@ struct RemoteSettings: Codable, Equatable, Sendable {
     init(
         defaultPreset: String = "auto",
         defaultFps: Int = 60,
-        audioEnabled: Bool = false,
+        audioEnabled: Bool = true,
         curtainEnabled: Bool = false,
         allowPeerView: Bool = true,
         allowPeerControl: Bool = true,
@@ -705,7 +710,7 @@ struct RemoteSettings: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         defaultPreset = try c.decodeIfPresent(String.self, forKey: .defaultPreset) ?? "auto"
         defaultFps = try c.decodeIfPresent(Int.self, forKey: .defaultFps) ?? 60
-        audioEnabled = try c.decodeIfPresent(Bool.self, forKey: .audioEnabled) ?? false
+        audioEnabled = try c.decodeIfPresent(Bool.self, forKey: .audioEnabled) ?? true
         curtainEnabled = try c.decodeIfPresent(Bool.self, forKey: .curtainEnabled) ?? false
         allowPeerView = try c.decodeIfPresent(Bool.self, forKey: .allowPeerView) ?? true
         allowPeerControl = try c.decodeIfPresent(Bool.self, forKey: .allowPeerControl) ?? true

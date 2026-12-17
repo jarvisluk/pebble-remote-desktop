@@ -81,7 +81,7 @@ struct HostConnectView: View {
             if let peerOS = matchingSelfPeer?.os, !peerOS.isEmpty {
                 return peerOS
             }
-            return "darwin"
+            return ""
         }()
         let configuredPlatformHelper = MeshPeer(os: configuredOS)
         let configuredReachable = client.hostInfo != nil || client.isConnected

@@ -204,12 +204,14 @@ func main() {
 	isWin := runtime.GOOS == "windows"
 	win := app.Window.NewWithOptions(buildWindowOptions(uiURL, runtime.GOOS))
 
-	win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {
-		configureMacWindow(win.NativeWindow())
-	})
-	win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
-		configureMacWindow(win.NativeWindow())
-	})
+	if runtime.GOOS == "darwin" {
+		win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {
+			configureMacWindow(win.NativeWindow())
+		})
+		win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
+			configureMacWindow(win.NativeWindow())
+		})
+	}
 	if isWin {
 		syncWinShellState := func() {
 			win.ExecJS(fmt.Sprintf(
@@ -243,9 +245,11 @@ func main() {
 		win.Hide()
 		e.Cancel()
 	})
-	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
-		win.Show()
-	})
+	if runtime.GOOS == "darwin" {
+		app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
+			win.Show()
+		})
+	}
 
 	tray := app.SystemTray.New()
 	if runtime.GOOS == "darwin" {

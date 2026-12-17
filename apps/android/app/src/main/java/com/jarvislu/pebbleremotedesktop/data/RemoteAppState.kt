@@ -512,7 +512,7 @@ class RemoteAppState(
             if (foundDisplays.isNotEmpty() && foundDisplays.none { it.id == selectedDisplayId }) {
                 selectedDisplayId = (foundDisplays.firstOrNull { it.primary } ?: foundDisplays.first()).id
             }
-            if (!info.permissions.screenRecording && info.hostname.isNotBlank() && isInDesktopSession) {
+            if (info.isMacOSHost && !info.permissions.screenRecording && info.hostname.isNotBlank() && isInDesktopSession) {
                 streamStatus = StreamStatus.PermissionDenied
                 streamError = "Screen Recording permission required on ${info.hostname}"
             }
@@ -541,6 +541,10 @@ class RemoteAppState(
     fun requestHostPermission(permission: String) {
         if (hostUrl.isBlank()) {
             showToast("No host configured")
+            return
+        }
+        if (hostInfo != null && hostInfo?.isMacOSHost == false) {
+            showToast("System permissions are not required on this host")
             return
         }
         scope.launch {

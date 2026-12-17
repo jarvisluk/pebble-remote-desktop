@@ -557,6 +557,9 @@ final class RemoteClient: ObservableObject {
     }
 
     func requestHostPermission(_ permission: String) async throws {
+        if let info = hostInfo, !info.isMacOSHost {
+            return
+        }
         struct PermissionReq: Encodable {
             var target: String
             var permission: String

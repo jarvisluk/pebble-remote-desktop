@@ -1,3 +1,5 @@
+import type { HostSettings, PermissionsSummary } from '../types/api';
+
 const TOKEN_KEY = 'pebble.sessionToken';
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -120,6 +122,54 @@ export function formatOSLabel(osRaw?: string): string {
   if (os === 'ios') return 'iOS';
   if (os === 'android') return 'Android';
   return os.charAt(0).toUpperCase() + os.slice(1);
+}
+
+export function isMacOSPlatform(osRaw?: string): boolean {
+  const os = (osRaw || '').trim().toLowerCase();
+  return os === 'darwin' || os === 'macos' || os === 'osx';
+}
+
+function isPermissionItemNotRequired(status?: string): boolean {
+  const s = (status || '').trim().toLowerCase();
+  return s === 'unsupported' || s === 'not_required' || s === 'not-required';
+}
+
+/**
+ * Returns true only when the host is macOS and requires macOS TCC permissions
+ * (Screen Recording / Accessibility). Non-macOS hosts (Windows, Linux) never
+ * require or display macOS TCC permission cards or prompts.
+ */
+export function shouldShowMacOSPermissions(
+  hostOS?: string,
+  permissions?: PermissionsSummary | null
+): boolean {
+  const effectiveOS = hostOS || permissions?.platform;
+  if (!isMacOSPlatform(effectiveOS)) return false;
+  if (permissions?.required === false) return false;
+  if (Array.isArray(permissions?.items) && permissions.items.length > 0) {
+    const anyActionable = permissions.items.some((item) => !isPermissionItemNotRequired(item.status));
+    if (!anyActionable) return false;
+  }
+  return true;
+}
+
+export function hasMissingMacOSPermissions(
+  hostOS?: string,
+  permissions?: PermissionsSummary | null
+): boolean {
+  if (!shouldShowMacOSPermissions(hostOS, permissions)) return false;
+  if (!permissions) return false;
+  return !permissions.screenRecording || !permissions.accessibility;
+}
+
+export function normalizeHostSettings(raw: HostSettings): HostSettings {
+  const fps = raw.defaultFps === 15 || raw.defaultFps === 30 || raw.defaultFps === 60 ? raw.defaultFps : 60;
+  return {
+    ...raw,
+    defaultPreset: raw.defaultPreset || 'auto',
+    defaultFps: fps,
+    audioEnabled: typeof raw.audioEnabled === 'boolean' ? raw.audioEnabled : true,
+  };
 }
 
 /** Strips internal peer prefixes like "host:" or "peer:" for clean peer-to-peer display. */
