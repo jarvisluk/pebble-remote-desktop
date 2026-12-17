@@ -94,8 +94,13 @@ func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
 				}
 			}
 		}
+		encoded, _ := json.Marshal(struct {
+			Displays []DisplayInfo `json:"displays"`
+		}{Displays: out})
+		encoded = append(encoded, '\n')
 		s.displaysCache.Store(&cachedDisplays{
 			displays:  out,
+			jsonBytes: encoded,
 			expiresAt: time.Now().Add(displaysCacheTTL).UnixNano(),
 			fnPtr:     fnPtr,
 		})
@@ -148,8 +153,19 @@ func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
 		_ = s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/displays")
 		return
 	}
+	fnPtr := fnPointer(s.displaysFn)
+	now := time.Now().UnixNano()
+	if snap := s.displaysCache.Load(); snap != nil && snap.fnPtr == fnPtr && now < snap.expiresAt && len(snap.jsonBytes) > 0 {
+		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
+		return
+	}
+	displays := s.getDisplays(r.Context())
+	if snap := s.displaysCache.Load(); snap != nil && snap.fnPtr == fnPtr && len(snap.jsonBytes) > 0 {
+		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"displays": s.getDisplays(r.Context()),
+		"displays": displays,
 	})
 }
 
@@ -346,31 +362,58 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 	localHandler(w, r)
 }
 
+var desktopOKJSON = []byte("{\"ok\":true}\n")
+
+func readSmallRequestBody(body io.ReadCloser, maxBytes int64, stackBuf []byte) ([]byte, error) {
+	if body == nil || body == http.NoBody {
+		return nil, nil
+	}
+	defer body.Close()
+	n, err := io.ReadFull(io.LimitReader(body, maxBytes), stackBuf)
+	if err == io.EOF {
+		return nil, nil
+	}
+	if err == io.ErrUnexpectedEOF {
+		return stackBuf[:n], nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rest, readErr := io.ReadAll(io.LimitReader(body, maxBytes-int64(n)))
+	if readErr != nil {
+		return nil, readErr
+	}
+	combined := make([]byte, n+len(rest))
+	copy(combined, stackBuf[:n])
+	copy(combined[n:], rest)
+	return combined, nil
+}
+
 func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerControlPolicy(w, r) {
 		return
 	}
-	var bodyBytes []byte
-	if r.Body != nil {
-		var err error
-		bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, 2<<20))
-		_ = r.Body.Close()
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "failed to read request body")
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-		r.ContentLength = int64(len(bodyBytes))
+	var stackBuf [512]byte
+	bodyBytes, err := readSmallRequestBody(r.Body, 2<<20, stackBuf[:])
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "failed to read request body")
+		return
+	}
+
+	var inputReq struct {
+		desktop.UnifiedInput
+		Target string `json:"target"`
+	}
+	var unmarshalErr error
+	if len(bodyBytes) > 0 {
+		unmarshalErr = json.Unmarshal(bodyBytes, &inputReq)
+	} else {
+		unmarshalErr = io.EOF
 	}
 
 	target := strings.TrimSpace(r.URL.Query().Get("target"))
-	if target == "" && len(bodyBytes) > 0 {
-		var envelope struct {
-			Target string `json:"target"`
-		}
-		if err := json.Unmarshal(bodyBytes, &envelope); err == nil {
-			target = strings.TrimSpace(envelope.Target)
-		}
+	if target == "" && unmarshalErr == nil {
+		target = strings.TrimSpace(inputReq.Target)
 	}
 
 	start := time.Now()
@@ -380,6 +423,10 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.shouldProxyDesktopToPebble(r, target, true) {
+		if len(bodyBytes) > 0 {
+			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			r.ContentLength = int64(len(bodyBytes))
+		}
 		err := s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/input")
 		if dur := time.Since(start); dur >= slowDesktopInputThreshold {
 			fields := map[string]string{
@@ -401,16 +448,16 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var ev desktop.UnifiedInput
-	if err := json.Unmarshal(bodyBytes, &ev); err != nil {
+	if unmarshalErr != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
+	ev := inputReq.UnifiedInput
 	if strings.TrimSpace(ev.Kind) == "" {
 		writeError(w, http.StatusBadRequest, "input kind is required")
 		return
 	}
-	err := s.dispatchInput(r.Context(), ev)
+	err = s.dispatchInput(r.Context(), ev)
 	if dur := time.Since(start); dur >= slowDesktopInputThreshold {
 		fields := map[string]string{
 			"target":    normTarget,
@@ -429,7 +476,7 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writePreEncodedJSON(w, http.StatusOK, desktopOKJSON)
 }
 
 func parseMaxWidthParam(r *http.Request, defaultVal int) int {

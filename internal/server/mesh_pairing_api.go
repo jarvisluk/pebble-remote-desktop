@@ -42,6 +42,7 @@ const (
 	joinRateLimitWindow      = 60 * time.Second
 	joinRateLimiterShards    = 32
 	peerPersistDebounce      = 25 * time.Millisecond
+	lanIPsCacheTTL           = 5 * time.Second
 )
 
 // MeshInvite represents an active QR pairing invite issued by this host.
@@ -149,6 +150,12 @@ type persistedMeshPeers struct {
 	Peers   []MeshPeer `json:"peers"`
 }
 
+type cachedLANIPs struct {
+	ips       []net.IP
+	expiresAt int64
+	fnPtr     uintptr
+}
+
 type meshPairingStore struct {
 	mu             sync.RWMutex
 	dataDir        string
@@ -159,12 +166,16 @@ type meshPairingStore struct {
 	tokenHashIndex map[string]string
 	peerIDIndex    map[string]string
 	enforcedTokens atomic.Int64
+	peersVersion   atomic.Uint64
 	persistedEmpty atomic.Bool
 	dirEnsured     bool
 	tmpSeq         atomic.Uint64
 
 	// Lock-free immutable index mapping raw SHA-256(sessionToken) -> peerAuthEntry.
 	tokenIndex atomic.Pointer[map[[32]byte]peerAuthEntry]
+
+	// Short-TTL cached LAN IPv4 addresses to avoid OS net.Interfaces() syscalls on every poll.
+	lanIPsCache atomic.Pointer[cachedLANIPs]
 
 	// Sharded per-IP join rate limiter (eliminates global mutex contention).
 	rateShards [joinRateLimiterShards]joinRateShard
@@ -230,6 +241,7 @@ func (st *meshPairingStore) putPeerLocked(p *MeshPeer) {
 	if p.PeerID != "" {
 		st.peerIDIndex[p.PeerID] = p.ID
 	}
+	st.peersVersion.Add(1)
 	st.persistedEmpty.Store(false)
 }
 
@@ -250,6 +262,7 @@ func (st *meshPairingStore) deletePeerLocked(id string) *MeshPeer {
 			delete(st.peerIDIndex, p.PeerID)
 		}
 	}
+	st.peersVersion.Add(1)
 	return p
 }
 
@@ -283,7 +296,17 @@ func (st *meshPairingStore) lanIPs() []net.IP {
 	if st.lanIPsFn != nil {
 		return st.lanIPsFn()
 	}
-	return mesh.CollectLANIPv4s()
+	now := time.Now().UnixNano()
+	if snap := st.lanIPsCache.Load(); snap != nil && snap.fnPtr == 0 && now < snap.expiresAt {
+		return snap.ips
+	}
+	ips := mesh.CollectLANIPv4s()
+	st.lanIPsCache.Store(&cachedLANIPs{
+		ips:       ips,
+		expiresAt: time.Now().Add(lanIPsCacheTTL).UnixNano(),
+		fnPtr:     0,
+	})
+	return ips
 }
 
 func (st *meshPairingStore) peersFilePath() string {
@@ -1566,15 +1589,54 @@ func (s *Server) handleMeshJoinRequestReject(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
-	s.meshPairing.mu.RLock()
-	peers := s.meshPairing.snapshotPeersLocked()
-	s.meshPairing.mu.RUnlock()
+	peersVer := s.meshPairing.peersVersion.Load()
+	lanFnPtr := fnPointer(s.meshPairing.lanIPsFn)
+	hostPort := s.resolveHostPort(r)
+	pebbleLinked := s.pebbleClient != nil
 
-	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
+	now := time.Now().UnixNano()
+	if snap := s.peersRespCache.Load(); snap != nil &&
+		now < snap.expiresAt &&
+		snap.peersVersion == peersVer &&
+		snap.lanIPsFnPtr == lanFnPtr &&
+		snap.hostPort == hostPort &&
+		snap.pebbleLinked == pebbleLinked {
+		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
+		return
+	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"peers": peers,
+	raw, err := s.peersRespFlight.Do("peers|"+hostPort, func() ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+		defer cancel()
+
+		s.meshPairing.mu.RLock()
+		localPeers := s.meshPairing.snapshotPeersLocked()
+		ver := s.meshPairing.peersVersion.Load()
+		s.meshPairing.mu.RUnlock()
+
+		peers := s.mergePebbleMeshPeers(ctx, r, localPeers)
+		encoded, marshalErr := json.Marshal(struct {
+			Peers []MeshPeer `json:"peers"`
+		}{Peers: peers})
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		encoded = append(encoded, '\n')
+		s.peersRespCache.Store(&cachedPeersRespPayload{
+			jsonBytes:    encoded,
+			expiresAt:    time.Now().Add(peersRespCacheTTL).UnixNano(),
+			peersVersion: ver,
+			lanIPsFnPtr:  lanFnPtr,
+			hostPort:     hostPort,
+			pebbleLinked: pebbleLinked,
+		})
+		return encoded, nil
 	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writePreEncodedJSON(w, http.StatusOK, raw)
 }
 
 func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, localPeers []MeshPeer) []MeshPeer {
@@ -1927,6 +1989,7 @@ func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
 			clear(s.meshPairing.tokenHashIndex)
 			clear(s.meshPairing.peerIDIndex)
 			s.meshPairing.enforcedTokens.Store(0)
+			s.meshPairing.peersVersion.Add(1)
 			s.meshPairing.rebuildTokenIndexLocked()
 		}
 		if clearedInvites > 0 {

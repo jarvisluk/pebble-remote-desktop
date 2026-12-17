@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"runtime"
+	"sync"
 	"time"
 )
 
@@ -32,23 +34,6 @@ type DiagnosticsResponse struct {
 	ActiveInviteCount     int    `json:"activeInviteCount"`
 	VaultItemCount        int    `json:"vaultItemCount"`
 	AuditEventCount       int    `json:"auditEventCount"`
-}
-
-func (s *Server) buildInfoPayload(ctx context.Context) map[string]any {
-	perms := s.getPermissions(ctx)
-	displays := s.getDisplays(ctx)
-	resp := map[string]any{
-		"hostname":    s.hostname,
-		"os":          runtime.GOOS,
-		"arch":        runtime.GOARCH,
-		"nodeId":      s.nodeID,
-		"permissions": perms,
-		"displays":    displays,
-	}
-	if s.pebbleClient != nil {
-		resp["pebbleLinked"] = true
-	}
-	return resp
 }
 
 func (s *Server) buildCapabilities() HostCapabilities {
@@ -83,15 +68,8 @@ func (s *Server) fetchVaultStatusSummary(ctx context.Context) any {
 
 func (s *Server) countVaultItems(ctx context.Context) int {
 	if s.pebbleClient != nil {
-		if statusMap, err := s.pebbleClient.FetchVaultStatus(ctx); err == nil && statusMap != nil {
-			if raw, ok := statusMap["totalItems"]; ok {
-				switch v := raw.(type) {
-				case float64:
-					return int(v)
-				case int:
-					return v
-				}
-			}
+		if count, ok := s.pebbleClient.FetchVaultItemCount(ctx); ok {
+			return count
 		}
 	}
 	if s.vault != nil {
@@ -102,28 +80,115 @@ func (s *Server) countVaultItems(ctx context.Context) int {
 	return 0
 }
 
+type bootstrapResponsePayload struct {
+	Info         infoResponse       `json:"info"`
+	Capabilities HostCapabilities   `json:"capabilities"`
+	Permissions  PermissionsSummary `json:"permissions"`
+	Peers        []MeshPeer         `json:"peers"`
+	VaultStatus  any                `json:"vaultStatus"`
+	Settings     HostSettings       `json:"settings"`
+}
+
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	perms := s.getPermissions(ctx)
-	info := s.buildInfoPayload(ctx)
-	caps := s.buildCapabilities()
+	peersVer := s.meshPairing.peersVersion.Load()
+	settingsVer := s.settings.Version()
+	permsPtr := fnPointer(s.permissionsFn)
+	listPermsPtr := fnPointer(s.listPermissionsFn)
+	displaysPtr := fnPointer(s.displaysFn)
+	lanIPsPtr := fnPointer(s.meshPairing.lanIPsFn)
+	hostPort := s.resolveHostPort(r)
+	pebbleLinked := s.pebbleClient != nil
 
-	s.meshPairing.mu.Lock()
-	localPeers := s.meshPairing.snapshotPeersLocked()
-	s.meshPairing.mu.Unlock()
-	peers := s.mergePebbleMeshPeers(ctx, r, localPeers)
+	now := time.Now().UnixNano()
+	if snap := s.bootstrapCache.Load(); snap != nil &&
+		now < snap.expiresAt &&
+		snap.peersVersion == peersVer &&
+		snap.settingsVersion == settingsVer &&
+		snap.permsFnPtr == permsPtr &&
+		snap.listPermsFnPtr == listPermsPtr &&
+		snap.displaysFnPtr == displaysPtr &&
+		snap.lanIPsFnPtr == lanIPsPtr &&
+		snap.hostPort == hostPort &&
+		snap.pebbleLinked == pebbleLinked {
+		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
+		return
+	}
 
-	vaultStatus := s.fetchVaultStatusSummary(ctx)
-	settings := s.settings.Get()
+	raw, err := s.bootstrapFlight.Do("bootstrap|"+hostPort, func() ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 4*time.Second)
+		defer cancel()
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"info":         info,
-		"capabilities": caps,
-		"permissions":  perms,
-		"peers":        peers,
-		"vaultStatus":  vaultStatus,
-		"settings":     settings,
+		var (
+			perms       PermissionsSummary
+			displays    []DisplayInfo
+			peers       []MeshPeer
+			vaultStatus any
+			localVer    uint64
+			wg          sync.WaitGroup
+		)
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			perms = s.getPermissions(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			displays = s.getDisplays(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			s.meshPairing.mu.RLock()
+			localPeers := s.meshPairing.snapshotPeersLocked()
+			localVer = s.meshPairing.peersVersion.Load()
+			s.meshPairing.mu.RUnlock()
+			peers = s.mergePebbleMeshPeers(ctx, r, localPeers)
+		}()
+		go func() {
+			defer wg.Done()
+			vaultStatus = s.fetchVaultStatusSummary(ctx)
+		}()
+		wg.Wait()
+
+		resp := bootstrapResponsePayload{
+			Info: infoResponse{
+				Hostname:     s.hostname,
+				OS:           runtime.GOOS,
+				Arch:         runtime.GOARCH,
+				NodeID:       s.nodeID,
+				Permissions:  perms,
+				Displays:     displays,
+				PebbleLinked: pebbleLinked,
+			},
+			Capabilities: s.buildCapabilities(),
+			Permissions:  perms,
+			Peers:        peers,
+			VaultStatus:  vaultStatus,
+			Settings:     s.settings.Get(),
+		}
+		encoded, marshalErr := json.Marshal(resp)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		encoded = append(encoded, '\n')
+		s.bootstrapCache.Store(&cachedBootstrapPayload{
+			jsonBytes:       encoded,
+			expiresAt:       time.Now().Add(bootstrapCacheTTL).UnixNano(),
+			peersVersion:    localVer,
+			settingsVersion: s.settings.Version(),
+			permsFnPtr:      permsPtr,
+			listPermsFnPtr:  listPermsPtr,
+			displaysFnPtr:   displaysPtr,
+			lanIPsFnPtr:     lanIPsPtr,
+			hostPort:        hostPort,
+			pebbleLinked:    pebbleLinked,
+		})
+		return encoded, nil
 	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writePreEncodedJSON(w, http.StatusOK, raw)
 }
 
 func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
@@ -134,22 +199,49 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pebbleLinked := s.pebbleClient != nil
-	pebbleReachable := false
+	var (
+		pebbleReachable bool
+		vaultItemCount  int
+	)
 	if pebbleLinked {
-		pebbleReachable = s.pebbleClient.Ping(ctx)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			pebbleReachable = s.pebbleClient.Ping(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			vaultItemCount = s.countVaultItems(ctx)
+		}()
+		wg.Wait()
+	} else {
+		vaultItemCount = s.countVaultItems(ctx)
 	}
 
 	now := s.meshPairing.now()
-	s.meshPairing.mu.Lock()
-	s.meshPairing.pruneInvitesLocked(now)
+	s.meshPairing.mu.RLock()
 	pairedPeerCount := len(s.meshPairing.peers)
 	activeInviteCount := len(s.meshPairing.invites)
-	s.meshPairing.mu.Unlock()
+	needsPrune := false
+	for _, inv := range s.meshPairing.invites {
+		if !now.Before(inv.expiresAtTime) || inv.UsedCount >= inv.MaxUses {
+			needsPrune = true
+			break
+		}
+	}
+	s.meshPairing.mu.RUnlock()
+	if needsPrune {
+		s.meshPairing.mu.Lock()
+		s.meshPairing.pruneInvitesLocked(now)
+		pairedPeerCount = len(s.meshPairing.peers)
+		activeInviteCount = len(s.meshPairing.invites)
+		s.meshPairing.mu.Unlock()
+	}
 
-	vaultItemCount := s.countVaultItems(ctx)
 	auditEventCount := 0
 	if s.audit != nil {
-		auditEventCount = len(s.audit.Events())
+		auditEventCount = s.audit.Len()
 	}
 
 	writeJSON(w, http.StatusOK, DiagnosticsResponse{

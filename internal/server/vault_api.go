@@ -121,6 +121,7 @@ func (s *Server) handleVaultListItems(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
+		s.bootstrapCache.Store(nil)
 		s.broadcastEvent("vault_changed", map[string]any{"action": "created"})
 		return
 	}
@@ -165,12 +166,14 @@ func (s *Server) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	s.bootstrapCache.Store(nil)
 	s.broadcastEvent("vault_changed", map[string]any{"action": "created", "id": created.ID})
 	writeJSON(w, http.StatusCreated, toVaultItemDTO(created))
 }
 
 func (s *Server) handleVaultUpdateItem(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
+		s.bootstrapCache.Store(nil)
 		s.broadcastEvent("vault_changed", map[string]any{"action": "updated"})
 		return
 	}
@@ -220,12 +223,14 @@ func (s *Server) handleVaultUpdateItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	s.bootstrapCache.Store(nil)
 	s.broadcastEvent("vault_changed", map[string]any{"action": "updated", "id": updated.ID})
 	writeJSON(w, http.StatusOK, toVaultItemDTO(updated))
 }
 
 func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
+		s.bootstrapCache.Store(nil)
 		s.broadcastEvent("vault_changed", map[string]any{"action": "deleted"})
 		return
 	}
@@ -246,6 +251,7 @@ func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.bootstrapCache.Store(nil)
 	s.broadcastEvent("vault_changed", map[string]any{"action": "deleted", "id": id})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -324,6 +330,7 @@ func (s *Server) handleVaultExport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
+		s.bootstrapCache.Store(nil)
 		s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
 		return
 	}
@@ -341,6 +348,7 @@ func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.bootstrapCache.Store(nil)
 	s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
 	writeJSON(w, http.StatusOK, res)
 }

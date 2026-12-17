@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const settingsFilename = "settings.json"
@@ -80,10 +82,26 @@ func validateHostSettings(s HostSettings) error {
 	return nil
 }
 
+type cachedSettings struct {
+	settings  HostSettings
+	jsonBytes []byte
+	version   uint64
+}
+
 type settingsStore struct {
-	mu       sync.RWMutex
+	mu       sync.Mutex
 	dataDir  string
 	settings HostSettings
+	version  uint64
+	cached   atomic.Pointer[cachedSettings]
+}
+
+func encodeSettingsJSON(s HostSettings) []byte {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return []byte("{}\n")
+	}
+	return append(b, '\n')
 }
 
 func newSettingsStore(dataDir string) *settingsStore {
@@ -92,7 +110,17 @@ func newSettingsStore(dataDir string) *settingsStore {
 		settings: defaultHostSettings(),
 	}
 	st.loadBestEffort()
+	st.storeCachedLocked()
 	return st
+}
+
+func (st *settingsStore) storeCachedLocked() {
+	st.version++
+	st.cached.Store(&cachedSettings{
+		settings:  st.settings,
+		jsonBytes: encodeSettingsJSON(st.settings),
+		version:   st.version,
+	})
 }
 
 func (st *settingsStore) filePath() string {
@@ -123,9 +151,26 @@ func (st *settingsStore) loadBestEffort() {
 }
 
 func (st *settingsStore) Get() HostSettings {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
+	if snap := st.cached.Load(); snap != nil {
+		return snap.settings
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	return st.settings
+}
+
+func (st *settingsStore) Version() uint64 {
+	if snap := st.cached.Load(); snap != nil {
+		return snap.version
+	}
+	return 0
+}
+
+func (st *settingsStore) JSON() []byte {
+	if snap := st.cached.Load(); snap != nil {
+		return snap.jsonBytes
+	}
+	return encodeSettingsJSON(st.Get())
 }
 
 func (st *settingsStore) Patch(patch HostSettingsPatch) (HostSettings, error) {
@@ -166,6 +211,7 @@ func (st *settingsStore) Patch(patch HostSettingsPatch) (HostSettings, error) {
 		return st.settings, err
 	}
 	st.settings = next
+	st.storeCachedLocked()
 	return next, nil
 }
 
@@ -217,7 +263,11 @@ func (st *settingsStore) persistLocked(s HostSettings) error {
 }
 
 func (s *Server) handleSettingsGet(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.settings.Get())
+	raw := s.settings.JSON()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +281,11 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.bootstrapCache.Store(nil)
 	s.broadcastEvent("settings_changed", updated)
-	writeJSON(w, http.StatusOK, updated)
+	raw := s.settings.JSON()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }

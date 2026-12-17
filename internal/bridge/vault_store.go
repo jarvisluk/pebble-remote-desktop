@@ -24,7 +24,7 @@ type fileVaultState struct {
 // FileVaultStore is a thread-safe, JSON file-backed implementation of vault.StorageBackend.
 // Only encrypted ciphertexts and redacted metadata are stored on disk.
 type FileVaultStore struct {
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	path  string
 	state fileVaultState
 }
@@ -85,8 +85,8 @@ func (s *FileVaultStore) persistLocked() error {
 }
 
 func (s *FileVaultStore) ListVaultRecords(includeDeleted bool) ([]vault.StoredRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	out := make([]vault.StoredRecord, 0, len(s.state.Records))
 	for _, rec := range s.state.Records {
@@ -105,8 +105,8 @@ func (s *FileVaultStore) ListVaultRecords(includeDeleted bool) ([]vault.StoredRe
 }
 
 func (s *FileVaultStore) GetVaultRecord(id string, includeDeleted bool) (vault.StoredRecord, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	rec, ok := s.state.Records[id]
 	if !ok || (!includeDeleted && rec.DeletedAt != "") {
@@ -144,16 +144,17 @@ func (s *FileVaultStore) AppendVaultAudit(entry vault.AuditEntry) error {
 
 	s.state.NextSeq++
 	entry.ID = s.state.NextSeq
-	s.state.Audits = append([]vault.AuditEntry{entry}, s.state.Audits...)
-	if len(s.state.Audits) > maxStoredVaultAudits {
-		s.state.Audits = s.state.Audits[:maxStoredVaultAudits]
+	if len(s.state.Audits) < maxStoredVaultAudits {
+		s.state.Audits = append(s.state.Audits, vault.AuditEntry{})
 	}
+	copy(s.state.Audits[1:], s.state.Audits[:len(s.state.Audits)-1])
+	s.state.Audits[0] = entry
 	return s.persistLocked()
 }
 
 func (s *FileVaultStore) ListVaultAudit(limit int) ([]vault.AuditEntry, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	n := len(s.state.Audits)
 	if limit > 0 && limit < n {
@@ -165,8 +166,8 @@ func (s *FileVaultStore) ListVaultAudit(limit int) ([]vault.AuditEntry, error) {
 }
 
 func (s *FileVaultStore) GetVaultMeta(key string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.state.Meta[key]
 }
 

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/desktop"
@@ -39,12 +40,15 @@ const (
 	maxDesktopFrameBodyBytes = 16 << 20 // 16 MiB
 
 	daemonPermsCacheTTL    = 2 * time.Second
+	daemonPingCacheTTL     = 2 * time.Second
+	daemonPingStaleTTL     = 10 * time.Second
 	meshPeersCacheTTL      = 2 * time.Second
 	meshPeersCacheStaleTTL = 30 * time.Second
-	vaultReadCacheTTL   = 2 * time.Second
-	daemonFrameCacheTTL = 80 * time.Millisecond
-	maxDaemonFrameItems = 64
-	maxVaultCacheItems  = 64
+	vaultReadCacheTTL      = 2 * time.Second
+	vaultStatusStaleTTL    = 10 * time.Second
+	daemonFrameCacheTTL    = 80 * time.Millisecond
+	maxDaemonFrameItems    = 64
+	maxVaultCacheItems     = 64
 )
 
 // ErrPebbleDaemonUnreachable indicates that the local Pebble host-daemon could
@@ -211,6 +215,22 @@ type cachedPeersEntry struct {
 	peers      []PebbleMeshPeer
 	expiresAt  int64
 	staleUntil int64
+	refreshing atomic.Bool
+}
+
+type cachedPingEntry struct {
+	ok         bool
+	expiresAt  int64
+	staleUntil int64
+	refreshing atomic.Bool
+}
+
+type cachedVaultStatusEntry struct {
+	status     map[string]any
+	totalItems int
+	expiresAt  int64
+	staleUntil int64
+	refreshing atomic.Bool
 }
 
 type cachedVaultResponse struct {
@@ -254,6 +274,12 @@ type PebbleDaemonClient struct {
 	vaultMu     sync.RWMutex
 	vaultCache  map[string]cachedVaultResponse
 	vaultFlight flightGroup[cachedVaultResponse]
+
+	vaultStatusCache  atomic.Pointer[cachedVaultStatusEntry]
+	vaultStatusFlight flightGroup[*cachedVaultStatusEntry]
+
+	pingCache  atomic.Pointer[cachedPingEntry]
+	pingFlight flightGroup[bool]
 
 	frameMu     sync.RWMutex
 	frameCache  map[daemonFrameKey]cachedDaemonFrame
@@ -371,37 +397,164 @@ func (c *PebbleDaemonClient) HasToken() bool {
 	return c != nil && c.token != ""
 }
 
+// InvalidatePingCache clears the cached daemon health probe result.
+func (c *PebbleDaemonClient) InvalidatePingCache() {
+	if c == nil {
+		return
+	}
+	c.pingCache.Store(nil)
+}
+
 // Ping checks whether the linked Pebble host-daemon is reachable via GET /api/health.
+// Uses stale-while-revalidate caching (2s fresh, 10s stale) with singleflight coalescing.
 func (c *PebbleDaemonClient) Ping(ctx context.Context) bool {
 	if c == nil || c.baseURL == "" {
 		return false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/health", nil)
-	if err != nil {
-		return false
+	now := time.Now().UnixNano()
+	if snap := c.pingCache.Load(); snap != nil {
+		if now < snap.expiresAt {
+			return snap.ok
+		}
+		if now < snap.staleUntil {
+			if snap.refreshing.CompareAndSwap(false, true) {
+				go func(e *cachedPingEntry) {
+					defer e.refreshing.Store(false)
+					_, _ = c.refreshPing(context.Background())
+				}(snap)
+			}
+			return snap.ok
+		}
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
+	ok, _ := c.refreshPing(ctx)
+	return ok
 }
 
-// FetchVaultStatus queries GET /api/vault/status on the linked Pebble host-daemon.
-func (c *PebbleDaemonClient) FetchVaultStatus(ctx context.Context) (map[string]any, error) {
+func (c *PebbleDaemonClient) refreshPing(ctx context.Context) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return c.pingFlight.Do("ping", func() (bool, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
+		defer cancel()
+
+		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, c.baseURL+"/api/health", nil)
+		if err != nil {
+			return false, nil
+		}
+		if c.token != "" {
+			req.Header.Set("Authorization", "Bearer "+c.token)
+		}
+		resp, err := c.httpClient.Do(req)
+		ok := false
+		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			ok = resp.StatusCode >= 200 && resp.StatusCode < 300
+		}
+		nowTime := time.Now()
+		c.pingCache.Store(&cachedPingEntry{
+			ok:         ok,
+			expiresAt:  nowTime.Add(daemonPingCacheTTL).UnixNano(),
+			staleUntil: nowTime.Add(daemonPingStaleTTL).UnixNano(),
+		})
+		return ok, nil
+	})
+}
+
+func extractVaultTotalItems(statusMap map[string]any) int {
+	if statusMap == nil {
+		return 0
+	}
+	if raw, ok := statusMap["totalItems"]; ok {
+		switch v := raw.(type) {
+		case float64:
+			return int(v)
+		case int:
+			return v
+		case int64:
+			return int(v)
+		}
+	}
+	return 0
+}
+
+func cloneShallowMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (c *PebbleDaemonClient) fetchVaultStatusCached(ctx context.Context) (*cachedVaultStatusEntry, error) {
 	if c == nil || c.baseURL == "" {
 		return nil, ErrPebbleDaemonUnreachable
 	}
-	var out map[string]any
-	if err := c.getJSON(ctx, "/api/vault/status", &out); err != nil {
+	now := time.Now().UnixNano()
+	if snap := c.vaultStatusCache.Load(); snap != nil {
+		if now < snap.expiresAt {
+			return snap, nil
+		}
+		if now < snap.staleUntil {
+			if snap.refreshing.CompareAndSwap(false, true) {
+				go func(e *cachedVaultStatusEntry) {
+					defer e.refreshing.Store(false)
+					_, _ = c.refreshVaultStatus(context.Background())
+				}(snap)
+			}
+			return snap, nil
+		}
+	}
+	return c.refreshVaultStatus(ctx)
+}
+
+func (c *PebbleDaemonClient) refreshVaultStatus(ctx context.Context) (*cachedVaultStatusEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return c.vaultStatusFlight.Do("vault_status", func() (*cachedVaultStatusEntry, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
+		defer cancel()
+
+		var out map[string]any
+		if err := c.getJSON(fetchCtx, "/api/vault/status", &out); err != nil {
+			return nil, err
+		}
+		nowTime := time.Now()
+		entry := &cachedVaultStatusEntry{
+			status:     out,
+			totalItems: extractVaultTotalItems(out),
+			expiresAt:  nowTime.Add(vaultReadCacheTTL).UnixNano(),
+			staleUntil: nowTime.Add(vaultStatusStaleTTL).UnixNano(),
+		}
+		c.vaultStatusCache.Store(entry)
+		return entry, nil
+	})
+}
+
+// FetchVaultStatus queries GET /api/vault/status on the linked Pebble host-daemon.
+// Uses stale-while-revalidate caching (2s fresh, 10s stale) with singleflight coalescing,
+// invalidated immediately on any mutating Vault request.
+func (c *PebbleDaemonClient) FetchVaultStatus(ctx context.Context) (map[string]any, error) {
+	entry, err := c.fetchVaultStatusCached(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return cloneShallowMap(entry.status), nil
+}
+
+// FetchVaultItemCount returns the cached totalItems count from GET /api/vault/status
+// without allocating a cloned status map.
+func (c *PebbleDaemonClient) FetchVaultItemCount(ctx context.Context) (int, bool) {
+	entry, err := c.fetchVaultStatusCached(ctx)
+	if err != nil || entry == nil || entry.status == nil {
+		return 0, false
+	}
+	return entry.totalItems, true
 }
 
 // ProxyAutofillRequest forwards an /api/autofill/* HTTP request to the linked
@@ -652,11 +805,15 @@ func (c *PebbleDaemonClient) FetchMeshPeers(ctx context.Context) ([]PebbleMeshPe
 			return out, nil
 		}
 		if now < c.peersCache.staleUntil {
-			out := append([]PebbleMeshPeer(nil), c.peersCache.peers...)
+			entry := c.peersCache
+			out := append([]PebbleMeshPeer(nil), entry.peers...)
 			c.peersMu.RUnlock()
-			go func() {
-				_, _ = c.refreshMeshPeers(context.Background())
-			}()
+			if entry.refreshing.CompareAndSwap(false, true) {
+				go func(e *cachedPeersEntry) {
+					defer e.refreshing.Store(false)
+					_, _ = c.refreshMeshPeers(context.Background())
+				}(entry)
+			}
 			return out, nil
 		}
 	}
@@ -862,6 +1019,7 @@ func (c *PebbleDaemonClient) InvalidateVaultCache() {
 	if c == nil {
 		return
 	}
+	c.vaultStatusCache.Store(nil)
 	c.vaultMu.Lock()
 	c.vaultCache = nil
 	c.vaultMu.Unlock()

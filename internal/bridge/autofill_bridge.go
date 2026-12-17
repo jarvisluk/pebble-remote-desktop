@@ -278,6 +278,17 @@ func (r *RingAuditSink) RecordAudit(_ context.Context, event autofill.AuditEvent
 	return nil
 }
 
+// Len returns the number of recorded audit events without allocating a snapshot slice.
+func (r *RingAuditSink) Len() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.RLock()
+	n := len(r.events)
+	r.mu.RUnlock()
+	return n
+}
+
 // Events returns a snapshot of recorded audit events ordered newest-first.
 func (r *RingAuditSink) Events() []autofill.AuditEvent {
 	r.mu.RLock()

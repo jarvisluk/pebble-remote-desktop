@@ -32,12 +32,14 @@ const (
 	AppName        = "pebble-remote-desktop"
 	DefaultVersion = "0.1.0"
 
-	localPermsCacheTTL = 3 * time.Second
-	displaysCacheTTL   = 3 * time.Second
-	infoCacheTTL       = 2 * time.Second
-	frameFreshTTL             = 100 * time.Millisecond
-	frameStaleTTL             = 500 * time.Millisecond
-	maxFrameCacheItems        = 64
+	localPermsCacheTTL          = 3 * time.Second
+	displaysCacheTTL            = 3 * time.Second
+	infoCacheTTL                = 2 * time.Second
+	bootstrapCacheTTL           = 1 * time.Second
+	peersRespCacheTTL           = 1 * time.Second
+	frameFreshTTL               = 100 * time.Millisecond
+	frameStaleTTL               = 500 * time.Millisecond
+	maxFrameCacheItems          = 64
 	defaultSlowHTTPAPIThreshold = 500 * time.Millisecond
 )
 
@@ -97,6 +99,7 @@ type cachedLocalPerms struct {
 
 type cachedDisplays struct {
 	displays  []DisplayInfo
+	jsonBytes []byte
 	expiresAt int64
 	fnPtr     uintptr
 }
@@ -107,6 +110,28 @@ type cachedInfoPayload struct {
 	permsFnPtr     uintptr
 	listPermsFnPtr uintptr
 	displaysFnPtr  uintptr
+}
+
+type cachedBootstrapPayload struct {
+	jsonBytes       []byte
+	expiresAt       int64
+	peersVersion    uint64
+	settingsVersion uint64
+	permsFnPtr      uintptr
+	listPermsFnPtr  uintptr
+	displaysFnPtr   uintptr
+	lanIPsFnPtr     uintptr
+	hostPort        string
+	pebbleLinked    bool
+}
+
+type cachedPeersRespPayload struct {
+	jsonBytes    []byte
+	expiresAt    int64
+	peersVersion uint64
+	lanIPsFnPtr  uintptr
+	hostPort     string
+	pebbleLinked bool
 }
 
 type frameCacheKey struct {
@@ -231,6 +256,14 @@ type Server struct {
 	infoCache  atomic.Pointer[cachedInfoPayload]
 	infoFlight flightGroup[[]byte]
 
+	bootstrapCache  atomic.Pointer[cachedBootstrapPayload]
+	bootstrapFlight flightGroup[[]byte]
+
+	peersRespCache  atomic.Pointer[cachedPeersRespPayload]
+	peersRespFlight flightGroup[[]byte]
+
+	healthJSON []byte
+
 	activeStreamsMu    sync.Mutex
 	activeStreams      map[uint64]context.CancelFunc
 	activeStreamsCount atomic.Int64
@@ -273,6 +306,17 @@ func New(cfg Config) *Server {
 
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 
+	healthJSON, _ := json.Marshal(struct {
+		OK      bool   `json:"ok"`
+		App     string `json:"app"`
+		Version string `json:"version"`
+	}{
+		OK:      true,
+		App:     AppName,
+		Version: version,
+	})
+	healthJSON = append(healthJSON, '\n')
+
 	s := &Server{
 		version:              version,
 		nodeID:               nodeID,
@@ -300,6 +344,7 @@ func New(cfg Config) *Server {
 		permissionsFn:        cfg.PermissionsFn,
 		displaysFn:           cfg.DisplaysFn,
 		mux:                  http.NewServeMux(),
+		healthJSON:           healthJSON,
 		closeCtx:             closeCtx,
 		closeCancel:          closeCancel,
 	}
@@ -477,16 +522,13 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"app":     AppName,
-		"version": s.version,
-	})
+	writePreEncodedJSON(w, http.StatusOK, s.healthJSON)
 }
 
 func (s *Server) invalidatePermissionsCache() {
 	s.localPermsCache.Store(nil)
 	s.infoCache.Store(nil)
+	s.bootstrapCache.Store(nil)
 	if s.pebbleClient != nil {
 		s.pebbleClient.InvalidateDesktopPermissionsCache("")
 	}
@@ -569,8 +611,22 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
 		defer cancel()
 
-		perms := s.getPermissions(ctx)
-		displays := s.getDisplays(ctx)
+		var (
+			perms    PermissionsSummary
+			displays []DisplayInfo
+			wg       sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			perms = s.getPermissions(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			displays = s.getDisplays(ctx)
+		}()
+		wg.Wait()
+
 		resp := infoResponse{
 			Hostname:     s.hostname,
 			OS:           runtime.GOOS,
@@ -691,23 +747,68 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
+var streamingAPIPathSubstrings = [...]string{
+	"/events",
+	"/stream",
+	"/video",
+	"/audio",
+	"/ws",
+}
+
+func asciiContainsFold(s, substr string) bool {
+	n := len(substr)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			a := s[i+j]
+			b := substr[j]
+			if a == b {
+				continue
+			}
+			if a >= 'A' && a <= 'Z' {
+				a += 'a' - 'A'
+			}
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if a != b {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 func isStreamingAPIPath(r *http.Request) bool {
 	if r == nil {
 		return true
 	}
-	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return true
+	}
+	if accept := r.Header.Get("Accept"); accept != "" && asciiContainsFold(accept, "text/event-stream") {
 		return true
 	}
 	p := r.URL.Path
 	if !strings.HasPrefix(p, "/api/") {
 		return true
 	}
-	for _, sub := range []string{"/events", "/stream", "/video", "/audio", "/ws", "/desktop/v2/video", "/desktop/v2/control", "/desktop/v2/audio"} {
+	for _, sub := range streamingAPIPathSubstrings {
 		if strings.Contains(p, sub) {
 			return true
 		}
 	}
-	return false
+	return strings.Contains(p, "/desktop/v2/control")
 }
 
 func (s *Server) slowAPIMiddleware(next http.Handler) http.Handler {
@@ -750,6 +851,13 @@ func lanCORSMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func writePreEncodedJSON(w http.ResponseWriter, status int, raw []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
