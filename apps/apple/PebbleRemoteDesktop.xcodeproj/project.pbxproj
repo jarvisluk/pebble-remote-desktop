@@ -14,6 +14,7 @@
 		A10000052C00000100000001 /* RemoteModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000052C00000100000001 /* RemoteModels.swift */; };
 		A10000062C00000100000001 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000062C00000100000001 /* RemoteClient.swift */; };
 		A100001B2C00000100000001 /* DiagnosticsLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001B2C00000100000001 /* DiagnosticsLogger.swift */; };
+		A10000252C00000100000001 /* SpeedtestClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000252C00000100000001 /* SpeedtestClient.swift */; };
 		A10000072C00000100000001 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000072C00000100000001 /* RootView.swift */; };
 		A10000082C00000100000001 /* HostConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000082C00000100000001 /* HostConnectView.swift */; };
 		A10000092C00000100000001 /* RemoteDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000092C00000100000001 /* RemoteDesktopView.swift */; };
@@ -40,6 +41,7 @@
 		A20000052C00000100000001 /* RemoteModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000052C00000100000001 /* RemoteModels.swift */; };
 		A20000062C00000100000001 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000062C00000100000001 /* RemoteClient.swift */; };
 		A200001B2C00000100000001 /* DiagnosticsLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001B2C00000100000001 /* DiagnosticsLogger.swift */; };
+		A20000252C00000100000001 /* SpeedtestClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000252C00000100000001 /* SpeedtestClient.swift */; };
 		A20000072C00000100000001 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000072C00000100000001 /* RootView.swift */; };
 		A20000082C00000100000001 /* HostConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000082C00000100000001 /* HostConnectView.swift */; };
 		A20000092C00000100000001 /* RemoteDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000092C00000100000001 /* RemoteDesktopView.swift */; };
@@ -69,6 +71,7 @@
 		B10000052C00000100000001 /* RemoteModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteModels.swift; sourceTree = "<group>"; };
 		B10000062C00000100000001 /* RemoteClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteClient.swift; sourceTree = "<group>"; };
 		B100001B2C00000100000001 /* DiagnosticsLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsLogger.swift; sourceTree = "<group>"; };
+		B10000252C00000100000001 /* SpeedtestClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedtestClient.swift; sourceTree = "<group>"; };
 		B10000072C00000100000001 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		B10000082C00000100000001 /* HostConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostConnectView.swift; sourceTree = "<group>"; };
 		B10000092C00000100000001 /* RemoteDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopView.swift; sourceTree = "<group>"; };
@@ -169,6 +172,7 @@
 				B10000192C00000100000001 /* MacHostRuntime.swift */,
 				B10000062C00000100000001 /* RemoteClient.swift */,
 				B100001B2C00000100000001 /* DiagnosticsLogger.swift */,
+				B10000252C00000100000001 /* SpeedtestClient.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -321,6 +325,7 @@
 				A10000192C00000100000001 /* MacHostRuntime.swift in Sources */,
 				A10000062C00000100000001 /* RemoteClient.swift in Sources */,
 				A100001B2C00000100000001 /* DiagnosticsLogger.swift in Sources */,
+				A10000252C00000100000001 /* SpeedtestClient.swift in Sources */,
 				A10000072C00000100000001 /* RootView.swift in Sources */,
 				A10000082C00000100000001 /* HostConnectView.swift in Sources */,
 				A10000102C00000100000001 /* QRPairingView.swift in Sources */,
@@ -351,6 +356,7 @@
 				A20000192C00000100000001 /* MacHostRuntime.swift in Sources */,
 				A20000062C00000100000001 /* RemoteClient.swift in Sources */,
 				A200001B2C00000100000001 /* DiagnosticsLogger.swift in Sources */,
+				A20000252C00000100000001 /* SpeedtestClient.swift in Sources */,
 				A20000072C00000100000001 /* RootView.swift in Sources */,
 				A20000082C00000100000001 /* HostConnectView.swift in Sources */,
 				A20000102C00000100000001 /* QRPairingView.swift in Sources */,

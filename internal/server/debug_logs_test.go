@@ -85,6 +85,8 @@ func TestDebugLogsCRUDFiltersAndPersistence(t *testing.T) {
 	}
 
 	// 3. Verify JSONL persistence on disk and reload on new Server
+	srv.diagLogs.Flush()
+	t.Cleanup(func() { _ = srv.diagLogs.Close() })
 	jsonlPath := filepath.Join(tmpDir, "debug-logs.jsonl")
 	if _, err := os.Stat(jsonlPath); err != nil {
 		t.Fatalf("expected debug-logs.jsonl at %s: %v", jsonlPath, err)
@@ -94,6 +96,7 @@ func TestDebugLogsCRUDFiltersAndPersistence(t *testing.T) {
 		Hostname: "host-diag-1",
 		DataDir:  tmpDir,
 	})
+	t.Cleanup(func() { _ = srv2.diagLogs.Close() })
 	h2 := localHostHandler(srv2)
 	req = httptest.NewRequest(http.MethodGet, "/api/debug/logs?sinceSeq=1", nil)
 	rec = httptest.NewRecorder()

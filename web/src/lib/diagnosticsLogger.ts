@@ -1,309 +1,54 @@
 import { apiJson, getSessionToken, setApiErrorReporter } from './api';
+import {
+  APP_BOOT_PERF_MS,
+  PENDING_STORAGE_KEY,
+  WebDiagnosticsLogger as BaseWebDiagnosticsLogger,
+  type DiagLogEntry,
+  type DiagLogSourceSummary,
+  type DiagLogsResponse,
+  type DiagLogTransport,
+  type DiagLogUploadPayload,
+} from './pebbleDiagnosticsLogger';
 
-export interface DiagLogEntry {
-  seq: number;
-  ts: number;
-  level: string;
-  source: string;
-  sourceId?: string;
-  sourceName?: string;
-  category: string;
-  message: string;
-  fields?: Record<string, string>;
-}
+export {
+  APP_BOOT_PERF_MS,
+  PENDING_STORAGE_KEY,
+  type DiagLogEntry,
+  type DiagLogSourceSummary,
+  type DiagLogsResponse,
+  type DiagLogTransport,
+  type DiagLogUploadPayload,
+};
 
-export interface DiagLogSourceSummary {
-  source: string;
-  sourceId?: string;
-  sourceName?: string;
-  count: number;
-  lastTs: number;
-  errorCount?: number;
-}
-
-export interface DiagLogsResponse {
-  entries: DiagLogEntry[];
-  latestSeq: number;
-  sources: DiagLogSourceSummary[];
-  total?: number;
-  enabled?: boolean;
-}
-
-export interface SpeedtestResult {
-  rttMinMs: number;
-  rttAvgMs: number;
-  rttP95Ms: number;
-  jitterMs: number;
-  downlinkMbps: number;
-  uplinkMbps: number;
-  payloadBytes: number;
-  samples: number;
-  transport: string;
-  target: string;
-  status: 'ok' | 'error';
-  err?: string;
-}
-
-export const APP_BOOT_PERF_MS = typeof performance !== 'undefined' ? performance.now() : 0;
-
-const MAX_RING = 500;
-const MAX_PENDING = 200;
-const MAX_UPLOAD_BATCH = 80;
-const MAX_PERSISTED_PENDING = 50;
-const MAX_KEEPALIVE_BYTES = 48 * 1024;
-const DEVICE_ID_KEY = 'pebble.diag.web_device_id';
-export const PENDING_STORAGE_KEY = 'pebble.diag.pending_v1';
-
-function resolveWebSourceId(): string {
-  try {
-    const saved = window.localStorage.getItem(DEVICE_ID_KEY);
-    if (saved) return saved;
-    const fresh = `web-${Math.random().toString(36).slice(2, 10)}`;
-    window.localStorage.setItem(DEVICE_ID_KEY, fresh);
-    return fresh;
-  } catch {
-    return 'web-browser';
-  }
-}
-
-function resolveWebSourceName(): string {
-  try {
-    const ua = navigator.userAgent || '';
-    if (ua.includes('Edg/')) return 'Edge';
-    if (ua.includes('Chrome/')) return 'Chrome';
-    if (ua.includes('Safari/')) return 'Safari';
-    if (ua.includes('Firefox/')) return 'Firefox';
-    return 'Web';
-  } catch {
-    return 'Web';
-  }
-}
-
-function isPersistableEntry(entry: DiagLogEntry): boolean {
-  const lvl = (entry.level || '').toLowerCase();
-  const cat = (entry.category || '').toLowerCase();
-  return lvl === 'warn' || lvl === 'error' || lvl === 'crash' || cat === 'crash';
-}
-
-export class WebDiagnosticsLogger {
-  private ring: DiagLogEntry[] = [];
-  private pending: DiagLogEntry[] = [];
-  private seq = 0;
-  private timer: number | null = null;
-  private flushing = false;
-  private uploadEnabled = false;
-  readonly source = 'web';
-  readonly sourceId = resolveWebSourceId();
-  readonly sourceName = resolveWebSourceName();
-
-  constructor() {
-    this.restorePersistedPending();
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('pagehide', () => {
-        this.flushOnPageHide();
-      });
-    }
-  }
-
-  private restorePersistedPending(): void {
-    try {
-      const raw = window.localStorage.getItem(PENDING_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return;
-      for (const item of parsed.slice(-MAX_PERSISTED_PENDING)) {
-        if (!item || typeof item !== 'object') continue;
-        const rec = item as Partial<DiagLogEntry>;
-        if (typeof rec.message !== 'string' || !rec.message.trim()) continue;
-        this.seq += 1;
-        const fields: Record<string, string> = {
-          ...(rec.fields && typeof rec.fields === 'object' ? rec.fields : {}),
-          prevSession: 'true',
-        };
-        const entry: DiagLogEntry = {
-          seq: this.seq,
-          ts: typeof rec.ts === 'number' && Number.isFinite(rec.ts) ? rec.ts : Date.now(),
-          level: typeof rec.level === 'string' && rec.level ? rec.level.toLowerCase() : 'error',
-          source: typeof rec.source === 'string' && rec.source ? rec.source : this.source,
-          sourceId: typeof rec.sourceId === 'string' && rec.sourceId ? rec.sourceId : this.sourceId,
-          sourceName: typeof rec.sourceName === 'string' && rec.sourceName ? rec.sourceName : this.sourceName,
-          category: typeof rec.category === 'string' && rec.category ? rec.category.toLowerCase() : 'general',
-          message: rec.message.trim().slice(0, 600),
-          fields,
-        };
-        this.ring.push(entry);
-        this.pending.push(entry);
-      }
-      if (this.ring.length > MAX_RING) {
-        this.ring.splice(0, this.ring.length - MAX_RING);
-      }
-      if (this.pending.length > MAX_PENDING) {
-        this.pending.splice(0, this.pending.length - MAX_PENDING);
-      }
-    } catch {
-      // ignore corrupted storage
-    }
-  }
-
-  private persistPending(): void {
-    try {
-      const toSave = this.pending.filter(isPersistableEntry).slice(-MAX_PERSISTED_PENDING);
-      if (toSave.length === 0) {
-        window.localStorage.removeItem?.(PENDING_STORAGE_KEY);
-      } else {
-        window.localStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify(toSave));
-      }
-    } catch {
-      // ignore storage quota or unavailability
-    }
-  }
-
-  setUploadEnabled(enabled: boolean): void {
-    this.uploadEnabled = enabled;
-    if (enabled && this.pending.length > 0) {
-      this.scheduleFlush(800);
-    }
-  }
-
-  getLocalEntries(): DiagLogEntry[] {
-    return [...this.ring];
-  }
-
-  log(level: string, category: string, message: string, fields?: Record<string, string>): void {
-    const clean = message.trim();
-    if (!clean) return;
-    this.seq += 1;
-    const entry: DiagLogEntry = {
-      seq: this.seq,
-      ts: Date.now(),
-      level: level.toLowerCase(),
-      source: this.source,
-      sourceId: this.sourceId,
-      sourceName: this.sourceName,
-      category: category.toLowerCase(),
-      message: clean.slice(0, 600),
-      fields: fields && Object.keys(fields).length > 0 ? fields : undefined,
-    };
-    this.ring.push(entry);
-    if (this.ring.length > MAX_RING) {
-      this.ring.splice(0, this.ring.length - MAX_RING);
-    }
-    this.pending.push(entry);
-    if (this.pending.length > MAX_PENDING) {
-      this.pending.splice(0, this.pending.length - MAX_PENDING);
-    }
-    if (isPersistableEntry(entry)) {
-      this.persistPending();
-    }
-    const urgent = entry.level === 'error' || entry.level === 'warn';
-    this.scheduleFlush(urgent ? 1000 : 4000);
-  }
-
-  async flushNow(includeRecentIfEmpty = false): Promise<number> {
-    if (!this.uploadEnabled || this.flushing) return 0;
-    if (this.timer !== null) {
-      window.clearTimeout(this.timer);
-      this.timer = null;
-    }
-    const fromPending = this.pending.length > 0;
-    const batch = fromPending
-      ? this.pending.splice(0, MAX_UPLOAD_BATCH)
-      : (includeRecentIfEmpty ? this.ring.slice(-60) : []);
-    if (batch.length === 0) return 0;
-    this.flushing = true;
-    let succeeded = false;
-    try {
-      const resp = await apiJson<{ accepted?: number }>('/api/debug/logs', {
+function createDesktopTransport(): DiagLogTransport {
+  return {
+    uploadBatch: (payload) =>
+      apiJson<{ accepted?: number }>('/api/debug/logs', {
         method: 'POST',
         skipAuthTrigger: true,
         headers: {
-          'X-Pebble-Client': this.source,
-          'X-Pebble-Client-Id': this.sourceId,
+          'X-Pebble-Client': payload.source,
+          'X-Pebble-Client-Id': payload.sourceId,
         },
-        body: JSON.stringify({
-          source: this.source,
-          sourceId: this.sourceId,
-          sourceName: this.sourceName,
-          entries: batch,
-        }),
-      });
-      succeeded = true;
-      if (fromPending) {
-        this.persistPending();
+        body: JSON.stringify(payload),
+      }),
+    getKeepaliveHeaders: (source, sourceId) => {
+      const headers: Record<string, string> = {
+        'X-Pebble-Client': source,
+        'X-Pebble-Client-Id': sourceId,
+      };
+      const token = getSessionToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
       }
-      return resp.accepted ?? batch.length;
-    } catch {
-      if (fromPending) {
-        this.pending = [...batch, ...this.pending].slice(-MAX_PENDING);
-        this.persistPending();
-      }
-      return 0;
-    } finally {
-      this.flushing = false;
-      if (succeeded && this.pending.length > 0) {
-        this.scheduleFlush(400);
-      }
-    }
-  }
+      return headers;
+    },
+  };
+}
 
-  flushOnPageHide(): void {
-    this.persistPending();
-    if (!this.uploadEnabled || this.pending.length === 0 || typeof fetch !== 'function') return;
-    const entries = this.pending.slice(-40);
-    let payload = JSON.stringify({
-      source: this.source,
-      sourceId: this.sourceId,
-      sourceName: this.sourceName,
-      entries,
-    });
-    if (payload.length > MAX_KEEPALIVE_BYTES) {
-      const trimmed = entries.slice(-15);
-      payload = JSON.stringify({
-        source: this.source,
-        sourceId: this.sourceId,
-        sourceName: this.sourceName,
-        entries: trimmed,
-      });
-    }
-    if (payload.length > MAX_KEEPALIVE_BYTES) return;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'X-Pebble-Client': this.source,
-      'X-Pebble-Client-Id': this.sourceId,
-    };
-    const token = getSessionToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-    try {
-      void fetch('/api/debug/logs', {
-        method: 'POST',
-        keepalive: true,
-        headers,
-        body: payload,
-      })
-        .then((res) => {
-          if (res.ok) {
-            this.pending.splice(0, Math.min(this.pending.length, entries.length));
-            this.persistPending();
-          }
-        })
-        .catch(() => {});
-    } catch {
-      // ignore pagehide transport errors
-    }
-  }
-
-  private scheduleFlush(delayMs: number): void {
-    if (!this.uploadEnabled) return;
-    if (this.timer !== null && delayMs > 1500) return;
-    if (this.timer !== null) {
-      window.clearTimeout(this.timer);
-    }
-    this.timer = window.setTimeout(() => {
-      this.timer = null;
-      void this.flushNow(false);
-    }, delayMs);
+export class WebDiagnosticsLogger extends BaseWebDiagnosticsLogger {
+  constructor(transport?: DiagLogTransport) {
+    super(transport ?? createDesktopTransport());
   }
 }
 
@@ -331,128 +76,4 @@ export async function fetchDebugLogs(opts: {
 
 export async function clearDebugLogs(): Promise<void> {
   await apiJson('/api/debug/logs', { method: 'DELETE' });
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
-export async function runSpeedtestProbe(target = 'local'): Promise<SpeedtestResult> {
-  const token = getSessionToken();
-  const baseHeaders: Record<string, string> = {};
-  if (token) {
-    baseHeaders.Authorization = `Bearer ${token}`;
-  }
-
-  const samples = 5;
-  const downlinkBytes = 524288; // 512KB
-  const uplinkBytes = 262144; // 256KB
-  const rtts: number[] = [];
-
-  try {
-    // 1. RTT ping probes x5
-    for (let i = 0; i < samples; i++) {
-      const t0 = performance.now();
-      const res = await fetch(`/api/debug/speedtest?ping=1&seq=${i}&t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: baseHeaders,
-      });
-      if (!res.ok) {
-        throw new Error(`Ping probe failed (HTTP ${res.status})`);
-      }
-      await res.arrayBuffer();
-      rtts.push(performance.now() - t0);
-    }
-
-    const sorted = [...rtts].sort((a, b) => a - b);
-    const rttMinMs = sorted[0] ?? 0;
-    const rttAvgMs = rtts.reduce((acc, v) => acc + v, 0) / Math.max(1, rtts.length);
-    const p95Idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * 0.95) - 1));
-    const rttP95Ms = sorted[p95Idx] ?? rttAvgMs;
-    let jitterSum = 0;
-    for (let i = 1; i < rtts.length; i++) {
-      jitterSum += Math.abs(rtts[i] - rtts[i - 1]);
-    }
-    const jitterMs = rtts.length > 1 ? jitterSum / (rtts.length - 1) : 0;
-
-    // 2. Downlink probe (512KB)
-    const dlStart = performance.now();
-    const dlRes = await fetch(`/api/debug/speedtest?bytes=${downlinkBytes}&t=${Date.now()}`, {
-      cache: 'no-store',
-      headers: baseHeaders,
-    });
-    if (!dlRes.ok) {
-      throw new Error(`Downlink probe failed (HTTP ${dlRes.status})`);
-    }
-    const dlBuf = await dlRes.arrayBuffer();
-    const dlSec = Math.max(0.001, (performance.now() - dlStart) / 1000);
-    const downlinkMbps = (dlBuf.byteLength * 8) / dlSec / 1_000_000;
-
-    // 3. Uplink probe (256KB)
-    const upBuf = new Uint8Array(uplinkBytes);
-    for (let i = 0; i < upBuf.length; i += 257) {
-      upBuf[i] = (i * 31 + 7) & 0xff;
-    }
-    const ulStart = performance.now();
-    const ulRes = await fetch('/api/debug/speedtest', {
-      method: 'POST',
-      cache: 'no-store',
-      headers: {
-        ...baseHeaders,
-        'Content-Type': 'application/octet-stream',
-      },
-      body: upBuf,
-    });
-    if (!ulRes.ok) {
-      throw new Error(`Uplink probe failed (HTTP ${ulRes.status})`);
-    }
-    await ulRes.json().catch(() => ({}));
-    const ulSec = Math.max(0.001, (performance.now() - ulStart) / 1000);
-    const uplinkMbps = (uplinkBytes * 8) / ulSec / 1_000_000;
-
-    const result: SpeedtestResult = {
-      rttMinMs: round2(rttMinMs),
-      rttAvgMs: round2(rttAvgMs),
-      rttP95Ms: round2(rttP95Ms),
-      jitterMs: round2(jitterMs),
-      downlinkMbps: round2(downlinkMbps),
-      uplinkMbps: round2(uplinkMbps),
-      payloadBytes: downlinkBytes,
-      samples,
-      transport: 'http',
-      target,
-      status: 'ok',
-    };
-
-    // 4. POST summary report so server records structured desktop_speedtest entry
-    await apiJson('/api/debug/speedtest', {
-      method: 'POST',
-      skipAuthTrigger: true,
-      body: JSON.stringify(result),
-    }).catch(() => {});
-
-    return result;
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'Speedtest failed';
-    const failResult: SpeedtestResult = {
-      rttMinMs: 0,
-      rttAvgMs: 0,
-      rttP95Ms: 0,
-      jitterMs: 0,
-      downlinkMbps: 0,
-      uplinkMbps: 0,
-      payloadBytes: downlinkBytes,
-      samples,
-      transport: 'http',
-      target,
-      status: 'error',
-      err: errMsg,
-    };
-    await apiJson('/api/debug/speedtest', {
-      method: 'POST',
-      skipAuthTrigger: true,
-      body: JSON.stringify(failResult),
-    }).catch(() => {});
-    return failResult;
-  }
 }

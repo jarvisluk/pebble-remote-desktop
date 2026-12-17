@@ -733,7 +733,7 @@ class RemoteAppState(
         if (isRunningSpeedtest || hostUrl.isBlank()) return
         scope.launch {
             isRunningSpeedtest = true
-            val res = ClientDiagnosticsLogger.runSpeedtest(
+            val res = SpeedtestRunner.run(
                 client = client,
                 baseUrl = hostUrl,
                 target = activeDesktopTarget,

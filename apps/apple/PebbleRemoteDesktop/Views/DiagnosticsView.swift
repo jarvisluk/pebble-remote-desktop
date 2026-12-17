@@ -325,7 +325,7 @@ private struct DiagnosticsContentView: View {
     private func runSpeedtest() async {
         guard !isRunningSpeedtest, client.hasConfiguredHost else { return }
         isRunningSpeedtest = true
-        let result = await ClientDiagnosticsLogger.shared.runSpeedtest(
+        let result = await SpeedtestClient.run(
             client: client,
             target: client.activeDesktopTarget
         )

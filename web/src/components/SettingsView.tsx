@@ -11,10 +11,12 @@ import {
   clearDebugLogs,
   diagLogger,
   fetchDebugLogs,
-  runSpeedtestProbe,
   type DiagLogEntry,
-  type SpeedtestResult,
 } from '../lib/diagnosticsLogger';
+import {
+  runSpeedtestProbe,
+  type SpeedtestResult,
+} from '../lib/speedtest';
 import type {
   DiagnosticsResponse,
   HostCapabilities,
