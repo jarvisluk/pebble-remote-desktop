@@ -63,7 +63,7 @@ final class RemoteClient: ObservableObject {
     @Published var connectionState: RemoteConnectionState = .disconnected
     @Published var connectionError: String?
     @Published var isUnauthorized: Bool = false
-    @Published var currentFPS: Double = 0
+    var currentFPS: Double { desktopSession.fps }
     @Published var vaultItems: [VaultItem] = []
     @Published var auditEvents: [AuditEvent] = []
     @Published var activeInvite: MeshInvite?
@@ -202,14 +202,21 @@ final class RemoteClient: ObservableObject {
 
     private func bindDesktopSession() {
         desktopSession.$isConnected
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] connected in
                 guard let self else { return }
                 let wasConnected = self.isConnected
-                self.isConnected = connected
+                if self.isConnected != connected {
+                    self.isConnected = connected
+                }
                 if connected {
-                    self.connectionState = .connected
-                    self.connectionError = nil
+                    if self.connectionState != .connected {
+                        self.connectionState = .connected
+                    }
+                    if self.connectionError != nil {
+                        self.connectionError = nil
+                    }
                     if !wasConnected {
                         if self.remoteSettings.audioEnabled && !self.desktopSession.audioEnabled {
                             self.setRemoteAudioEnabled(true)
@@ -218,28 +225,27 @@ final class RemoteClient: ObservableObject {
                             self.desktopSession.setCurtainEnabled(true)
                         }
                         Task { [weak self] in
-                            await self?.refreshVault()
-                            await self?.refreshMeshPeers()
-                            await self?.refreshSettings()
+                            guard let self else { return }
+                            async let vault: Void = self.refreshVault()
+                            async let peers: Void = self.refreshMeshPeers()
+                            async let settings: Void = self.refreshSettings()
+                            _ = await (vault, peers, settings)
                         }
                     }
                 } else {
-                    self.connectionState = self.shouldStayConnected ? .connecting : .disconnected
+                    let nextState: RemoteConnectionState = self.shouldStayConnected ? .connecting : .disconnected
+                    if self.connectionState != nextState {
+                        self.connectionState = nextState
+                    }
                 }
             }
             .store(in: &cancellables)
 
-        desktopSession.$fps
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] fps in
-                self?.currentFPS = fps
-            }
-            .store(in: &cancellables)
-
         desktopSession.$errorMessage
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] err in
-                if let err, !err.isEmpty {
+                if let err, !err.isEmpty, self?.connectionError != err {
                     self?.connectionError = err
                 }
             }
@@ -297,10 +303,12 @@ final class RemoteClient: ObservableObject {
 
     func selectSavedHost(_ host: SavedHost) {
         setHostURL(host.url, displayName: host.name)
-        Task {
-            await refreshInfo()
-            await refreshMeshPeers()
-            await refreshSettings()
+        Task { [weak self] in
+            guard let self else { return }
+            async let info: Void = self.refreshInfo()
+            async let peers: Void = self.refreshMeshPeers()
+            async let settings: Void = self.refreshSettings()
+            _ = await (info, peers, settings)
         }
     }
 
@@ -320,9 +328,11 @@ final class RemoteClient: ObservableObject {
             if let next = savedHosts.first {
                 hostURLString = next.url
                 UserDefaults.standard.set(next.url, forKey: Self.hostURLDefaultsKey)
-                Task {
-                    await refreshInfo()
-                    await refreshMeshPeers()
+                Task { [weak self] in
+                    guard let self else { return }
+                    async let info: Void = self.refreshInfo()
+                    async let peers: Void = self.refreshMeshPeers()
+                    _ = await (info, peers)
                 }
             } else {
                 hostURLString = ""
@@ -485,11 +495,16 @@ final class RemoteClient: ObservableObject {
 
     func disconnect() {
         shouldStayConnected = false
-        setRemoteAudioEnabled(false)
+        if isConnected {
+            isConnected = false
+        }
+        if connectionState != .disconnected {
+            connectionState = .disconnected
+        }
+        if desktopSession.audioEnabled {
+            desktopSession.setAudioEnabled(false)
+        }
         desktopSession.disconnect()
-        isConnected = false
-        connectionState = .disconnected
-        currentFPS = 0
     }
 
     /// Configures audio playback before toggling remote desktop audio on touch platforms.
@@ -746,7 +761,9 @@ final class RemoteClient: ObservableObject {
             submitAfterFill: submit
         )
         let wrapper: ExecuteWrapper = try await requestJSON(method: "POST", path: "/api/autofill/execute", body: body)
-        await refreshAudit()
+        Task { [weak self] in
+            await self?.refreshAudit()
+        }
         return wrapper.result
     }
 
@@ -883,9 +900,11 @@ final class RemoteClient: ObservableObject {
 
         connect()
         Task { [weak self] in
-            await self?.refreshVault()
-            await self?.refreshMeshPeers()
-            await self?.refreshSettings()
+            guard let self else { return }
+            async let vault: Void = self.refreshVault()
+            async let peers: Void = self.refreshMeshPeers()
+            async let settings: Void = self.refreshSettings()
+            _ = await (vault, peers, settings)
         }
         return bootstrap
     }
@@ -1152,22 +1171,25 @@ final class RemoteClient: ObservableObject {
     }
 
     /// Leaves the current mesh network: notifies the connected host via `POST /api/mesh/leave`
-    /// (best-effort if the host is unreachable), disconnects active streams, clears all saved
-    /// hosts, Keychain session tokens, and cached peer state, and returns to onboarding.
+    /// (best-effort in the background if reachable), immediately disconnects active streams,
+    /// clears all saved hosts, Keychain session tokens, and cached peer state, and returns to onboarding.
     func leaveNetwork() async {
         struct LeaveRequest: Encodable {
             var scope: String = "network"
         }
-        struct LeaveResponse: Decodable {
-            var ok: Bool?
-        }
 
-        if hasConfiguredHost {
-            let _: LeaveResponse? = try? await requestJSON(
-                method: "POST",
-                path: "/api/mesh/leave",
-                body: LeaveRequest()
-            )
+        if hasConfiguredHost, let leaveURL = makeHTTPURL(path: "/api/mesh/leave") {
+            var req = URLRequest(url: leaveURL)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 2.0
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            applyAuthHeader(to: &req)
+            req.httpBody = try? JSONEncoder().encode(LeaveRequest())
+            let urlSession = self.session
+            Task.detached(priority: .utility) {
+                _ = try? await urlSession.data(for: req)
+            }
         }
 
         disconnect()

@@ -4,13 +4,16 @@ import Security
 /// Keychain-backed credential storage for Pebble session tokens strictly scoped per host URL.
 /// Automatically migrates any legacy plaintext token from `UserDefaults` and removes any legacy
 /// unscoped global Keychain token on first access.
-final class AuthKeychainStore: Sendable {
+final class AuthKeychainStore: @unchecked Sendable {
     static let shared = AuthKeychainStore()
 
     private let service = "com.jarvislu.pebble-remote-desktop.auth"
     private let legacySessionTokenKey = "pebble.remoteDesktop.meshSessionToken"
     private let legacyHostURLKey = "pebble.remoteDesktop.hostURL"
     private let legacyGlobalSessionAccount = "session.token.default"
+
+    private let cacheLock = NSLock()
+    private var tokenCache: [String: String?] = [:]
 
     private init() {
         migrateLegacyTokenIfNeeded()
@@ -93,6 +96,13 @@ final class AuthKeychainStore: Sendable {
     }
 
     private func readString(account: String) -> String? {
+        cacheLock.lock()
+        if let cached = tokenCache[account] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -103,16 +113,27 @@ final class AuthKeychainStore: Sendable {
 
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess,
-              let data = item as? Data,
-              let value = String(data: data, encoding: .utf8),
-              !value.isEmpty else {
-            return nil
+        let resolved: String?
+        if status == errSecSuccess,
+           let data = item as? Data,
+           let value = String(data: data, encoding: .utf8),
+           !value.isEmpty {
+            resolved = value
+        } else {
+            resolved = nil
         }
-        return value
+
+        cacheLock.lock()
+        tokenCache[account] = resolved
+        cacheLock.unlock()
+        return resolved
     }
 
     private func writeString(_ value: String, account: String) {
+        cacheLock.lock()
+        tokenCache[account] = value
+        cacheLock.unlock()
+
         guard let data = value.data(using: .utf8) else { return }
 
         let baseQuery: [String: Any] = [
@@ -136,6 +157,10 @@ final class AuthKeychainStore: Sendable {
     }
 
     private func deleteItem(account: String) {
+        cacheLock.lock()
+        tokenCache[account] = .some(nil)
+        cacheLock.unlock()
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

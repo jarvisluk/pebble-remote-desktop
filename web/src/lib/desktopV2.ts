@@ -108,39 +108,64 @@ export function parseV2CodecConfig(payload: Uint8Array): V2CodecConfig | null {
   return { codecStr, description };
 }
 
+const webCodecProbeCache = new Map<boolean, Promise<PreferredCodec>>();
+const webCodecProbeResolved = new Map<boolean, PreferredCodec>();
+
+/**
+ * Returns the cached WebCodecs probe result synchronously if already resolved,
+ * avoiding any async microtask or VideoDecoder.isConfigSupported IPC delay on reconnect.
+ */
+export function getCachedWebCodec(hostSupportsHevc: boolean): PreferredCodec | null {
+  return webCodecProbeResolved.get(hostSupportsHevc) ?? null;
+}
+
 /**
  * Probes browser WebCodecs VideoDecoder support and chooses the best codec
- * given host capabilities (hevc -> h264 -> jpeg).
+ * given host capabilities (hevc -> h264 -> jpeg). Results are cached per session.
  */
 export async function probeBestWebCodec(hostSupportsHevc: boolean): Promise<PreferredCodec> {
-  if (typeof window === 'undefined' || typeof VideoDecoder === 'undefined') {
-    return 'jpeg';
-  }
+  const resolved = webCodecProbeResolved.get(hostSupportsHevc);
+  if (resolved) return resolved;
 
-  const check = async (codec: string): Promise<boolean> => {
-    try {
-      const support = await VideoDecoder.isConfigSupported({
-        codec,
-        optimizeForLatency: true,
-        hardwareAcceleration: 'prefer-hardware',
-      });
-      if (support.supported) return true;
-      const fallback = await VideoDecoder.isConfigSupported({
-        codec,
-        optimizeForLatency: true,
-      });
-      return Boolean(fallback.supported);
-    } catch {
-      return false;
+  const inflight = webCodecProbeCache.get(hostSupportsHevc);
+  if (inflight) return inflight;
+
+  const promise = (async (): Promise<PreferredCodec> => {
+    if (typeof window === 'undefined' || typeof VideoDecoder === 'undefined') {
+      return 'jpeg';
     }
-  };
 
-  if (hostSupportsHevc) {
-    if (await check('hvc1.1.6.L120.90')) return 'hevc';
-  }
-  if (await check('avc1.640028')) return 'h264';
-  if (await check('avc1.42E01F')) return 'h264';
-  return 'jpeg';
+    const check = async (codec: string): Promise<boolean> => {
+      try {
+        const support = await VideoDecoder.isConfigSupported({
+          codec,
+          optimizeForLatency: true,
+          hardwareAcceleration: 'prefer-hardware',
+        });
+        if (support.supported) return true;
+        const fallback = await VideoDecoder.isConfigSupported({
+          codec,
+          optimizeForLatency: true,
+        });
+        return Boolean(fallback.supported);
+      } catch {
+        return false;
+      }
+    };
+
+    if (hostSupportsHevc) {
+      if (await check('hvc1.1.6.L120.90')) return 'hevc';
+    }
+    if (await check('avc1.640028')) return 'h264';
+    if (await check('avc1.42E01F')) return 'h264';
+    return 'jpeg';
+  })().then((codec) => {
+    webCodecProbeResolved.set(hostSupportsHevc, codec);
+    return codec;
+  });
+
+  webCodecProbeCache.set(hostSupportsHevc, promise);
+  return promise;
 }
 
 export interface WebCodecsCallbacks {
@@ -281,15 +306,18 @@ export class V2WebCodecsDecoder {
   close(): void {
     this.closed = true;
     this.configured = false;
-    if (this.decoder) {
-      try {
-        if (this.decoder.state !== 'closed') {
-          this.decoder.close();
+    const dec = this.decoder;
+    this.decoder = null;
+    if (dec) {
+      queueMicrotask(() => {
+        try {
+          if (dec.state !== 'closed') {
+            dec.close();
+          }
+        } catch {
+          // ignore close errors
         }
-      } catch {
-        // ignore close errors
-      }
-      this.decoder = null;
+      });
     }
   }
 }

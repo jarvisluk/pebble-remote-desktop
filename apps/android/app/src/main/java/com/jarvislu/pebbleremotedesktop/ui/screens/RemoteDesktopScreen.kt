@@ -39,6 +39,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -107,6 +108,18 @@ fun RemoteDesktopScreen(
     var showDisplayMenu by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var isControlsCollapsed by remember { mutableStateOf(false) }
+    var isExiting by remember { mutableStateOf(false) }
+
+    val handleExit: (() -> Unit)? = remember(onExitSession) {
+        onExitSession?.let { exit ->
+            {
+                if (!isExiting) {
+                    isExiting = true
+                    exit()
+                }
+            }
+        }
+    }
 
     // Keep screen awake during active remote desktop sessions
     KeepScreenOnEffect(enabled = true)
@@ -122,19 +135,13 @@ fun RemoteDesktopScreen(
     // Pinch-to-zoom & pan state
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    val isZoomed by remember { derivedStateOf { zoomScale > 1.05f } }
 
     // Virtual cursor for Trackpad mode (normalized 0..1)
     var cursorNormX by remember { mutableFloatStateOf(0.5f) }
     var cursorNormY by remember { mutableFloatStateOf(0.5f) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
-
-    // Modifier keys & keyboard buffer
-    var modCmd by remember { mutableStateOf(false) }
-    var modCtrl by remember { mutableStateOf(false) }
-    var modAlt by remember { mutableStateOf(false) }
-    var modShift by remember { mutableStateOf(false) }
-    var typedBuffer by remember { mutableStateOf("") }
 
     fun clampPan(rawPan: Offset, scale: Float): Offset {
         if (scale <= 1.01f) return Offset.Zero
@@ -233,13 +240,13 @@ fun RemoteDesktopScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { containerSize = it }
-                .pointerInput(state.frameWidth, state.frameHeight, state.touchMode, state.isReadOnly, state.trackpadSensitivity) {
+                .pointerInput(state) {
                     val slopPx = viewConfiguration.touchSlop
                     val longPressMs = 450L
                     val doubleTapMs = 300L
 
                     awaitEachGesture {
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        val firstDown = awaitFirstDown(requireUnconsumed = true)
                         val downPos = firstDown.position
                         val downTime = System.currentTimeMillis()
                         var isMultiTouch = false
@@ -401,36 +408,19 @@ fun RemoteDesktopScreen(
                 controller = state.videoController,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = zoomScale,
-                        scaleY = zoomScale,
-                        translationX = panOffset.x,
-                        translationY = panOffset.y,
-                    ),
+                    .graphicsLayer {
+                        scaleX = zoomScale
+                        scaleY = zoomScale
+                        translationX = panOffset.x
+                        translationY = panOffset.y
+                    },
             )
 
-            // Virtual cursor reticle in Trackpad mode
-            if (state.hasRenderedFrame && state.touchMode == TouchInputMode.Trackpad && !state.isReadOnly) {
-                val cursorScreen = normalizedToScreenOffset(cursorNormX, cursorNormY)
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCircle(
-                        color = p.brand.copy(alpha = 0.25f),
-                        radius = 16.dp.toPx(),
-                        center = cursorScreen,
-                    )
-                    drawCircle(
-                        color = p.brand,
-                        radius = 6.dp.toPx(),
-                        center = cursorScreen,
-                    )
-                    drawCircle(
-                        color = Color.White,
-                        radius = 6.dp.toPx(),
-                        center = cursorScreen,
-                        style = Stroke(width = 1.5.dp.toPx()),
-                    )
-                }
-            }
+            // Virtual cursor reticle in Trackpad mode (reads cursor/zoom in draw phase — zero recomposition)
+            TrackpadCursorOverlay(
+                state = state,
+                cursorScreenProvider = { normalizedToScreenOffset(cursorNormX, cursorNormY) },
+            )
 
             if (!state.hasRenderedFrame) {
                 StreamEmptyOverlay(state = state)
@@ -445,8 +435,8 @@ fun RemoteDesktopScreen(
         )
 
         PebbleStageChromeLayout(
-            isZoomed = zoomScale > 1.05f,
-            zoomScale = zoomScale,
+            isZoomed = isZoomed,
+            zoomScale = if (isZoomed) zoomScale else 1f,
             onResetZoom = {
                 zoomScale = 1f
                 panOffset = Offset.Zero
@@ -464,8 +454,8 @@ fun RemoteDesktopScreen(
                 )
             },
             topLeading = { _ ->
-                if (onExitSession != null) {
-                    PebbleStageCircleButton(onClick = onExitSession, colors = chromeColors) {
+                if (handleExit != null) {
+                    PebbleStageCircleButton(onClick = handleExit, colors = chromeColors) {
                         PebbleIcon(
                             iconRes = PebbleIcons.ArrowBack,
                             contentDescription = "Back to Computers",
@@ -482,57 +472,11 @@ fun RemoteDesktopScreen(
                 }
             },
             topCenter = { _ ->
-                Row(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(chromeColors.surface)
-                        .border(0.75.dp, chromeColors.border, PebbleDimens.pillShape)
-                        .clickable(enabled = onOpenDiagnostics != null) { onOpenDiagnostics?.invoke() }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        val displayTitle = state.activeComputerName?.takeIf { it.isNotBlank() }
-                            ?: state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
-                            ?: "Pebble Host"
-                        Text(
-                            text = displayTitle,
-                            color = p.text,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val statusColor = when (state.streamStatus) {
-                            StreamStatus.Connected -> p.brand
-                            StreamStatus.Connecting -> p.busy
-                            StreamStatus.PermissionDenied -> p.busy
-                            StreamStatus.Error -> p.danger
-                            StreamStatus.Disconnected -> p.mute
-                        }
-                        val telemetryText = when (state.streamStatus) {
-                            StreamStatus.Connected -> {
-                                val rttPart = if (state.rttMs >= 0) " · ${state.rttMs}ms" else ""
-                                val roPart = if (state.isReadOnly) " · RO" else ""
-                                "${state.activeCodec} · ${state.measuredFps}fps$rttPart$roPart"
-                            }
-                            StreamStatus.Connecting -> "V2 Connecting…"
-                            StreamStatus.PermissionDenied -> "Screen Denied"
-                            StreamStatus.Error -> "Offline"
-                            StreamStatus.Disconnected -> "Paused"
-                        }
-                        Text(
-                            text = telemetryText,
-                            color = statusColor,
-                            fontSize = 11.sp,
-                            fontFamily = MonoFont,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                DesktopStatusPill(
+                    state = state,
+                    chromeColors = chromeColors,
+                    onOpenDiagnostics = onOpenDiagnostics,
+                )
             },
             bottomControls = { isCompact ->
                 // 1. Touch / Trackpad Mode Toggle
@@ -751,7 +695,7 @@ fun RemoteDesktopScreen(
             },
         )
 
-        // Floating Soft Keyboard & Modifier Bar with imePadding()
+        // Floating Soft Keyboard & Modifier Bar with imePadding() — isolated recomposition scope
         AnimatedVisibility(
             visible = showKeyboardBar,
             modifier = Modifier
@@ -760,105 +704,212 @@ fun RemoteDesktopScreen(
                 .imePadding()
                 .padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
-            Column(
+            SoftKeyboardBar(state = state)
+        }
+    }
+}
+
+@Composable
+private fun TrackpadCursorOverlay(
+    state: RemoteAppState,
+    cursorScreenProvider: () -> Offset,
+) {
+    if (!state.hasRenderedFrame || state.touchMode != TouchInputMode.Trackpad || state.isReadOnly) {
+        return
+    }
+    val p = LocalPalette.current
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val cursorScreen = cursorScreenProvider()
+        drawCircle(
+            color = p.brand.copy(alpha = 0.25f),
+            radius = 16.dp.toPx(),
+            center = cursorScreen,
+        )
+        drawCircle(
+            color = p.brand,
+            radius = 6.dp.toPx(),
+            center = cursorScreen,
+        )
+        drawCircle(
+            color = Color.White,
+            radius = 6.dp.toPx(),
+            center = cursorScreen,
+            style = Stroke(width = 1.5.dp.toPx()),
+        )
+    }
+}
+
+@Composable
+private fun DesktopStatusPill(
+    state: RemoteAppState,
+    chromeColors: PebbleStageChromeColors,
+    onOpenDiagnostics: (() -> Unit)?,
+) {
+    val p = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(PebbleDimens.pillShape)
+            .background(chromeColors.surface)
+            .border(0.75.dp, chromeColors.border, PebbleDimens.pillShape)
+            .clickable(enabled = onOpenDiagnostics != null) { onOpenDiagnostics?.invoke() }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val displayTitle = state.activeComputerName?.takeIf { it.isNotBlank() }
+                ?: state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
+                ?: "Pebble Host"
+            Text(
+                text = displayTitle,
+                color = p.text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val statusColor = when (state.streamStatus) {
+                StreamStatus.Connected -> p.brand
+                StreamStatus.Connecting -> p.busy
+                StreamStatus.PermissionDenied -> p.busy
+                StreamStatus.Error -> p.danger
+                StreamStatus.Disconnected -> p.mute
+            }
+            val telemetryText = when (state.streamStatus) {
+                StreamStatus.Connected -> {
+                    val rttPart = if (state.rttMs >= 0) " · ${state.rttMs}ms" else ""
+                    val roPart = if (state.isReadOnly) " · RO" else ""
+                    "${state.activeCodec} · ${state.measuredFps}fps$rttPart$roPart"
+                }
+                StreamStatus.Connecting -> "V2 Connecting…"
+                StreamStatus.PermissionDenied -> "Screen Denied"
+                StreamStatus.Error -> "Offline"
+                StreamStatus.Disconnected -> "Paused"
+            }
+            Text(
+                text = telemetryText,
+                color = statusColor,
+                fontSize = 11.sp,
+                fontFamily = MonoFont,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SoftKeyboardBar(state: RemoteAppState) {
+    val p = LocalPalette.current
+    var modCmd by remember { mutableStateOf(false) }
+    var modCtrl by remember { mutableStateOf(false) }
+    var modAlt by remember { mutableStateOf(false) }
+    var modShift by remember { mutableStateOf(false) }
+    var typedBuffer by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(p.card.copy(alpha = 0.94f))
+            .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ModifierKeyChip("⌘ Cmd", modCmd) { modCmd = !modCmd }
+            ModifierKeyChip("⌃ Ctrl", modCtrl) { modCtrl = !modCtrl }
+            ModifierKeyChip("⌥ Alt", modAlt) { modAlt = !modAlt }
+            ModifierKeyChip("⇧ Shift", modShift) { modShift = !modShift }
+
+            SpecialKeyChip("Esc") { if (!state.isReadOnly) state.client.sendKey("Escape", modShift, modCtrl, modAlt, modCmd) }
+            SpecialKeyChip("Tab") { if (!state.isReadOnly) state.client.sendKey("Tab", modShift, modCtrl, modAlt, modCmd) }
+            SpecialKeyChip("Enter") { if (!state.isReadOnly) state.client.sendKey("Enter", modShift, modCtrl, modAlt, modCmd) }
+            SpecialKeyChip("Bksp") { if (!state.isReadOnly) state.client.sendKey("Backspace", modShift, modCtrl, modAlt, modCmd) }
+            SpecialKeyChip("↑") { if (!state.isReadOnly) state.client.sendKey("ArrowUp", modShift, modCtrl, modAlt, modCmd) }
+            SpecialKeyChip("↓") { if (!state.isReadOnly) state.client.sendKey("ArrowDown", modShift, modCtrl, modAlt, modCmd) }
+            SpecialKeyChip("←") { if (!state.isReadOnly) state.client.sendKey("ArrowLeft", modShift, modCtrl, modAlt, modCmd) }
+            SpecialKeyChip("→") { if (!state.isReadOnly) state.client.sendKey("ArrowRight", modShift, modCtrl, modAlt, modCmd) }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(p.card.copy(alpha = 0.94f))
-                    .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(PebbleDimens.rowShape)
+                    .background(p.s1)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ModifierKeyChip("⌘ Cmd", modCmd) { modCmd = !modCmd }
-                    ModifierKeyChip("⌃ Ctrl", modCtrl) { modCtrl = !modCtrl }
-                    ModifierKeyChip("⌥ Alt", modAlt) { modAlt = !modAlt }
-                    ModifierKeyChip("⇧ Shift", modShift) { modShift = !modShift }
-
-                    SpecialKeyChip("Esc") { if (!state.isReadOnly) state.client.sendKey("Escape", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("Tab") { if (!state.isReadOnly) state.client.sendKey("Tab", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("Enter") { if (!state.isReadOnly) state.client.sendKey("Enter", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("Bksp") { if (!state.isReadOnly) state.client.sendKey("Backspace", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("↑") { if (!state.isReadOnly) state.client.sendKey("ArrowUp", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("↓") { if (!state.isReadOnly) state.client.sendKey("ArrowDown", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("←") { if (!state.isReadOnly) state.client.sendKey("ArrowLeft", modShift, modCtrl, modAlt, modCmd) }
-                    SpecialKeyChip("→") { if (!state.isReadOnly) state.client.sendKey("ArrowRight", modShift, modCtrl, modAlt, modCmd) }
+                if (typedBuffer.isEmpty()) {
+                    Text(
+                        text = if (state.isReadOnly) "Read-only mode active" else "Type text to send via V2 HID…",
+                        color = p.mute,
+                        fontSize = 13.sp,
+                    )
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(PebbleDimens.rowShape)
-                            .background(p.s1)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        if (typedBuffer.isEmpty()) {
-                            Text(
-                                text = if (state.isReadOnly) "Read-only mode active" else "Type text to send via V2 HID…",
-                                color = p.mute,
-                                fontSize = 13.sp,
-                            )
-                        }
-                        BasicTextField(
-                            value = typedBuffer,
-                            onValueChange = { typedBuffer = it },
-                            enabled = !state.isReadOnly,
-                            singleLine = true,
-                            textStyle = TextStyle(color = p.text, fontSize = 14.sp),
-                            cursorBrush = SolidColor(p.brand),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (!state.isReadOnly && typedBuffer.isNotEmpty()) {
-                                        if (modCmd || modCtrl || modAlt) {
-                                            state.client.sendKey(typedBuffer.last().toString(), modShift, modCtrl, modAlt, modCmd)
-                                        } else {
-                                            state.client.sendTypeText(typedBuffer)
-                                        }
-                                        typedBuffer = ""
-                                    }
-                                },
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .clip(PebbleDimens.rowShape)
-                            .background(p.brand)
-                            .clickable(enabled = !state.isReadOnly) {
-                                if (typedBuffer.isNotEmpty()) {
-                                    if (modCmd || modCtrl || modAlt) {
-                                        state.client.sendKey(typedBuffer.last().toString(), modShift, modCtrl, modAlt, modCmd)
-                                    } else {
-                                        state.client.sendTypeText(typedBuffer)
-                                    }
-                                    typedBuffer = ""
+                BasicTextField(
+                    value = typedBuffer,
+                    onValueChange = { typedBuffer = it },
+                    enabled = !state.isReadOnly,
+                    singleLine = true,
+                    textStyle = TextStyle(color = p.text, fontSize = 14.sp),
+                    cursorBrush = SolidColor(p.brand),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (!state.isReadOnly && typedBuffer.isNotEmpty()) {
+                                if (modCmd || modCtrl || modAlt) {
+                                    state.client.sendKey(typedBuffer.last().toString(), modShift, modCtrl, modAlt, modCmd)
                                 } else {
-                                    state.client.sendKey("Enter", modShift, modCtrl, modAlt, modCmd)
+                                    state.client.sendTypeText(typedBuffer)
                                 }
+                                typedBuffer = ""
                             }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            text = if (typedBuffer.isEmpty()) "Enter" else "Send",
-                            color = p.eye,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(PebbleDimens.rowShape)
+                    .background(p.brand)
+                    .clickable(enabled = !state.isReadOnly) {
+                        if (typedBuffer.isNotEmpty()) {
+                            if (modCmd || modCtrl || modAlt) {
+                                state.client.sendKey(typedBuffer.last().toString(), modShift, modCtrl, modAlt, modCmd)
+                            } else {
+                                state.client.sendTypeText(typedBuffer)
+                            }
+                            typedBuffer = ""
+                        } else {
+                            state.client.sendKey("Enter", modShift, modCtrl, modAlt, modCmd)
+                        }
                     }
-                }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (typedBuffer.isEmpty()) "Enter" else "Send",
+                    color = p.eye,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -966,17 +1017,24 @@ private fun ModifierKeyChip(label: String, active: Boolean, onClick: () -> Unit)
     val p = LocalPalette.current
     Box(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (active) p.brand else p.s1)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            color = if (active) p.eye else p.text2,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (active) p.brand else p.s1)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+        ) {
+            Text(
+                text = label,
+                color = if (active) p.eye else p.text2,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 
@@ -985,16 +1043,23 @@ private fun SpecialKeyChip(label: String, onClick: () -> Unit) {
     val p = LocalPalette.current
     Box(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(p.s1)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            color = p.text,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(p.s1)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+        ) {
+            Text(
+                text = label,
+                color = p.text,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
     }
 }

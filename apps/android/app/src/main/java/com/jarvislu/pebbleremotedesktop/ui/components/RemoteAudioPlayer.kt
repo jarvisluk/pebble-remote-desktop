@@ -4,7 +4,9 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Low-latency native Android [AudioTrack] player (`PERFORMANCE_MODE_LOW_LATENCY`) for
@@ -12,6 +14,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Accepts raw 16-bit signed little-endian PCM frames (48 kHz stereo default, reconfigurable
  * if the host announces a different sample rate or channel count over JSON control messages).
+ *
+ * All [AudioTrack] creation and teardown (`pause`/`flush`/`stop`/`release`) runs off the
+ * main thread so [stop] and mute toggles always return in <1ms without UI jank.
  */
 class RemoteAudioPlayer {
 
@@ -25,15 +30,16 @@ class RemoteAudioPlayer {
     @Volatile
     private var channelCount: Int = DEFAULT_CHANNELS
 
-    @Volatile
-    private var playbackThread: Thread? = null
-
-    @Volatile
-    private var audioTrack: AudioTrack? = null
+    private val playbackThread = AtomicReference<Thread?>(null)
+    private val audioTrack = AtomicReference<AudioTrack?>(null)
 
     companion object {
         const val DEFAULT_SAMPLE_RATE = 48_000
         const val DEFAULT_CHANNELS = 2
+
+        private val teardownExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "pebble-audio-teardown").apply { isDaemon = true }
+        }
     }
 
     fun setMuted(isMuted: Boolean) {
@@ -64,7 +70,7 @@ class RemoteAudioPlayer {
             priority = Thread.MAX_PRIORITY
             isDaemon = true
         }
-        playbackThread = thread
+        playbackThread.set(thread)
         thread.start()
     }
 
@@ -77,23 +83,37 @@ class RemoteAudioPlayer {
         }
     }
 
+    /**
+     * Non-blocking stop: flips flags, clears the PCM queue, interrupts the playback thread,
+     * and dispatches [AudioTrack] release to a background daemon thread so callers on the
+     * main thread never block on AudioFlinger binder IPC.
+     */
     fun stop() {
         running.set(false)
         queue.clear()
-        playbackThread?.interrupt()
-        playbackThread = null
-        releaseTrack()
+        playbackThread.getAndSet(null)?.interrupt()
+        val track = audioTrack.getAndSet(null)
+        if (track != null) {
+            teardownExecutor.execute { releaseTrack(track) }
+        }
     }
 
     private fun playbackLoop() {
+        val self = Thread.currentThread()
         val track = createTrack(sampleRateHz, channelCount) ?: run {
-            running.set(false)
+            if (playbackThread.compareAndSet(self, null)) {
+                running.set(false)
+            }
             return
         }
-        audioTrack = track
+        if (!running.get() || self.isInterrupted) {
+            releaseTrack(track)
+            return
+        }
+        audioTrack.set(track)
         runCatching { track.play() }
         try {
-            while (running.get() && !Thread.currentThread().isInterrupted) {
+            while (running.get() && !self.isInterrupted) {
                 val chunk = try {
                     queue.take()
                 } catch (_: InterruptedException) {
@@ -105,8 +125,12 @@ class RemoteAudioPlayer {
                 }
             }
         } finally {
-            releaseTrack()
-            running.set(false)
+            if (audioTrack.compareAndSet(track, null)) {
+                releaseTrack(track)
+            }
+            if (playbackThread.compareAndSet(self, null)) {
+                running.set(false)
+            }
         }
     }
 
@@ -142,14 +166,10 @@ class RemoteAudioPlayer {
             .build()
     }.getOrNull()
 
-    private fun releaseTrack() {
-        val track = audioTrack
-        audioTrack = null
-        if (track != null) {
-            runCatching { track.pause() }
-            runCatching { track.flush() }
-            runCatching { track.stop() }
-            runCatching { track.release() }
-        }
+    private fun releaseTrack(track: AudioTrack) {
+        runCatching { track.pause() }
+        runCatching { track.flush() }
+        runCatching { track.stop() }
+        runCatching { track.release() }
     }
 }

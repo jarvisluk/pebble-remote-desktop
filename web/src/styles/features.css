@@ -233,6 +233,7 @@
   background: #000000;
   outline: none;
   cursor: default;
+  touch-action: none;
 }
 
 .desktop-overlay {
@@ -327,10 +328,16 @@ html.win-app .autofill-drawer-header {
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
+  touch-action: manipulation;
+  transition: none;
 }
 
 .stage-btn:hover {
   background: rgba(255, 255, 255, 0.1);
+}
+
+.stage-btn:active {
+  background: rgba(255, 255, 255, 0.18);
 }
 
 .stage-btn-danger {
@@ -342,6 +349,10 @@ html.win-app .autofill-drawer-header {
   opacity: 0.9;
 }
 
+.stage-btn-danger:active {
+  opacity: 0.78;
+}
+
 .stage-select {
   height: 28px;
   padding: 0 var(--sp-2);
@@ -351,6 +362,7 @@ html.win-app .autofill-drawer-header {
   color: var(--stage-text);
   font-size: var(--fs-xs);
   flex-shrink: 0;
+  touch-action: manipulation;
 }
 
 .stage-stat {
