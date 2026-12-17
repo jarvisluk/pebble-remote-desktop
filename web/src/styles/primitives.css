@@ -75,14 +75,15 @@ p {
   align-items: center;
   justify-content: center;
   gap: var(--sp-2);
-  height: 36px;
-  padding: 0 var(--sp-3);
+  min-height: 36px;
+  padding: var(--sp-1) var(--sp-3);
   border-radius: var(--r-sm);
   border: 1px solid var(--s2);
   background: var(--float);
   color: var(--text);
   font-size: var(--fs-base);
   font-weight: 500;
+  line-height: 1.25;
   white-space: nowrap;
   transition: background var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out),
@@ -131,20 +132,25 @@ p {
 }
 
 .btn-sm {
-  height: 30px;
-  padding: 0 var(--sp-2);
+  min-height: 30px;
+  padding: var(--sp-1) var(--sp-2);
   font-size: var(--fs-sm);
+  line-height: 1.25;
 }
 
 .btn-icon {
   width: 34px;
+  min-height: 34px;
   height: 34px;
   padding: 0;
+  flex-shrink: 0;
 }
 
 .btn-icon.btn-sm {
   width: 30px;
+  min-height: 30px;
   height: 30px;
+  padding: 0;
 }
 
 /* Inputs & Selects */
@@ -194,14 +200,16 @@ p {
 
 .select-sm {
   min-height: 30px;
-  height: 30px;
-  padding: 0 var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
   font-size: var(--fs-sm);
+  line-height: 1.25;
 }
 
 /* Segmented control */
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   padding: 2px;
   border-radius: var(--r-sm);
   background: var(--s1);
@@ -210,11 +218,16 @@ p {
 }
 
 .segmented-btn {
-  height: 28px;
-  padding: 0 var(--sp-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: var(--sp-1) var(--sp-3);
   border-radius: var(--r-xs);
   font-size: var(--fs-sm);
   font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
   color: var(--text-2);
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
@@ -261,11 +274,12 @@ p {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
-  padding: 0 var(--sp-2);
+  min-height: 24px;
+  padding: 2px var(--sp-2);
   border-radius: var(--r-pill);
   font-size: var(--fs-xs);
   font-weight: 500;
+  line-height: 1.25;
   background: var(--s1);
   color: var(--text-2);
   white-space: nowrap;
@@ -390,6 +404,8 @@ p {
   max-width: 460px;
   max-height: calc(100vh - 32px);
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
   background: var(--float);
   border: 1px solid var(--s2);
   border-radius: var(--r-lg);
