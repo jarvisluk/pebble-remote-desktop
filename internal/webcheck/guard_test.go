@@ -2,11 +2,9 @@ package webcheck
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -71,14 +69,9 @@ var (
 	cssVarUseRE    = regexp.MustCompile(`var\(\s*(--[A-Za-z0-9_-]+)\s*(?:,[^)]+)?\)`)
 	cssHexRE       = regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
 	cssFontPxRE    = regexp.MustCompile(`font-size\s*:\s*[0-9]+(?:\.[0-9]+)?px\b`)
-	cssBlockCmtRE  = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	clickableDivRE = regexp.MustCompile(`<(div|span)\b[^>]*\bonClick\s*=`)
 	roleAttrRE     = regexp.MustCompile(`\brole\s*=`)
 )
-
-func stripCSSComments(s string) string {
-	return cssBlockCmtRE.ReplaceAllString(s, "")
-}
 
 func TestWebNoUndefinedCSSVars(t *testing.T) {
 	root := repoRoot(t)
@@ -100,7 +93,7 @@ func TestWebNoUndefinedCSSVars(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			clean := stripCSSComments(string(raw))
+			clean := checkkit.StripCSSComments(string(raw))
 			for _, m := range cssVarDefRE.FindAllStringSubmatch(clean, -1) {
 				defined[m[1]] = true
 			}
@@ -118,7 +111,7 @@ func TestWebNoUndefinedCSSVars(t *testing.T) {
 			t.Fatalf("read %s: %v", path, err)
 		}
 		rel, _ := filepath.Rel(root, path)
-		clean := stripCSSComments(string(raw))
+		clean := checkkit.StripCSSComments(string(raw))
 		for idx, line := range strings.Split(clean, "\n") {
 			for _, m := range cssVarUseRE.FindAllStringSubmatch(line, -1) {
 				name := m[1]
@@ -167,7 +160,7 @@ func TestWebNoHardcodedHexOrFontPxOutsideTokens(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(root, path)
 		slashRel := filepath.ToSlash(rel)
-		clean := stripCSSComments(string(raw))
+		clean := checkkit.StripCSSComments(string(raw))
 		for idx, line := range strings.Split(clean, "\n") {
 			trim := strings.TrimSpace(line)
 			if cssHexRE.MatchString(trim) && !allowHex[slashRel+":"+trim] {
@@ -187,51 +180,10 @@ func TestWebNoHardcodedHexOrFontPxOutsideTokens(t *testing.T) {
 	}
 }
 
-func parseHexRGB(hex string) (float64, float64, float64, bool) {
-	h := strings.TrimPrefix(strings.TrimSpace(hex), "#")
-	if len(h) == 3 {
-		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
-	}
-	if len(h) != 6 {
-		return 0, 0, 0, false
-	}
-	r, err1 := strconv.ParseUint(h[0:2], 16, 8)
-	g, err2 := strconv.ParseUint(h[2:4], 16, 8)
-	b, err3 := strconv.ParseUint(h[4:6], 16, 8)
-	if err1 != nil || err2 != nil || err3 != nil {
-		return 0, 0, 0, false
-	}
-	return float64(r) / 255.0, float64(g) / 255.0, float64(b) / 255.0, true
-}
-
-func relLuminance(r, g, b float64) float64 {
-	lin := func(c float64) float64 {
-		if c <= 0.03928 {
-			return c / 12.92
-		}
-		return math.Pow((c+0.055)/1.055, 2.4)
-	}
-	return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
-}
-
-func contrastRatio(fgHex, bgHex string) (float64, bool) {
-	r1, g1, b1, ok1 := parseHexRGB(fgHex)
-	r2, g2, b2, ok2 := parseHexRGB(bgHex)
-	if !ok1 || !ok2 {
-		return 0, false
-	}
-	l1 := relLuminance(r1, g1, b1)
-	l2 := relLuminance(r2, g2, b2)
-	if l1 < l2 {
-		l1, l2 = l2, l1
-	}
-	return (l1 + 0.05) / (l2 + 0.05), true
-}
-
 func parseTokensCSS(css string) (light map[string]string, dark map[string]string) {
 	light = map[string]string{}
 	dark = map[string]string{}
-	clean := stripCSSComments(css)
+	clean := checkkit.StripCSSComments(css)
 	var cur map[string]string
 	for _, line := range strings.Split(clean, "\n") {
 		trim := strings.TrimSpace(line)
@@ -320,7 +272,7 @@ func TestWebTokensWCAGContrast(t *testing.T) {
 		for _, p := range pairs {
 			fg := resolveTokenColor(th.toks, th.fallback, p.fg)
 			bg := resolveTokenColor(th.toks, th.fallback, p.bg)
-			cr, ok := contrastRatio(fg, bg)
+			cr, ok := checkkit.WCAGContrast(fg, bg)
 			if !ok {
 				// Non-hex (e.g. rgba/color-mix) skipped for pure-hex WCAG check.
 				continue
@@ -350,7 +302,7 @@ func TestWebFocusVisibleAndReducedMotion(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		clean := stripCSSComments(string(raw))
+		clean := checkkit.StripCSSComments(string(raw))
 		if strings.Contains(clean, ":focus-visible") {
 			hasFocusVisible = true
 		}
@@ -413,11 +365,11 @@ func TestWebAriaAndButtonSemantics(t *testing.T) {
 }
 
 func TestContrastRatioHelper(t *testing.T) {
-	cr, ok := contrastRatio("#000000", "#ffffff")
+	cr, ok := checkkit.WCAGContrast("#000000", "#ffffff")
 	if !ok || cr < 20.9 {
 		t.Fatalf("expected ~21:1 for black on white, got %.2f (ok=%v)", cr, ok)
 	}
-	crLow, ok := contrastRatio("#777777", "#888888")
+	crLow, ok := checkkit.WCAGContrast("#777777", "#888888")
 	if !ok || crLow >= 4.5 {
 		t.Fatalf("expected low contrast for #777 on #888, got %.2f", crLow)
 	}

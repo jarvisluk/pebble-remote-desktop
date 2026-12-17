@@ -1,3 +1,4 @@
+import PebbleDesktopKit
 import SwiftUI
 
 extension Notification.Name {
@@ -108,12 +109,13 @@ private struct MacWindowHostView: View {
 
     var body: some View {
         RootView()
-            .background(MacBackgroundLaunchWindowSuppressor())
+            .background(PebbleMacBackgroundLaunchWindowSuppressor())
             .onAppear {
                 appDelegate.onReopenWindow = {
-                    MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: {
+                    PebbleMacLaunchAtLoginManager.shared.revealMainWindow(openWindow: {
                         openWindow(id: "main")
                     })
+                    MacStatusBarController.shared.updateStatusItem()
                 }
                 MacStatusBarController.shared.configure(
                     client: client,

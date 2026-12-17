@@ -47,108 +47,6 @@ func repoRoot(t *testing.T) string {
 	return root
 }
 
-func hasCJK(s string) bool {
-	for _, r := range s {
-		switch {
-		case r >= 0x4E00 && r <= 0x9FFF:
-			return true
-		case r >= 0x3400 && r <= 0x4DBF:
-			return true
-		case r >= 0x3000 && r <= 0x303F:
-			return true
-		case r >= 0xFF01 && r <= 0xFF5E:
-			return true
-		}
-	}
-	return false
-}
-
-func stripCommentsLineByLine(src string) []string {
-	lines := strings.Split(src, "\n")
-	out := make([]string, len(lines))
-	inBlockComment := false
-	inBacktick := false
-	for idx, rawLine := range lines {
-		if strings.Contains(rawLine, "i18n:allow-cjk") {
-			out[idx] = ""
-			continue
-		}
-		var b strings.Builder
-		n := len(rawLine)
-		inDouble := false
-		inSingle := false
-		for i := 0; i < n; i++ {
-			c := rawLine[i]
-			if inBlockComment {
-				if c == '*' && i+1 < n && rawLine[i+1] == '/' {
-					inBlockComment = false
-					i++
-				}
-				continue
-			}
-			if inBacktick {
-				b.WriteByte(c)
-				if c == '`' {
-					inBacktick = false
-				}
-				continue
-			}
-			if inDouble {
-				b.WriteByte(c)
-				if c == '\\' && i+1 < n {
-					b.WriteByte(rawLine[i+1])
-					i++
-					continue
-				}
-				if c == '"' {
-					inDouble = false
-				}
-				continue
-			}
-			if inSingle {
-				b.WriteByte(c)
-				if c == '\\' && i+1 < n {
-					b.WriteByte(rawLine[i+1])
-					i++
-					continue
-				}
-				if c == '\'' {
-					inSingle = false
-				}
-				continue
-			}
-			if c == '/' && i+1 < n {
-				if rawLine[i+1] == '/' {
-					break
-				}
-				if rawLine[i+1] == '*' {
-					inBlockComment = true
-					i++
-					continue
-				}
-			}
-			if c == '"' {
-				b.WriteByte(c)
-				inDouble = true
-				continue
-			}
-			if c == '\'' {
-				b.WriteByte(c)
-				inSingle = true
-				continue
-			}
-			if c == '`' {
-				b.WriteByte(c)
-				inBacktick = true
-				continue
-			}
-			b.WriteByte(c)
-		}
-		out[idx] = b.String()
-	}
-	return out
-}
-
 func loadCatalog(t *testing.T, path string) canonicalCatalog {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -195,7 +93,7 @@ func TestCanonicalI18nJSONValidAndSymmetric(t *testing.T) {
 			if strings.TrimSpace(v) == "" {
 				t.Errorf("i18n/en.json %s.%s is empty", scope, k)
 			}
-			if hasCJK(v) {
+			if checkkit.HasCJK(v) {
 				t.Errorf("i18n/en.json %s.%s contains CJK characters: %q", scope, k, v)
 			}
 			if _, ok := zhMap[k]; !ok {
@@ -253,8 +151,13 @@ func TestGoBackendNoHardcodedCJK(t *testing.T) {
 				return err
 			}
 			rel, _ := filepath.Rel(root, path)
-			for idx, line := range stripCommentsLineByLine(string(raw)) {
-				if hasCJK(line) {
+			src := string(raw)
+			rawLines := strings.Split(src, "\n")
+			for idx, line := range strings.Split(checkkit.StripCommentsLineByLine(src), "\n") {
+				if strings.Contains(rawLines[idx], "i18n:allow-cjk") {
+					continue
+				}
+				if checkkit.HasCJK(line) {
 					violations = append(violations, filepath.ToSlash(rel)+":"+strings.TrimSpace(line)+" (line "+itoa(idx+1)+")")
 				}
 			}
@@ -343,7 +246,7 @@ func TestWebMessagesSymmetricAndEnglishClean(t *testing.T) {
 		if strings.TrimSpace(v) == "" {
 			t.Errorf("web/src/i18n/messages.ts en.%s is empty", k)
 		}
-		if hasCJK(v) {
+		if checkkit.HasCJK(v) {
 			t.Errorf("web/src/i18n/messages.ts en.%s contains CJK: %q", k, v)
 		}
 		if _, ok := zh[k]; !ok {
@@ -385,7 +288,7 @@ func TestWebReferencedI18nKeysExist(t *testing.T) {
 			return err
 		}
 		rel, _ := filepath.Rel(root, path)
-		for idx, line := range stripCommentsLineByLine(string(raw)) {
+		for idx, line := range strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n") {
 			for _, m := range webTCallRE.FindAllStringSubmatch(line, -1) {
 				key := m[1]
 				if key == "" {
@@ -424,7 +327,7 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 			t.Fatalf("read %s: %v", rel, err)
 		}
 		for idx, line := range strings.Split(string(raw), "\n") {
-			if hasCJK(line) {
+			if checkkit.HasCJK(line) {
 				t.Errorf("English resource %s:%d contains CJK: %s", rel, idx+1, strings.TrimSpace(line))
 			}
 		}
@@ -490,8 +393,13 @@ func TestClientCodeNoHardcodedCJK(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			for idx, line := range stripCommentsLineByLine(string(raw)) {
-				if hasCJK(line) {
+			src := string(raw)
+			rawLines := strings.Split(src, "\n")
+			for idx, line := range strings.Split(checkkit.StripCommentsLineByLine(src), "\n") {
+				if strings.Contains(rawLines[idx], "i18n:allow-cjk") {
+					continue
+				}
+				if checkkit.HasCJK(line) {
 					fileCounts[slashRel]++
 					fileSamples[slashRel] = append(fileSamples[slashRel], slashRel+":"+itoa(idx+1)+" "+strings.TrimSpace(line))
 				}

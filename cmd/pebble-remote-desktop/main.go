@@ -20,6 +20,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/autofill"
 	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/paths"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/server"
@@ -27,14 +28,6 @@ import (
 )
 
 var version = server.DefaultVersion
-
-func defaultDataDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return ".pebble-remote-desktop"
-	}
-	return filepath.Join(home, ".pebble-remote-desktop")
-}
 
 func expandHome(p string) string {
 	p = strings.TrimSpace(p)
@@ -81,10 +74,10 @@ func (l tcpNoDelayListener) Accept() (net.Conn, error) {
 }
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:7890", "HTTP listen address")
-	dataDir := flag.String("data-dir", defaultDataDir(), "Directory for encrypted vault and mesh identity")
+	addr := flag.String("addr", strings.TrimPrefix(paths.DefaultLocalRemoteDesktopURL, "http://"), "HTTP listen address")
+	dataDir := flag.String("data-dir", paths.PebbleRemoteDesktopDataDir(), "Directory for encrypted vault and mesh identity")
 	pebbleDir := flag.String("pebble-dir", "", "Optional path to local Pebble-Bot state directory for shared Mesh identity and Vault sync")
-	pebbleURL := flag.String("pebble-url", "", "Optional local Pebble host-daemon URL (default http://127.0.0.1:3789 or PEBBLE_URL)")
+	pebbleURL := flag.String("pebble-url", "", "Optional local Pebble host-daemon URL (default "+paths.DefaultLocalPebbleURL+" or PEBBLE_URL)")
 	linkPebble := flag.Bool("link-pebble", false, "Auto-detect local ~/.pebble or Pebble-Bot state for shared Mesh identity and Vault sync")
 	openUI := flag.Bool("open", false, "Open the Pebble Remote Desktop web UI in the default browser")
 	showVersion := flag.Bool("version", false, "Print version and exit")

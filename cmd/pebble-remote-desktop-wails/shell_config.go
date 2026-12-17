@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jarvisluk/pebble-kit/paths"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/server"
 )
 
@@ -51,11 +52,7 @@ func windowShellConfigForOS(goos string) windowShellConfig {
 var version = server.DefaultVersion
 
 func defaultDataDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return ".pebble-remote-desktop"
-	}
-	return filepath.Join(home, ".pebble-remote-desktop")
+	return paths.PebbleRemoteDesktopDataDir()
 }
 
 func expandHome(p string) string {
