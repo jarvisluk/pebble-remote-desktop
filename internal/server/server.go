@@ -26,6 +26,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/desktop"
 	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 	"github.com/jarvisluk/pebble-kit/diaglog"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
@@ -175,14 +176,6 @@ type cachedPeersRespPayload struct {
 	pebbleLinked bool
 }
 
-type cachedMeshProfilesPayload struct {
-	profiles       []MeshProfileMetadata
-	jsonBytes      []byte
-	currentMeshID  string
-	profileVersion uint64
-	expiresAt      int64
-}
-
 type frameCacheKey struct {
 	target     string
 	windowID   string
@@ -293,8 +286,8 @@ type Server struct {
 	defaultMeshIDVal     string
 	activeMeshID         string
 	activeMeshName       string
-	meshProfileVersion   atomic.Uint64
-	meshProfilesCache    atomic.Pointer[cachedMeshProfilesPayload]
+	meshProfileStoreOnce sync.Once
+	meshProfileStore     *mesh.ProfileStore
 	settings             *settingsStore
 	events               *eventBroker
 	diagLogs             *diaglog.Store
