@@ -43,6 +43,19 @@ interface DesktopViewProps {
 }
 
 type StreamStatus = 'connecting' | 'live' | 'http' | 'disconnected' | 'error';
+type ConnectPhase = 'handshake' | 'decoding' | 'ready';
+
+const CONNECT_PHASE_ORDER: Record<ConnectPhase, number> = {
+  handshake: 0,
+  decoding: 1,
+  ready: 2,
+};
+
+const CONNECT_PHASE_PCT: Record<ConnectPhase, string> = {
+  handshake: '34%',
+  decoding: '78%',
+  ready: '100%',
+};
 
 export function DesktopView({
   t,
@@ -99,6 +112,8 @@ export function DesktopView({
   const [activeCodec, setActiveCodec] = useState<PreferredCodec>('h264');
   const [forcedJpeg, setForcedJpeg] = useState(false);
   const [status, setStatus] = useState<StreamStatus>('connecting');
+  const [connectPhase, setConnectPhase] = useState<ConnectPhase>('handshake');
+  const [frameRevealed, setFrameRevealed] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
@@ -162,6 +177,8 @@ export function DesktopView({
 
     if (!hasFrameRef.current) {
       hasFrameRef.current = true;
+      setConnectPhase('ready');
+      setFrameRevealed(true);
       setStatus('live');
       setErrorText('');
       const firstFrameMs = Math.max(0, Math.round(now - sessionStartRef.current));
@@ -338,6 +355,7 @@ export function DesktopView({
   const startHttpFallback = useCallback(() => {
     if (disconnectedRef.current || httpPollRef.current !== null) return;
     activeTransportRef.current = 'http';
+    setConnectPhase((cur) => (cur === 'handshake' ? 'decoding' : cur));
     setStatus('http');
     const intervalMs = Math.max(160, Math.round(1000 / Math.min(fps, 8)));
 
@@ -398,6 +416,8 @@ export function DesktopView({
     activeTransportRef.current = 'ws';
     pendingInputSentRef.current.clear();
     setStatus('connecting');
+    setConnectPhase('handshake');
+    setFrameRevealed(false);
     setErrorText('');
     if (fpsStatRef.current) {
       fpsStatRef.current.textContent = '';
@@ -536,6 +556,7 @@ export function DesktopView({
       ws.onopen = () => {
         if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
         stopHttpFallback();
+        setConnectPhase((cur) => (cur === 'handshake' ? 'decoding' : cur));
       };
 
       ws.onmessage = async (ev) => {
@@ -1198,7 +1219,7 @@ export function DesktopView({
       <div className="desktop-stage">
         <canvas
           ref={canvasRef}
-          className="desktop-canvas"
+          className={frameRevealed ? 'desktop-canvas desktop-canvas-revealed' : 'desktop-canvas'}
           tabIndex={0}
           onContextMenu={(e) => e.preventDefault()}
           onMouseMove={handleMouseMove}
@@ -1212,22 +1233,56 @@ export function DesktopView({
 
         {status !== 'live' && status !== 'http' && (
           <div className="desktop-overlay">
-            <div className="desktop-overlay-title">
-              {status === 'connecting'
-                ? t('deskConnecting')
-                : status === 'error'
-                ? errorText || t('deskDisconnected')
-                : t('deskWaitingFrame')}
-            </div>
-            <div className="desktop-overlay-desc">
-              {status === 'connecting' ? t('deskWaitingFrame') : targetLabel}
-            </div>
+            {status === 'connecting' ? (
+              <div
+                className={`connect-progress connect-phase-${connectPhase}`}
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={connectPhase === 'ready' ? 100 : connectPhase === 'decoding' ? 78 : 34}
+                aria-label={t('deskConnecting')}
+              >
+                <div className="connect-progress-track-wrap">
+                  <div className="connect-progress-track">
+                    <div className="connect-progress-fill" />
+                  </div>
+                  <div className="connect-progress-nodes" aria-hidden="true">
+                    {[0, 1, 2].map((idx) => {
+                      const phaseIdx = CONNECT_PHASE_ORDER[connectPhase];
+                      const isDone = idx < phaseIdx || connectPhase === 'ready';
+                      const isActive = idx === phaseIdx && connectPhase !== 'ready';
+                      const cls = isDone
+                        ? 'connect-node connect-node-done'
+                        : isActive
+                        ? 'connect-node connect-node-active'
+                        : 'connect-node';
+                      return <span key={idx} className={cls} />;
+                    })}
+                  </div>
+                </div>
+                <div className="connect-progress-meta">
+                  <span className="connect-progress-label">
+                    {connectPhase === 'decoding' ? t('deskWaitingFrame') : t('deskConnecting')}
+                  </span>
+                  <span className="connect-progress-pct mono">{CONNECT_PHASE_PCT[connectPhase]}</span>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="desktop-overlay-title">
+                  {status === 'error' ? errorText || t('deskDisconnected') : t('deskWaitingFrame')}
+                </div>
+                <div className="desktop-overlay-desc">{targetLabel}</div>
+              </>
+            )}
             <div className="page-actions">
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => {
                   setStatus('connecting');
+                  setConnectPhase('handshake');
+                  setFrameRevealed(false);
                   setErrorText('');
                   setForcedJpeg(false);
                   setReconnectNonce((n) => n + 1);

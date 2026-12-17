@@ -37,6 +37,7 @@ private struct StageZoomSnapshot: Equatable {
 private struct RemoteDesktopStageContent: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let session: PebbleDesktopSession
     @Binding var isFullscreen: Bool
@@ -105,6 +106,12 @@ private struct RemoteDesktopStageContent: View {
             if isStageActive {
                 PebbleHardwareDesktopView(session: session)
                     .ignoresSafeArea()
+                    .opacity(isConnected ? 1 : 0)
+                    .scaleEffect(isConnected || reduceMotion ? 1.0 : 0.975)
+                    .animation(
+                        PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion),
+                        value: isConnected
+                    )
 
                 if !isConnected {
                     StageConnectingBanner(
@@ -112,6 +119,7 @@ private struct RemoteDesktopStageContent: View {
                         stageAccent: stageAccent,
                         hudInk: hudInk
                     )
+                    .transition(.opacity)
                 }
             } else {
                 emptyStageView
@@ -155,7 +163,10 @@ private struct RemoteDesktopStageContent: View {
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
-                    .animation(.spring(response: 0.22, dampingFraction: 0.88), value: showKeyboardBar)
+                    .animation(
+                        PebbleMotion.resolved(PebbleMotion.panel, reduceMotion: reduceMotion),
+                        value: showKeyboardBar
+                    )
                 },
                 bottomControls: { isCompact in
                     StageBottomControls(
@@ -351,6 +362,7 @@ private struct StageTelemetryPillButton: View {
                         .foregroundStyle(stageAccent)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
+                        .pebbleNumericTransition()
                 }
                 if viewOnly {
                     Image(systemName: "eye")
@@ -643,27 +655,52 @@ private struct StageConnectingBanner: View {
     let hudInk: Color
 
     @State private var codecLabel: String
+    @State private var phase: PebbleConnectPhase
 
     init(session: PebbleDesktopSession, stageAccent: Color, hudInk: Color) {
         self.session = session
         self.stageAccent = stageAccent
         self.hudInk = hudInk
         self._codecLabel = State(initialValue: session.codecLabel)
+        self._phase = State(initialValue: Self.phase(for: session.state))
+    }
+
+    private static func phase(for state: DesktopSessionState) -> PebbleConnectPhase {
+        switch state {
+        case .connecting:
+            return .handshake
+        case .reconnecting:
+            return .decoding
+        case .streaming:
+            return .ready
+        case .idle, .failed:
+            return .handshake
+        }
+    }
+
+    private var statusLabel: String {
+        switch phase {
+        case .handshake:
+            return "Connecting \(codecLabel)…"
+        case .decoding:
+            return "Decoding \(codecLabel)…"
+        case .ready:
+            return "Streaming \(codecLabel)"
+        }
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(platformInlineProgressControlSize)
-                .tint(stageAccent)
-            Text("Streaming \(codecLabel)…")
-                .font(AppFont.font(.caption, weight: .semibold))
-                .foregroundStyle(hudInk)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        PebbleConnectProgressView(
+            phase: phase,
+            label: statusLabel,
+            accentColor: stageAccent,
+            inkColor: hudInk
+        )
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
         .pebbleStageGlassCapsule()
         .allowsHitTesting(false)
         .onReceive(session.$codecLabel.removeDuplicates()) { codecLabel = $0 }
+        .onReceive(session.$state.map(Self.phase(for:)).removeDuplicates()) { phase = $0 }
     }
 }

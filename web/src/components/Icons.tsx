@@ -172,6 +172,14 @@ export function IconCopy({ size = 15 }: IconProps) {
   );
 }
 
+export function IconCheck({ size = 15 }: IconProps) {
+  return (
+    <svg {...baseProps(size)}>
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
 export function IconQr({ size = 16 }: IconProps) {
   return (
     <svg {...baseProps(size)}>

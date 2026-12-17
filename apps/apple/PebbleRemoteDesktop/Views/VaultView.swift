@@ -1,4 +1,5 @@
 import Combine
+import PebbleDesktopKit
 import SwiftUI
 
 enum VaultSegment: String, CaseIterable, Hashable {
@@ -81,6 +82,7 @@ private enum VaultCreateCategory: String, CaseIterable, Identifiable {
 
 struct VaultView: View {
     @EnvironmentObject var client: RemoteClient
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var segment: VaultSegment
     @State private var searchText: String = ""
@@ -450,13 +452,17 @@ struct VaultView: View {
                     Text("\(totp.remainingSec)")
                         .font(AppFont.mono(.caption, weight: .bold))
                         .foregroundStyle(.secondary)
+                        .pebbleNumericTransition()
                 }
                 .frame(width: 24, height: 24)
+                .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: totp.remainingSec)
 
                 Text(formattedTOTP(totp.code))
                     .font(AppFont.mono(.cardTitle, weight: .bold))
                     .foregroundStyle(PebbleTheme.textPrimary)
                     .tracking(2)
+                    .pebbleNumericTransition()
+                    .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: totp.code)
 
                 Spacer()
 
@@ -798,6 +804,7 @@ private struct AddCredentialSheetView: View {
 struct VaultItemDetailView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let item: VaultItem
 
@@ -948,13 +955,17 @@ struct VaultItemDetailView: View {
                                 Text("\(liveTOTPRemaining)")
                                     .font(AppFont.mono(.caption, weight: .bold))
                                     .foregroundStyle(.secondary)
+                                    .pebbleNumericTransition()
                             }
                             .frame(width: 28, height: 28)
+                            .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: liveTOTPRemaining)
 
                             Text(formattedTOTP(liveTOTPCode))
                                 .font(AppFont.mono(.hero, weight: .bold))
                                 .foregroundStyle(PebbleTheme.textPrimary)
                                 .tracking(2)
+                                .pebbleNumericTransition()
+                                .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: liveTOTPCode)
 
                             Spacer()
 
@@ -963,6 +974,8 @@ struct VaultItemDetailView: View {
                             } label: {
                                 Image(systemName: copiedFieldID == "totp-live" ? "checkmark.circle.fill" : "doc.on.doc")
                                     .foregroundStyle(copiedFieldID == "totp-live" ? PebbleTheme.success : PebbleTheme.accent)
+                                    .scaleEffect(copiedFieldID == "totp-live" && !reduceMotion ? 1.08 : 1.0)
+                                    .animation(PebbleMotion.resolved(PebbleMotion.fast, reduceMotion: reduceMotion), value: copiedFieldID == "totp-live")
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel("Copy TOTP code")
@@ -1195,6 +1208,8 @@ struct VaultItemDetailView: View {
                 Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
                     .font(AppFont.font(.secondary))
                     .foregroundStyle(isCopied ? PebbleTheme.success : PebbleTheme.accent)
+                    .scaleEffect(isCopied && !reduceMotion ? 1.08 : 1.0)
+                    .animation(PebbleMotion.resolved(PebbleMotion.fast, reduceMotion: reduceMotion), value: isCopied)
                     .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                     .contentShape(Rectangle())
             }
@@ -1226,6 +1241,8 @@ struct VaultItemDetailView: View {
                     Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(isCopied ? PebbleTheme.success : .secondary)
+                        .scaleEffect(isCopied && !reduceMotion ? 1.08 : 1.0)
+                        .animation(PebbleMotion.resolved(PebbleMotion.fast, reduceMotion: reduceMotion), value: isCopied)
                         .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                         .contentShape(Rectangle())
                 }
@@ -1284,11 +1301,15 @@ struct VaultItemDetailView: View {
         } else {
             SecureClipboard.copyPlain(text)
         }
-        copiedFieldID = fieldID
+        PebbleMotion.withMotion(PebbleMotion.fast, reduceMotion: reduceMotion) {
+            copiedFieldID = fieldID
+        }
         Task {
             try? await Task.sleep(for: .seconds(1.8))
             if copiedFieldID == fieldID {
-                copiedFieldID = nil
+                PebbleMotion.withMotion(PebbleMotion.fast, reduceMotion: reduceMotion) {
+                    copiedFieldID = nil
+                }
             }
         }
     }

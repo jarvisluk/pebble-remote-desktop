@@ -1,6 +1,11 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -81,12 +86,16 @@ import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.data.StreamStatus
 import com.jarvislu.pebbleremotedesktop.data.TouchInputMode
 import com.jarvislu.pebbleremotedesktop.ui.components.HardwareDesktopSurface
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleConnectPhase
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleConnectProgress
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMotion
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageBarIconButton
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageChromeColors
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageChromeLayout
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCircleButton
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
+import com.jarvislu.pebbleremotedesktop.ui.components.rememberPebbleReducedMotion
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
 import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleDimens
@@ -104,6 +113,7 @@ fun RemoteDesktopScreen(
     onOpenDiagnostics: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
+    val reducedMotion = rememberPebbleReducedMotion()
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var showKeyboardBar by remember { mutableStateOf(false) }
     var showDisplayMenu by remember { mutableStateOf(false) }
@@ -417,13 +427,25 @@ fun RemoteDesktopScreen(
                 },
             contentAlignment = Alignment.Center,
         ) {
+            val revealAlpha by animateFloatAsState(
+                targetValue = if (state.hasRenderedFrame) 1f else 0f,
+                animationSpec = PebbleMotion.sheetTween(reducedMotion),
+                label = "desktop_first_frame_alpha",
+            )
+            val revealScale by animateFloatAsState(
+                targetValue = if (state.hasRenderedFrame || reducedMotion) 1f else 0.975f,
+                animationSpec = PebbleMotion.sheetTween(reducedMotion),
+                label = "desktop_first_frame_scale",
+            )
+
             HardwareDesktopSurface(
                 controller = state.videoController,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = zoomScale
-                        scaleY = zoomScale
+                        alpha = revealAlpha
+                        scaleX = zoomScale * revealScale
+                        scaleY = zoomScale * revealScale
                         translationX = panOffset.x
                         translationY = panOffset.y
                     },
@@ -435,7 +457,11 @@ fun RemoteDesktopScreen(
                 cursorScreenProvider = { normalizedToScreenOffset(cursorNormX, cursorNormY) },
             )
 
-            if (!state.hasRenderedFrame) {
+            AnimatedVisibility(
+                visible = !state.hasRenderedFrame,
+                enter = fadeIn(PebbleMotion.viewTween(reducedMotion)),
+                exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
+            ) {
                 StreamEmptyOverlay(state = state)
             }
         }
@@ -711,6 +737,10 @@ fun RemoteDesktopScreen(
         // Floating Soft Keyboard & Modifier Bar with imePadding() — isolated recomposition scope
         AnimatedVisibility(
             visible = showKeyboardBar,
+            enter = fadeIn(PebbleMotion.viewTween(reducedMotion)) +
+                slideInVertically(PebbleMotion.panelTween(reducedMotion)) { it / 2 },
+            exit = fadeOut(PebbleMotion.fastTween(reducedMotion)) +
+                slideOutVertically(PebbleMotion.panelTween(reducedMotion)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -948,6 +978,36 @@ private fun mapHardwareKey(key: Key): String? = when (key) {
 @Composable
 private fun StreamEmptyOverlay(state: RemoteAppState) {
     val p = LocalPalette.current
+    if (state.streamStatus == StreamStatus.Connecting) {
+        val hasNegotiatedCodec = state.activeCodec.isNotBlank() && !state.activeCodec.equals("auto", ignoreCase = true)
+        val phase = when {
+            state.hasRenderedFrame -> PebbleConnectPhase.Ready
+            hasNegotiatedCodec -> PebbleConnectPhase.Decoding
+            else -> PebbleConnectPhase.Handshake
+        }
+        val label = if (hasNegotiatedCodec) {
+            "Decoding ${state.activeCodec.uppercase(Locale.US)}…"
+        } else {
+            "Connecting V2 Stream…"
+        }
+        Box(
+            modifier = Modifier
+                .padding(24.dp)
+                .clip(PebbleDimens.cardShape)
+                .background(Color(0xFF1F1D1B))
+                .border(0.75.dp, Color(0xFF33302D), PebbleDimens.cardShape)
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            PebbleConnectProgress(
+                phase = phase,
+                label = label,
+                accentColor = p.brand,
+            )
+        }
+        return
+    }
+
     val mood = when (state.streamStatus) {
         StreamStatus.PermissionDenied -> PebbleMascotMood.Locked
         StreamStatus.Error -> PebbleMascotMood.Error
@@ -966,7 +1026,6 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
         PebbleMascot(mood = mood, size = 68.dp, interactive = true)
         Text(
             text = when (state.streamStatus) {
-                StreamStatus.Connecting -> "Connecting V2 Stream…"
                 StreamStatus.PermissionDenied -> "Screen Recording Required"
                 StreamStatus.Error -> "Host Unreachable"
                 else -> "Ready to Stream"

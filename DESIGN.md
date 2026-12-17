@@ -76,7 +76,14 @@
 
 ## 7. 动效
 
-统一缓动 `--ease-out: cubic-bezier(.22, 1, .36, 1)`，时长 `--dur-fast: 150ms`、`--dur-view: 220ms`、`--dur-panel: 250ms`、`--dur-sheet: 340ms`；全面遵循 `prefers-reduced-motion: reduce` / `accessibilityReduceMotion`；窗口最小化或切入后台时立即暂停一切持续动画与实时预览流。
+统一使用 `:root` / 跨端 `PebbleMotion` Token（与 `bot-hub` §8 对齐）：`--ease-out: cubic-bezier(.22, 1, .36, 1)`、`--ease-sheet-in: cubic-bezier(.16, 1, .3, 1)`、`--ease-sheet-out: cubic-bezier(.32, .72, 0, 1)`、`--dur-fast: 150ms`、`--dur-view: 220ms`、`--dur-panel: 250ms`、`--dur-sheet: 340ms`、`--dur-ambient: 1800ms`，并全面遵循 `prefers-reduced-motion: reduce` / `accessibilityReduceMotion` / `ANIMATOR_DURATION_SCALE`。窗口不可见、最小化或应用切入后台时立即暂停一切持续动画与实时预览流，确保闲置零占用。
+
+| 场景 | 动效 |
+|---|---|
+| 远程桌面连接进度与首帧定影 | 深色舞台（`--stage`）内采用 3 节点连续进度条（`Handshake 34% → Decoding 78% → Ready 100%`，`4px` 细轨、`--stage-connect` `#5A8EC8`/`#7CB0E4` 填充与柔和流光，就绪切换绿锁态）；首帧到达时画面以 `--dur-sheet`（`340ms`，Apple `PebbleMotion.sheet`、Android `PebbleMotion.sheetTween`）从 `scale 0.975` 与轻模糊平滑聚焦至 `1`；减弱动效模式下退化为无缩放无模糊纯淡入 |
+| 远程桌面舞台控制条折展 | 严格遵循各端原生折展动效：Apple 端经 `PebbleStageChromeLayout` 配合 `PebbleMotion.panel` 弹簧收展，Android 端经 `PebbleStageChromeLayout` 原生 `AnimatedVisibility`（`panelTween` / `viewTween`）滑入淡出，Web 端采用 `--dur-panel` `--ease-out` 过渡 |
+| 密码库复制微反馈与动态数字 | 复制凭据/TOTP 触发 `--dur-fast`（`150ms`）绿勾/文案微反馈；TOTP 倒计时、码值与流遥测（FPS / RTT）在 Apple 端使用 `.pebbleNumericTransition()` 原生滚动过渡 |
+| 配对审批 6 位 SAS 校验码 | 弹窗与引导页展示 6 位 SAS 校验码时按位错峰轻盈浮现（Web `var(--dur-view)` 逐位淡入微升，Apple `.pebbleNumericTransition()` + `PebbleMotion.fast`）；减弱动效模式下静态直出 |
 
 ## 8. 不要做
 

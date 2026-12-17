@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -69,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -90,7 +94,11 @@ import com.jarvislu.pebbleremotedesktop.data.TotpLiveState
 import com.jarvislu.pebbleremotedesktop.data.UpdateVaultItemRequest
 import com.jarvislu.pebbleremotedesktop.data.VaultItem
 import com.jarvislu.pebbleremotedesktop.data.VaultRevealedItem
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMotion
+import com.jarvislu.pebbleremotedesktop.ui.components.rememberPebbleReducedMotion
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
 import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleDimens
@@ -1203,7 +1211,11 @@ private fun VaultItemDetailBottomSheet(
         }
     }
 
-    fun copyValue(label: String, value: String, sensitive: Boolean = false) {
+    val reducedMotion = rememberPebbleReducedMotion()
+    var copiedFieldId by remember { mutableStateOf<String?>(null) }
+    var copyResetJob by remember { mutableStateOf<Job?>(null) }
+
+    fun copyValue(fieldId: String, label: String, value: String, sensitive: Boolean = false) {
         if (value.isEmpty()) return
         SafeClipboard.copy(
             context = context,
@@ -1214,6 +1226,12 @@ private fun VaultItemDetailBottomSheet(
             scope = state.scope,
         )
         state.notifyCopied(label, clearAfterSeconds = if (sensitive) state.clipboardClearSeconds else 0)
+        copiedFieldId = fieldId
+        copyResetJob?.cancel()
+        copyResetJob = scope.launch {
+            delay(1600L)
+            if (copiedFieldId == fieldId) copiedFieldId = null
+        }
     }
 
     val activeItem = revealed?.item ?: item
@@ -1327,13 +1345,13 @@ private fun VaultItemDetailBottomSheet(
                             )
                         }
                         if (codeRaw.isNotBlank()) {
-                            TextButton(onClick = { copyValue("TOTP code", codeRaw, sensitive = true) }) {
-                                Text(
-                                    text = "Copy",
-                                    color = if (expiring) p.busyInk else p.sageInk,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
+                            VaultCopyTextButton(
+                                copied = copiedFieldId == "totp",
+                                defaultColor = if (expiring) p.busyInk else p.sageInk,
+                                copiedColor = p.sageInk,
+                                reducedMotion = reducedMotion,
+                                onClick = { copyValue("totp", "TOTP code", codeRaw, sensitive = true) },
+                            )
                         }
                     }
                 }
@@ -1353,15 +1371,18 @@ private fun VaultItemDetailBottomSheet(
                 )
                 val envMap = revealed?.secret?.env.orEmpty()
                 if (envMap.isNotEmpty()) {
-                    TextButton(
+                    VaultCopyTextButton(
+                        copied = copiedFieldId == "env-all",
+                        defaultLabel = "Copy All (.env)",
+                        defaultColor = p.brand,
+                        copiedColor = p.sageInk,
+                        reducedMotion = reducedMotion,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         onClick = {
                             val allEnv = envMap.keys.sorted().joinToString("\n") { k -> "$k=${envMap[k].orEmpty()}" }
-                            copyValue(".env", allEnv, sensitive = true)
+                            copyValue("env-all", ".env", allEnv, sensitive = true)
                         },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text("Copy All (.env)", color = p.brand, style = MaterialTheme.typography.labelMedium)
-                    }
+                    )
                 }
             }
 
@@ -1488,6 +1509,8 @@ private fun VaultItemDetailBottomSheet(
                                         value = rawVal,
                                         sensitive = sensitive,
                                         shown = shown,
+                                        copied = copiedFieldId == fieldId,
+                                        reducedMotion = reducedMotion,
                                         onToggleShown = {
                                             visibleFields = if (fieldId in visibleFields) {
                                                 visibleFields - fieldId
@@ -1495,7 +1518,7 @@ private fun VaultItemDetailBottomSheet(
                                                 visibleFields + fieldId
                                             }
                                         },
-                                        onCopy = { copyValue(label, rawVal, sensitive = sensitive) },
+                                        onCopy = { copyValue(fieldId, label, rawVal, sensitive = sensitive) },
                                     )
                                 }
                                 if (!sec?.note.isNullOrBlank()) {
@@ -1574,9 +1597,14 @@ private fun VaultItemDetailBottomSheet(
                                     }
                                 }
                                 if (label == "URL" || label == "Hosts" || label == "SSH Host" || label == "Fingerprint") {
-                                    TextButton(onClick = { copyValue(label, value) }) {
-                                        Text("Copy", color = p.brand, style = MaterialTheme.typography.labelMedium)
-                                    }
+                                    val metaId = "meta-$label"
+                                    VaultCopyTextButton(
+                                        copied = copiedFieldId == metaId,
+                                        defaultColor = p.brand,
+                                        copiedColor = p.sageInk,
+                                        reducedMotion = reducedMotion,
+                                        onClick = { copyValue(metaId, label, value) },
+                                    )
                                 }
                             }
                         }
@@ -1772,11 +1800,50 @@ private fun EditCredentialBottomSheet(
 }
 
 @Composable
+private fun VaultCopyTextButton(
+    copied: Boolean,
+    defaultLabel: String = "Copy",
+    defaultColor: Color,
+    copiedColor: Color,
+    reducedMotion: Boolean,
+    contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
+    onClick: () -> Unit,
+) {
+    val labelColor by animateColorAsState(
+        targetValue = if (copied) copiedColor else defaultColor,
+        animationSpec = PebbleMotion.fastTween(reducedMotion),
+        label = "vault_copy_color",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (copied && !reducedMotion) 1.05f else 1f,
+        animationSpec = PebbleMotion.fastTween(reducedMotion),
+        label = "vault_copy_scale",
+    )
+    TextButton(
+        onClick = onClick,
+        contentPadding = contentPadding,
+        modifier = Modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        },
+    ) {
+        Text(
+            text = if (copied) "Copied" else defaultLabel,
+            color = labelColor,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
 private fun VaultDetailFieldRow(
     label: String,
     value: String,
     sensitive: Boolean,
     shown: Boolean,
+    copied: Boolean,
+    reducedMotion: Boolean,
     onToggleShown: () -> Unit,
     onCopy: () -> Unit,
 ) {
@@ -1822,11 +1889,13 @@ private fun VaultDetailFieldRow(
                 )
             }
         }
-        TextButton(
-            onClick = onCopy,
+        VaultCopyTextButton(
+            copied = copied,
+            defaultColor = p.brand,
+            copiedColor = p.sageInk,
+            reducedMotion = reducedMotion,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-        ) {
-            Text("Copy", color = p.brand, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        }
+            onClick = onCopy,
+        )
     }
 }

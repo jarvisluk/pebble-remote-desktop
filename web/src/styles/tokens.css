@@ -36,6 +36,7 @@
   --stage-border: #33302d;
   --stage-text: #f3f1ee;
   --stage-mute: #b2aca6;
+  --stage-connect: #5A8EC8;
   --stage-ok: #22c55e;
   --stage-danger-bg: #3b1212;
   --stage-danger-ink: #fecaca;
@@ -82,8 +83,13 @@
 
   /* Motion */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --dur-fast: 140ms;
-  --dur-view: 200ms;
+  --ease-sheet-in: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-sheet-out: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-fast: 150ms;
+  --dur-view: 220ms;
+  --dur-panel: 250ms;
+  --dur-sheet: 340ms;
+  --dur-ambient: 1800ms;
 
   /* Z-index layers */
   --z-bar: 20;
@@ -139,6 +145,7 @@
     --stage-border: #363636;
     --stage-text: #f3f1ee;
     --stage-mute: #a8a29e;
+    --stage-connect: #7CB0E4;
 
     --shade: rgba(0, 0, 0, 0.68);
     --focus-ring: #f3f1ee;
@@ -180,6 +187,7 @@ html[data-theme="dark"] {
   --stage-border: #363636;
   --stage-text: #f3f1ee;
   --stage-mute: #a8a29e;
+  --stage-connect: #7CB0E4;
 
   --shade: rgba(0, 0, 0, 0.68);
   --focus-ring: #f3f1ee;

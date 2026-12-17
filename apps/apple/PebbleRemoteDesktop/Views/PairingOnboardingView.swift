@@ -71,7 +71,7 @@ struct PairingOnboardingView: View {
                     )
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: showHero)
+        .animation(PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion), value: showHero)
         .onAppear {
             if platformSupportsQRScanner && (startScan || ProcessInfo.processInfo.arguments.contains("--start-scan")) {
                 scanning = true
@@ -336,7 +336,7 @@ struct PairingOnboardingView: View {
     private var desktopJoinMeshCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
                     joinExpanded.toggle()
                 }
             } label: {
@@ -504,7 +504,7 @@ struct PairingOnboardingView: View {
                         Button {
                             errorMessage = ""
                             infoHint = ""
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)) {
+                            PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
                                 scanning.toggle()
                             }
                         } label: {
@@ -527,7 +527,7 @@ struct PairingOnboardingView: View {
                         errorMessage = ""
                         infoHint = ""
                         scanning = false
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88)) {
+                        PebbleMotion.withMotion(PebbleMotion.sheet, reduceMotion: reduceMotion) {
                             manualOpen = true
                         }
                     } label: {
@@ -599,7 +599,7 @@ struct PairingOnboardingView: View {
 
             if peers.count > 3 {
                 Button(lanShowAll ? "Show Less" : "Show All (\(peers.count))") {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    PebbleMotion.withMotion(PebbleMotion.fast, reduceMotion: reduceMotion) {
                         lanShowAll.toggle()
                     }
                 }
@@ -640,6 +640,8 @@ struct PairingOnboardingView: View {
                         .font(.system(size: 30, weight: .bold, design: .monospaced))
                         .tracking(4)
                         .foregroundStyle(PebbleTheme.textPrimary)
+                        .pebbleNumericTransition()
+                        .animation(PebbleMotion.resolved(PebbleMotion.fast, reduceMotion: reduceMotion), value: sas)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
@@ -873,7 +875,7 @@ struct PairingOnboardingView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Back") {
                         scanning = false
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88)) {
+                        PebbleMotion.withMotion(PebbleMotion.sheet, reduceMotion: reduceMotion) {
                             manualOpen = false
                         }
                     }

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson } from '../lib/api';
 import type { TOTPResponse, VaultItemDTO, VaultRevealedResponse } from '../types/api';
 import {
+  IconCheck,
   IconClose,
   IconCopy,
   IconEye,
@@ -54,6 +55,8 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
   const [deleting, setDeleting] = useState(false);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const loadItems = useCallback(async () => {
     try {
@@ -89,7 +92,16 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
   useEffect(() => {
     setRevealed(null);
     setTotp(null);
+    setCopiedKey(null);
   }, [selectedId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Fetch & tick TOTP for selected item
   const fetchTotp = useCallback(async (itemId: string) => {
@@ -145,10 +157,18 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
     }
   };
 
-  const handleCopy = async (text: string, label: string) => {
+  const handleCopy = async (text: string, label: string, key: string) => {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedKey((cur) => (cur === key ? null : cur));
+        copyTimerRef.current = null;
+      }, 1600);
       onToast(t('copied'), label, 'ok');
     } catch {
       onToast(t('copy'), 'Clipboard unavailable', 'error');
@@ -373,11 +393,11 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                       </div>
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        onClick={() => handleCopy(selectedItem.username, t('vaultUsername'))}
+                        className={copiedKey === 'username' ? 'btn btn-sm btn-copied' : 'btn btn-sm'}
+                        onClick={() => handleCopy(selectedItem.username, t('vaultUsername'), 'username')}
                       >
-                        <IconCopy size={14} />
-                        <span>{t('copy')}</span>
+                        {copiedKey === 'username' ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                        <span>{copiedKey === 'username' ? t('copied') : t('copy')}</span>
                       </button>
                     </div>
                   )}
@@ -403,10 +423,11 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                       {revealed?.itemId === selectedItem.id && revealed.password && (
                         <button
                           type="button"
-                          className="btn btn-sm"
-                          onClick={() => handleCopy(revealed.password || '', t('vaultPassword'))}
+                          className={copiedKey === 'password' ? 'btn btn-sm btn-copied' : 'btn btn-sm'}
+                          aria-label={copiedKey === 'password' ? t('copied') : t('copy')}
+                          onClick={() => handleCopy(revealed.password || '', t('vaultPassword'), 'password')}
                         >
-                          <IconCopy size={14} />
+                          {copiedKey === 'password' ? <IconCheck size={14} /> : <IconCopy size={14} />}
                         </button>
                       )}
                     </div>
@@ -427,11 +448,11 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                         </div>
                         <button
                           type="button"
-                          className="btn btn-sm"
-                          onClick={() => handleCopy(totp.code, t('vaultTotp'))}
+                          className={copiedKey === 'totp' ? 'btn btn-sm btn-copied' : 'btn btn-sm'}
+                          onClick={() => handleCopy(totp.code, t('vaultTotp'), 'totp')}
                         >
-                          <IconCopy size={14} />
-                          <span>{t('copy')}</span>
+                          {copiedKey === 'totp' ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                          <span>{copiedKey === 'totp' ? t('copied') : t('copy')}</span>
                         </button>
                       </div>
                       <div className="totp-bar-track">
@@ -451,10 +472,11 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                       </div>
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        onClick={() => handleCopy(selectedItem.url, t('vaultUrl'))}
+                        className={copiedKey === 'url' ? 'btn btn-sm btn-copied' : 'btn btn-sm'}
+                        aria-label={copiedKey === 'url' ? t('copied') : t('copy')}
+                        onClick={() => handleCopy(selectedItem.url, t('vaultUrl'), 'url')}
                       >
-                        <IconCopy size={14} />
+                        {copiedKey === 'url' ? <IconCheck size={14} /> : <IconCopy size={14} />}
                       </button>
                     </div>
                   )}

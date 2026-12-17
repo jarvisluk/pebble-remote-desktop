@@ -186,8 +186,22 @@ export function PairingApprovalModal({
 
         <div className="pairing-approval-sas-box" aria-live="polite">
           <span className="pairing-approval-sas-label">{t('pairApproveCodeLabel')}</span>
-          <div className="pairing-approval-sas-code mono" data-testid="pairing-sas-code">
-            {formattedCode}
+          <div
+            key={active.requestId}
+            className="pairing-approval-sas-code mono"
+            data-testid="pairing-sas-code"
+          >
+            {formattedCode.split('').map((ch, idx) =>
+              ch === ' ' ? (
+                <span key={idx} className="pairing-sas-gap">
+                  {' '}
+                </span>
+              ) : (
+                <span key={idx} className="pairing-sas-digit">
+                  {ch}
+                </span>
+              )
+            )}
           </div>
         </div>
 

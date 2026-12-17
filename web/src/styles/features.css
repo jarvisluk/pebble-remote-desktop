@@ -243,6 +243,19 @@
   outline: none;
   cursor: default;
   touch-action: none;
+  opacity: 0;
+  transform: scale(0.975);
+  filter: blur(6px);
+  transition:
+    opacity var(--dur-sheet) var(--ease-sheet-in),
+    transform var(--dur-sheet) var(--ease-sheet-in),
+    filter var(--dur-sheet) var(--ease-sheet-in);
+}
+
+.desktop-canvas-revealed {
+  opacity: 1;
+  transform: scale(1);
+  filter: blur(0);
 }
 
 .desktop-overlay {
@@ -252,11 +265,150 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--sp-3);
+  gap: var(--sp-4);
   padding: var(--sp-6);
   text-align: center;
   background: var(--stage);
   color: var(--stage-text);
+  animation: pebble-fade-in var(--dur-view) var(--ease-out);
+}
+
+.connect-progress {
+  width: min(260px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.connect-progress-track-wrap {
+  position: relative;
+  height: 16px;
+  display: flex;
+  align-items: center;
+}
+
+.connect-progress-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: rgba(243, 241, 238, 0.14);
+  overflow: hidden;
+}
+
+.connect-progress-fill {
+  position: relative;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--stage-connect);
+  overflow: hidden;
+  transition:
+    width var(--dur-sheet) var(--ease-sheet-in),
+    background-color var(--dur-view) var(--ease-out);
+}
+
+.connect-phase-handshake .connect-progress-fill {
+  width: 34%;
+}
+
+.connect-phase-decoding .connect-progress-fill {
+  width: 78%;
+}
+
+.connect-phase-ready .connect-progress-fill {
+  width: 100%;
+  background: var(--stage-ok);
+}
+
+.connect-progress-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  transform: translateX(-120%);
+  animation: connect-sheen 1.15s linear infinite;
+}
+
+.connect-phase-ready .connect-progress-fill::after {
+  animation: none;
+  opacity: 0;
+}
+
+.connect-progress-nodes {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.connect-node {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: var(--stage-pill);
+  border: 1.75px solid rgba(243, 241, 238, 0.26);
+  transition:
+    transform var(--dur-view) var(--ease-out),
+    background-color var(--dur-view) var(--ease-out),
+    border-color var(--dur-view) var(--ease-out);
+}
+
+.connect-node-active {
+  background: var(--stage-connect);
+  border-color: var(--stage-text);
+  transform: scale(1.25);
+}
+
+.connect-node-done {
+  background: var(--stage-ok);
+  border-color: var(--stage-ok);
+}
+
+.connect-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: var(--fs-xs);
+}
+
+.connect-progress-label {
+  color: var(--stage-text);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.connect-progress-pct {
+  color: var(--stage-mute);
+  flex-shrink: 0;
+}
+
+@keyframes connect-sheen {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+@keyframes pebble-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .desktop-overlay-title {
@@ -950,4 +1102,87 @@ html.win-app .autofill-drawer {
 
 .pairing-approval-actions {
   gap: var(--sp-2);
+}
+
+/* ---- Vault Copy Micro-Feedback ---- */
+.btn-copied {
+  color: var(--ok-ink);
+  border-color: var(--ok-ink);
+  background: var(--ok-bg);
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+  animation: pebble-copy-pop var(--dur-fast) var(--ease-out);
+}
+
+@keyframes pebble-copy-pop {
+  0% {
+    transform: scale(0.95);
+  }
+  60% {
+    transform: scale(1.04);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* ---- Pairing SAS Digit Entrance ---- */
+.pairing-approval-sas-code {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+}
+
+.pairing-sas-gap {
+  display: inline-block;
+  width: 0.45em;
+}
+
+.pairing-sas-digit {
+  display: inline-block;
+  animation: pebble-sas-enter var(--dur-view) var(--ease-out) both;
+}
+
+.pairing-sas-digit:nth-child(1) { animation-delay: 0ms; }
+.pairing-sas-digit:nth-child(2) { animation-delay: 35ms; }
+.pairing-sas-digit:nth-child(3) { animation-delay: 70ms; }
+.pairing-sas-digit:nth-child(5) { animation-delay: 115ms; }
+.pairing-sas-digit:nth-child(6) { animation-delay: 150ms; }
+.pairing-sas-digit:nth-child(7) { animation-delay: 185ms; }
+
+@keyframes pebble-sas-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-canvas {
+    transform: none;
+    filter: none;
+    transition: opacity 80ms linear;
+  }
+
+  .desktop-overlay,
+  .btn-copied,
+  .pairing-sas-digit {
+    animation: none;
+  }
+
+  .connect-progress-fill::after {
+    animation: none;
+    opacity: 0;
+  }
+
+  .connect-node-active {
+    transform: none;
+  }
 }
