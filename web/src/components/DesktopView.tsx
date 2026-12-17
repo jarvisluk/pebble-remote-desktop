@@ -626,7 +626,7 @@ export function DesktopView({
             void renderJpegBytes(payload);
           } else if (header.msgType === MSG_CODEC_CONFIG) {
             const dec = decoderRef.current;
-            if (dec) {
+            if (dec && !dec.matchesActiveConfig(header, payload)) {
               // Snapshot header dimensions/epoch since configure() is async
               const cfgHeader: V2FrameHeader = { ...header };
               void dec.configure(cfgHeader, payload).then((ok) => {

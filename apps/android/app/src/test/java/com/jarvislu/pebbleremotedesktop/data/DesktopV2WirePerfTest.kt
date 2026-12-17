@@ -153,4 +153,61 @@ class DesktopV2WirePerfTest {
         assertTrue("Expected zero-copy V2 pipeline to be faster", zeroCopyFrameMs < legacyFrameMs)
         assertTrue("Expected cached ThreadLocal SimpleDateFormat to be faster", cachedFmtMs < legacyFmtMs)
     }
+
+    @Test
+    fun r10ZeroCopyByteStringCodecConfigAndCsdParity() {
+        val codecBytes = "hvc1.1.6.L120.90".toByteArray(Charsets.UTF_8)
+        val desc = byteArrayOf(1, 2, 3, 4)
+        val vps = byteArrayOf(0x40, 0x01, 0x0C, 0x01)
+        val sps = byteArrayOf(0x42, 0x01, 0x01, 0x02, 0x03)
+        val pps = byteArrayOf(0x44, 0x01, 0xC0.toByte(), 0x73)
+        val payload = ByteArray(1 + codecBytes.size + 2 + desc.size + 1 + (3 + vps.size) + (3 + sps.size) + (3 + pps.size))
+        var pos = 0
+        payload[pos++] = codecBytes.size.toByte()
+        System.arraycopy(codecBytes, 0, payload, pos, codecBytes.size)
+        pos += codecBytes.size
+        payload[pos++] = 0
+        payload[pos++] = desc.size.toByte()
+        System.arraycopy(desc, 0, payload, pos, desc.size)
+        pos += desc.size
+        payload[pos++] = 3
+        for ((nalType, data) in listOf(32 to vps, 33 to sps, 34 to pps)) {
+            payload[pos++] = nalType.toByte()
+            payload[pos++] = 0
+            payload[pos++] = data.size.toByte()
+            System.arraycopy(data, 0, payload, pos, data.size)
+            pos += data.size
+        }
+
+        val header = DesktopV2FrameHeader(
+            msgType = DesktopV2Wire.MSG_CODEC_CONFIG,
+            codec = DesktopV2Wire.CODEC_HEVC,
+            flags = 0,
+            streamEpoch = 1,
+            ptsUs = 0L,
+            seq = 1L,
+            payloadLen = payload.size.toLong(),
+            width = 2560,
+            height = 1440,
+        )
+        val encoded = DesktopV2Wire.encodeFrame(header, payload)
+        val byteString = encoded.toByteString()
+
+        val legacyCfg = DesktopV2Wire.parseCodecConfig(encoded, DesktopV2Wire.HEADER_SIZE, payload.size)
+        val zeroCopyCfg = DesktopV2Wire.parseCodecConfig(byteString, DesktopV2Wire.HEADER_SIZE, payload.size)
+        assertNotNull(legacyCfg)
+        assertNotNull(zeroCopyCfg)
+        assertEquals(legacyCfg!!.codecStr, zeroCopyCfg!!.codecStr)
+        assertArrayEquals(legacyCfg.description, zeroCopyCfg.description)
+        assertEquals(legacyCfg.paramSets.size, zeroCopyCfg.paramSets.size)
+        for (i in legacyCfg.paramSets.indices) {
+            assertEquals(legacyCfg.paramSets[i].nalType, zeroCopyCfg.paramSets[i].nalType)
+            assertArrayEquals(legacyCfg.paramSets[i].data, zeroCopyCfg.paramSets[i].data)
+        }
+
+        val csd = DesktopV2Wire.buildMediaCodecCsd(zeroCopyCfg, isHevc = true)
+        assertNotNull(csd)
+        assertEquals((4 + vps.size) + (4 + sps.size) + (4 + pps.size), csd!!.first.size)
+        assertEquals(null, csd.second)
+    }
 }

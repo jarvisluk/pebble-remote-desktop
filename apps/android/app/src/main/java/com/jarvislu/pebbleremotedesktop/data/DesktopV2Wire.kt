@@ -216,6 +216,59 @@ object DesktopV2Wire {
         return out
     }
 
+    private val ANNEX_B_START_CODE = byteArrayOf(0x00, 0x00, 0x00, 0x01)
+    private val EMPTY_BYTES = ByteArray(0)
+
+    /**
+     * Zero-copy overload parsing a V2 CodecConfig payload directly from an Okio [ByteString]
+     * without copying the entire WebSocket frame into a temporary `ByteArray`.
+     */
+    fun parseCodecConfig(
+        bytes: ByteString,
+        offset: Int = HEADER_SIZE,
+        length: Int = bytes.size - offset,
+    ): DesktopV2CodecConfig? {
+        if (offset < 0 || length < 4 || offset + length > bytes.size) return null
+        val end = offset + length
+        var pos = offset
+
+        val codecStrLen = u8(bytes, pos)
+        pos += 1
+        if (pos + codecStrLen > end) return null
+        val codecStr = bytes.substring(pos, pos + codecStrLen).utf8()
+        pos += codecStrLen
+
+        if (pos + 2 > end) return null
+        val descLen = u16be(bytes, pos)
+        pos += 2
+        if (pos + descLen > end) return null
+        val description = if (descLen > 0) bytes.substring(pos, pos + descLen).toByteArray() else EMPTY_BYTES
+        pos += descLen
+
+        if (pos + 1 > end) return null
+        val psCount = u8(bytes, pos)
+        pos += 1
+
+        val paramSets = ArrayList<DesktopV2ParamSet>(psCount)
+        for (i in 0 until psCount) {
+            if (pos + 3 > end) return null
+            val nalType = u8(bytes, pos)
+            val nalLen = u16be(bytes, pos + 1)
+            pos += 3
+            if (nalLen == 0 || pos + nalLen > end) return null
+            val nalData = bytes.substring(pos, pos + nalLen).toByteArray()
+            pos += nalLen
+            paramSets.add(DesktopV2ParamSet(nalType = nalType, data = nalData))
+        }
+        if (pos != end) return null
+
+        return DesktopV2CodecConfig(
+            codecStr = codecStr,
+            description = description,
+            paramSets = paramSets,
+        )
+    }
+
     /**
      * Parses a V2 CodecConfig payload:
      *   [codecStrLen:u8][codecStr:utf8][descLen:u16be][description:bytes][psCount:u8]
@@ -240,7 +293,7 @@ object DesktopV2Wire {
         val descLen = u16be(raw, pos)
         pos += 2
         if (pos + descLen > end) return null
-        val description = if (descLen > 0) raw.copyOfRange(pos, pos + descLen) else ByteArray(0)
+        val description = if (descLen > 0) raw.copyOfRange(pos, pos + descLen) else EMPTY_BYTES
         pos += descLen
 
         if (pos + 1 > end) return null
@@ -276,41 +329,81 @@ object DesktopV2Wire {
         config: DesktopV2CodecConfig,
         isHevc: Boolean,
     ): Pair<ByteArray, ByteArray?>? {
-        val startCode = byteArrayOf(0x00, 0x00, 0x00, 0x01)
+        val paramSets = config.paramSets
         return if (isHevc) {
-            val vps = config.paramSets.filter { it.nalType == 32 }
-            val sps = config.paramSets.filter { it.nalType == 33 }
-            val pps = config.paramSets.filter { it.nalType == 34 }
-            if (vps.isEmpty() || sps.isEmpty() || pps.isEmpty()) return null
-            val ordered = vps + sps + pps
-            val csd0 = ByteArray(ordered.sumOf { 4 + it.data.size })
-            var pos = 0
-            for (ps in ordered) {
-                System.arraycopy(startCode, 0, csd0, pos, 4)
-                pos += 4
-                System.arraycopy(ps.data, 0, csd0, pos, ps.data.size)
-                pos += ps.data.size
+            var vpsSize = 0
+            var spsSize = 0
+            var ppsSize = 0
+            for (i in 0 until paramSets.size) {
+                val ps = paramSets[i]
+                when (ps.nalType) {
+                    32 -> vpsSize += 4 + ps.data.size
+                    33 -> spsSize += 4 + ps.data.size
+                    34 -> ppsSize += 4 + ps.data.size
+                }
+            }
+            if (vpsSize == 0 || spsSize == 0 || ppsSize == 0) return null
+            val csd0 = ByteArray(vpsSize + spsSize + ppsSize)
+            var vpsPos = 0
+            var spsPos = vpsSize
+            var ppsPos = vpsSize + spsSize
+            for (i in 0 until paramSets.size) {
+                val ps = paramSets[i]
+                val data = ps.data
+                when (ps.nalType) {
+                    32 -> {
+                        System.arraycopy(ANNEX_B_START_CODE, 0, csd0, vpsPos, 4)
+                        vpsPos += 4
+                        System.arraycopy(data, 0, csd0, vpsPos, data.size)
+                        vpsPos += data.size
+                    }
+                    33 -> {
+                        System.arraycopy(ANNEX_B_START_CODE, 0, csd0, spsPos, 4)
+                        spsPos += 4
+                        System.arraycopy(data, 0, csd0, spsPos, data.size)
+                        spsPos += data.size
+                    }
+                    34 -> {
+                        System.arraycopy(ANNEX_B_START_CODE, 0, csd0, ppsPos, 4)
+                        ppsPos += 4
+                        System.arraycopy(data, 0, csd0, ppsPos, data.size)
+                        ppsPos += data.size
+                    }
+                }
             }
             csd0 to null
         } else {
-            val sps = config.paramSets.filter { it.nalType == 7 }
-            val pps = config.paramSets.filter { it.nalType == 8 }
-            if (sps.isEmpty() || pps.isEmpty()) return null
-            val csd0 = ByteArray(sps.sumOf { 4 + it.data.size })
-            var pos = 0
-            for (ps in sps) {
-                System.arraycopy(startCode, 0, csd0, pos, 4)
-                pos += 4
-                System.arraycopy(ps.data, 0, csd0, pos, ps.data.size)
-                pos += ps.data.size
+            var spsSize = 0
+            var ppsSize = 0
+            for (i in 0 until paramSets.size) {
+                val ps = paramSets[i]
+                when (ps.nalType) {
+                    7 -> spsSize += 4 + ps.data.size
+                    8 -> ppsSize += 4 + ps.data.size
+                }
             }
-            val csd1 = ByteArray(pps.sumOf { 4 + it.data.size })
-            pos = 0
-            for (ps in pps) {
-                System.arraycopy(startCode, 0, csd1, pos, 4)
-                pos += 4
-                System.arraycopy(ps.data, 0, csd1, pos, ps.data.size)
-                pos += ps.data.size
+            if (spsSize == 0 || ppsSize == 0) return null
+            val csd0 = ByteArray(spsSize)
+            val csd1 = ByteArray(ppsSize)
+            var spsPos = 0
+            var ppsPos = 0
+            for (i in 0 until paramSets.size) {
+                val ps = paramSets[i]
+                val data = ps.data
+                when (ps.nalType) {
+                    7 -> {
+                        System.arraycopy(ANNEX_B_START_CODE, 0, csd0, spsPos, 4)
+                        spsPos += 4
+                        System.arraycopy(data, 0, csd0, spsPos, data.size)
+                        spsPos += data.size
+                    }
+                    8 -> {
+                        System.arraycopy(ANNEX_B_START_CODE, 0, csd1, ppsPos, 4)
+                        ppsPos += 4
+                        System.arraycopy(data, 0, csd1, ppsPos, data.size)
+                        ppsPos += data.size
+                    }
+                }
             }
             csd0 to csd1
         }
@@ -349,10 +442,7 @@ object DesktopV2Wire {
                 return -1
             }
             val lenInt = nalLen.toInt()
-            dst.put(0x00.toByte())
-            dst.put(0x00.toByte())
-            dst.put(0x00.toByte())
-            dst.put(0x01.toByte())
+            dst.put(ANNEX_B_START_CODE)
             dup.limit(pos + 4 + lenInt)
             dup.position(pos + 4)
             dst.put(dup)
@@ -394,10 +484,7 @@ object DesktopV2Wire {
                 return -1
             }
             val lenInt = nalLen.toInt()
-            dst.put(0x00.toByte())
-            dst.put(0x00.toByte())
-            dst.put(0x00.toByte())
-            dst.put(0x01.toByte())
+            dst.put(ANNEX_B_START_CODE)
             dst.put(src, pos + 4, lenInt)
             pos += 4 + lenInt
             count += 1

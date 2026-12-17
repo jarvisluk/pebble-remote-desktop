@@ -14,13 +14,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
 	"github.com/jarvisluk/pebble-kit/desktop"
@@ -86,55 +86,51 @@ func (g *flightGroup[V]) Do(key string, fn func() (V, error)) (V, error) {
 	return c.val, c.err
 }
 
-func fnPointer(fn any) uintptr {
-	if fn == nil {
-		return 0
-	}
-	v := reflect.ValueOf(fn)
-	if v.Kind() != reflect.Func || v.IsNil() {
-		return 0
-	}
-	return v.Pointer()
+// funcPtr returns a stable non-zero identity pointer for a non-nil function
+// variable without interface boxing or reflect.ValueOf overhead.
+func funcPtr[F any](fn *F) uintptr {
+	return *(*uintptr)(unsafe.Pointer(fn))
 }
 
 func (s *Server) permissionsFnPtr() uintptr {
 	if s.permissionsFn == nil {
 		return 0
 	}
-	return fnPointer(s.permissionsFn)
+	return funcPtr(&s.permissionsFn)
 }
 
 func (s *Server) listPermissionsFnPtr() uintptr {
 	if s.listPermissionsFn == nil {
 		return 0
 	}
-	return fnPointer(s.listPermissionsFn)
+	return funcPtr(&s.listPermissionsFn)
 }
 
 func (s *Server) displaysFnPtr() uintptr {
 	if s.displaysFn == nil {
 		return 0
 	}
-	return fnPointer(s.displaysFn)
+	return funcPtr(&s.displaysFn)
 }
 
 func (s *Server) frameFnPtr() uintptr {
 	if s.frameFn == nil {
 		return 0
 	}
-	return fnPointer(s.frameFn)
+	return funcPtr(&s.frameFn)
 }
 
 func (s *Server) lanIPsFnPtr() uintptr {
 	if s.meshPairing == nil || s.meshPairing.lanIPsFn == nil {
 		return 0
 	}
-	return fnPointer(s.meshPairing.lanIPsFn)
+	return funcPtr(&s.meshPairing.lanIPsFn)
 }
 
 type cachedLocalPerms struct {
 	resp      *desktop.PermissionsResponse
 	summary   PermissionsSummary
+	localJSON []byte
 	expiresAt int64
 	fnPtr     uintptr
 }
@@ -267,6 +263,8 @@ type Server struct {
 	hostname             string
 	dataDir              string
 	listenAddr           string
+	listenPortSource     string
+	listenPort           string
 	startedAt              time.Time
 	localSessionToken      string
 	localSessionTokenBytes []byte
@@ -380,13 +378,17 @@ func New(cfg Config) *Server {
 	})
 	healthJSON = append(healthJSON, '\n')
 
+	listenAddr := strings.TrimSpace(cfg.ListenAddr)
+	listenPort := extractPortFast(listenAddr)
 	localToken := generateLocalSessionToken()
 	s := &Server{
 		version:                version,
 		nodeID:                 nodeID,
 		hostname:               hostname,
 		dataDir:                strings.TrimSpace(cfg.DataDir),
-		listenAddr:             strings.TrimSpace(cfg.ListenAddr),
+		listenAddr:             listenAddr,
+		listenPortSource:       listenAddr,
+		listenPort:             listenPort,
 		startedAt:              time.Now().UTC(),
 		localSessionToken:      localToken,
 		localSessionTokenBytes: []byte(localToken),
@@ -785,8 +787,8 @@ func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
 		return out
 	}
 	var out PermissionsSummary
-	if resp, err := s.inspectLocalPermissions(ctx); err == nil && resp != nil {
-		out = permissionsSummaryFromResponse(resp)
+	if snap, err := s.inspectLocalPermissionsCached(ctx); err == nil && snap != nil {
+		out = snap.summary
 	} else {
 		out = permissionsSummaryFromResponse(nil)
 	}
@@ -863,14 +865,6 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
-var streamingAPIPathSubstrings = [...]string{
-	"/events",
-	"/stream",
-	"/video",
-	"/audio",
-	"/ws",
-}
-
 func asciiContainsFold(s, substr string) bool {
 	n := len(substr)
 	if n == 0 {
@@ -909,22 +903,54 @@ func isStreamingAPIPath(r *http.Request) bool {
 	if r == nil {
 		return true
 	}
+	p := r.URL.Path
+	if !strings.HasPrefix(p, "/api/") {
+		return true
+	}
 	if upg := headerFirstFast(r.Header, "Upgrade"); upg != "" && strings.EqualFold(upg, "websocket") {
 		return true
 	}
 	if accept := headerFirstFast(r.Header, "Accept"); accept != "" && asciiContainsFold(accept, "text/event-stream") {
 		return true
 	}
-	p := r.URL.Path
-	if !strings.HasPrefix(p, "/api/") {
-		return true
-	}
-	for _, sub := range streamingAPIPathSubstrings {
-		if strings.Contains(p, sub) {
-			return true
+	// Single-pass segment scan over p[4:] (starts with '/'), avoiding 6 repeated full-string scans.
+	rest := p[4:]
+	for i := 0; i < len(rest); i++ {
+		if rest[i] != '/' {
+			continue
+		}
+		tail := rest[i+1:]
+		if len(tail) < 2 {
+			continue
+		}
+		switch tail[0] {
+		case 'e':
+			if strings.HasPrefix(tail, "events") {
+				return true
+			}
+		case 's':
+			if strings.HasPrefix(tail, "stream") {
+				return true
+			}
+		case 'v':
+			if strings.HasPrefix(tail, "video") {
+				return true
+			}
+		case 'a':
+			if strings.HasPrefix(tail, "audio") {
+				return true
+			}
+		case 'w':
+			if strings.HasPrefix(tail, "ws") {
+				return true
+			}
+		case 'd':
+			if strings.HasPrefix(tail, "desktop/v2/control") {
+				return true
+			}
 		}
 	}
-	return strings.Contains(p, "/desktop/v2/control")
+	return false
 }
 
 var statusRecorderPool = sync.Pool{

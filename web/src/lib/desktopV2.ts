@@ -333,6 +333,7 @@ export class V2WebCodecsDecoder {
   private activeWidth = 0;
   private activeHeight = 0;
   private activeDescription: Uint8Array | null = null;
+  private lastRawConfigPayload: Uint8Array | null = null;
   private waitingForKey = true;
   private lastEpoch = -1;
   private closed = false;
@@ -378,6 +379,31 @@ export class V2WebCodecsDecoder {
       this.callbacks.onError(err instanceof Error ? err.message : 'Failed to initialize VideoDecoder');
       return null;
     }
+  }
+
+  /**
+   * Synchronous zero-allocation fast path for periodic identical MSG_CODEC_CONFIG
+   * packets: returns true when the incoming raw payload and header dimensions match
+   * the already-configured decoder, updating streamEpoch in place without allocating
+   * a Promise, header snapshot, or TextDecoder string.
+   */
+  matchesActiveConfig(header: V2FrameHeader, payload: Uint8Array): boolean {
+    if (
+      this.closed ||
+      !this.configured ||
+      !this.decoder ||
+      this.decoder.state !== 'configured' ||
+      this.activeWidth !== header.width ||
+      this.activeHeight !== header.height ||
+      !bytesEqual(this.lastRawConfigPayload, payload)
+    ) {
+      return false;
+    }
+    if (header.streamEpoch !== this.lastEpoch) {
+      this.lastEpoch = header.streamEpoch;
+      this.waitingForKey = true;
+    }
+    return true;
   }
 
   async configure(header: V2FrameHeader, payload: Uint8Array): Promise<boolean> {
@@ -443,6 +469,7 @@ export class V2WebCodecsDecoder {
       this.activeWidth = header.width;
       this.activeHeight = header.height;
       this.activeDescription = ownedDescription;
+      this.lastRawConfigPayload = payload.slice();
       this.waitingForKey = true;
       this.lastEpoch = header.streamEpoch;
       return true;
@@ -503,6 +530,7 @@ export class V2WebCodecsDecoder {
     this.activeWidth = 0;
     this.activeHeight = 0;
     this.activeDescription = null;
+    this.lastRawConfigPayload = null;
     const dec = this.decoder;
     this.decoder = null;
     if (dec) {

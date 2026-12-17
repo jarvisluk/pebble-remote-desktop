@@ -36,12 +36,20 @@ const (
 	wsProxyKeepaliveInterval = 20 * time.Second
 	wsProxyPingTimeout       = 10 * time.Second
 	wsProxyPLIMinInterval    = 250 * time.Millisecond
+	wsProxySmallInitBufBytes   = 2 * 1024
+	wsProxySmallMaxPooledBytes = 16 * 1024
 )
 
 var (
-	wsFrameBufPool = sync.Pool{
+	wsVideoFrameBufPool = sync.Pool{
 		New: func() any {
 			return bytes.NewBuffer(make([]byte, 0, wsProxyInitBufBytes))
+		},
+	}
+
+	wsSmallFrameBufPool = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, wsProxySmallInitBufBytes))
 		},
 	}
 
@@ -66,27 +74,50 @@ func (d *wsWriteDeadline) expired(nowUnixNano int64) bool {
 }
 
 func acquireWSFrameBuf() *bytes.Buffer {
-	buf := wsFrameBufPool.Get().(*bytes.Buffer)
+	buf := wsVideoFrameBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	return buf
+}
+
+func acquireWSSmallFrameBuf() *bytes.Buffer {
+	buf := wsSmallFrameBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func acquireWSFrameBufForKind(kind wsProxyStreamKind) *bytes.Buffer {
+	if kind == wsProxyKindControl || kind == wsProxyKindAudio {
+		return acquireWSSmallFrameBuf()
+	}
+	return acquireWSFrameBuf()
 }
 
 func releaseWSFrameBuf(buf *bytes.Buffer) {
 	if buf == nil {
 		return
 	}
-	if buf.Cap() <= wsProxyMaxPooledBytes {
+	capBytes := buf.Cap()
+	if capBytes <= wsProxySmallMaxPooledBytes {
 		buf.Reset()
-		wsFrameBufPool.Put(buf)
+		wsSmallFrameBufPool.Put(buf)
+		return
+	}
+	if capBytes <= wsProxyMaxPooledBytes {
+		buf.Reset()
+		wsVideoFrameBufPool.Put(buf)
 	}
 }
 
 func readWSMessagePooled(ctx context.Context, conn *websocket.Conn) (websocket.MessageType, *bytes.Buffer, error) {
+	return readWSMessagePooledForKind(ctx, conn, wsProxyKindVideo)
+}
+
+func readWSMessagePooledForKind(ctx context.Context, conn *websocket.Conn, kind wsProxyStreamKind) (websocket.MessageType, *bytes.Buffer, error) {
 	msgType, reader, err := conn.Reader(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
-	buf := acquireWSFrameBuf()
+	buf := acquireWSFrameBufForKind(kind)
 	if _, copyErr := buf.ReadFrom(reader); copyErr != nil {
 		releaseWSFrameBuf(buf)
 		return 0, nil, copyErr
@@ -556,13 +587,26 @@ func isSameOriginWSRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	rawOrigin := strings.TrimSpace(r.Header.Get("Origin"))
+	rawOrigin := ""
+	if vals := r.Header["Origin"]; len(vals) > 0 {
+		rawOrigin = trimASCIIWhitespaceBridge(vals[0])
+	}
 	if rawOrigin == "" {
 		return true
 	}
-	reqHost := strings.TrimSpace(r.Host)
+	reqHost := trimASCIIWhitespaceBridge(r.Host)
 	if reqHost == "" {
 		return false
+	}
+	// Zero-alloc fast path for exact same-origin match (e.g. "http://127.0.0.1:18790" == r.Host).
+	if r.TLS == nil {
+		if len(rawOrigin) == 7+len(reqHost) && strings.HasPrefix(rawOrigin, "http://") && rawOrigin[7:] == reqHost {
+			return true
+		}
+	} else {
+		if len(rawOrigin) == 8+len(reqHost) && strings.HasPrefix(rawOrigin, "https://") && rawOrigin[8:] == reqHost {
+			return true
+		}
 	}
 	u, err := url.Parse(rawOrigin)
 	if err != nil {
@@ -600,12 +644,12 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		return err
 	}
 
-	upHeaders := http.Header{}
-	if c.token != "" {
-		upHeaders.Set("Authorization", "Bearer "+c.token)
+	upHeaders := make(http.Header, 8)
+	if len(c.authHeaderSlice) > 0 {
+		upHeaders["Authorization"] = c.authHeaderSlice
 	}
-	upHeaders.Set(DesktopProxyHopHeader, "1")
-	upHeaders.Set("Origin", c.baseURL)
+	upHeaders[DesktopProxyHopHeader] = c.hopHeaderSlice
+	upHeaders["Origin"] = c.originHeaderSlice
 	for _, hdr := range []string{"X-Pebble-Client", "X-Pebble-Client-Id", "X-Pebble-Protocol", "User-Agent"} {
 		if val := strings.TrimSpace(r.Header.Get(hdr)); val != "" {
 			upHeaders.Set(hdr, val)
@@ -695,7 +739,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		if !lastPLINano.CompareAndSwap(prev, now) {
 			return
 		}
-		buf := acquireWSFrameBuf()
+		buf := acquireWSSmallFrameBuf()
 		_, _ = buf.Write(pliRequestPayload)
 		upQ.Enqueue(websocket.MessageText, buf)
 	}
@@ -723,7 +767,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		defer wg.Done()
 		defer downQ.MarkEOF()
 		for {
-			msgType, buf, err := readWSMessagePooled(sessionCtx, upstreamConn)
+			msgType, buf, err := readWSMessagePooledForKind(sessionCtx, upstreamConn, kind)
 			if err != nil {
 				return
 			}
@@ -784,7 +828,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		defer wg.Done()
 		defer shutdown()
 		for {
-			msgType, buf, err := readWSMessagePooled(sessionCtx, clientConn)
+			msgType, buf, err := readWSMessagePooledForKind(sessionCtx, clientConn, wsProxyKindControl)
 			if err != nil {
 				return
 			}

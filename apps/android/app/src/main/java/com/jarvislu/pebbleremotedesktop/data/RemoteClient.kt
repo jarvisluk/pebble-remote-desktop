@@ -837,9 +837,8 @@ class RemoteClient(
                         val header = DesktopV2Wire.parseHeader(bytes) ?: return
                         when (header.msgType) {
                             DesktopV2Wire.MSG_CODEC_CONFIG -> {
-                                val raw = bytes.toByteArray()
                                 val cfg = DesktopV2Wire.parseCodecConfig(
-                                    raw,
+                                    bytes,
                                     offset = DesktopV2Wire.HEADER_SIZE,
                                     length = header.payloadLen.toInt(),
                                 ) ?: return

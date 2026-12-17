@@ -137,7 +137,8 @@ func (req *PendingJoinRequest) signalResolvedLocked() {
 }
 
 type peerAuthEntry struct {
-	peerID string
+	peerID       string
+	principalAny any
 }
 
 type joinRateShard struct {
@@ -517,7 +518,10 @@ func (st *meshPairingStore) rebuildTokenIndexLocked() {
 		}
 		var key [32]byte
 		if n, err := hex.Decode(key[:], []byte(p.SessionTokenHash)); err == nil && n == 32 {
-			idx[key] = peerAuthEntry{peerID: p.ID}
+			idx[key] = peerAuthEntry{
+				peerID:       p.ID,
+				principalAny: authPrincipal{IsHost: false, PeerID: p.ID},
+			}
 		}
 	}
 	st.tokenIndex.Store(&idx)
@@ -771,20 +775,36 @@ func (st *meshPairingStore) snapshotPeersLocked() []MeshPeer {
 	return out
 }
 
-func (st *meshPairingStore) validateSessionTokenPeer(token string) (string, bool) {
+func (st *meshPairingStore) validateSessionTokenEntry(token string) (peerAuthEntry, bool) {
 	key, ok := hashSessionTokenBytes(token)
 	if !ok {
-		return "", false
+		return peerAuthEntry{}, false
 	}
 	idxPtr := st.tokenIndex.Load()
 	if idxPtr == nil {
-		return "", false
+		return peerAuthEntry{}, false
 	}
 	entry, found := (*idxPtr)[key]
 	if !found {
+		return peerAuthEntry{}, false
+	}
+	return entry, true
+}
+
+func (st *meshPairingStore) validateSessionTokenPeer(token string) (string, bool) {
+	entry, ok := st.validateSessionTokenEntry(token)
+	if !ok {
 		return "", false
 	}
 	return entry.peerID, true
+}
+
+func (st *meshPairingStore) validateSessionTokenPrincipal(token string) (any, bool) {
+	entry, ok := st.validateSessionTokenEntry(token)
+	if !ok {
+		return nil, false
+	}
+	return entry.principalAny, true
 }
 
 func (st *meshPairingStore) validateSessionToken(token string) bool {
@@ -852,15 +872,39 @@ func generateSASCode() (string, error) {
 	}
 }
 
+// extractPortFast extracts the port from a host:port, [ipv6]:port, or :port
+// string without allocating net.AddrError when no port is present.
+func extractPortFast(addr string) string {
+	addr = trimASCIIWhitespace(addr)
+	if addr == "" {
+		return ""
+	}
+	colon := strings.LastIndexByte(addr, ':')
+	if colon < 0 {
+		return ""
+	}
+	if addr[0] == '[' {
+		if colon == 0 || addr[colon-1] != ']' {
+			return ""
+		}
+	} else if strings.IndexByte(addr[:colon], ':') >= 0 {
+		return ""
+	}
+	return trimASCIIWhitespace(addr[colon+1:])
+}
+
 func (s *Server) resolveHostPort(r *http.Request) string {
-	if addr := strings.TrimSpace(s.listenAddr); addr != "" {
-		if _, port, err := net.SplitHostPort(addr); err == nil && strings.TrimSpace(port) != "" {
-			return strings.TrimSpace(port)
+	if s.listenAddr != "" {
+		if s.listenAddr == s.listenPortSource && s.listenPort != "" {
+			return s.listenPort
+		}
+		if port := extractPortFast(s.listenAddr); port != "" {
+			return port
 		}
 	}
-	if r != nil && strings.TrimSpace(r.Host) != "" {
-		if _, port, err := net.SplitHostPort(strings.TrimSpace(r.Host)); err == nil && strings.TrimSpace(port) != "" {
-			return strings.TrimSpace(port)
+	if r != nil && r.Host != "" {
+		if port := extractPortFast(r.Host); port != "" {
+			return port
 		}
 	}
 	return defaultMeshPairingPort

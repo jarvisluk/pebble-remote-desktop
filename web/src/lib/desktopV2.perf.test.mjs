@@ -19,6 +19,7 @@ import {
   parseV2CodecConfigView,
   parseV2Frame,
   parseV2FrameInto,
+  V2WebCodecsDecoder,
 } from './desktopV2.ts';
 import { formatLogTime, formatShortTime } from './timeFormat.ts';
 
@@ -378,4 +379,99 @@ test('R9: parseV2CodecConfigView avoids description copy and outperforms parseV2
     `[WEB BENCH R9] parseV2CodecConfigView (${N}): before=${legacyMs.toFixed(2)}ms after=${fastMs.toFixed(2)}ms speedup=${(legacyMs / fastMs).toFixed(2)}x`
   );
   assert.ok(fastMs < legacyMs, 'zero-copy parseV2CodecConfigView should beat slice-copying parseV2CodecConfig');
+});
+
+test('R10: V2WebCodecsDecoder.matchesActiveConfig short-circuits identical MSG_CODEC_CONFIG synchronously', async () => {
+  const origVideoDecoder = globalThis.VideoDecoder;
+  let configureCalls = 0;
+  let isSupportedCalls = 0;
+
+  class MockVideoDecoder {
+    state = 'unconfigured';
+    decodeQueueSize = 0;
+    static async isConfigSupported() {
+      isSupportedCalls++;
+      return { supported: true };
+    }
+    configure() {
+      configureCalls++;
+      this.state = 'configured';
+    }
+    decode() {}
+    close() {
+      this.state = 'closed';
+    }
+  }
+
+  globalThis.VideoDecoder = MockVideoDecoder;
+  try {
+    const codec = new TextEncoder().encode('hvc1.1.6.L120.90');
+    const desc = new Uint8Array(128);
+    for (let i = 0; i < desc.length; i++) desc[i] = (i * 7) & 0xff;
+    const payload = new Uint8Array(1 + codec.length + 2 + desc.length);
+    payload[0] = codec.length;
+    payload.set(codec, 1);
+    payload[1 + codec.length] = (desc.length >> 8) & 0xff;
+    payload[2 + codec.length] = desc.length & 0xff;
+    payload.set(desc, 3 + codec.length);
+
+    const header = createV2FrameHeader();
+    header.width = 2560;
+    header.height = 1440;
+    header.streamEpoch = 1;
+
+    const dec = new V2WebCodecsDecoder({
+      onFrame: () => {},
+      onError: (msg) => assert.fail(`unexpected error: ${msg}`),
+    });
+
+    assert.equal(dec.matchesActiveConfig(header, payload), false);
+    const ok = await dec.configure({ ...header }, payload);
+    assert.equal(ok, true);
+    assert.equal(configureCalls, 1);
+    assert.equal(isSupportedCalls, 1);
+
+    // Identical config matches synchronously with zero IPC or decoder resets
+    assert.equal(dec.matchesActiveConfig(header, payload), true);
+    // Epoch bump still matches synchronously
+    header.streamEpoch = 2;
+    assert.equal(dec.matchesActiveConfig(header, payload), true);
+    // Dimension change invalidates match
+    header.width = 1920;
+    assert.equal(dec.matchesActiveConfig(header, payload), false);
+    header.width = 2560;
+    // Payload byte change invalidates match
+    const modified = payload.slice();
+    modified[modified.length - 1] ^= 0xff;
+    assert.equal(dec.matchesActiveConfig(header, modified), false);
+
+    // Benchmark synchronous matchesActiveConfig vs legacy async dec.configure({ ...header }, payload)
+    const N = 50_000;
+    let sink = 0;
+    for (let i = 0; i < 2_000; i++) {
+      if (await dec.configure({ ...header }, payload)) sink++;
+      if (dec.matchesActiveConfig(header, payload)) sink++;
+    }
+
+    const t0 = performance.now();
+    for (let i = 0; i < N; i++) {
+      if (await dec.configure({ ...header }, payload)) sink++;
+    }
+    const beforeMs = performance.now() - t0;
+
+    const t1 = performance.now();
+    for (let i = 0; i < N; i++) {
+      if (dec.matchesActiveConfig(header, payload)) sink++;
+    }
+    const afterMs = performance.now() - t1;
+
+    assert.ok(sink > 0);
+    console.log(
+      `[WEB BENCH R10] matchesActiveConfig (${N}): before=${beforeMs.toFixed(2)}ms after=${afterMs.toFixed(2)}ms speedup=${(beforeMs / afterMs).toFixed(2)}x`
+    );
+    assert.ok(afterMs < beforeMs, 'synchronous matchesActiveConfig should beat async configure({ ...header }, payload)');
+    dec.close();
+  } finally {
+    globalThis.VideoDecoder = origVideoDecoder;
+  }
 });

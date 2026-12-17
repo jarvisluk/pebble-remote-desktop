@@ -318,6 +318,18 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
     private var lastFreezeMs: Int = 0
     private var hasRenderedFirstFrame: Bool = false
 
+    // Decode-queue-only telemetry batch accumulators (flushed under statsLock at <=4 Hz
+    // or on discrete state transitions, cutting lock acquisitions ~15x at 60fps)
+    private var pendingDecodedFrames: UInt64 = 0
+    private var pendingWindowFrames: Int = 0
+    private var pendingWindowBytes: Int64 = 0
+    private var pendingLastDecodedAt: TimeInterval = 0
+    private var pendingMaxFreezeMs: Int = 0
+    private var lastStatsFlushAt: TimeInterval = 0
+    private var decodeQueueHasFirstFrame: Bool = false
+    private var decodeQueueLastFrameAt: TimeInterval = 0
+    private var decodeQueueStreamingActive: Bool = false
+
     // Callbacks (invoked sparingly on discrete state transitions only, never per frame)
     var onFirstFrameRendered: ((_ width: Int, _ height: Int, _ codec: DesktopV2Codec) -> Void)?
     var onDimensionsChanged: ((_ width: Int, _ height: Int) -> Void)?
@@ -396,6 +408,15 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             self.lastSyncedDropped = 0
             self.lastSyncedPLIs = 0
             self.lastSyncedFlushes = 0
+            self.pendingDecodedFrames = 0
+            self.pendingWindowFrames = 0
+            self.pendingWindowBytes = 0
+            self.pendingLastDecodedAt = 0
+            self.pendingMaxFreezeMs = 0
+            self.lastStatsFlushAt = 0
+            self.decodeQueueHasFirstFrame = false
+            self.decodeQueueLastFrameAt = 0
+            self.decodeQueueStreamingActive = false
             self.flushLayerLocked(removeImage: removeImage)
 
             self.statsLock.lock()
@@ -584,36 +605,67 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
         let flushes = lagGuard.catchupFlushes
         let lagStatsDirty = (dropped != lastSyncedDropped || plis != lastSyncedPLIs || flushes != lastSyncedFlushes)
 
-        statsLock.lock()
-        if dimsChanged {
-            videoWidth = w
-            videoHeight = h
-        }
-        if lagStatsDirty {
-            droppedFramesTotal = dropped
-            pliRequestsTotal = plis
-            catchupFlushesTotal = flushes
-            lastSyncedDropped = dropped
-            lastSyncedPLIs = plis
-            lastSyncedFlushes = flushes
-        }
-        let prevDecoded = lastDecodedAt
-        decodedFramesTotal &+= 1
-        windowFrames += 1
-        windowBytes += Int64(payload.count)
-        lastDecodedAt = now
-        // Record a decode freeze only when we were actively streaming (>10fps) and hit a sudden gap
-        if prevDecoded > 0 && currentFPS >= 10.0 {
+        // Accumulate steady-state counters on decodeQueue without touching statsLock.
+        let prevDecoded = decodeQueueLastFrameAt
+        decodeQueueLastFrameAt = now
+        pendingDecodedFrames &+= 1
+        pendingWindowFrames += 1
+        pendingWindowBytes += Int64(payload.count)
+        pendingLastDecodedAt = now
+        if prevDecoded > 0 && decodeQueueStreamingActive {
             let gapMs = Int((now - prevDecoded) * 1000.0)
             if gapMs >= 400 && gapMs <= 2500 {
-                lastFreezeMs = max(lastFreezeMs, gapMs)
+                pendingMaxFreezeMs = max(pendingMaxFreezeMs, gapMs)
             }
         }
-        if !hasRenderedFirstFrame {
-            hasRenderedFirstFrame = true
-            shouldNotifyFirstFrame = true
+
+        let isFirstFrame = !decodeQueueHasFirstFrame
+        if isFirstFrame {
+            decodeQueueHasFirstFrame = true
         }
-        statsLock.unlock()
+
+        // Flush batched telemetry under statsLock at <=4 Hz (every 250ms) or immediately
+        // on first frame, dimension change, lag event, or detected freeze spike.
+        let shouldFlushStats = isFirstFrame
+            || dimsChanged
+            || lagStatsDirty
+            || pendingMaxFreezeMs > 0
+            || (now - lastStatsFlushAt) >= 0.25
+
+        if shouldFlushStats {
+            statsLock.lock()
+            if dimsChanged {
+                videoWidth = w
+                videoHeight = h
+            }
+            if lagStatsDirty {
+                droppedFramesTotal = dropped
+                pliRequestsTotal = plis
+                catchupFlushesTotal = flushes
+                lastSyncedDropped = dropped
+                lastSyncedPLIs = plis
+                lastSyncedFlushes = flushes
+            }
+            decodedFramesTotal &+= pendingDecodedFrames
+            windowFrames += pendingWindowFrames
+            windowBytes += pendingWindowBytes
+            lastDecodedAt = pendingLastDecodedAt
+            if pendingMaxFreezeMs > 0 {
+                lastFreezeMs = max(lastFreezeMs, pendingMaxFreezeMs)
+            }
+            if !hasRenderedFirstFrame {
+                hasRenderedFirstFrame = true
+                shouldNotifyFirstFrame = true
+            }
+            decodeQueueStreamingActive = currentFPS >= 10.0
+            statsLock.unlock()
+
+            pendingDecodedFrames = 0
+            pendingWindowFrames = 0
+            pendingWindowBytes = 0
+            pendingMaxFreezeMs = 0
+            lastStatsFlushAt = now
+        }
 
         if dimsChanged {
             onDimensionsChanged?(w, h)

@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
@@ -607,9 +608,15 @@ func (s *Server) inspectLocalPermissionsCached(ctx context.Context) (*cachedLoca
 			return nil, nil
 		}
 		cloned := cloneLocalPermissionsResponse(resp)
+		normalized := normalizePermissionsResponse(cloned, "local")
+		var localJSON []byte
+		if encoded, mErr := json.Marshal(normalized); mErr == nil {
+			localJSON = append(encoded, '\n')
+		}
 		snap := &cachedLocalPerms{
 			resp:      cloned,
 			summary:   permissionsSummaryFromResponse(cloned),
+			localJSON: localJSON,
 			expiresAt: time.Now().Add(localPermsCacheTTL).UnixNano(),
 			fnPtr:     fnPtr,
 		}
@@ -725,13 +732,137 @@ func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID
 	return nil, localErr
 }
 
+type frameQueryParams struct {
+	target   string
+	maxWidth int
+	quality  int
+	display  string
+}
+
+// parseFrameQueryParams extracts target, maxWidth/maxDim, quality, and display
+// in a single zero-allocation scan over rawQuery.
+func parseFrameQueryParams(rawQuery string, defaultMaxWidth, defaultQuality int) frameQueryParams {
+	out := frameQueryParams{
+		maxWidth: defaultMaxWidth,
+		quality:  defaultQuality,
+	}
+	if rawQuery == "" {
+		return out
+	}
+	var (
+		hasTarget   bool
+		hasMaxWidth bool
+		hasMaxDim   bool
+		hasQuality  bool
+		hasDisplay  bool
+		maxDimRaw   string
+	)
+	for len(rawQuery) > 0 {
+		var pair string
+		if amp := strings.IndexByte(rawQuery, '&'); amp >= 0 {
+			pair = rawQuery[:amp]
+			rawQuery = rawQuery[amp+1:]
+		} else {
+			pair = rawQuery
+			rawQuery = ""
+		}
+		if pair == "" {
+			continue
+		}
+		k := pair
+		v := ""
+		if eq := strings.IndexByte(pair, '='); eq >= 0 {
+			k = pair[:eq]
+			v = pair[eq+1:]
+		}
+		if strings.IndexAny(k, "%+") >= 0 {
+			if unesc, err := url.QueryUnescape(k); err == nil {
+				k = unesc
+			}
+		}
+		switch k {
+		case "target":
+			if !hasTarget {
+				hasTarget = true
+				if strings.IndexAny(v, "%+") >= 0 {
+					if unesc, err := url.QueryUnescape(v); err == nil {
+						v = unesc
+					}
+				}
+				out.target = trimASCIIWhitespace(v)
+			}
+		case "maxWidth":
+			if !hasMaxWidth {
+				hasMaxWidth = true
+				if strings.IndexAny(v, "%+") >= 0 {
+					if unesc, err := url.QueryUnescape(v); err == nil {
+						v = unesc
+					}
+				}
+				if raw := trimASCIIWhitespace(v); raw != "" {
+					if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+						if parsed < 320 {
+							parsed = 320
+						} else if parsed > 3840 {
+							parsed = 3840
+						}
+						out.maxWidth = parsed
+					}
+				}
+			}
+		case "maxDim":
+			if !hasMaxDim {
+				hasMaxDim = true
+				if strings.IndexAny(v, "%+") >= 0 {
+					if unesc, err := url.QueryUnescape(v); err == nil {
+						v = unesc
+					}
+				}
+				maxDimRaw = trimASCIIWhitespace(v)
+			}
+		case "quality":
+			if !hasQuality {
+				hasQuality = true
+				if strings.IndexAny(v, "%+") >= 0 {
+					if unesc, err := url.QueryUnescape(v); err == nil {
+						v = unesc
+					}
+				}
+				out.quality = parseQualityParam(v, defaultQuality)
+			}
+		case "display":
+			if !hasDisplay {
+				hasDisplay = true
+				if strings.IndexAny(v, "%+") >= 0 {
+					if unesc, err := url.QueryUnescape(v); err == nil {
+						v = unesc
+					}
+				}
+				out.display = trimASCIIWhitespace(v)
+			}
+		}
+	}
+	if !hasMaxWidth && maxDimRaw != "" {
+		if parsed, err := strconv.Atoi(maxDimRaw); err == nil && parsed > 0 {
+			if parsed < 320 {
+				parsed = 320
+			} else if parsed > 3840 {
+				parsed = 3840
+			}
+			out.maxWidth = parsed
+		}
+	}
+	return out
+}
+
 func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerViewPolicy(w, r) {
 		return
 	}
-	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
-	maxWidth := parseMaxWidthParam(r, 1440)
-	quality := parseQualityParam(queryParamFast(r.URL.RawQuery, "quality"), 75)
+	params := parseFrameQueryParams(r.URL.RawQuery, 1440, 75)
+	target := params.target
+	maxWidth := params.maxWidth
+	quality := params.quality
 	hasHop := hasDesktopProxyHop(r)
 
 	normTarget := target
@@ -740,7 +871,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	}
 	windowID := ""
 	if !isRemoteDesktopTarget(target) {
-		if d := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "display")); d != "" && d != "main" && d != "primary" && d != "0" {
+		if d := params.display; d != "" && d != "main" && d != "primary" && d != "0" {
 			windowID = d
 		}
 	}
@@ -951,10 +1082,18 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	resp, err := s.inspectLocalPermissions(r.Context())
+	snap, err := s.inspectLocalPermissionsCached(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if snap != nil && len(snap.localJSON) > 0 && target == "local" {
+		writePreEncodedJSON(w, http.StatusOK, snap.localJSON)
+		return
+	}
+	var resp *desktop.PermissionsResponse
+	if snap != nil {
+		resp = snap.resp
 	}
 	writeJSON(w, http.StatusOK, normalizePermissionsResponse(resp, target))
 }

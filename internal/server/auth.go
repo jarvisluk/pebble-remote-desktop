@@ -542,8 +542,8 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		if !hasToken {
 			token = extractRequestToken(r)
 		}
-		if peerID, ok := s.meshPairing.validateSessionTokenPeer(token); ok {
-			ctx := withAuthPrincipal(r.Context(), authPrincipal{IsHost: false, PeerID: peerID})
+		if principalAny, ok := s.meshPairing.validateSessionTokenPrincipal(token); ok {
+			ctx := context.WithValue(r.Context(), authPrincipalContextKey{}, principalAny)
 			if isStrictAuthRequest(r) {
 				ctx = context.WithValue(ctx, verifiedTokenHashCtxKey{}, hashSessionToken(token))
 			}

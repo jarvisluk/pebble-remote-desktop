@@ -274,11 +274,28 @@ type lastDaemonFrameEntry struct {
 	entry cachedDaemonFrame
 }
 
+type lastPermsEntry struct {
+	target string
+	entry  cachedPermsEntry
+}
+
+type lastVaultEntry struct {
+	key   string
+	entry cachedVaultResponse
+}
+
 var (
 	defaultVaultContentTypeHeader = []string{"application/json; charset=utf-8"}
+	jsonAcceptHeader              = []string{"application/json"}
+	jsonContentTypeHeader         = []string{"application/json"}
 	jpegAcceptHeader              = []string{"image/jpeg"}
 	desktopProxyCallPool          = sync.Pool{
 		New: func() any { return &desktopProxyCall{} },
+	}
+	jsonReadBufPool = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, 4096))
+		},
 	}
 )
 
@@ -300,6 +317,7 @@ type PebbleDaemonClient struct {
 
 	permsMu     sync.RWMutex
 	permsCache  map[string]cachedPermsEntry
+	lastPerms   atomic.Pointer[lastPermsEntry]
 	permsFlight flightGroup[*desktop.PermissionsResponse]
 
 	peersCache      atomic.Pointer[cachedPeersEntry]
@@ -308,6 +326,7 @@ type PebbleDaemonClient struct {
 
 	vaultMu     sync.RWMutex
 	vaultCache  map[string]cachedVaultResponse
+	lastVault   atomic.Pointer[lastVaultEntry]
 	vaultFlight flightGroup[cachedVaultResponse]
 
 	vaultStatusCache  atomic.Pointer[cachedVaultStatusEntry]
@@ -492,8 +511,8 @@ func (c *PebbleDaemonClient) refreshPing(ctx context.Context) (bool, error) {
 		if err != nil {
 			return false, nil
 		}
-		if c.token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.token)
+		if len(c.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = c.authHeaderSlice
 		}
 		resp, err := c.httpClient.Do(req)
 		ok := false
@@ -1079,6 +1098,7 @@ func (c *PebbleDaemonClient) InvalidateVaultCache() {
 		return
 	}
 	c.vaultStatusCache.Store(nil)
+	c.lastVault.Store(nil)
 	c.vaultMu.Lock()
 	c.vaultCache = nil
 	c.vaultMu.Unlock()
@@ -1143,9 +1163,14 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 			cacheKey += "?" + r.URL.RawQuery
 		}
 		now := time.Now().UnixNano()
+		if last := c.lastVault.Load(); last != nil && last.key == cacheKey && now < last.entry.expiresAt {
+			writeCachedVaultResponse(w, last.entry)
+			return nil
+		}
 		c.vaultMu.RLock()
 		if entry, ok := c.vaultCache[cacheKey]; ok && now < entry.expiresAt {
 			c.vaultMu.RUnlock()
+			c.lastVault.Store(&lastVaultEntry{key: cacheKey, entry: entry})
 			writeCachedVaultResponse(w, entry)
 			return nil
 		}
@@ -1163,8 +1188,8 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 			if accept != "" {
 				upReq.Header.Set("Accept", accept)
 			}
-			if c.token != "" {
-				upReq.Header.Set("Authorization", "Bearer "+c.token)
+			if len(c.authHeaderSlice) > 0 {
+				upReq.Header["Authorization"] = c.authHeaderSlice
 			}
 
 			resp, err := c.httpClient.Do(upReq)
@@ -1221,6 +1246,7 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 				}
 				c.vaultCache[cacheKey] = res
 				c.vaultMu.Unlock()
+				c.lastVault.Store(&lastVaultEntry{key: cacheKey, entry: res})
 			}
 			return res, nil
 		})
@@ -1273,8 +1299,8 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 	if accept := strings.TrimSpace(r.Header.Get("Accept")); accept != "" {
 		upReq.Header.Set("Accept", accept)
 	}
-	if c.token != "" {
-		upReq.Header.Set("Authorization", "Bearer "+c.token)
+	if len(c.authHeaderSlice) > 0 {
+		upReq.Header["Authorization"] = c.authHeaderSlice
 	}
 
 	resp, err := c.httpClient.Do(upReq)
@@ -1371,8 +1397,8 @@ func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (ma
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if len(c.authHeaderSlice) > 0 {
+		req.Header["Authorization"] = c.authHeaderSlice
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -1565,6 +1591,7 @@ func (c *PebbleDaemonClient) InvalidateDesktopPermissionsCache(target string) {
 		return
 	}
 	target = strings.TrimSpace(target)
+	c.lastPerms.Store(nil)
 	c.permsMu.Lock()
 	if target == "" {
 		c.permsCache = nil
@@ -1586,9 +1613,13 @@ func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target
 	}
 
 	now := time.Now().UnixNano()
+	if last := c.lastPerms.Load(); last != nil && last.target == target && now < last.entry.expiresAt {
+		return clonePermissionsResponse(last.entry.resp), nil
+	}
 	c.permsMu.RLock()
 	if entry, ok := c.permsCache[target]; ok && now < entry.expiresAt {
 		c.permsMu.RUnlock()
+		c.lastPerms.Store(&lastPermsEntry{target: target, entry: entry})
 		return clonePermissionsResponse(entry.resp), nil
 	}
 	c.permsMu.RUnlock()
@@ -1605,9 +1636,9 @@ func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 		}
-		req.Header.Set("Accept", "application/json")
-		if c.token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header["Accept"] = jsonAcceptHeader
+		if len(c.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = c.authHeaderSlice
 		}
 
 		resp, err := c.httpClient.Do(req)
@@ -1634,15 +1665,17 @@ func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target
 			out.Items = []desktop.PermissionItem{}
 		}
 
+		entry := cachedPermsEntry{
+			resp:      &out,
+			expiresAt: time.Now().Add(daemonPermsCacheTTL).UnixNano(),
+		}
 		c.permsMu.Lock()
 		if c.permsCache == nil {
 			c.permsCache = make(map[string]cachedPermsEntry, 4)
 		}
-		c.permsCache[target] = cachedPermsEntry{
-			resp:      &out,
-			expiresAt: time.Now().Add(daemonPermsCacheTTL).UnixNano(),
-		}
+		c.permsCache[target] = entry
 		c.permsMu.Unlock()
+		c.lastPerms.Store(&lastPermsEntry{target: target, entry: entry})
 		return &out, nil
 	})
 	if err != nil {
@@ -1681,10 +1714,10 @@ func (c *PebbleDaemonClient) RequestDesktopPermission(ctx context.Context, targe
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header["Content-Type"] = jsonContentTypeHeader
+	req.Header["Accept"] = jsonAcceptHeader
+	if len(c.authHeaderSlice) > 0 {
+		req.Header["Authorization"] = c.authHeaderSlice
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -1733,9 +1766,9 @@ func (c *PebbleDaemonClient) getJSON(ctx context.Context, path string, dst any) 
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
-	req.Header.Set("Accept", "application/json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header["Accept"] = jsonAcceptHeader
+	if len(c.authHeaderSlice) > 0 {
+		req.Header["Authorization"] = c.authHeaderSlice
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -1747,7 +1780,22 @@ func (c *PebbleDaemonClient) getJSON(ctx context.Context, path string, dst any) 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("bridge: pebble daemon %s returned status %d", path, resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)).Decode(dst); err != nil {
+	buf := jsonReadBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
+	if readErr != nil {
+		if buf.Cap() <= 256*1024 {
+			buf.Reset()
+			jsonReadBufPool.Put(buf)
+		}
+		return fmt.Errorf("bridge: read %s response: %w", path, readErr)
+	}
+	err = json.Unmarshal(buf.Bytes(), dst)
+	if buf.Cap() <= 256*1024 {
+		buf.Reset()
+		jsonReadBufPool.Put(buf)
+	}
+	if err != nil {
 		return fmt.Errorf("bridge: decode %s response: %w", path, err)
 	}
 	return nil

@@ -126,6 +126,60 @@ func (p *DesktopContextProber) ProbeFocus(ctx context.Context, req autofill.Cont
 	return fc, nil
 }
 
+func trimASCIIWhitespaceBridge(s string) string {
+	start := 0
+	for start < len(s) {
+		c := s[start]
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			break
+		}
+		start++
+	}
+	end := len(s)
+	for end > start {
+		c := s[end-1]
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			break
+		}
+		end--
+	}
+	return s[start:end]
+}
+
+func asciiContainsFoldBridge(s, substr string) bool {
+	n := len(substr)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			a := s[i+j]
+			b := substr[j]
+			if a == b {
+				continue
+			}
+			if a >= 'A' && a <= 'Z' {
+				a += 'a' - 'A'
+			}
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if a != b {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 func applySnapshotToFocus(fc *autofill.FocusContext, snap *desktop.AXSnapshotResult, includeURL, includeAX bool) {
 	if fc == nil || snap == nil {
 		return
@@ -138,26 +192,23 @@ func applySnapshotToFocus(fc *autofill.FocusContext, snap *desktop.AXSnapshotRes
 		}
 
 		if needURL {
-			val := strings.TrimSpace(ref.Value)
+			val := trimASCIIWhitespaceBridge(ref.Value)
 			if val != "" {
 				if looksLikeURL(val) {
 					fc.URL = val
-				} else {
-					nameLower := strings.ToLower(strings.TrimSpace(ref.Name))
-					if strings.Contains(nameLower, "address") || strings.Contains(nameLower, "url") {
-						fc.URL = val
-					}
+				} else if asciiContainsFoldBridge(ref.Name, "address") || asciiContainsFoldBridge(ref.Name, "url") {
+					fc.URL = val
 				}
 			}
 		}
 
 		if needAX {
-			roleLower := strings.ToLower(strings.TrimSpace(ref.Role))
-			if strings.Contains(roleLower, "securetextfield") || strings.Contains(roleLower, "password") {
+			role := trimASCIIWhitespaceBridge(ref.Role)
+			if asciiContainsFoldBridge(role, "securetextfield") || asciiContainsFoldBridge(role, "password") {
 				fc.FocusedRole = ref.Role
 				fc.FocusedLabel = ref.Name
 				fc.IsSecureField = true
-			} else if fc.FocusedRole == "" && (roleLower == "axtextfield" || roleLower == "axtextarea" || roleLower == "axcombobox") {
+			} else if fc.FocusedRole == "" && (strings.EqualFold(role, "axtextfield") || strings.EqualFold(role, "axtextarea") || strings.EqualFold(role, "axcombobox")) {
 				fc.FocusedRole = ref.Role
 				fc.FocusedLabel = ref.Name
 			}
@@ -166,7 +217,7 @@ func applySnapshotToFocus(fc *autofill.FocusContext, snap *desktop.AXSnapshotRes
 }
 
 func looksLikeURL(s string) bool {
-	s = strings.TrimSpace(s)
+	s = trimASCIIWhitespaceBridge(s)
 	return (len(s) >= 8 && strings.EqualFold(s[:8], "https://")) ||
 		(len(s) >= 7 && strings.EqualFold(s[:7], "http://"))
 }
