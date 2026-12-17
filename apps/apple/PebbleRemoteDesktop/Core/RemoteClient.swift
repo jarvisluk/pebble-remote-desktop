@@ -806,6 +806,52 @@ final class RemoteClient: ObservableObject {
         applyPairedPeers(remaining)
     }
 
+    /// Leaves the current mesh network: notifies the connected host via `POST /api/mesh/leave`
+    /// (best-effort if the host is unreachable), disconnects active streams, clears all saved
+    /// hosts, Keychain session tokens, and cached peer state, and returns to onboarding.
+    func leaveNetwork() async {
+        struct LeaveRequest: Encodable {
+            var scope: String = "network"
+        }
+        struct LeaveResponse: Decodable {
+            var ok: Bool?
+        }
+
+        if hasConfiguredHost {
+            let _: LeaveResponse? = try? await requestJSON(
+                method: "POST",
+                path: "/api/mesh/leave",
+                body: LeaveRequest()
+            )
+        }
+
+        disconnect()
+
+        for host in savedHosts {
+            keychain.deleteSessionToken(for: host.url)
+        }
+        if !hostURLString.isEmpty {
+            keychain.deleteSessionToken(for: hostURLString)
+        }
+        keychain.deleteSessionToken(for: nil)
+
+        savedHosts = []
+        hostURLString = ""
+        hostInfo = nil
+        hostDiagnostics = nil
+        pairedPeers = []
+        meshPeers = []
+        vaultItems = []
+        activeDesktopTarget = nil
+        activeComputerName = ""
+        connectionError = nil
+        settingsSyncNotice = nil
+
+        UserDefaults.standard.removeObject(forKey: Self.hostURLDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: Self.savedHostsDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: Self.cachedMeshPeersDefaultsKey)
+    }
+
     /// Fetches a live 16:9 screen thumbnail for a single Mesh target (`local` or `peer.desktopTarget`)
     /// via `GET /api/desktop/frame?target=<desktopTarget>&quality=65`.
     func fetchPeerThumbnail(peerID: String, desktopTarget: String, quality: Int = 65) async -> Data? {

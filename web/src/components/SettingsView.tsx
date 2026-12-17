@@ -20,6 +20,7 @@ interface SettingsViewProps {
   onChangeLocale: (next: Locale) => void;
   onSettingsUpdated: (next: HostSettings) => void;
   onRequestPermissions: () => void;
+  onLeaveNetwork: () => Promise<void>;
   onRefreshAll: () => void;
   onToast: (title: string, body?: string, variant?: 'ok' | 'error' | 'info') => void;
 }
@@ -43,11 +44,14 @@ export function SettingsView({
   onChangeLocale,
   onSettingsUpdated,
   onRequestPermissions,
+  onLeaveNetwork,
   onRefreshAll,
   onToast,
 }: SettingsViewProps) {
   const [diag, setDiag] = useState<DiagnosticsResponse | null>(null);
   const [patching, setPatching] = useState(false);
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const [leaving, setLeaving] = useState(false);
 
   const loadDiagnostics = useCallback(async () => {
     try {
@@ -74,6 +78,24 @@ export function SettingsView({
       onToast(t('settingsHostPrefs'), err instanceof Error ? err.message : 'Update failed', 'error');
     } finally {
       setPatching(false);
+    }
+  };
+
+  const handleConfirmLeave = async () => {
+    setLeaving(true);
+    try {
+      await onLeaveNetwork();
+      setShowLeaveConfirm(false);
+      onToast(t('meshLeaveSuccess'), undefined, 'info');
+      loadDiagnostics();
+    } catch (err) {
+      onToast(
+        t('meshLeaveFailed'),
+        err instanceof Error ? err.message : t('meshLeaveFailed'),
+        'error'
+      );
+    } finally {
+      setLeaving(false);
     }
   };
 
@@ -394,6 +416,70 @@ export function SettingsView({
               </div>
             </div>
           </section>
+        )}
+
+        {/* Network & Membership */}
+        <section className="card">
+          <div className="section-header">
+            <h2 className="section-title">{t('settingsNetwork')}</h2>
+          </div>
+
+          <div className="setting-row">
+            <div className="setting-info">
+              <span className="setting-label">{t('meshLeaveTitle')}</span>
+              <span className="setting-desc">{t('meshLeaveDesc')}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={leaving}
+              onClick={() => setShowLeaveConfirm(true)}
+            >
+              {leaving ? t('meshLeaveLeaving') : t('meshLeaveAction')}
+            </button>
+          </div>
+        </section>
+
+        {showLeaveConfirm && (
+          <div
+            className="modal-backdrop"
+            onClick={() => {
+              if (!leaving) setShowLeaveConfirm(false);
+            }}
+          >
+            <div
+              className="modal-panel"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="leave-network-modal-title"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="modal-header">
+                <h2 id="leave-network-modal-title" className="modal-title">
+                  {t('meshLeaveConfirmTitle')}
+                </h2>
+              </div>
+              <p className="setting-desc">{t('meshLeaveConfirmDesc')}</p>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={leaving}
+                  onClick={() => setShowLeaveConfirm(false)}
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={leaving}
+                  onClick={handleConfirmLeave}
+                >
+                  {leaving ? t('meshLeaveLeaving') : t('meshLeaveConfirmAction')}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

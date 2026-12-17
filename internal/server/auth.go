@@ -102,6 +102,10 @@ func extractRequestToken(r *http.Request) string {
 	return ""
 }
 
+func isStrictAuthRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/mesh/leave"
+}
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isLoopbackRemoteAddr(r.RemoteAddr) {
@@ -112,7 +116,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !s.meshPairing.hasEnforcedTokens() && isPrivateLANRemoteAddr(r.RemoteAddr) {
+		if !isStrictAuthRequest(r) && !s.meshPairing.hasEnforcedTokens() && isPrivateLANRemoteAddr(r.RemoteAddr) {
 			next.ServeHTTP(w, r)
 			return
 		}

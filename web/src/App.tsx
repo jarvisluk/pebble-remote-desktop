@@ -17,6 +17,7 @@ import {
   apiJson,
   buildEventSourceUrl,
   cleanPeerName,
+  setSessionToken,
   setUnauthorizedHandler,
 } from './lib/api';
 import type {
@@ -26,6 +27,7 @@ import type {
   HostInfo,
   HostSettings,
   Locale,
+  MeshLeaveResponse,
   MeshPeer,
   NavRoute,
   PermissionsSummary,
@@ -185,6 +187,13 @@ export function App() {
       es.addEventListener('peers_updated', () => {
         loadBootstrap();
       });
+      es.addEventListener('mesh_left', () => {
+        setSessionToken('');
+        setPeers([]);
+        setDesktopTarget('local');
+        navigate('hosts');
+        loadBootstrap();
+      });
       es.addEventListener('vault_changed', () => {
         setVaultRefreshSignal((n) => n + 1);
         loadBootstrap();
@@ -235,6 +244,19 @@ export function App() {
     },
     [navigate]
   );
+
+  const handleLeaveNetwork = useCallback(async () => {
+    await apiJson<MeshLeaveResponse>('/api/mesh/leave', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    setSessionToken('');
+    setPeers([]);
+    setDesktopTarget('local');
+    setDesktopLabel('Local Device');
+    navigate('hosts');
+    await loadBootstrap();
+  }, [loadBootstrap, navigate]);
 
   if (authRequired) {
     return (
@@ -358,6 +380,7 @@ export function App() {
             onChangeLocale={setLocale}
             onSettingsUpdated={setSettings}
             onRequestPermissions={handleRequestPermissions}
+            onLeaveNetwork={handleLeaveNetwork}
             onRefreshAll={loadBootstrap}
             onToast={pushToast}
           />

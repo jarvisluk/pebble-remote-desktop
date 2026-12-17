@@ -261,16 +261,26 @@ func (st *meshPairingStore) validateSessionToken(token string) bool {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	matched := 0
-	for _, p := range st.peers {
+	key, _ := st.findPeerByTokenHashLocked(candidate)
+	return key != ""
+}
+
+func (st *meshPairingStore) findPeerByTokenHashLocked(candidate string) (string, *MeshPeer) {
+	if candidate == "" {
+		return "", nil
+	}
+	var matchedKey string
+	var matchedPeer *MeshPeer
+	for k, p := range st.peers {
 		if p == nil || p.SessionTokenHash == "" {
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(p.SessionTokenHash)) == 1 {
-			matched = 1
+			matchedKey = k
+			matchedPeer = p
 		}
 	}
-	return matched == 1
+	return matchedKey, matchedPeer
 }
 
 func (s *Server) resolveHostPort(r *http.Request) string {
@@ -792,5 +802,113 @@ func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
+	})
+}
+
+func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
+	token := extractRequestToken(r)
+	isLoopback := isLoopbackRemoteAddr(r.RemoteAddr)
+	if !isLoopback && !s.meshPairing.validateSessionToken(token) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error": "authentication required to leave network",
+			"code":  "unauthorized",
+		})
+		return
+	}
+
+	var body struct {
+		Scope string `json:"scope"`
+	}
+	if err := decodeJSON(r, &body, true); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "invalid json body",
+			"code":  "invalid_json",
+		})
+		return
+	}
+
+	scope := strings.ToLower(strings.TrimSpace(body.Scope))
+	if scope == "" {
+		scope = "network"
+	}
+	if scope != "network" && scope != "self" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "invalid scope: must be network or self",
+			"code":  "invalid_scope",
+		})
+		return
+	}
+
+	nowStr := s.meshPairing.now().Format(time.RFC3339)
+
+	if scope == "self" {
+		tokenHash := hashSessionToken(token)
+		s.meshPairing.mu.Lock()
+		targetKey, removed := s.meshPairing.findPeerByTokenHashLocked(tokenHash)
+		if targetKey == "" || removed == nil {
+			s.meshPairing.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "session token required for self leave",
+				"code":  "session_token_required",
+			})
+			return
+		}
+		delete(s.meshPairing.peers, targetKey)
+		if err := s.meshPairing.persistPeersLocked(); err != nil {
+			s.meshPairing.peers[targetKey] = removed
+			s.meshPairing.mu.Unlock()
+			writeError(w, http.StatusInternalServerError, "failed to persist paired peers")
+			return
+		}
+		s.meshPairing.mu.Unlock()
+
+		s.broadcastEvent("peers_updated", map[string]any{
+			"reason": "peer_left",
+			"peerId": targetKey,
+		})
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                  true,
+			"scope":               "self",
+			"clearedPeers":        1,
+			"clearedInvites":      0,
+			"disconnectedStreams": 0,
+			"leftAt":              nowStr,
+		})
+		return
+	}
+
+	// Full mesh network teardown: clear all paired peers, active invites, and persisted membership state.
+	s.meshPairing.mu.Lock()
+	prevPeers := s.meshPairing.peers
+	prevInvites := s.meshPairing.invites
+	clearedPeers := len(prevPeers)
+	clearedInvites := len(prevInvites)
+
+	s.meshPairing.peers = make(map[string]*MeshPeer)
+	s.meshPairing.invites = make(map[string]*MeshInvite)
+	if err := s.meshPairing.persistPeersLocked(); err != nil {
+		s.meshPairing.peers = prevPeers
+		s.meshPairing.invites = prevInvites
+		s.meshPairing.mu.Unlock()
+		writeError(w, http.StatusInternalServerError, "failed to clear persisted network state")
+		return
+	}
+	s.meshPairing.mu.Unlock()
+
+	s.clearFrameCache()
+	disconnectedStreams := s.disconnectActiveStreams()
+	sseDisconnected := s.broadcastEventAndDisconnect("mesh_left", map[string]any{
+		"reason": "network_left",
+		"leftAt": nowStr,
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                  true,
+		"scope":               "network",
+		"clearedPeers":        clearedPeers,
+		"clearedInvites":      clearedInvites,
+		"disconnectedStreams": disconnectedStreams + sseDisconnected,
+		"leftAt":              nowStr,
 	})
 }

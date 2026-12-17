@@ -8,6 +8,8 @@ struct SettingsView: View {
     @State private var hostPendingDelete: SavedHost? = nil
     @State private var peerPendingRevoke: MeshPeer? = nil
     @State private var revokingPeerID: String? = nil
+    @State private var showLeaveNetworkConfirm: Bool = false
+    @State private var isLeavingNetwork: Bool = false
     @State private var requestingPermissionID: String? = nil
     @State private var actionError: String? = nil
 
@@ -64,7 +66,10 @@ struct SettingsView: View {
             // MARK: - Section 5: Appearance, Diagnostics & About
             appearanceDiagnosticsAboutSection
 
-            // MARK: - Section 6: macOS Host & Menu Bar (EmptyView on iOS)
+            // MARK: - Section 6: Network & Membership
+            networkMembershipSection
+
+            // MARK: - Section 7: macOS Host & Menu Bar (EmptyView on iOS)
             PlatformMacHostSettingsSection()
         }
         .formStyle(.grouped)
@@ -114,6 +119,20 @@ struct SettingsView: View {
             }
         } message: { peer in
             Text("Are you sure you want to revoke access for \"\(peer.cleanDisplayName)\"? It will need to scan a new QR code to reconnect.")
+        }
+        .alert(
+            "Leave Network?",
+            isPresented: $showLeaveNetworkConfirm
+        ) {
+            Button("Cancel", role: .cancel) {
+                showLeaveNetworkConfirm = false
+            }
+            Button("Leave", role: .destructive) {
+                showLeaveNetworkConfirm = false
+                Task { await performLeaveNetwork() }
+            }
+        } message: {
+            Text("Leaving disconnects active sessions and clears paired devices and network credentials. You will need to pair again to rejoin.")
         }
     }
 
@@ -424,6 +443,30 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Section 6: Network & Membership
+
+    private var networkMembershipSection: some View {
+        Section {
+            Button(role: .destructive) {
+                showLeaveNetworkConfirm = true
+            } label: {
+                HStack {
+                    Label("Leave Network", systemImage: "rectangle.portrait.and.arrow.right")
+                    Spacer()
+                    if isLeavingNetwork {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .disabled(isLeavingNetwork)
+        } header: {
+            Text("Network & Membership")
+        } footer: {
+            Text("Disconnect active sessions, clear paired devices and saved network credentials.")
+        }
+    }
+
     // MARK: - Bindings & Actions
 
     private func settingBinding<T: Equatable>(_ keyPath: WritableKeyPath<RemoteSettings, T>) -> Binding<T> {
@@ -468,5 +511,12 @@ struct SettingsView: View {
             actionError = error.localizedDescription
         }
         requestingPermissionID = nil
+    }
+
+    private func performLeaveNetwork() async {
+        isLeavingNetwork = true
+        actionError = nil
+        await client.leaveNetwork()
+        isLeavingNetwork = false
     }
 }

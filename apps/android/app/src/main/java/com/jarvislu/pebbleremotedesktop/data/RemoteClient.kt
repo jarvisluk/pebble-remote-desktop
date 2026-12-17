@@ -423,6 +423,10 @@ class RemoteClient(
         return requestJson<MeshRevokeResponse>(baseUrl, "DELETE", "/api/mesh/peers/$enc").ok
     }
 
+    suspend fun leaveMeshNetwork(baseUrl: String = getSavedHostUrl()): Boolean {
+        return requestJson<MeshRevokeResponse>(baseUrl, "POST", "/api/mesh/leave", "{}").ok
+    }
+
     // -------------------------------------------------------------------------
     // Desktop V2 Dual-WebSocket Streaming (`/ws/desktop/v2` + `/ws/desktop/control`)
     // -------------------------------------------------------------------------

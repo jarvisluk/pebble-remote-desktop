@@ -254,6 +254,19 @@ class SecureStorage(
         return remaining
     }
 
+    /**
+     * Clears all saved network/host credentials and membership state while preserving
+     * non-network local device preferences (theme, biometric lock, local peer ID).
+     */
+    fun clearNetworkCredentials() {
+        securePrefs.edit()
+            .remove(KEY_ENC_SESSION_TOKEN)
+            .remove(KEY_ENC_SAVED_HOSTS)
+            .remove(KEY_ACTIVE_HOST_URL)
+            .remove(KEY_MESH_ID)
+            .apply()
+    }
+
     fun isBiometricLockEnabled(): Boolean =
         securePrefs.getBoolean(KEY_LOCAL_BIOMETRIC_LOCK, false)
 

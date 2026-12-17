@@ -226,4 +226,28 @@ class SecureStorageTest {
             BiometricSessionCache.clockMs = { System.currentTimeMillis() }
         }
     }
+
+    @Test
+    fun clearNetworkCredentialsPreservesLocalPreferences() {
+        val securePrefs = InMemorySharedPreferences()
+        val storage = SecureStorage(securePrefs, legacyPrefs = null, cipher = FakeAeadCipher())
+
+        val peerId = storage.getOrCreateLocalPeerId()
+        storage.saveMeshSession("mesh-42", "tok-secret-999")
+        storage.saveActiveHostUrl("http://192.168.1.10:7890")
+        storage.upsertHost(SavedHost(id = "h1", name = "Mac Mini", url = "http://192.168.1.10:7890"))
+        storage.saveLocalSettings(LocalAppSettings(defaultFps = 60, requireBiometricLock = true, themeMode = "dark"))
+
+        storage.clearNetworkCredentials()
+
+        assertEquals("", storage.getSessionToken())
+        assertEquals("", storage.getMeshId())
+        assertEquals("", storage.getActiveHostUrl())
+        assertTrue(storage.getSavedHosts().isEmpty())
+        // Local preferences and stable peer ID must remain intact
+        assertEquals(peerId, storage.getOrCreateLocalPeerId())
+        assertEquals(60, storage.getLocalSettings().defaultFps)
+        assertTrue(storage.getLocalSettings().requireBiometricLock)
+        assertEquals("dark", storage.getLocalSettings().themeMode)
+    }
 }

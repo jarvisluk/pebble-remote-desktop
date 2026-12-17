@@ -11,8 +11,9 @@ import (
 const defaultSSEHeartbeatInterval = 20 * time.Second
 
 type sseEvent struct {
-	Event string
-	Data  []byte
+	Event      string
+	Data       []byte
+	Disconnect bool
 }
 
 type eventBroker struct {
@@ -41,20 +42,30 @@ func (b *eventBroker) subscribe() (chan sseEvent, func()) {
 }
 
 func (b *eventBroker) publish(eventType string, payload any) {
+	b.publishInternal(eventType, payload, false)
+}
+
+func (b *eventBroker) publishAndDisconnect(eventType string, payload any) int {
+	return b.publishInternal(eventType, payload, true)
+}
+
+func (b *eventBroker) publishInternal(eventType string, payload any, disconnect bool) int {
 	if b == nil {
-		return
+		return 0
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		data = []byte("{}")
 	}
 	ev := sseEvent{
-		Event: eventType,
-		Data:  data,
+		Event:      eventType,
+		Data:       data,
+		Disconnect: disconnect,
 	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	count := len(b.subscribers)
 	for ch := range b.subscribers {
 		select {
 		case ch <- ev:
@@ -62,6 +73,7 @@ func (b *eventBroker) publish(eventType string, payload any) {
 			// Drop for slow consumers so publishers never block.
 		}
 	}
+	return count
 }
 
 func (s *Server) broadcastEvent(eventType string, payload any) {
@@ -69,6 +81,13 @@ func (s *Server) broadcastEvent(eventType string, payload any) {
 		return
 	}
 	s.events.publish(eventType, payload)
+}
+
+func (s *Server) broadcastEventAndDisconnect(eventType string, payload any) int {
+	if s.events == nil {
+		return 0
+	}
+	return s.events.publishAndDisconnect(eventType, payload)
 }
 
 func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +125,9 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 		case ev := <-ch:
 			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, string(ev.Data))
 			flusher.Flush()
+			if ev.Disconnect {
+				return
+			}
 		case <-ticker.C:
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()

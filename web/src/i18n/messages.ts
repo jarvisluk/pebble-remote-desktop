@@ -181,6 +181,16 @@ const en = {
   diagAuditEvents: 'Audit Events',
   diagLinked: 'Connected',
   diagStandalone: 'Standalone',
+  settingsNetwork: 'Network & Membership',
+  meshLeaveTitle: 'Leave Network',
+  meshLeaveDesc: 'Disconnect active sessions, clear paired devices and saved network credentials.',
+  meshLeaveAction: 'Leave Network',
+  meshLeaveConfirmTitle: 'Leave Network?',
+  meshLeaveConfirmDesc: 'Leaving disconnects active sessions and clears paired devices and network credentials. You will need to pair again to rejoin.',
+  meshLeaveConfirmAction: 'Leave',
+  meshLeaveLeaving: 'Leaving…',
+  meshLeaveSuccess: 'Left network',
+  meshLeaveFailed: 'Failed to leave network',
 } as const;
 
 const zhCN: Record<keyof typeof en, string> = {
@@ -364,6 +374,16 @@ const zhCN: Record<keyof typeof en, string> = {
   diagAuditEvents: '审计事件',
   diagLinked: '已联动',
   diagStandalone: '独立模式',
+  settingsNetwork: '网络与成员',
+  meshLeaveTitle: '退出网络',
+  meshLeaveDesc: '断开当前会话，清除已配对设备与保存的网络凭据。',
+  meshLeaveAction: '退出网络',
+  meshLeaveConfirmTitle: '确认退出网络？',
+  meshLeaveConfirmDesc: '退出后将断开当前会话，并清除已配对设备与网络凭据，重新加入需要再次配对。',
+  meshLeaveConfirmAction: '确认退出',
+  meshLeaveLeaving: '正在退出…',
+  meshLeaveSuccess: '已退出网络',
+  meshLeaveFailed: '退出网络失败',
 };
 
 export type MessageKey = keyof typeof en;
