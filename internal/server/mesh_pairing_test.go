@@ -638,3 +638,105 @@ func TestMeshPeersMergedWithPebbleDaemon(t *testing.T) {
 		t.Fatalf("expected 3 merged peers in /api/mesh/invites, got %d", len(invListResp.Peers))
 	}
 }
+
+func TestMeshInviteIncludesMeshIDAndSizeAndPullEnrollEndToEnd(t *testing.T) {
+	// Host 1: existing Mesh (Computer 1 + Phone).
+	srv1 := New(Config{
+		Version:     "0.1.0",
+		NodeID:      "node_host1",
+		Hostname:    "Mac Mini",
+		OwnerAuthFn: allowTestOwnerAuth,
+	})
+	ts1 := httptest.NewServer(hostTestHandler(srv1))
+	defer ts1.Close()
+	srv1.listenAddr = strings.TrimPrefix(ts1.URL, "http://")
+
+	// Host 2: standalone brand-new computer.
+	srv2 := New(Config{
+		Version:     "0.1.0",
+		NodeID:      "node_host2",
+		Hostname:    "MacBook Air",
+		OwnerAuthFn: allowTestOwnerAuth,
+	})
+	ts2 := httptest.NewServer(hostTestHandler(srv2))
+	defer ts2.Close()
+	srv2.listenAddr = strings.TrimPrefix(ts2.URL, "http://")
+
+	// Step 1: Host 2 creates its unified QR invite (standalone => size=1).
+	inv2Rec := doJSON(t, hostTestHandler(srv2), http.MethodPost, "/api/mesh/invites", map[string]any{})
+	if inv2Rec.Code != http.StatusCreated {
+		t.Fatalf("host2 invite status = %d: %s", inv2Rec.Code, inv2Rec.Body.String())
+	}
+	var inv2Resp struct {
+		Invite MeshInvite `json:"invite"`
+	}
+	if err := json.Unmarshal(inv2Rec.Body.Bytes(), &inv2Resp); err != nil {
+		t.Fatalf("unmarshal inv2: %v", err)
+	}
+	if inv2Resp.Invite.MeshID == "" || inv2Resp.Invite.MeshSize != 1 {
+		t.Fatalf("expected standalone meshSize=1 & non-empty meshId, got %+v", inv2Resp.Invite)
+	}
+	u2, err := url.Parse(inv2Resp.Invite.URI)
+	if err != nil {
+		t.Fatalf("parse inv2 uri: %v", err)
+	}
+	if u2.Query().Get("mesh") != inv2Resp.Invite.MeshID || u2.Query().Get("size") != "1" {
+		t.Fatalf("unexpected mesh/size query params in %q", inv2Resp.Invite.URI)
+	}
+	tok2 := u2.Query().Get("token")
+
+	// Step 2: Phone (authenticated to Host 1) mints a single-use pullEnroll invite on Host 1.
+	inv1Rec := doJSON(t, hostTestHandler(srv1), http.MethodPost, "/api/mesh/invites", map[string]any{
+		"pullEnroll": true,
+	})
+	if inv1Rec.Code != http.StatusCreated {
+		t.Fatalf("host1 pullEnroll invite status = %d: %s", inv1Rec.Code, inv1Rec.Body.String())
+	}
+	var inv1Resp struct {
+		Invite MeshInvite `json:"invite"`
+	}
+	if err := json.Unmarshal(inv1Rec.Body.Bytes(), &inv1Resp); err != nil {
+		t.Fatalf("unmarshal inv1: %v", err)
+	}
+	// Replace host in URI with live httptest server URL for local test transport.
+	u1, _ := url.Parse(inv1Resp.Invite.URI)
+	q1 := u1.Query()
+	q1.Set("host", ts1.URL)
+	u1.RawQuery = q1.Encode()
+	pullInviteURI := u1.String()
+
+	// Step 3: Phone sends pull-enroll request to Host 2, and Host 2 approves with OS auth.
+	bs := completeApprovedJoin(t, srv2, "192.168.1.99:5000", map[string]any{
+		"inviteId":        inv2Resp.Invite.ID,
+		"token":           tok2,
+		"deviceName":      "Jarvis iPhone",
+		"os":              "ios",
+		"arch":            "arm64",
+		"peerId":          "ios_phone_pull",
+		"direction":       "pull",
+		"targetMeshId":    inv1Resp.Invite.MeshID,
+		"targetMeshName":  "Mac Mini",
+		"targetHostUrl":   ts1.URL,
+		"targetInviteUri": pullInviteURI,
+	})
+	if bs.Direction != "pull" || bs.MeshID != inv1Resp.Invite.MeshID {
+		t.Fatalf("unexpected pull bootstrap: %+v (want meshId=%s)", bs, inv1Resp.Invite.MeshID)
+	}
+
+	// Step 4: Verify Host 1 now lists Host 2 as a paired peer (so meshSize is now 2!).
+	peers1Rec := doJSON(t, hostTestHandler(srv1), http.MethodGet, "/api/mesh/peers", nil)
+	var peers1Resp struct {
+		Peers []MeshPeer `json:"peers"`
+	}
+	_ = json.Unmarshal(peers1Rec.Body.Bytes(), &peers1Resp)
+	foundHost2 := false
+	for _, p := range peers1Resp.Peers {
+		if p.PeerID == "node_host2" && p.DeviceName == "MacBook Air" {
+			foundHost2 = true
+			break
+		}
+	}
+	if !foundHost2 {
+		t.Fatalf("expected Host 2 to be registered on Host 1 after pull-enroll, got peers: %+v", peers1Resp.Peers)
+	}
+}

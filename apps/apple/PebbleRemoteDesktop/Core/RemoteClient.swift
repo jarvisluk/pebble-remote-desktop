@@ -1020,13 +1020,135 @@ final class RemoteClient: ObservableObject {
 
     // MARK: - Mesh QR Pairing API
 
-    func createMeshInvite() async throws -> MeshInvite {
+    var currentMeshID: String {
+        if let mid = activeInvite?.meshId, !mid.isEmpty {
+            return mid
+        }
+        return ""
+    }
+
+    var currentMeshSize: Int {
+        guard hasConfiguredHost else { return 1 }
+        // Count unique known peers + self (at least 2 when connected to a remote host or paired with peers).
+        let peerCount = max(meshPeers.count, pairedPeers.count)
+        if peerCount > 1 {
+            return peerCount
+        }
+        return isLocalHostLoopback ? max(1, peerCount + 1) : max(2, peerCount + 1)
+    }
+
+    func createMeshInvite(pullEnroll: Bool = false) async throws -> MeshInvite {
         struct InviteWrapper: Decodable {
             var invite: MeshInvite
         }
-        let wrapper: InviteWrapper = try await requestJSON(method: "POST", path: "/api/mesh/invites")
-        activeInvite = wrapper.invite
+        struct InviteBody: Encodable {
+            var pullEnroll: Bool
+        }
+        let wrapper: InviteWrapper
+        if pullEnroll {
+            wrapper = try await requestJSON(method: "POST", path: "/api/mesh/invites", body: InviteBody(pullEnroll: true))
+        } else {
+            wrapper = try await requestJSON(method: "POST", path: "/api/mesh/invites")
+            activeInvite = wrapper.invite
+        }
         return wrapper.invite
+    }
+
+    /// Pulls a standalone computer into this device's existing Mesh network by minting a single-use
+    /// pull-enroll invite on the current Mesh and requesting approval on the scanned computer.
+    func pullHostIntoCurrentMesh(_ parsed: ParsedPairingURI) async throws -> MeshJoinBootstrap {
+        let targetBase = Self.normalizeBaseURL(parsed.hostUrl)
+        guard !targetBase.isEmpty, let joinURL = URL(string: targetBase + "/api/mesh/join") else {
+            throw RemoteClientError.invalidURL(parsed.hostUrl)
+        }
+
+        let pullInvite = try await createMeshInvite(pullEnroll: true)
+        let myMeshName = hostInfo?.hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? hostInfo!.hostname
+            : (savedHosts.first(where: { $0.url.lowercased() == hostURLString.lowercased() })?.displayName ?? "Pebble Mesh")
+
+        struct PullJoinRequest: Encodable {
+            var inviteId: String
+            var token: String
+            var deviceName: String
+            var os: String
+            var arch: String
+            var peerId: String
+            var direction: String
+            var targetMeshId: String
+            var targetMeshName: String
+            var targetHostUrl: String
+            var targetInviteUri: String
+        }
+        struct JoinOrPollResponse: Decodable {
+            var status: String?
+            var requestId: String?
+            var sasCode: String?
+            var pollNonce: String?
+            var bootstrap: MeshJoinBootstrap?
+        }
+
+        let payload = PullJoinRequest(
+            inviteId: parsed.inviteId,
+            token: parsed.token,
+            deviceName: Self.localDeviceName(),
+            os: Self.localOSName(),
+            arch: Self.localArchName(),
+            peerId: Self.localPeerID(),
+            direction: "pull",
+            targetMeshId: pullInvite.meshId,
+            targetMeshName: myMeshName,
+            targetHostUrl: pullInvite.hostUrl,
+            targetInviteUri: pullInvite.uri
+        )
+
+        var req = URLRequest(url: joinURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONEncoder().encode(payload)
+
+        pendingPairingSASCode = nil
+        defer { pendingPairingSASCode = nil }
+
+        let initial: JoinOrPollResponse = try await executeRequest(req)
+        let bootstrap: MeshJoinBootstrap
+        if initial.status?.lowercased() == "pending",
+           let requestId = initial.requestId, !requestId.isEmpty {
+            guard let pollNonce = initial.pollNonce, !pollNonce.isEmpty else {
+                throw RemoteClientError.invalidResponse
+            }
+            if let sas = initial.sasCode, !sas.isEmpty {
+                pendingPairingSASCode = sas
+                pairingStatusMessage = "Confirm on computer (code: \(sas))"
+            } else {
+                pairingStatusMessage = "Waiting for approval..."
+            }
+            bootstrap = try await pollJoinRequestApproval(
+                hostBaseURL: targetBase,
+                requestId: requestId,
+                pollNonce: pollNonce
+            )
+        } else if let direct = initial.bootstrap {
+            bootstrap = direct
+        } else {
+            throw RemoteClientError.invalidResponse
+        }
+
+        let pulledLabel = !bootstrap.inviterName.isEmpty
+            ? bootstrap.inviterName
+            : (!parsed.hostname.isEmpty ? parsed.hostname : targetBase)
+        upsertSavedHost(url: targetBase, name: pulledLabel)
+        if !bootstrap.sessionToken.isEmpty {
+            keychain.saveSessionToken(bootstrap.sessionToken, for: targetBase)
+        }
+        pairingStatusMessage = "Added \(pulledLabel) to Mesh"
+
+        Task { [weak self] in
+            guard let self else { return }
+            await self.refreshMeshPeers()
+        }
+        return bootstrap
     }
 
     func revokeMeshInvite(id: String) async throws {

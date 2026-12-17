@@ -5,6 +5,8 @@ import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -273,7 +275,7 @@ fun PebbleTheme(
                     surfaceContainer = base.card,
                     surfaceContainerHigh = base.s1,
                     surfaceContainerHighest = base.s2,
-                    outline = base.s2,
+                    outline = base.mute,
                     outlineVariant = base.s2,
                     error = base.danger,
                     onError = Color.White,
@@ -301,7 +303,7 @@ fun PebbleTheme(
                     surfaceContainer = base.card,
                     surfaceContainerHigh = base.s1,
                     surfaceContainerHighest = base.s2,
-                    outline = base.s2,
+                    outline = base.mute,
                     outlineVariant = base.s2,
                     error = base.danger,
                     onError = Color.White,
@@ -343,4 +345,22 @@ fun PebbleTheme(
             content = content,
         )
     }
+}
+
+/**
+ * High-contrast Switch colors for both Dark Mode and Light Mode.
+ * Ensures the checked track and unchecked thumb/border remain clearly legible
+ * against dark card surfaces (#171717 / #1c1c1e) as well as light surfaces.
+ */
+@Composable
+fun pebbleSwitchColors(): SwitchColors {
+    val cs = MaterialTheme.colorScheme
+    return SwitchDefaults.colors(
+        checkedThumbColor = cs.onPrimary,
+        checkedTrackColor = cs.primary,
+        checkedBorderColor = cs.primary,
+        uncheckedThumbColor = cs.onSurfaceVariant,
+        uncheckedTrackColor = cs.surfaceContainerHighest,
+        uncheckedBorderColor = cs.outline,
+    )
 }

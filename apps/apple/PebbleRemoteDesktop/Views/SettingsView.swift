@@ -56,7 +56,14 @@ struct SettingsView: View {
                 DesktopPermissionsSectionView()
             }
 
-            // MARK: - Section 2: Paired Devices
+            // MARK: - Section 2: Mesh QR Pairing & Paired Devices
+            if client.hasConfiguredHost {
+                Section("Pair Device (QR Code)") {
+                    PebbleQRCodeView()
+                        .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                        .listRowBackground(Color.clear)
+                }
+            }
             pairedDevicesSection
 
             // MARK: - Section 3: Desktop & Input
@@ -350,13 +357,15 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Slider(value: $client.trackpadSensitivity, in: 0.5...2.5, step: 0.05)
-                    .tint(PebbleTheme.accent)
+                    .tint(PebbleTheme.mascotPrimary)
             }
             .padding(.vertical, 2)
 
             Toggle("Remote Audio by Default", isOn: settingBinding(\.audioEnabled))
+                .tint(PebbleTheme.success)
 
             Toggle("Privacy Curtain by Default", isOn: settingBinding(\.curtainEnabled))
+                .tint(PebbleTheme.success)
 
             Picker("Shortcut Remapping", selection: $client.defaultKeyRemapMode) {
                 ForEach(DesktopKeyRemapMode.allCases) { mode in
@@ -383,6 +392,7 @@ struct SettingsView: View {
             Toggle(isOn: $client.biometricLockEnabled) {
                 Label("Lock Vault Secrets with \(biometry.displayName)", systemImage: biometry.systemImage)
             }
+            .tint(PebbleTheme.success)
 
             Picker("Auto-Clear Clipboard", selection: settingBinding(\.clipboardClearSeconds)) {
                 ForEach(clipboardClearOptions, id: \.seconds) { opt in

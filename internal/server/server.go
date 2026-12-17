@@ -242,6 +242,9 @@ type Server struct {
 	pebbleClient         *bridge.PebbleDaemonClient
 	uiFS                 fs.FS
 	meshPairing          *meshPairingStore
+	meshProfileMu        sync.Mutex
+	activeMeshID         string
+	activeMeshName       string
 	settings             *settingsStore
 	events               *eventBroker
 	diagLogs             *diaglog.Store
@@ -518,6 +521,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/mesh/join-requests/{id}/approve", s.handleMeshJoinRequestApprove)
 	s.mux.HandleFunc("POST /api/mesh/join-requests/{id}/reject", s.handleMeshJoinRequestReject)
 	s.mux.HandleFunc("POST /api/mesh/leave", s.handleMeshLeave)
+	s.mux.HandleFunc("GET /api/mesh/profiles", s.handleMeshProfilesList)
+	s.mux.HandleFunc("POST /api/mesh/profiles/{meshId}/switch", s.handleMeshProfileSwitch)
 	s.mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
 	s.mux.HandleFunc("GET /api/peers", s.handleMeshPeersList)
 	s.mux.HandleFunc("GET /api/hosts", s.handleMeshPeersList)

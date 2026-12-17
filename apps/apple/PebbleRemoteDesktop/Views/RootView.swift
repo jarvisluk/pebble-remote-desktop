@@ -35,6 +35,7 @@ struct RootView: View {
     @State private var showAutofillSheet = false
     @State private var showAddDeviceSheet = false
     @State private var addDeviceStartScan = false
+    @State private var showPairQRSheet = false
     @State private var resolvingJoinRequestID: String? = nil
     @State private var joinApprovalError: String? = nil
 
@@ -100,6 +101,27 @@ struct RootView: View {
                 }
             )
             .environmentObject(client)
+            .pebblePresentationDragIndicatorVisible()
+        }
+        .sheet(isPresented: $showPairQRSheet) {
+            NavigationStack {
+                ScrollView {
+                    PebbleQRCodeView()
+                        .padding(16)
+                }
+                .background(PebbleTheme.bgPrimary)
+                .navigationTitle("Pair Device")
+                .pebbleNavTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") {
+                            showPairQRSheet = false
+                        }
+                    }
+                }
+            }
+            .environmentObject(client)
+            .frame(minWidth: 360, minHeight: 440)
             .pebblePresentationDragIndicatorVisible()
         }
         .sheet(
@@ -191,10 +213,14 @@ struct RootView: View {
                 .frame(width: 56, height: 56)
 
             VStack(spacing: 4) {
-                Text("Pairing Request")
+                Text(req.direction == "pull" ? "Join Mesh Request" : "Pairing Request")
                     .font(AppFont.font(.title, weight: .bold))
                     .foregroundStyle(PebbleTheme.textPrimary)
-                Text("\"\(req.deviceName)\" wants to join your Pebble Mesh.")
+                Text(
+                    req.direction == "pull" && !req.targetMeshName.isEmpty
+                        ? "\"\(req.deviceName)\" wants to add this computer to \"\(req.targetMeshName)\"."
+                        : "\"\(req.deviceName)\" wants to join your Pebble Mesh."
+                )
                     .font(AppFont.font(.secondary))
                     .foregroundStyle(PebbleTheme.textSecondary)
                     .multilineTextAlignment(.center)
@@ -438,7 +464,17 @@ struct RootView: View {
         .navigationTitle("Computers")
         .pebbleNavTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: platformToolbarTrailingPlacement) {
+            ToolbarItemGroup(placement: platformToolbarTrailingPlacement) {
+                if client.hasConfiguredHost {
+                    Button {
+                        showPairQRSheet = true
+                    } label: {
+                        Label("Pair QR", systemImage: "qrcode")
+                    }
+                    .accessibilityLabel("Show Pairing QR Code")
+                    .help("Show Pairing QR Code")
+                }
+
                 Button {
                     addDeviceStartScan = false
                     showAddDeviceSheet = true

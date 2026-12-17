@@ -8,6 +8,8 @@ struct MeshInvite: Codable, Identifiable, Hashable, Sendable {
     var hostUrl: String
     var peerId: String
     var hostname: String
+    var meshId: String
+    var meshSize: Int
     var createdAt: String
     var expiresAt: String
     var ttlSeconds: Int
@@ -20,6 +22,8 @@ struct MeshInvite: Codable, Identifiable, Hashable, Sendable {
         hostUrl: String = "",
         peerId: String = "",
         hostname: String = "",
+        meshId: String = "",
+        meshSize: Int = 1,
         createdAt: String = "",
         expiresAt: String = "",
         ttlSeconds: Int = 300,
@@ -31,6 +35,8 @@ struct MeshInvite: Codable, Identifiable, Hashable, Sendable {
         self.hostUrl = hostUrl
         self.peerId = peerId
         self.hostname = hostname
+        self.meshId = meshId
+        self.meshSize = meshSize
         self.createdAt = createdAt
         self.expiresAt = expiresAt
         self.ttlSeconds = ttlSeconds
@@ -45,6 +51,8 @@ struct MeshInvite: Codable, Identifiable, Hashable, Sendable {
         hostUrl = try c.decodeIfPresent(String.self, forKey: .hostUrl) ?? ""
         peerId = try c.decodeIfPresent(String.self, forKey: .peerId) ?? ""
         hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        meshId = try c.decodeIfPresent(String.self, forKey: .meshId) ?? ""
+        meshSize = max(1, try c.decodeIfPresent(Int.self, forKey: .meshSize) ?? 1)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
         ttlSeconds = try c.decodeIfPresent(Int.self, forKey: .ttlSeconds) ?? 300
@@ -75,6 +83,9 @@ struct PendingHostJoinRequest: Codable, Identifiable, Hashable, Sendable {
     var os: String
     var arch: String
     var remoteAddr: String
+    var direction: String
+    var targetMeshId: String
+    var targetMeshName: String
     var sasCode: String
     var status: String
     var expiresAt: String
@@ -85,6 +96,9 @@ struct PendingHostJoinRequest: Codable, Identifiable, Hashable, Sendable {
         case os
         case arch
         case remoteAddr
+        case direction
+        case targetMeshId
+        case targetMeshName
         case sasCode
         case status
         case expiresAt
@@ -97,6 +111,9 @@ struct PendingHostJoinRequest: Codable, Identifiable, Hashable, Sendable {
         os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
         arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
         remoteAddr = try c.decodeIfPresent(String.self, forKey: .remoteAddr) ?? ""
+        direction = try c.decodeIfPresent(String.self, forKey: .direction) ?? "join"
+        targetMeshId = try c.decodeIfPresent(String.self, forKey: .targetMeshId) ?? ""
+        targetMeshName = try c.decodeIfPresent(String.self, forKey: .targetMeshName) ?? ""
         sasCode = try c.decodeIfPresent(String.self, forKey: .sasCode) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
         expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
@@ -257,6 +274,7 @@ struct MeshJoinBootstrap: Codable, Hashable, Sendable {
     var hostUrl: String
     var sessionToken: String
     var role: String
+    var direction: String
     var peers: [MeshPeer]
 
     init(
@@ -266,6 +284,7 @@ struct MeshJoinBootstrap: Codable, Hashable, Sendable {
         hostUrl: String = "",
         sessionToken: String = "",
         role: String = "member",
+        direction: String = "join",
         peers: [MeshPeer] = []
     ) {
         self.meshId = meshId
@@ -274,6 +293,7 @@ struct MeshJoinBootstrap: Codable, Hashable, Sendable {
         self.hostUrl = hostUrl
         self.sessionToken = sessionToken
         self.role = role
+        self.direction = direction
         self.peers = peers
     }
 
@@ -285,8 +305,39 @@ struct MeshJoinBootstrap: Codable, Hashable, Sendable {
         hostUrl = try c.decodeIfPresent(String.self, forKey: .hostUrl) ?? ""
         sessionToken = try c.decodeIfPresent(String.self, forKey: .sessionToken) ?? ""
         role = try c.decodeIfPresent(String.self, forKey: .role) ?? "member"
+        direction = try c.decodeIfPresent(String.self, forKey: .direction) ?? "join"
         peers = try c.decodeIfPresent([MeshPeer].self, forKey: .peers) ?? []
     }
+}
+
+enum PairingDirection: String, Hashable, Sendable {
+    case sameMesh = "same_mesh"
+    case joinTarget = "join_target"
+    case pullTarget = "pull_target"
+    case choose = "choose"
+}
+
+/// Decides automatic pairing direction from both sides' Mesh identity and peer counts (matches pebble-kit ResolvePairingDirection).
+func resolvePairingDirection(
+    localMeshID: String,
+    localMeshSize: Int,
+    targetMeshID: String,
+    targetMeshSize: Int
+) -> PairingDirection {
+    let lm = localMeshID.trimmingCharacters(in: .whitespacesAndNewlines)
+    let tm = targetMeshID.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !lm.isEmpty && !tm.isEmpty && lm.caseInsensitiveCompare(tm) == .orderedSame {
+        return .sameMesh
+    }
+    let lSize = max(1, localMeshSize)
+    let tSize = max(1, targetMeshSize)
+    if lSize <= 1 {
+        return .joinTarget
+    }
+    if tSize <= 1 {
+        return .pullTarget
+    }
+    return .choose
 }
 
 /// Parses `pebble://pair?...` and `pebble-remote://pair?...` QR pairing URIs.
@@ -297,6 +348,8 @@ struct ParsedPairingURI: Hashable, Sendable {
     var peerId: String
     var hostname: String
     var inviteId: String
+    var meshId: String
+    var meshSize: Int
 
     static func parse(_ raw: String) -> ParsedPairingURI? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -333,6 +386,9 @@ struct ParsedPairingURI: Hashable, Sendable {
 
         let peerId = params["peer"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hostname = params["name"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let meshId = (params["mesh"] ?? params["m"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawSize = (params["size"] ?? params["s"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let meshSize = max(1, Int(rawSize) ?? 1)
 
         return ParsedPairingURI(
             rawURI: trimmed,
@@ -340,7 +396,9 @@ struct ParsedPairingURI: Hashable, Sendable {
             token: token,
             peerId: peerId,
             hostname: hostname,
-            inviteId: inviteId
+            inviteId: inviteId,
+            meshId: meshId,
+            meshSize: meshSize
         )
     }
 
