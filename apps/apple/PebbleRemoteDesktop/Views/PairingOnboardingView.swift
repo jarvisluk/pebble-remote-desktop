@@ -254,8 +254,7 @@ struct PairingOnboardingView: View {
                     .foregroundStyle(PebbleTheme.textPrimary)
                 Spacer()
                 Button("Rescan") {
-                    client.lanBrowser.stop()
-                    client.lanBrowser.start()
+                    client.lanBrowser.rescan()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)

@@ -255,26 +255,43 @@ final class FastLANDiscoveryBrowser: NSObject {
     ]
 
     @ObservationIgnored let serviceTypes: [String]
+    @ObservationIgnored private let userDefaults: UserDefaults
+    @ObservationIgnored private let cacheSettleDuration: Duration
     @ObservationIgnored private var browsers: [String: NWBrowser] = [:]
     @ObservationIgnored private var resolvers: [String: NetService] = [:]
     @ObservationIgnored private var serviceTypeByKey: [String: String] = [:]
     @ObservationIgnored private var txtHintsByKey: [String: [String: String]] = [:]
     @ObservationIgnored private var livePeersByKey: [String: FastLANDiscoveredPeer] = [:]
     @ObservationIgnored private var cachedPeers: [FastLANDiscoveredPeer] = []
+    @ObservationIgnored private var cacheEvictionTask: Task<Void, Never>?
     @ObservationIgnored private let queue = DispatchQueue(
         label: "com.pebble.remotedesktop.fastlan",
         qos: .userInitiated,
         attributes: .concurrent
     )
 
-    init(serviceTypes: [String] = FastLANDiscoveryBrowser.defaultServiceTypes) {
+    init(
+        serviceTypes: [String] = FastLANDiscoveryBrowser.defaultServiceTypes,
+        userDefaults: UserDefaults = .standard,
+        cacheSettleDuration: Duration = .milliseconds(2500)
+    ) {
         self.serviceTypes = serviceTypes
+        self.userDefaults = userDefaults
+        self.cacheSettleDuration = cacheSettleDuration
         super.init()
         loadCachedPeers()
     }
 
-    func start() {
+    func start(clearCache: Bool = false) {
         stopBrowsersOnly()
+        livePeersByKey.removeAll()
+        if clearCache {
+            cachedPeers.removeAll()
+            userDefaults.removeObject(forKey: Self.cacheDefaultsKey)
+            peers = []
+        } else {
+            rebuildMergedPeers(persist: false)
+        }
         isScanning = true
 
         // Launch all Bonjour browsers in parallel immediately.
@@ -290,6 +307,12 @@ final class FastLANDiscoveryBrowser: NSObject {
             browser.start(queue: queue)
             browsers[serviceType] = browser
         }
+
+        scheduleCacheEviction()
+    }
+
+    func rescan() {
+        start(clearCache: true)
     }
 
     func stop() {
@@ -297,7 +320,24 @@ final class FastLANDiscoveryBrowser: NSObject {
         isScanning = false
     }
 
+    private func scheduleCacheEviction() {
+        cacheEvictionTask?.cancel()
+        let delay = cacheSettleDuration
+        cacheEvictionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.isScanning else { return }
+            self.evictStaleCachedPeers()
+        }
+    }
+
+    func evictStaleCachedPeers() {
+        cachedPeers.removeAll()
+        rebuildMergedPeers(persist: true, allowEmptyPersist: true)
+    }
+
     private func stopBrowsersOnly() {
+        cacheEvictionTask?.cancel()
+        cacheEvictionTask = nil
         for browser in browsers.values {
             browser.cancel()
         }
@@ -347,6 +387,7 @@ final class FastLANDiscoveryBrowser: NSObject {
             .filter { $0.value == serviceType && !activeKeysForType.contains($0.key) }
             .map(\.key)
         if !staleKeys.isEmpty {
+            let staleKeySet = Set(staleKeys)
             for key in staleKeys {
                 resolvers[key]?.stop()
                 resolvers[key]?.delegate = nil
@@ -355,12 +396,14 @@ final class FastLANDiscoveryBrowser: NSObject {
                 txtHintsByKey.removeValue(forKey: key)
                 livePeersByKey.removeValue(forKey: key)
             }
-            rebuildMergedPeers(persist: false)
+            cachedPeers.removeAll { staleKeySet.contains($0.id) }
+            let cacheSettled = cachedPeers.isEmpty
+            rebuildMergedPeers(persist: cacheSettled, allowEmptyPersist: cacheSettled)
         }
     }
 
     private func loadCachedPeers() {
-        guard let data = UserDefaults.standard.data(forKey: Self.cacheDefaultsKey),
+        guard let data = userDefaults.data(forKey: Self.cacheDefaultsKey),
               let decoded = try? JSONDecoder().decode([FastLANDiscoveredPeer].self, from: data) else {
             return
         }
@@ -379,14 +422,18 @@ final class FastLANDiscoveryBrowser: NSObject {
 
     private func persistLivePeers(_ deduplicated: [FastLANDiscoveredPeer]) {
         let toSave = Array(deduplicated.prefix(12))
+        if toSave.isEmpty {
+            userDefaults.removeObject(forKey: Self.cacheDefaultsKey)
+            return
+        }
         if let data = try? JSONEncoder().encode(toSave) {
-            UserDefaults.standard.set(data, forKey: Self.cacheDefaultsKey)
+            userDefaults.set(data, forKey: Self.cacheDefaultsKey)
         }
     }
 
-    private func rebuildMergedPeers(persist: Bool) {
-        // Live peers take precedence; cached peers remain visible for instant 0ms launch UX
-        // until live discovery replaces them. Always exclude self-hosted services on this machine.
+    private func rebuildMergedPeers(persist: Bool, allowEmptyPersist: Bool = false) {
+        // Live peers take precedence; cached peers remain visible briefly for instant 0ms launch UX
+        // until the settle window expires or an explicit rescan clears them. Always exclude self-hosted services.
         let localIPs = LocalSelfHostFilter.localInterfaceIPs()
         let localHosts = LocalSelfHostFilter.localHostNames()
         let filteredLive = livePeersByKey.values.filter {
@@ -397,7 +444,7 @@ final class FastLANDiscoveryBrowser: NSObject {
         }
         let deduped = Self.deduplicate(filteredLive + filteredCached)
         peers = deduped
-        if persist && !livePeersByKey.isEmpty {
+        if persist && (!livePeersByKey.isEmpty || allowEmptyPersist) {
             let liveDeduped = Self.deduplicate(filteredLive)
             persistLivePeers(liveDeduped)
         }

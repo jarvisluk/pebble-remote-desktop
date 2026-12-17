@@ -14,6 +14,8 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 private val BONJOUR_CONFLICT_SUFFIX_REGEX = Regex("\\s+\\(\\d+\\)$")
 
@@ -97,6 +99,7 @@ class LanDiscoveryManager(context: Context) {
         )
         private const val PREFS_NAME = "pebble_lan_discovery_cache"
         private const val KEY_CACHED_HOSTS = "cached_hosts_v1"
+        private const val CACHE_SETTLE_DELAY_MS = 2500L
 
         internal fun deduplicateHosts(hosts: List<DiscoveredLanHost>): List<DiscoveredLanHost> {
             val eligible = hosts.filter { it.isRemoteDesktopService }
@@ -157,6 +160,7 @@ class LanDiscoveryManager(context: Context) {
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val executor = Executors.newFixedThreadPool(4)
+    private val evictionScheduler = Executors.newSingleThreadScheduledExecutor()
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -164,7 +168,8 @@ class LanDiscoveryManager(context: Context) {
         explicitNulls = false
     }
 
-    private val _discoveredHosts = MutableStateFlow<List<DiscoveredLanHost>>(loadCachedHosts())
+    private var cachedHosts: List<DiscoveredLanHost> = loadCachedHosts()
+    private val _discoveredHosts = MutableStateFlow<List<DiscoveredLanHost>>(cachedHosts)
     val discoveredHosts: StateFlow<List<DiscoveredLanHost>> = _discoveredHosts.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
@@ -175,24 +180,30 @@ class LanDiscoveryManager(context: Context) {
 
     private val activeListeners = mutableListOf<NsdManager.DiscoveryListener>()
     private val activeCallbacks = mutableListOf<NsdManager.ServiceInfoCallback>()
-    private val resolvedByUrl = LinkedHashMap<String, DiscoveredLanHost>()
+    private val liveByKey = LinkedHashMap<String, DiscoveredLanHost>()
+    private var cacheEvictionFuture: ScheduledFuture<*>? = null
     private val lock = Any()
 
-    init {
-        val cached = _discoveredHosts.value
-        synchronized(lock) {
-            cached.forEach { host ->
-                resolvedByUrl[host.url.lowercase()] = host
-            }
-        }
+    fun rescan() {
+        startScan(clearCache = true)
     }
 
-    fun startScan() {
+    fun startScan(clearCache: Boolean = false) {
         val manager = nsdManager ?: run {
             _error.value = "Network Service Discovery is unavailable on this device."
             return
         }
         stopScan()
+        synchronized(lock) {
+            liveByKey.clear()
+            if (clearCache) {
+                cachedHosts = emptyList()
+                saveCachedHosts(emptyList())
+                _discoveredHosts.value = emptyList()
+            } else {
+                publishLocked(persist = false)
+            }
+        }
         _error.value = null
         _isScanning.value = true
 
@@ -210,13 +221,15 @@ class LanDiscoveryManager(context: Context) {
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                     val lostName = serviceInfo.serviceName.orEmpty()
                     synchronized(lock) {
-                        val iter = resolvedByUrl.entries.iterator()
+                        val iter = liveByKey.entries.iterator()
                         while (iter.hasNext()) {
                             if (iter.next().value.serviceName == lostName) {
                                 iter.remove()
                             }
                         }
-                        publishLocked()
+                        cachedHosts = cachedHosts.filterNot { it.serviceName == lostName }
+                        val settled = cachedHosts.isEmpty()
+                        publishLocked(persist = settled, allowEmptyPersist = settled)
                     }
                 }
 
@@ -244,6 +257,25 @@ class LanDiscoveryManager(context: Context) {
                     _error.value = err.message ?: "Unable to start LAN discovery"
                 }
             }
+        }
+
+        scheduleCacheEviction()
+    }
+
+    private fun scheduleCacheEviction() {
+        synchronized(lock) {
+            cacheEvictionFuture?.cancel(false)
+            cacheEvictionFuture = evictionScheduler.schedule(
+                {
+                    synchronized(lock) {
+                        if (!_isScanning.value) return@schedule
+                        cachedHosts = emptyList()
+                        publishLocked(persist = true, allowEmptyPersist = true)
+                    }
+                },
+                CACHE_SETTLE_DELAY_MS,
+                TimeUnit.MILLISECONDS,
+            )
         }
     }
 
@@ -329,8 +361,8 @@ class LanDiscoveryManager(context: Context) {
         )
         val entryKey = "${serviceType.lowercase()}|${host.serviceName}|${host.url.lowercase()}"
         synchronized(lock) {
-            resolvedByUrl[entryKey] = host
-            publishLocked()
+            liveByKey[entryKey] = host
+            publishLocked(persist = true)
         }
     }
 
@@ -360,11 +392,15 @@ class LanDiscoveryManager(context: Context) {
         return normalized in localIPs || normalized.startsWith("127.") || normalized == "::1" || normalized == "localhost"
     }
 
-    private fun publishLocked() {
+    private fun publishLocked(persist: Boolean = true, allowEmptyPersist: Boolean = false) {
         val localIPs = localInterfaceIPs()
-        val deduped = deduplicateHosts(resolvedByUrl.values.filterNot { isLocalSelfAddress(it.hostAddress, localIPs) })
+        val liveFiltered = liveByKey.values.filterNot { isLocalSelfAddress(it.hostAddress, localIPs) }
+        val cachedFiltered = cachedHosts.filterNot { isLocalSelfAddress(it.hostAddress, localIPs) }
+        val deduped = deduplicateHosts(liveFiltered + cachedFiltered)
         _discoveredHosts.value = deduped
-        saveCachedHosts(deduped)
+        if (persist && (liveByKey.isNotEmpty() || allowEmptyPersist)) {
+            saveCachedHosts(deduplicateHosts(liveFiltered))
+        }
     }
 
     private fun loadCachedHosts(): List<DiscoveredLanHost> {
@@ -380,13 +416,19 @@ class LanDiscoveryManager(context: Context) {
 
     private fun saveCachedHosts(hosts: List<DiscoveredLanHost>) {
         runCatching {
-            prefs.edit().putString(KEY_CACHED_HOSTS, json.encodeToString(hosts)).apply()
+            if (hosts.isEmpty()) {
+                prefs.edit().remove(KEY_CACHED_HOSTS).apply()
+            } else {
+                prefs.edit().putString(KEY_CACHED_HOSTS, json.encodeToString(hosts)).apply()
+            }
         }
     }
 
     fun stopScan() {
         val manager = nsdManager
         val listeners = synchronized(lock) {
+            cacheEvictionFuture?.cancel(false)
+            cacheEvictionFuture = null
             val copy = activeListeners.toList()
             activeListeners.clear()
             copy

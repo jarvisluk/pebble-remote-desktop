@@ -619,7 +619,7 @@ private fun EmptyOnboardingHero(
                 hosts = discoveredHosts,
                 isScanning = isScanning,
                 error = lanError,
-                onRescan = { state.lanDiscovery.startScan() },
+                onRescan = { state.lanDiscovery.rescan() },
                 onConnectHost = { host ->
                     state.connectToDiscoveredLanHost(host)
                 },
