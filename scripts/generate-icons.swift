@@ -616,87 +616,99 @@ func renderRoundedTileIcon(size: Int, variant: Variant = .light) -> NSBitmapImag
     return rep
 }
 
-/// macOS menu bar template icon (44x44 monochrome black silhouette on transparent background).
+/// Bold small-scale eye geometry shared with Pebble-Bot's MenuBarPebbleSpec for 18pt legibility.
+enum MenuBarPebbleSpec {
+    static let eyeW: CGFloat = 5.6
+    static let eyeH: CGFloat = 10.4
+    static let eyeGap: CGFloat = 20.8
+    static let eyeEx: CGFloat = 53.8
+    static let eyeEy: CGFloat = 46.2
+    static let eyeLeanDeg: CGFloat = -14.0
+}
+
+/// macOS menu bar template icon (monochrome black silhouette on transparent background).
+/// Enlarged Pebble mascot in bottom-left foreground (~71% optical height) with a clean
+/// remote-screen outline peeking out from the top-right background.
 func renderMacTrayTemplate(size: Int) -> NSBitmapImageRep {
     let (rep, ctx) = makeBitmapContext(size: size)
     let s = CGFloat(size)
     let u = s / 1024.0
-    let fitScale: CGFloat = 0.88
-    let artworkCenter = CGPoint(x: 498.5, y: 523.5)
 
+    // 1. Secondary remote-screen outline peeking from top-right
+    let frameLineWidth = 68.0 * u
+    let frameRect = CGRect(x: 312.0 * u, y: 102.0 * u, width: 632.0 * u, height: 500.0 * u)
+    let framePath = CGPath(roundedRect: frameRect, cornerWidth: 86.0 * u, cornerHeight: 86.0 * u, transform: nil)
     ctx.saveGState()
-    ctx.translateBy(x: s * 0.5, y: s * 0.5)
-    ctx.scaleBy(x: fitScale, y: fitScale)
-    ctx.translateBy(x: -artworkCenter.x * u, y: -artworkCenter.y * u)
-
-    // Screen outline frame (solid black stroke for macOS template rendering)
-    let frameRect = CGRect(x: 218 * u, y: 156 * u, width: 676 * u, height: 502 * u)
-    let framePath = CGPath(roundedRect: frameRect, cornerWidth: 74 * u, cornerHeight: 74 * u, transform: nil)
     ctx.addPath(framePath)
     ctx.setStrokeColor(RGB(hex: 0x000000).cgColor)
-    ctx.setLineWidth(54 * u)
+    ctx.setLineWidth(frameLineWidth)
     ctx.strokePath()
+    ctx.restoreGState()
 
-    // Status dot inside screen
-    let dotCenter = CGPoint(x: 806 * u, y: 235 * u)
-    let dotR = 24 * u
-    ctx.setFillColor(RGB(hex: 0x000000).cgColor)
-    ctx.fillEllipse(in: CGRect(x: dotCenter.x - dotR, y: dotCenter.y - dotR, width: dotR * 2, height: dotR * 2))
+    // 2. Primary Pebble mascot silhouette in bottom-left foreground
+    var rot = CGAffineTransform(translationX: 50, y: 50)
+        .rotated(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
+        .translatedBy(x: -50, y: -50)
+    let rawBody = PebbleSpec.bodyCGPath()
+    let rotatedBody = rawBody.copy(using: &rot) ?? rawBody
+    let bbox = rotatedBody.boundingBoxOfPath
 
-    // Cut out halo around Pebble so it cleanly separates from the screen outline
-    let pebbleCenter = CGPoint(x: 348 * u, y: 646 * u)
-    let pebbleSize = 610 * u
-    let scale = pebbleSize / 100.0
-    let bodyPath = PebbleSpec.bodyCGPath()
+    let targetPebbleExtent = 724.0 * u
+    let scale = targetPebbleExtent / max(bbox.width, bbox.height)
+    let pebbleWidth = bbox.width * scale
+    let pebbleHeight = bbox.height * scale
+    let pebbleCenterX = 48.0 * u + pebbleWidth * 0.5
+    let pebbleCenterY = 956.0 * u - pebbleHeight * 0.5
 
     ctx.saveGState()
-    ctx.translateBy(x: pebbleCenter.x - 50.0 * scale, y: pebbleCenter.y - 50.0 * scale)
+    ctx.translateBy(x: pebbleCenterX, y: pebbleCenterY)
     ctx.scaleBy(x: scale, y: scale)
+    ctx.translateBy(x: -bbox.midX, y: -bbox.midY)
 
+    // Cutout halo so Pebble cleanly separates from the background screen outline
     ctx.saveGState()
     ctx.setBlendMode(.clear)
-    ctx.translateBy(x: 50, y: 50)
-    ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
-    ctx.translateBy(x: -50, y: -50)
-    ctx.addPath(bodyPath)
-    ctx.setLineWidth(14.0)
+    ctx.addPath(rotatedBody)
+    ctx.setLineWidth(11.5)
+    ctx.setLineJoin(.round)
     ctx.strokePath()
-    ctx.addPath(bodyPath)
+    ctx.addPath(rotatedBody)
     ctx.fillPath()
     ctx.restoreGState()
 
     // Solid black Pebble body
     ctx.saveGState()
-    ctx.translateBy(x: 50, y: 50)
-    ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
-    ctx.translateBy(x: -50, y: -50)
-    ctx.addPath(bodyPath)
+    ctx.addPath(rotatedBody)
     ctx.setFillColor(RGB(hex: 0x000000).cgColor)
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Cut out signature tilted capsule eyes
+    // Cut out bold tilted capsule eyes (matching Pebble main app menu bar legibility)
     ctx.setBlendMode(.clear)
     let eyeCxs = [
-        PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0,
-        PebbleSpec.eyeEx + PebbleSpec.eyeGap / 2.0,
+        MenuBarPebbleSpec.eyeEx - MenuBarPebbleSpec.eyeGap / 2.0,
+        MenuBarPebbleSpec.eyeEx + MenuBarPebbleSpec.eyeGap / 2.0,
     ]
-    let w = PebbleSpec.eyeW * 2.0
-    let h = PebbleSpec.eyeH * 2.0
-    let rx = min(PebbleSpec.eyeW, PebbleSpec.eyeH)
+    let w = MenuBarPebbleSpec.eyeW * 2.0
+    let h = MenuBarPebbleSpec.eyeH * 2.0
+    let rx = min(MenuBarPebbleSpec.eyeW, MenuBarPebbleSpec.eyeH)
     for cx in eyeCxs {
         ctx.saveGState()
-        ctx.translateBy(x: cx, y: PebbleSpec.eyeEy)
-        ctx.rotate(by: PebbleSpec.eyeLeanDeg * .pi / 180.0)
-        ctx.translateBy(x: -cx, y: -PebbleSpec.eyeEy)
-        let eyeRect = CGRect(x: cx - PebbleSpec.eyeW, y: PebbleSpec.eyeEy - PebbleSpec.eyeH, width: w, height: h)
+        ctx.translateBy(x: cx, y: MenuBarPebbleSpec.eyeEy)
+        ctx.rotate(by: MenuBarPebbleSpec.eyeLeanDeg * .pi / 180.0)
+        ctx.translateBy(x: -cx, y: -MenuBarPebbleSpec.eyeEy)
+        let eyeRect = CGRect(
+            x: cx - MenuBarPebbleSpec.eyeW,
+            y: MenuBarPebbleSpec.eyeEy - MenuBarPebbleSpec.eyeH,
+            width: w,
+            height: h
+        )
         let eyePath = CGPath(roundedRect: eyeRect, cornerWidth: rx, cornerHeight: rx, transform: nil)
         ctx.addPath(eyePath)
         ctx.fillPath()
         ctx.restoreGState()
     }
 
-    ctx.restoreGState()
     ctx.restoreGState()
     return rep
 }

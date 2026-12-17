@@ -69,31 +69,31 @@
     "apps/apple/PebbleRemoteDesktop/Assets.xcassets/MenuBarIcon.imageset/menubar@1x.png": {
       "alpha": true,
       "bit_depth": 8,
-      "bytes": 413,
+      "bytes": 481,
       "color_type": 6,
       "height": 18,
       "kind": "png",
-      "sha256": "5d067e31043362d8dd9328ed4f33639f0edac704c04ab91fd2fe435ba22c60b5",
+      "sha256": "2ab7b7af2670503a03876e012ea5557ebbedc311b5d696b3b7016b7c4d4763b0",
       "width": 18
     },
     "apps/apple/PebbleRemoteDesktop/Assets.xcassets/MenuBarIcon.imageset/menubar@2x.png": {
       "alpha": true,
       "bit_depth": 8,
-      "bytes": 662,
+      "bytes": 900,
       "color_type": 6,
       "height": 36,
       "kind": "png",
-      "sha256": "322be6f49181638d6201b6bd9f90bcb47847cdb640e8b5f204367e1e552e4b7f",
+      "sha256": "4720410dc124d9d19087f3b775e7346ce876d719ec7f45a26e02ba511ea106d7",
       "width": 36
     },
     "apps/apple/PebbleRemoteDesktop/Assets.xcassets/MenuBarIcon.imageset/menubar@3x.png": {
       "alpha": true,
       "bit_depth": 8,
-      "bytes": 967,
+      "bytes": 1277,
       "color_type": 6,
       "height": 54,
       "kind": "png",
-      "sha256": "ee292556e2465e34325758405c5e73ef68d41d0cd9ad2565d371e6801785092f",
+      "sha256": "37b188cd472356ef289047d7b8391d97d9ff953c28af86101bc7b931a5f73ddd",
       "width": 54
     },
     "cmd/pebble-remote-desktop-wails/assets/app_icon.ico": {
@@ -134,11 +134,11 @@
     "cmd/pebble-remote-desktop-wails/assets/tray_mac_template.png": {
       "alpha": true,
       "bit_depth": 8,
-      "bytes": 803,
+      "bytes": 1077,
       "color_type": 6,
       "height": 44,
       "kind": "png",
-      "sha256": "066a0cfa76d1e17883c11c1057969d64721bcf8cd4c3b032edb7a6f1c7a8f805",
+      "sha256": "4601ffff45d8fbd1f9cf73fc960e3babe3814929c7799c3b04bf099e4ca88cb5",
       "width": 44
     },
     "cmd/pebble-remote-desktop-wails/rsrc_windows_amd64.syso": {
