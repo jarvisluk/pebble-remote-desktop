@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.1.0] - 2026-12-17
+
+### Features
+- **mascot**: adopt shared pebble-kit Living Soft-Stone motion core on Apple and Android (`25183dc`)
+- **mesh**: add secure Leave Network endpoint and cross-client UI (`8239c05`)
+- **web**: rebuild Web UI with React 19, 4-layer Pebble CSS, and WebCodecs V2 (`b2d2a1c`)
+- **apple**: align single-source iOS/iPadOS/macOS SwiftUI with Pebble HIG standards (`08cc650`)
+- **standards**: adopt Route B architecture, i18n SSOT, Wails v3 shell, and static guards (`56827ac`)
+- **ui**: refactor fullscreen remote desktop bars to native standards across iOS, Android, and Web (`7ee5969`)
+- **server**: add mobile auth middleware, settings, bootstrap, diagnostics, SSE events, and remote proxy contracts (`cc0ee58`)
+- **android**: native Material 3 refactor, keystore security, and on-demand streaming (`f7990c1`)
+- **ios,android**: vault credential detail/reveal view and 3-tab bottom bar with Settings (`4bb5f87`)
+- **mesh**: proxy V2 desktop streams/input via Pebble with hop loop guard (`37ebdac`)
+- **desktop,vault,ui**: live Mesh previews, pebble-kit permissions, Vault 2-step delete, bigger random Pebbles, unified Web/Desktop UI & AGENTS.md (`cd21336`)
+- **mesh,vault**: link local Pebble daemon for Mesh peer sync and Vault proxy (`68fe200`)
+- **icons**: finalize Variant 3 icon with white screen in dark mode (`6042bbe`)
+- **ui**: turn offline screen tiles into hopping Pebble stage and refine layered icon (`04bd826`)
+- **icons**: generate Pebble + desktop screen AppIcon via CoreGraphics script (`1b2f0e6`)
+- complete V2 convergence across Go server, Apple v3 UI, and Android MediaCodec/V2; remove legacy /ws/desktop JPEG loop (`7bf0860`)
+- switch to pebble-kit V2 HEVC/H.264 hardware streaming and PebbleDesktopKit native rendering (`4674b2a`)
+- add Pebble QR mesh pairing across Apple/Android/Go and Pebble-Bot vault/mesh interop (`9d28eb5`)
+- add 100% native 3-platform Pebble Remote Desktop apps (iOS/iPadOS, macOS, Android) reusing Pebble design & mascot (`3dd5f84`)
+- **ios**: add native SwiftUI Pebble Remote Desktop iOS client and LAN host binding (`49318d9`)
+- initial standalone pebble-remote desktop app with zero-clipboard vault autofill (`6ff47b8`)
+
+### Bug Fixes
+- **apple**: use AppFont.mono(.caption) in RemoteDesktopView telemetry pill (`f794c39`)
+- **android**: align local-only biometric session cache and Pebble onboarding hero UX (`d9d974a`)
+- **ios**: polish nav bar, vault layout, Pebble pairing onboarding, and local Face ID (`02a00c2`)
+- **server**: allow private LAN compatibility when no paired session tokens exist (`73c1fa3`)
+- **apple**: keep raw mDNS LAN spam off Computers Home and deduplicate in Add sheet (`8d72150`)
+- **apple**: fix iOS 26 Liquid Glass nav bar overlap & bottom dock spacing + add UI walkthrough AGENTS.md (`fb52eee`)
+
+### Performance
+- **mesh**: optimize POST /api/mesh/leave hot path by 380x-2280x (`1ed0e6a`)
+- **proxy**: lock-free TTL caches, SWR singleflight frame cache, and pooled ReverseProxy (`1e2e5ba`)
+
+### Refactoring
+- **ui**: adopt shared PebbleStageChromeLayout from pebble-kit (`53e4fe4`)
+- **ios**: 100% native iOS/iPadOS Settings, Diagnostics, Keychain/Biometric security, and full desktop parity (`53e109b`)
+- **ios,android**: native SwiftUI & Material 3 Vault UI overhaul (`5a0d7ed`)
+- **ui**: implement Plan A immersive remote desktop hierarchy across Apple, Android, and Web UI (`e7f84ac`)
+
+### Maintenance
+- **release**: sync Pebble version control and auto-release pipeline (`7442f9b`)
+- **release**: configure Pebble-spec CI and multi-platform auto-release pipeline (`3f86505`)
+- **ios**: prepare TestFlight release compliance, opaque icons, and archive script (`64f35c9`)
+- rename repo and app bundle to Pebble Remote Desktop (`7390f50`)
+
 ## [v1.0.0] - 2026-12-17
 
 ### Features
