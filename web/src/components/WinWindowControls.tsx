@@ -1,15 +1,21 @@
+import { useEffect } from 'react';
+
 interface WinWindowControlsProps {
   onDarkStage?: boolean;
 }
 
 type WinWindowAction = 'pebble:win:minimize' | 'pebble:win:maximize' | 'pebble:win:close';
 
+type WinBridgeWindow = Window & {
+  __pebbleWinShell?: boolean;
+  __pebbleWailsReadySent?: boolean;
+  _wails?: { invoke?: (msg: string) => void };
+  chrome?: { webview?: { postMessage?: (msg: string) => void } };
+  wails?: { Events?: { Emit?: (eventName: string) => void } };
+};
+
 function emitWinAction(name: WinWindowAction) {
-  const w = window as unknown as {
-    _wails?: { invoke?: (msg: string) => void };
-    chrome?: { webview?: { postMessage?: (msg: string) => void } };
-    wails?: { Events?: { Emit?: (eventName: string) => void } };
-  };
+  const w = window as unknown as WinBridgeWindow;
   if (typeof w._wails?.invoke === 'function') {
     w._wails.invoke(`wails:event:emit:${name}`);
     return;
@@ -22,6 +28,23 @@ function emitWinAction(name: WinWindowAction) {
 }
 
 export function WinWindowControls({ onDarkStage = false }: WinWindowControlsProps) {
+  useEffect(() => {
+    const w = window as unknown as WinBridgeWindow;
+    const isMobile = /iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent);
+    const isWinOS = /Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent);
+    if (!isMobile && isWinOS && (w.__pebbleWinShell || w._wails || w.chrome?.webview)) {
+      w.__pebbleWinShell = true;
+      document.documentElement.classList.add('win-app');
+      if (!w.__pebbleWailsReadySent) {
+        w.__pebbleWailsReadySent = true;
+        if (typeof w._wails?.invoke === 'function') {
+          w._wails.invoke('wails:runtime:ready');
+        } else if (typeof w.chrome?.webview?.postMessage === 'function') {
+          w.chrome.webview.postMessage('wails:runtime:ready');
+        }
+      }
+    }
+  }, []);
   return (
     <div
       className={`win-caption-controls${onDarkStage ? ' on-dark-stage' : ''}`}
