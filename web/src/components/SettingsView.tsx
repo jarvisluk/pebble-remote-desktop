@@ -7,6 +7,14 @@ import {
   setSessionToken,
   shouldShowMacOSPermissions,
 } from '../lib/api';
+import {
+  clearDebugLogs,
+  diagLogger,
+  fetchDebugLogs,
+  runSpeedtestProbe,
+  type DiagLogEntry,
+  type SpeedtestResult,
+} from '../lib/diagnosticsLogger';
 import type {
   DiagnosticsResponse,
   HostCapabilities,
@@ -63,6 +71,11 @@ export function SettingsView({
   const [patching, setPatching] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [speedtestResult, setSpeedtestResult] = useState<SpeedtestResult | null>(null);
+  const [runningSpeedtest, setRunningSpeedtest] = useState(false);
+  const [logFilter, setLogFilter] = useState<'all' | 'perf' | 'desktop'>('all');
+  const [debugLogs, setDebugLogs] = useState<DiagLogEntry[]>([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
 
   const loadDiagnostics = useCallback(async () => {
     try {
@@ -73,9 +86,69 @@ export function SettingsView({
     }
   }, []);
 
+  const loadDebugLogs = useCallback(async (category: 'all' | 'perf' | 'desktop' = logFilter) => {
+    setLoadingLogs(true);
+    try {
+      await diagLogger.flushNow(false);
+      const res = await fetchDebugLogs({ category, limit: 120 });
+      setDebugLogs(Array.isArray(res.entries) ? [...res.entries].reverse() : []);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingLogs(false);
+    }
+  }, [logFilter]);
+
   useEffect(() => {
     loadDiagnostics();
   }, [loadDiagnostics]);
+
+  useEffect(() => {
+    loadDebugLogs(logFilter);
+  }, [loadDebugLogs, logFilter]);
+
+  const handleRunSpeedtest = async () => {
+    if (runningSpeedtest) return;
+    setRunningSpeedtest(true);
+    try {
+      const res = await runSpeedtestProbe('local');
+      setSpeedtestResult(res);
+      if (res.status === 'error') {
+        onToast(t('diagSpeedtestTitle'), res.err || 'Speedtest failed', 'error');
+      }
+      await loadDebugLogs(logFilter);
+    } finally {
+      setRunningSpeedtest(false);
+    }
+  };
+
+  const handleClearLogs = async () => {
+    try {
+      await clearDebugLogs();
+      setDebugLogs([]);
+    } catch (err) {
+      onToast(t('diagLogsTitle'), err instanceof Error ? err.message : 'Clear failed', 'error');
+    }
+  };
+
+  const handleCopyLogs = async () => {
+    if (debugLogs.length === 0) return;
+    const text = debugLogs
+      .map((entry) => {
+        const ts = new Date(entry.ts).toISOString();
+        const fields = entry.fields
+          ? ' ' + Object.entries(entry.fields).map(([k, v]) => `${k}=${v}`).join(' ')
+          : '';
+        return `[${ts}] [${entry.level}] [${entry.source}/${entry.category}] ${entry.message}${fields}`;
+      })
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast(t('diagLogsTitle'), t('copied'), 'ok');
+    } catch {
+      onToast(t('diagLogsTitle'), 'Copy failed', 'error');
+    }
+  };
 
   const patchSetting = async (patch: Partial<HostSettings>) => {
     setPatching(true);
@@ -435,6 +508,144 @@ export function SettingsView({
             </div>
           </section>
         )}
+
+        {/* Speedtest & Debug Telemetry */}
+        <section className="card">
+          <div className="section-header">
+            <h2 className="section-title">{t('diagSpeedtestTitle')}</h2>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={runningSpeedtest}
+              onClick={handleRunSpeedtest}
+            >
+              {runningSpeedtest ? t('diagSpeedtestRunning') : t('diagSpeedtestRun')}
+            </button>
+          </div>
+
+          <div className="diag-metrics">
+            <div className="diag-tile">
+              <span className="diag-tile-label">{t('diagSpeedtestRtt')}</span>
+              <span className="diag-tile-value mono">
+                {speedtestResult && speedtestResult.status === 'ok'
+                  ? `${speedtestResult.rttAvgMs.toFixed(1)} ms`
+                  : '—'}
+              </span>
+              {speedtestResult && speedtestResult.status === 'ok' && (
+                <span className="diag-tile-sub mono">
+                  min {speedtestResult.rttMinMs.toFixed(1)} · p95 {speedtestResult.rttP95Ms.toFixed(1)}
+                </span>
+              )}
+            </div>
+            <div className="diag-tile">
+              <span className="diag-tile-label">{t('diagSpeedtestJitter')}</span>
+              <span className="diag-tile-value mono">
+                {speedtestResult && speedtestResult.status === 'ok'
+                  ? `${speedtestResult.jitterMs.toFixed(1)} ms`
+                  : '—'}
+              </span>
+            </div>
+            <div className="diag-tile">
+              <span className="diag-tile-label">{t('diagSpeedtestDownlink')}</span>
+              <span className="diag-tile-value mono">
+                {speedtestResult && speedtestResult.status === 'ok'
+                  ? `${speedtestResult.downlinkMbps.toFixed(1)} Mbps`
+                  : '—'}
+              </span>
+            </div>
+            <div className="diag-tile">
+              <span className="diag-tile-label">{t('diagSpeedtestUplink')}</span>
+              <span className="diag-tile-value mono">
+                {speedtestResult && speedtestResult.status === 'ok'
+                  ? `${speedtestResult.uplinkMbps.toFixed(1)} Mbps`
+                  : '—'}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section className="card">
+          <div className="section-header diag-logs-header">
+            <h2 className="section-title">{t('diagLogsTitle')}</h2>
+            <div className="diag-logs-toolbar">
+              <div className="segmented" role="group" aria-label={t('diagLogsTitle')}>
+                {(['all', 'perf', 'desktop'] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className="segmented-btn"
+                    aria-pressed={logFilter === cat}
+                    onClick={() => setLogFilter(cat)}
+                  >
+                    {cat === 'all'
+                      ? t('diagLogsFilterAll')
+                      : cat === 'perf'
+                      ? t('diagLogsFilterPerf')
+                      : t('diagLogsFilterDesktop')}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={loadingLogs}
+                onClick={() => loadDebugLogs(logFilter)}
+              >
+                {t('diagLogsRefresh')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={debugLogs.length === 0}
+                onClick={handleCopyLogs}
+              >
+                {t('copy')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={debugLogs.length === 0}
+                onClick={handleClearLogs}
+              >
+                {t('diagLogsClear')}
+              </button>
+            </div>
+          </div>
+
+          {debugLogs.length === 0 ? (
+            <div className="diag-logs-empty">{t('diagLogsEmpty')}</div>
+          ) : (
+            <div className="diag-logs-list mono">
+              {debugLogs.map((entry) => {
+                const timeStr = new Date(entry.ts).toLocaleTimeString([], {
+                  hour12: false,
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                });
+                const fieldEntries = entry.fields ? Object.entries(entry.fields) : [];
+                return (
+                  <div key={`${entry.seq}-${entry.ts}`} className={`diag-log-row diag-log-${entry.level}`}>
+                    <span className="diag-log-ts">{timeStr}</span>
+                    <span className="diag-log-tag">{entry.level}</span>
+                    <span className="diag-log-cat">
+                      {entry.source}/{entry.category}
+                    </span>
+                    <span className="diag-log-msg">
+                      {entry.message}
+                      {fieldEntries.length > 0 && (
+                        <span className="diag-log-fields">
+                          {' '}
+                          {fieldEntries.map(([k, v]) => `${k}=${v}`).join(' ')}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
         {/* Network & Membership */}
         <section className="card">

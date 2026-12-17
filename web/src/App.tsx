@@ -24,6 +24,7 @@ import {
   setUnauthorizedHandler,
   shouldShowMacOSPermissions,
 } from './lib/api';
+import { APP_BOOT_PERF_MS, diagLogger } from './lib/diagnosticsLogger';
 import type {
   BootstrapResponse,
   DisplayInfo,
@@ -93,6 +94,18 @@ export function App() {
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(0);
+  const coldStartLoggedRef = useRef(false);
+
+  // Record cold start telemetry once on initial app mount
+  useEffect(() => {
+    if (coldStartLoggedRef.current) return;
+    coldStartLoggedRef.current = true;
+    const durMs = Math.max(0, Math.round(performance.now() - APP_BOOT_PERF_MS));
+    diagLogger.log('info', 'perf', `app_cold_start (${durMs}ms)`, {
+      durMs: String(durMs),
+      route: routeFromPath(window.location.pathname),
+    });
+  }, []);
 
   const t = useCallback(
     (key: MessageKey): string => dictionaries[locale][key] || dictionaries.en[key],
@@ -151,14 +164,20 @@ export function App() {
 
   // Register 401 handler
   useEffect(() => {
-    setUnauthorizedHandler(() => setAuthRequired(true));
+    setUnauthorizedHandler(() => {
+      diagLogger.setUploadEnabled(false);
+      setAuthRequired(true);
+    });
     return () => setUnauthorizedHandler(null);
   }, []);
 
   const loadBootstrap = useCallback(async () => {
+    const start = performance.now();
     try {
       const data = await apiJson<BootstrapResponse>('/api/bootstrap');
+      const durMs = Math.round(performance.now() - start);
       setAuthRequired(false);
+      diagLogger.setUploadEnabled(true);
       if (data.info) {
         setInfo(data.info);
         if (Array.isArray(data.info.displays)) {
@@ -175,9 +194,28 @@ export function App() {
       if (typeof data.vaultStatus?.totalItems === 'number') {
         setVaultItemCount(data.vaultStatus.totalItems);
       }
+      diagLogger.log(
+        durMs >= 1000 ? 'warn' : 'info',
+        'perf',
+        `host_connect_perf bootstrap ok (${durMs}ms)`,
+        {
+          durMs: String(durMs),
+          status: 'ok',
+          peers: String(Array.isArray(data.peers) ? data.peers.length : 0),
+          host: data.info?.hostname || 'local',
+        }
+      );
     } catch (err) {
+      const durMs = Math.round(performance.now() - start);
       if (err instanceof ApiError && err.status === 401) {
+        diagLogger.setUploadEnabled(false);
         setAuthRequired(true);
+      } else {
+        diagLogger.log('warn', 'perf', `host_connect_perf bootstrap failed (${durMs}ms)`, {
+          durMs: String(durMs),
+          status: 'error',
+          err: err instanceof Error ? err.message : 'bootstrap failed',
+        });
       }
     }
   }, []);

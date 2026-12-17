@@ -23,6 +23,11 @@ private struct DiagnosticsContentView: View {
     let onDismiss: () -> Void
 
     @State private var isRefreshing: Bool = false
+    @State private var isRunningSpeedtest: Bool = false
+    @State private var speedtestResult: SpeedtestResult? = nil
+    @State private var selectedLogCategory: String = ""
+    @State private var diagLogs: [DiagLogEntry] = []
+    @State private var isLoadingLogs: Bool = false
 
     private var connectionLabel: String {
         switch client.connectionState {
@@ -151,6 +156,118 @@ private struct DiagnosticsContentView: View {
                 Text("Host Diagnostics")
             }
 
+            // MARK: - Network Speedtest Debug
+            Section(diagLocalized("diagSpeedtestTitle", fallback: "Network Speedtest")) {
+                Button {
+                    Task { await runSpeedtest() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if isRunningSpeedtest {
+                            ProgressView()
+                                .controlSize(platformInlineProgressControlSize)
+                        } else {
+                            Image(systemName: "speedometer")
+                        }
+                        Text(
+                            isRunningSpeedtest
+                                ? diagLocalized("diagSpeedtestRunning", fallback: "Running Speedtest…")
+                                : diagLocalized("diagSpeedtestRun", fallback: "Run Speedtest")
+                        )
+                    }
+                }
+                .disabled(isRunningSpeedtest || !client.hasConfiguredHost)
+
+                if let res = speedtestResult {
+                    LabeledContent(
+                        diagLocalized("diagSpeedtestRtt", fallback: "RTT (Min / Avg / P95)"),
+                        value: String(format: "%.1f / %.1f / %.1f ms", res.rttMinMs, res.rttAvgMs, res.rttP95Ms)
+                    )
+                    LabeledContent(
+                        diagLocalized("diagSpeedtestJitter", fallback: "Jitter"),
+                        value: String(format: "%.1f ms", res.jitterMs)
+                    )
+                    LabeledContent(
+                        diagLocalized("diagSpeedtestDownlink", fallback: "Downlink"),
+                        value: String(format: "%.1f Mbps", res.downlinkMbps)
+                    )
+                    LabeledContent(
+                        diagLocalized("diagSpeedtestUplink", fallback: "Uplink"),
+                        value: String(format: "%.1f Mbps", res.uplinkMbps)
+                    )
+                    if let err = res.err, !err.isEmpty {
+                        Text(err)
+                            .font(.footnote)
+                            .foregroundStyle(PebbleTheme.danger)
+                    }
+                }
+            }
+
+            // MARK: - Debug & Perf Telemetry Logs
+            Section(diagLocalized("diagLogsTitle", fallback: "Telemetry Logs")) {
+                Picker(diagLocalized("diagLogsTitle", fallback: "Telemetry Logs"), selection: $selectedLogCategory) {
+                    Text(diagLocalized("diagLogsFilterAll", fallback: "All")).tag("")
+                    Text(diagLocalized("diagLogsFilterPerf", fallback: "Perf")).tag("perf")
+                    Text(diagLocalized("diagLogsFilterDesktop", fallback: "Desktop")).tag("desktop")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onChange(of: selectedLogCategory) { _, _ in
+                    Task { await refreshLogs() }
+                }
+
+                HStack(spacing: 12) {
+                    Button {
+                        Task { await refreshLogs() }
+                    } label: {
+                        Label(
+                            diagLocalized("diagLogsRefresh", fallback: "Refresh"),
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                    .disabled(isLoadingLogs)
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        Task { await clearLogs() }
+                    } label: {
+                        Label(
+                            diagLocalized("diagLogsClear", fallback: "Clear"),
+                            systemImage: "trash"
+                        )
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.footnote)
+
+                if diagLogs.isEmpty {
+                    Text(diagLocalized("diagLogsEmpty", fallback: "No telemetry logs yet."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(diagLogs.suffix(50).reversed()) { entry in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(entry.level.uppercased())
+                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .foregroundStyle(logLevelColor(entry.level))
+                                Text("[\(entry.category)]")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text(formatLogTime(entry.ts))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(entry.message)
+                                .font(.caption.monospaced())
+                                .lineLimit(3)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
             // MARK: - Host Permissions
             if let info = client.hostInfo, info.isMacOSHost {
                 Section("Host Permissions") {
@@ -200,8 +317,58 @@ private struct DiagnosticsContentView: View {
         isRefreshing = true
         async let info: Void = client.refreshInfo()
         async let diag: Void = client.refreshDiagnostics()
-        _ = await (info, diag)
+        async let logs: Void = refreshLogs()
+        _ = await (info, diag, logs)
         isRefreshing = false
+    }
+
+    private func runSpeedtest() async {
+        guard !isRunningSpeedtest, client.hasConfiguredHost else { return }
+        isRunningSpeedtest = true
+        let result = await ClientDiagnosticsLogger.shared.runSpeedtest(
+            client: client,
+            target: client.activeDesktopTarget
+        )
+        speedtestResult = result
+        isRunningSpeedtest = false
+        await refreshLogs()
+    }
+
+    private func refreshLogs() async {
+        isLoadingLogs = true
+        if client.hasConfiguredHost {
+            _ = await ClientDiagnosticsLogger.shared.flushNow()
+            if let remote = try? await client.fetchDebugLogs(category: selectedLogCategory, limit: 200) {
+                diagLogs = remote.entries
+                isLoadingLogs = false
+                return
+            }
+        }
+        diagLogs = ClientDiagnosticsLogger.shared.localEntries(category: selectedLogCategory, limit: 200)
+        isLoadingLogs = false
+    }
+
+    private func clearLogs() async {
+        ClientDiagnosticsLogger.shared.clearLocal()
+        if client.hasConfiguredHost {
+            try? await client.clearDebugLogs()
+        }
+        diagLogs = []
+    }
+
+    private func logLevelColor(_ level: String) -> Color {
+        switch level.lowercased() {
+        case "error": return PebbleTheme.danger
+        case "warn": return PebbleTheme.warning
+        default: return PebbleTheme.accent
+        }
+    }
+
+    private func formatLogTime(_ tsMs: Int64) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000.0)
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: date)
     }
 
     private func formatUptime(_ seconds: Int) -> String {
@@ -275,6 +442,26 @@ private struct DiagnosticsContentView: View {
                 "Screen Recording: \(info.permissions.screenRecording ? "Granted" : "Required")",
                 "Accessibility: \(info.permissions.accessibility ? "Granted" : "Required")"
             ])
+        }
+
+        if let res = speedtestResult {
+            lines.append(contentsOf: [
+                "",
+                "[Network Speedtest]",
+                String(format: "RTT (min/avg/p95): %.1f / %.1f / %.1f ms", res.rttMinMs, res.rttAvgMs, res.rttP95Ms),
+                String(format: "Jitter: %.1f ms", res.jitterMs),
+                String(format: "Downlink: %.1f Mbps", res.downlinkMbps),
+                String(format: "Uplink: %.1f Mbps", res.uplinkMbps),
+                "Status: \(res.status)"
+            ])
+        }
+
+        if !diagLogs.isEmpty {
+            lines.append("")
+            lines.append("[Recent Telemetry Logs (\(diagLogs.count))]")
+            for entry in diagLogs.suffix(30) {
+                lines.append("\(formatLogTime(entry.ts)) [\(entry.level.uppercased())][\(entry.category)] \(entry.message)")
+            }
         }
 
         return lines.joined(separator: "\n")

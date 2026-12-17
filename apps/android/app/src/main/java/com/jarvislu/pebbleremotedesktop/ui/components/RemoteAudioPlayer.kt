@@ -3,8 +3,10 @@ package com.jarvislu.pebbleremotedesktop.ui.components
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import com.jarvislu.pebbleremotedesktop.data.ClientDiagnosticsLogger
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Low-latency native Android [AudioTrack] player (`PERFORMANCE_MODE_LOW_LATENCY`) for
@@ -18,6 +20,9 @@ class RemoteAudioPlayer {
     private val running = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
     private val queue = ArrayBlockingQueue<ByteArray>(32)
+    private val droppedFrames = AtomicLong(0L)
+    private val lastDropLogMs = AtomicLong(0L)
+    private var startedAtMs: Long = 0L
 
     @Volatile
     private var sampleRateHz: Int = DEFAULT_SAMPLE_RATE
@@ -60,6 +65,18 @@ class RemoteAudioPlayer {
     fun start() {
         if (!running.compareAndSet(false, true)) return
         queue.clear()
+        droppedFrames.set(0L)
+        startedAtMs = System.currentTimeMillis()
+        ClientDiagnosticsLogger.log(
+            level = "info",
+            category = "desktop",
+            message = "desktop_audio_perf (started ${sampleRateHz}Hz/${channelCount}ch)",
+            fields = mapOf(
+                "state" to "started",
+                "sampleRate" to sampleRateHz.toString(),
+                "channels" to channelCount.toString(),
+            ),
+        )
         val thread = Thread(::playbackLoop, "pebble-remote-audio").apply {
             priority = Thread.MAX_PRIORITY
             isDaemon = true
@@ -74,15 +91,44 @@ class RemoteAudioPlayer {
         if (!queue.offer(pcmBytes)) {
             queue.poll()
             queue.offer(pcmBytes)
+            val drops = droppedFrames.incrementAndGet()
+            val nowMs = System.currentTimeMillis()
+            val prev = lastDropLogMs.get()
+            if (nowMs - prev >= 5_000L && lastDropLogMs.compareAndSet(prev, nowMs)) {
+                ClientDiagnosticsLogger.log(
+                    level = "warn",
+                    category = "desktop",
+                    message = "desktop_audio_perf (queue overflow, drops=$drops)",
+                    fields = mapOf(
+                        "state" to "overflow",
+                        "drops" to drops.toString(),
+                    ),
+                )
+            }
         }
     }
 
     fun stop() {
-        running.set(false)
+        val wasRunning = running.getAndSet(false)
         queue.clear()
         playbackThread?.interrupt()
         playbackThread = null
         releaseTrack()
+        if (wasRunning && startedAtMs > 0L) {
+            val activeMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+            val drops = droppedFrames.get()
+            startedAtMs = 0L
+            ClientDiagnosticsLogger.log(
+                level = "info",
+                category = "desktop",
+                message = "desktop_audio_perf (stopped, active=${activeMs}ms, drops=$drops)",
+                fields = mapOf(
+                    "state" to "stopped",
+                    "activeMs" to activeMs.toString(),
+                    "drops" to drops.toString(),
+                ),
+            )
+        }
     }
 
     private fun playbackLoop() {

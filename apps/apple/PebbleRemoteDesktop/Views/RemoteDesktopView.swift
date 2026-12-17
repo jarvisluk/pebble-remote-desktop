@@ -235,6 +235,22 @@ private struct RemoteDesktopStageContent: View {
             }
             .pebbleSheetDetentsMediumLarge()
         }
+        .onAppear {
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "desktop",
+                "desktop_stage_appear",
+                fields: ["target": client.activeDesktopTarget ?? "local"]
+            )
+        }
+        .onDisappear {
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "desktop",
+                "desktop_stage_disappear",
+                fields: ["target": client.activeDesktopTarget ?? "local"]
+            )
+        }
     }
 
     private func moreOptionsMenu(isCompact: Bool) -> some View {
