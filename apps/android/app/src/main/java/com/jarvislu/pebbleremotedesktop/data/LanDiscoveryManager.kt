@@ -3,7 +3,6 @@ package com.jarvislu.pebbleremotedesktop.data
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import android.net.wifi.WifiManager
 import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -183,9 +182,7 @@ class LanDiscoveryManager(context: Context) {
     private val activeCallbacks = mutableListOf<NsdManager.ServiceInfoCallback>()
     private val liveByKey = LinkedHashMap<String, DiscoveredLanHost>()
     private var cacheEvictionFuture: ScheduledFuture<*>? = null
-    private var multicastLock: WifiManager.MulticastLock? = null
-    private val wifiManager: WifiManager? =
-        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val multicastLock = LanMulticastLockHelper(appContext)
     private val lock = Any()
 
     fun rescan() {
@@ -210,15 +207,7 @@ class LanDiscoveryManager(context: Context) {
         }
         _error.value = null
         _isScanning.value = true
-        runCatching {
-            val existing = multicastLock
-            if (existing == null || !existing.isHeld) {
-                val created = wifiManager?.createMulticastLock("pebble-lan-discovery")
-                created?.setReferenceCounted(false)
-                created?.acquire()
-                multicastLock = created
-            }
-        }
+        multicastLock.acquire()
 
         SERVICE_TYPES.forEach { serviceType ->
             val listener = object : NsdManager.DiscoveryListener {
@@ -461,12 +450,7 @@ class LanDiscoveryManager(context: Context) {
                 }
             }
         }
-        runCatching {
-            if (multicastLock?.isHeld == true) {
-                multicastLock?.release()
-            }
-        }
-        multicastLock = null
+        multicastLock.release()
         _isScanning.value = false
     }
 }

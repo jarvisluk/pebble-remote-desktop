@@ -302,6 +302,8 @@ type Server struct {
 	fallbackDiagLogs     *diaglog.Store
 	diagLogsHTTPOnce     sync.Once
 	diagLogsHTTP         *diaglog.HTTPHandler
+	speedtestOnce        sync.Once
+	speedtestHandler     *diaglog.SpeedtestHandler
 	slowAPIThreshold     time.Duration
 	sseHeartbeatInterval time.Duration
 	permissionsFn        func(ctx context.Context) PermissionsSummary

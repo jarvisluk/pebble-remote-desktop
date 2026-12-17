@@ -15,16 +15,43 @@ func TestSpeedtestGetPingAndBytes(t *testing.T) {
 	srv := New(Config{NodeID: "node-st"})
 	h := localHostHandler(srv)
 
+	// Ping probe returns JSON pong with serverTsMs and hostId.
+	t.Run("ping", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/debug/speedtest?ping=1", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("Cache-Control=%q want no-store", got)
+		}
+		if rec.Header().Get("X-Speedtest-Server-Ts") == "" {
+			t.Fatalf("missing X-Speedtest-Server-Ts")
+		}
+		var resp struct {
+			OK         bool   `json:"ok"`
+			ServerTsMs int64  `json:"serverTsMs"`
+			HostID     string `json:"hostId"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode ping resp: %v", err)
+		}
+		if !resp.OK || resp.ServerTsMs <= 0 || resp.HostID != "node-st" {
+			t.Fatalf("unexpected ping resp: %+v", resp)
+		}
+	})
+
 	tests := []struct {
 		name      string
 		url       string
+		wantCode  int
 		wantBytes int
 	}{
-		{name: "ping", url: "/api/debug/speedtest?ping=1", wantBytes: 0},
-		{name: "default", url: "/api/debug/speedtest", wantBytes: defaultSpeedtestBytes},
-		{name: "custom", url: "/api/debug/speedtest?bytes=65536", wantBytes: 65536},
-		{name: "clamp_max", url: "/api/debug/speedtest?bytes=99999999", wantBytes: maxSpeedtestBytes},
-		{name: "clamp_min", url: "/api/debug/speedtest?bytes=-5", wantBytes: 0},
+		{name: "default", url: "/api/debug/speedtest", wantCode: http.StatusOK, wantBytes: defaultSpeedtestBytes},
+		{name: "custom", url: "/api/debug/speedtest?bytes=65536", wantCode: http.StatusOK, wantBytes: 65536},
+		{name: "clamp_max", url: "/api/debug/speedtest?bytes=99999999", wantCode: http.StatusOK, wantBytes: maxSpeedtestBytes},
+		{name: "invalid_neg", url: "/api/debug/speedtest?bytes=-5", wantCode: http.StatusBadRequest},
 	}
 
 	for _, tc := range tests {
@@ -32,17 +59,19 @@ func TestSpeedtestGetPingAndBytes(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.url, nil)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status=%d want %d body=%s", rec.Code, tc.wantCode, rec.Body.String())
 			}
 			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 				t.Fatalf("Cache-Control=%q want no-store", got)
 			}
-			if rec.Header().Get("X-Speedtest-Server-Ts") == "" {
-				t.Fatalf("missing X-Speedtest-Server-Ts")
-			}
-			if rec.Body.Len() != tc.wantBytes {
-				t.Fatalf("body len=%d want %d", rec.Body.Len(), tc.wantBytes)
+			if tc.wantCode == http.StatusOK {
+				if rec.Header().Get("X-Speedtest-Server-Ts") == "" {
+					t.Fatalf("missing X-Speedtest-Server-Ts")
+				}
+				if rec.Body.Len() != tc.wantBytes {
+					t.Fatalf("body len=%d want %d", rec.Body.Len(), tc.wantBytes)
+				}
 			}
 		})
 	}
@@ -89,8 +118,8 @@ func TestSpeedtestPostSummaryReportLogging(t *testing.T) {
 		t.Fatalf("ok report status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 2. High RTT report (>= 150ms) -> warn level
-	highRTT := `{"rttMinMs":140,"rttAvgMs":182.5,"rttP95Ms":220,"jitterMs":19.3,"downlinkMbps":25.0,"uplinkMbps":12.5,"payloadBytes":524288,"samples":5,"transport":"http","target":"peer-1","status":"ok"}`
+	// 2. High RTT report (>= 250ms) -> warn level
+	highRTT := `{"rttMinMs":220,"rttAvgMs":282.5,"rttP95Ms":320,"jitterMs":19.3,"downlinkMbps":25.0,"uplinkMbps":12.5,"payloadBytes":524288,"samples":5,"transport":"http","target":"peer-1","status":"ok"}`
 	req = httptest.NewRequest(http.MethodPost, "/api/debug/speedtest", strings.NewReader(highRTT))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
@@ -118,9 +147,9 @@ func TestSpeedtestPostSummaryReportLogging(t *testing.T) {
 		t.Fatalf("expected 400 for invalid json, got %d", rec.Code)
 	}
 
-	res := srv.getDiagLogs().Query(diaglog.QueryFilter{Category: "perf", Query: "desktop_speedtest"})
+	res := srv.getDiagLogs().Query(diaglog.QueryFilter{Category: diaglog.CategorySpeedtest})
 	if len(res.Entries) != 3 {
-		t.Fatalf("expected 3 desktop_speedtest entries, got %d: %+v", len(res.Entries), res.Entries)
+		t.Fatalf("expected 3 speedtest entries, got %d: %+v", len(res.Entries), res.Entries)
 	}
 	if res.Entries[0].Level != "info" {
 		t.Fatalf("entry 0 expected info, got %s", res.Entries[0].Level)
