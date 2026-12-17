@@ -210,9 +210,10 @@ type Server struct {
 	infoCache  atomic.Pointer[cachedInfoPayload]
 	infoFlight flightGroup[[]byte]
 
-	activeStreamsMu sync.Mutex
-	activeStreams   map[uint64]context.CancelFunc
-	nextStreamID    uint64
+	activeStreamsMu    sync.Mutex
+	activeStreams      map[uint64]context.CancelFunc
+	activeStreamsCount atomic.Int64
+	nextStreamID       uint64
 
 	frameCacheMu sync.RWMutex
 	frameCache   map[frameCacheKey]*cachedFrameEntry
@@ -393,37 +394,54 @@ func (s *Server) invalidatePermissionsCache() {
 
 func (s *Server) registerActiveStream(cancel context.CancelFunc) uint64 {
 	s.activeStreamsMu.Lock()
-	defer s.activeStreamsMu.Unlock()
 	if s.activeStreams == nil {
 		s.activeStreams = make(map[uint64]context.CancelFunc)
 	}
 	s.nextStreamID++
 	id := s.nextStreamID
 	s.activeStreams[id] = cancel
+	s.activeStreamsCount.Store(int64(len(s.activeStreams)))
+	s.activeStreamsMu.Unlock()
 	return id
 }
 
 func (s *Server) unregisterActiveStream(id uint64) {
 	s.activeStreamsMu.Lock()
-	defer s.activeStreamsMu.Unlock()
-	delete(s.activeStreams, id)
+	if _, ok := s.activeStreams[id]; ok {
+		delete(s.activeStreams, id)
+		s.activeStreamsCount.Store(int64(len(s.activeStreams)))
+	}
+	s.activeStreamsMu.Unlock()
 }
 
 func (s *Server) disconnectActiveStreams() int {
-	s.activeStreamsMu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(s.activeStreams))
-	for id, fn := range s.activeStreams {
-		cancels = append(cancels, fn)
-		delete(s.activeStreams, id)
+	if s.activeStreamsCount.Load() == 0 {
+		return 0
 	}
+	s.activeStreamsMu.Lock()
+	if len(s.activeStreams) == 0 {
+		s.activeStreamsCount.Store(0)
+		s.activeStreamsMu.Unlock()
+		return 0
+	}
+	old := s.activeStreams
+	s.activeStreams = nil
+	s.activeStreamsCount.Store(0)
 	s.activeStreamsMu.Unlock()
-	for _, fn := range cancels {
+
+	for _, fn := range old {
 		fn()
 	}
-	return len(cancels)
+	return len(old)
 }
 
 func (s *Server) clearFrameCache() {
+	s.frameCacheMu.RLock()
+	empty := len(s.frameCache) == 0
+	s.frameCacheMu.RUnlock()
+	if empty {
+		return
+	}
 	s.frameCacheMu.Lock()
 	clear(s.frameCache)
 	s.frameCacheMu.Unlock()

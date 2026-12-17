@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net"
 	"net/http"
 	"strings"
 )
+
+type verifiedTokenHashCtxKey struct{}
 
 func hashSessionToken(token string) string {
 	token = strings.TrimSpace(token)
@@ -34,6 +37,9 @@ func parseRemoteIP(remoteAddr string) net.IP {
 }
 
 func isLoopbackRemoteAddr(remoteAddr string) bool {
+	if strings.HasPrefix(remoteAddr, "127.0.0.1:") || strings.HasPrefix(remoteAddr, "[::1]:") || remoteAddr == "127.0.0.1" || remoteAddr == "::1" {
+		return true
+	}
 	ip := parseRemoteIP(remoteAddr)
 	return ip != nil && ip.IsLoopback()
 }
@@ -121,9 +127,13 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		token := extractRequestToken(r)
-		if !s.meshPairing.validateSessionToken(token) {
+		tokenHash := hashSessionToken(token)
+		if !s.meshPairing.validateSessionTokenHash(tokenHash) {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
+		}
+		if isStrictAuthRequest(r) {
+			r = r.WithContext(context.WithValue(r.Context(), verifiedTokenHashCtxKey{}, tokenHash))
 		}
 		next.ServeHTTP(w, r)
 	})
