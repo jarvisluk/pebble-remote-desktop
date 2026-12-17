@@ -99,10 +99,15 @@
   min-width: 0;
 }
 
+.host-card-top > .page-actions {
+  flex-shrink: 0;
+}
+
 .host-card-identity {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
+  flex: 1 1 0;
   min-width: 0;
 }
 
@@ -120,6 +125,7 @@
 }
 
 .host-name-wrap {
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -541,10 +547,15 @@ html.win-app .autofill-drawer {
 }
 
 .vault-row-main {
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.vault-row > .badge {
+  flex-shrink: 0;
 }
 
 .vault-row-title {
