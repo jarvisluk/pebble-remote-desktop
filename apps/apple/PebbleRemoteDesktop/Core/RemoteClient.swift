@@ -1744,7 +1744,8 @@ final class RemoteClient: ObservableObject {
 
         let selfPeer = meshPeers.first { $0.isSelf == true }
         let localID = (selfPeer?.id.isEmpty == false) ? selfPeer!.id : "local"
-        if hostInfo != nil || isConnected || (selfPeer?.online ?? false) {
+        if !(platformHasLocalHostDaemon && isLocalHostLoopback),
+           (hostInfo != nil || isConnected || (selfPeer?.online ?? false)) {
             targets.append((peerID: localID, desktopTarget: "local"))
             seenPeerIDs.insert(localID)
         }

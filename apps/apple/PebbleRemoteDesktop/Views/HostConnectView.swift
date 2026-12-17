@@ -31,18 +31,41 @@ struct HostConnectView: View {
     @State private var decodedThumbnails: [String: Image] = [:]
     @State private var decodedThumbnailData: [String: Data] = [:]
 
+    private var isLocalHostSelf: Bool {
+        platformHasLocalHostDaemon && client.isLocalHostLoopback
+    }
+
     private var tileItems: [ComputerTileItem] {
-        // L1 Computers Home shows your configured host plus all paired/synced Pebble Mesh computers.
+        Self.buildTileItems(
+            hostURLString: client.hostURLString,
+            hostInfo: client.hostInfo,
+            isConnected: client.isConnected,
+            meshPeers: client.meshPeers,
+            reachableHostURLs: client.reachableHostURLs,
+            excludeLocalHostSelf: isLocalHostSelf
+        )
+    }
+
+    static func buildTileItems(
+        hostURLString: String,
+        hostInfo: HostInfo?,
+        isConnected: Bool,
+        meshPeers: [MeshPeer],
+        reachableHostURLs: Set<String>,
+        excludeLocalHostSelf: Bool
+    ) -> [ComputerTileItem] {
+        // L1 Computers Home shows your remote configured host (when not the local machine itself)
+        // plus all paired/synced remote Pebble Mesh computers.
         // Raw Bonjour LAN broadcasts (which include many _pebble._tcp bot-hub instances)
         // stay cleanly inside the "+" Add Computer sheet with deduplication.
-        let configuredURL = RemoteClient.normalizeBaseURL(client.hostURLString)
+        let configuredURL = RemoteClient.normalizeBaseURL(hostURLString)
         guard !configuredURL.isEmpty else {
             return []
         }
         let configuredURLKey = configuredURL.lowercased()
-        let activeNodeIDKey = client.hostInfo?.nodeId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let activeNodeIDKey = hostInfo?.nodeId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
 
-        let matchingSelfPeer = client.meshPeers.first { peer in
+        let matchingSelfPeer = meshPeers.first { peer in
             if peer.isSelf == true {
                 return true
             }
@@ -61,51 +84,55 @@ struct HostConnectView: View {
             return false
         }
 
-        let configuredName: String = {
-            if let raw = client.hostInfo?.hostname, !raw.isEmpty {
-                let cleaned = PebbleHostNameCleaner.clean(raw)
-                return cleaned.isEmpty ? raw : cleaned
-            }
-            if let selfPeer = matchingSelfPeer {
-                return selfPeer.cleanDisplayName
-            }
-            if let host = URL(string: configuredURL)?.host, !host.isEmpty {
-                let cleaned = PebbleHostNameCleaner.clean(host)
-                return cleaned.isEmpty ? host : cleaned
-            }
-            return "Remote Computer"
-        }()
+        var items: [ComputerTileItem] = []
 
-        let configuredOS: String = {
-            if let os = client.hostInfo?.os, !os.isEmpty {
-                return os
-            }
-            if let peerOS = matchingSelfPeer?.os, !peerOS.isEmpty {
-                return peerOS
-            }
-            return ""
-        }()
-        let configuredPlatformHelper = MeshPeer(os: configuredOS)
-        let configuredReachable = client.hostInfo != nil || client.isConnected
-        let configuredOnline = configuredReachable || (matchingSelfPeer?.online ?? false)
+        if !excludeLocalHostSelf {
+            let configuredName: String = {
+                if let raw = hostInfo?.hostname, !raw.isEmpty {
+                    let cleaned = PebbleHostNameCleaner.clean(raw)
+                    return cleaned.isEmpty ? raw : cleaned
+                }
+                if let selfPeer = matchingSelfPeer {
+                    return selfPeer.cleanDisplayName
+                }
+                if let host = URL(string: configuredURL)?.host, !host.isEmpty {
+                    let cleaned = PebbleHostNameCleaner.clean(host)
+                    return cleaned.isEmpty ? host : cleaned
+                }
+                return "Remote Computer"
+            }()
 
-        let configuredPeerID = (matchingSelfPeer?.id.isEmpty == false) ? matchingSelfPeer!.id : "local"
-        var items: [ComputerTileItem] = [
-            ComputerTileItem(
-                id: "configured-\(configuredURLKey)",
-                peerID: configuredPeerID,
-                desktopTarget: "local",
-                title: configuredName,
-                url: configuredURL,
-                iconName: configuredPlatformHelper.iconName,
-                osBadgeLabel: configuredPlatformHelper.osBadgeLabel,
-                rawOS: configuredOS,
-                isCurrentConfigured: true,
-                isOnline: configuredOnline,
-                isDesktopReachable: configuredReachable,
-                isMeshPeer: matchingSelfPeer != nil
+            let configuredOS: String = {
+                if let os = hostInfo?.os, !os.isEmpty {
+                    return os
+                }
+                if let peerOS = matchingSelfPeer?.os, !peerOS.isEmpty {
+                    return peerOS
+                }
+                return ""
+            }()
+            let configuredPlatformHelper = MeshPeer(os: configuredOS)
+            let configuredReachable = hostInfo != nil || isConnected
+            let configuredOnline = configuredReachable || (matchingSelfPeer?.online ?? false)
+
+            let configuredPeerID = (matchingSelfPeer?.id.isEmpty == false) ? matchingSelfPeer!.id : "local"
+            items.append(
+                ComputerTileItem(
+                    id: "configured-\(configuredURLKey)",
+                    peerID: configuredPeerID,
+                    desktopTarget: "local",
+                    title: configuredName,
+                    url: configuredURL,
+                    iconName: configuredPlatformHelper.iconName,
+                    osBadgeLabel: configuredPlatformHelper.osBadgeLabel,
+                    rawOS: configuredOS,
+                    isCurrentConfigured: true,
+                    isOnline: configuredOnline,
+                    isDesktopReachable: configuredReachable,
+                    isMeshPeer: matchingSelfPeer != nil
+                )
             )
-        ]
+        }
 
         var seenURLs: Set<String> = [configuredURLKey]
         var seenIDs: Set<String> = []
@@ -122,8 +149,12 @@ struct HostConnectView: View {
             }
         }
 
-        for peer in client.meshPeers {
+        for peer in meshPeers {
             if peer.isSelf == true {
+                continue
+            }
+            let rawDesktopTarget = peer.desktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if excludeLocalHostSelf && rawDesktopTarget?.lowercased() == "local" {
                 continue
             }
             let idKey = peer.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -135,6 +166,9 @@ struct HostConnectView: View {
                 return RemoteClient.normalizeBaseURL(raw)
             }()
             let peerURLKey = normalizedPeerURL.lowercased()
+            if excludeLocalHostSelf && !normalizedPeerURL.isEmpty && RemoteClient.isLoopbackURLString(normalizedPeerURL) {
+                continue
+            }
 
             if (!idKey.isEmpty && seenIDs.contains(idKey))
                 || (!peerIDKey.isEmpty && seenIDs.contains(peerIDKey))
@@ -146,9 +180,8 @@ struct HostConnectView: View {
             if !peerIDKey.isEmpty { seenIDs.insert(peerIDKey) }
             if !peerURLKey.isEmpty { seenURLs.insert(peerURLKey) }
 
-            let desktopReachable = !peerURLKey.isEmpty && client.reachableHostURLs.contains(peerURLKey)
+            let desktopReachable = !peerURLKey.isEmpty && reachableHostURLs.contains(peerURLKey)
             let isOnline = (peer.online ?? false) || desktopReachable
-            let rawDesktopTarget = peer.desktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines)
 
             items.append(
                 ComputerTileItem(
@@ -195,7 +228,11 @@ struct HostConnectView: View {
                 }
 
                 if tileItems.isEmpty {
-                    PairingOnboardingView(isGate: true)
+                    if isLocalHostSelf {
+                        noRemoteComputersEmptyState
+                    } else {
+                        PairingOnboardingView(isGate: true)
+                    }
                 } else {
                     LazyVGrid(columns: gridColumns, spacing: 14) {
                         ForEach(tileItems) { item in
@@ -253,6 +290,27 @@ struct HostConnectView: View {
                 await client.refreshMeshThumbnails()
             }
         }
+    }
+
+    private var noRemoteComputersEmptyState: some View {
+        ContentUnavailableView {
+            Label("No Remote Computers Yet", systemImage: "desktopcomputer")
+        } description: {
+            Text("Pair another computer with your Pebble Mesh to view and control it from here.")
+        } actions: {
+            if let onOpenAddDevice {
+                Button {
+                    onOpenAddDevice()
+                } label: {
+                    Label("Add Computer", systemImage: "plus")
+                        .foregroundStyle(PebbleTheme.onAccent)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(platformControlSize)
+                .tint(PebbleTheme.accent)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 320)
     }
 
     private var shouldShowLocalPermissionsBanner: Bool {
