@@ -30,7 +30,7 @@ private struct RemoteDesktopStageContent: View {
 
     private let hudInk = Color(hex: "#f3f1ee")
     private let hudBorder = Color.white.opacity(0.14)
-    private let stageAccent = Color(hex: "#7aaa98")
+    private let stageAccent = Color(hex: "#7CB0E4")
 
     private var isStageActive: Bool {
         switch session.state {

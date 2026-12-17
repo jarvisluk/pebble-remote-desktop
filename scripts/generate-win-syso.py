@@ -12,6 +12,7 @@ matching Wails v3 NewIconFromResource(hInst, 3) and Windows Explorer default ico
 """
 from __future__ import annotations
 
+import argparse
 import io
 import struct
 from pathlib import Path
@@ -256,24 +257,50 @@ def build_coff_syso(rsrc_bytes: bytes, reloc_offsets: list[int], machine: int, r
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate or verify Windows ICO and COFF .syso icon resources.")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify committed ICO and .syso files match freshly generated output without writing.",
+    )
+    args = parser.parse_args()
+
     if not SRC_PNG.is_file():
         raise SystemExit(f"Missing source icon: {SRC_PNG}. Run 'swift scripts/generate-icons.swift' first.")
 
     frames = render_png_frames(SRC_PNG)
     ico_bytes = build_ico(frames)
+    rsrc_bytes, reloc_offsets = build_rsrc_section(frames)
+    syso_amd64_bytes = build_coff_syso(rsrc_bytes, reloc_offsets, IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB)
+    syso_arm64_bytes = build_coff_syso(rsrc_bytes, reloc_offsets, IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB)
+
+    expected = {
+        WAILS_ICO: ico_bytes,
+        WEB_ICO: ico_bytes,
+        SYSO_AMD64: syso_amd64_bytes,
+        SYSO_ARM64: syso_arm64_bytes,
+    }
+
+    if args.check:
+        mismatches = []
+        for path, want in expected.items():
+            if not path.is_file():
+                mismatches.append(f"missing: {path.relative_to(ROOT)}")
+            elif path.read_bytes() != want:
+                mismatches.append(f"stale: {path.relative_to(ROOT)}")
+        if mismatches:
+            raise SystemExit(
+                "Windows ICO/.syso check failed:\n  "
+                + "\n  ".join(mismatches)
+                + "\nRun 'python3 scripts/generate-win-syso.py' to regenerate."
+            )
+        print(f"OK: Windows ICO and COFF .syso files are up to date ({len(frames)} frames).")
+        return
 
     WAILS_ICO.parent.mkdir(parents=True, exist_ok=True)
     WEB_ICO.parent.mkdir(parents=True, exist_ok=True)
-    WAILS_ICO.write_bytes(ico_bytes)
-    WEB_ICO.write_bytes(ico_bytes)
-
-    rsrc_bytes, reloc_offsets = build_rsrc_section(frames)
-    SYSO_AMD64.write_bytes(
-        build_coff_syso(rsrc_bytes, reloc_offsets, IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB)
-    )
-    SYSO_ARM64.write_bytes(
-        build_coff_syso(rsrc_bytes, reloc_offsets, IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB)
-    )
+    for path, data in expected.items():
+        path.write_bytes(data)
 
     print(
         f"Generated ICO ({len(ico_bytes)} B, {len(frames)} frames) and COFF .syso "

@@ -548,6 +548,44 @@ func savePNG(_ rep: NSBitmapImageRep, to path: String, stripAlpha: Bool = false)
     try data.write(to: url)
 }
 
+func renderMacOSSquircleIcon(size: Int) -> NSBitmapImageRep {
+    let (rep, ctx) = makeBitmapContext(size: size)
+    let s = CGFloat(size)
+    let cardSize = s * (824.0 / 1024.0)
+    let cardPad = (s - cardSize) / 2.0
+    let cornerR = cardSize * (185.0 / 824.0)
+    let cardRect = CGRect(x: cardPad, y: cardPad, width: cardSize, height: cardSize)
+    let cardPath = CGPath(roundedRect: cardRect, cornerWidth: cornerR, cornerHeight: cornerR, transform: nil)
+
+    ctx.saveGState()
+    ctx.setShadow(
+        offset: CGSize(width: 0, height: -s * (10.0 / 1024.0)),
+        blur: s * (22.0 / 1024.0),
+        color: RGB(hex: 0x000000, alpha: 0.22).cgColor
+    )
+    ctx.addPath(cardPath)
+    ctx.setFillColor(RGB(hex: 0xFFFFFF).cgColor)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    ctx.saveGState()
+    ctx.addPath(cardPath)
+    ctx.clip()
+    drawBackground(ctx: ctx, rect: cardRect, variant: .light)
+    ctx.translateBy(x: cardPad, y: cardPad)
+    drawArtwork(ctx: ctx, u: cardSize / 1024.0, variant: .light)
+    ctx.restoreGState()
+
+    ctx.saveGState()
+    ctx.addPath(cardPath)
+    ctx.setStrokeColor(RGB(hex: 0x171717, alpha: 0.08).cgColor)
+    ctx.setLineWidth(max(1.0, s / 512.0))
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    return rep
+}
+
 func renderRoundedTileIcon(size: Int, variant: Variant = .light) -> NSBitmapImageRep {
     let (rep, ctx) = makeBitmapContext(size: size)
     let s = CGFloat(size)
@@ -729,7 +767,9 @@ func generateFaviconSVG() -> String {
 
 let root = FileManager.default.currentDirectoryPath
 let appleIconDir = "\(root)/apps/apple/PebbleRemoteDesktop/Assets.xcassets/AppIcon.appiconset"
-let androidNodpiDir = "\(root)/apps/android/app/src/main/res/drawable-nodpi"
+let menuBarImagesetDir = "\(root)/apps/apple/PebbleRemoteDesktop/Assets.xcassets/MenuBarIcon.imageset"
+let androidResDir = "\(root)/apps/android/app/src/main/res"
+let androidNodpiDir = "\(androidResDir)/drawable-nodpi"
 let webPublicDir = "\(root)/web/public"
 let wailsAssetsDir = "\(root)/cmd/pebble-remote-desktop-wails/assets"
 
@@ -737,9 +777,53 @@ try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .light), to: "\(appleIc
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png", stripAlpha: true)
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png", stripAlpha: true)
 
+// macOS Big Sur+ squircle-inset RGBA icon variants (matching Pebble-Bot AppIcon.appiconset)
+for macSize in [16, 32, 64, 128, 256, 512, 1024] {
+    try savePNG(renderMacOSSquircleIcon(size: macSize), to: "\(appleIconDir)/icon-mac-\(macSize).png")
+}
+
+// macOS native MenuBarIcon.imageset (18/36/54px template monochrome)
+try FileManager.default.createDirectory(atPath: menuBarImagesetDir, withIntermediateDirectories: true)
+try savePNG(renderMacTrayTemplate(size: 18), to: "\(menuBarImagesetDir)/menubar@1x.png")
+try savePNG(renderMacTrayTemplate(size: 36), to: "\(menuBarImagesetDir)/menubar@2x.png")
+try savePNG(renderMacTrayTemplate(size: 54), to: "\(menuBarImagesetDir)/menubar@3x.png")
+let menuBarContentsJSON = """
+{
+  "images" : [
+    {
+      "filename" : "menubar@1x.png",
+      "idiom" : "universal",
+      "scale" : "1x"
+    },
+    {
+      "filename" : "menubar@2x.png",
+      "idiom" : "universal",
+      "scale" : "2x"
+    },
+    {
+      "filename" : "menubar@3x.png",
+      "idiom" : "universal",
+      "scale" : "3x"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  },
+  "properties" : {
+    "template-rendering-intent" : "template"
+  }
+}
+"""
+try menuBarContentsJSON.write(toFile: "\(menuBarImagesetDir)/Contents.json", atomically: true, encoding: .utf8)
+
+// Android Adaptive Icon (API 26+) + Legacy mipmap fallbacks
 try savePNG(renderAndroidBackground(size: 1024), to: "\(androidNodpiDir)/ic_launcher_background_img.png")
 try savePNG(renderAndroidForeground(size: 1024), to: "\(androidNodpiDir)/ic_launcher_foreground_img.png")
 try savePNG(renderAndroidMonochrome(size: 1024), to: "\(androidNodpiDir)/ic_launcher_monochrome_img.png")
+for (density, px) in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)] {
+    try savePNG(renderRoundedTileIcon(size: px, variant: .light), to: "\(androidResDir)/mipmap-\(density)/ic_launcher.png")
+}
 
 // Web favicons & touch icon
 try FileManager.default.createDirectory(atPath: webPublicDir, withIntermediateDirectories: true)
@@ -753,4 +837,4 @@ try savePNG(renderRoundedTileIcon(size: 256, variant: .light), to: "\(wailsAsset
 try savePNG(renderRoundedTileIcon(size: 64, variant: .light), to: "\(wailsAssetsDir)/tray_color.png")
 try savePNG(renderMacTrayTemplate(size: 44), to: "\(wailsAssetsDir)/tray_mac_template.png")
 
-print("Generated Cobalt Sky Stone icons (Apple + Android + Web + Wails assets) successfully.")
+print("Generated Cobalt Sky Stone icons (Apple + MenuBar + Android + Web + Wails assets) successfully.")

@@ -81,12 +81,12 @@ enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
 /// Pebble native iOS/iPadOS/macOS design system tokens with WCAG AA (>= 4.5:1) Light & Dark palettes.
 enum PebbleTheme {
     // MARK: - Signature Brand & Bot Palette
-    static let pebbleHex = "#7aaa98"
+    static let pebbleHex = "#5A8EC8"
     static let botColorHexes: [String] = [
         "#d9774b",
         "#e0a23a",
         "#7fa14a",
-        "#7aaa98",
+        "#5A8EC8",
         "#5b8bb5",
         "#9a7bc0",
         "#c4605e"
@@ -104,8 +104,8 @@ enum PebbleTheme {
     static let borderSubtle = Color(lightHex: "#D1D1D6", darkHex: "#38383A", lightAlpha: 0.65, darkAlpha: 0.70)
 
     // MARK: - Accents & Semantic Status (WCAG AA >= 4.5:1)
-    /// Deep forest sage (#2D6A56, 6.1:1 on #FFFFFF) in Light Mode; signature Pebble sage (#7AAA98, 7.7:1 on #111110) in Dark Mode.
-    static let accent = Color(lightHex: "#2D6A56", darkHex: "#7AAA98")
+    /// Deep cobalt (#2E629E, 6.2:1 on #FFFFFF) in Light Mode; Cobalt Sky Stone (#7CB0E4, 8.7:1 on #111110) in Dark Mode.
+    static let accent = Color(lightHex: "#2E629E", darkHex: "#7CB0E4")
     static let accentSoft = accent.opacity(0.16)
     static let onAccent = Color(lightHex: "#FFFFFF", darkHex: "#111110")
     static let success = Color(lightHex: "#1F7A4C", darkHex: "#30D158")

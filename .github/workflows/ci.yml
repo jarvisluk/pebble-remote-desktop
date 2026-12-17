@@ -34,7 +34,10 @@ jobs:
       - name: Verify version metadata and release scripts
         working-directory: pebble-remote-desktop
         run: |
+          python3 -m pip install --quiet pillow
           python3 scripts/version.py check
+          python3 scripts/generate-win-syso.py --check
+          cmp -s cmd/pebble-remote-desktop-wails/assets/app_icon.ico web/public/favicon.ico
           python3 -m unittest discover -s scripts -p 'test_*.py'
 
       - name: Run Go vet and tests

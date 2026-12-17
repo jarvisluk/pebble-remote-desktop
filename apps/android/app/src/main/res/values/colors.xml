@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="pebble_page_light">#F6F5F2</color>
     <color name="pebble_page_dark">#000000</color>
     <color name="pebble_brand_cobalt">#5A8EC8</color>
     <color name="pebble_brand_sage">#5A8EC8</color>

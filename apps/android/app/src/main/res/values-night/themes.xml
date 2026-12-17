@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PebbleRemoteDesktop" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/pebble_page_dark</item>
+        <item name="android:statusBarColor">@color/pebble_page_dark</item>
+        <item name="android:navigationBarColor">@color/pebble_page_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

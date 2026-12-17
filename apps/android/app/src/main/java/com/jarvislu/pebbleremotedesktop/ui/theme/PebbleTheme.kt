@@ -32,7 +32,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jarvislu.pebbleremotedesktop.data.ThemeMode
 
-const val PEBBLE_BRAND_HEX = "#7aaa98"
+const val PEBBLE_BRAND_HEX = "#5A8EC8"
 
 private fun parseRgb(hex: String): Triple<Double, Double, Double> {
     var s = hex.trim().removePrefix("#")
@@ -104,7 +104,7 @@ data class PebblePalette(
             text = colorFromHex("#f3f1ee"),
             text2 = colorFromHex("#ccc7c1"),
             mute = colorFromHex("#948e88"),
-            brand = colorFromHex(PEBBLE_BRAND_HEX),
+            brand = colorFromHex("#7CB0E4"),
             accent = colorFromHex("#f3f1ee"),
             onAccent = colorFromHex("#171717"),
             accentSoft = colorFromHex("#2a2a2a"),
@@ -142,7 +142,7 @@ data class PebblePalette(
             text = colorFromHex("#1a1917"),
             text2 = colorFromHex("#4a4742"),
             mute = colorFromHex("#736e67"),
-            brand = colorFromHex("#3d7a66"),
+            brand = colorFromHex("#2E629E"),
             accent = colorFromHex("#1a1917"),
             onAccent = colorFromHex("#ffffff"),
             accentSoft = colorFromHex("#e6e4de"),
