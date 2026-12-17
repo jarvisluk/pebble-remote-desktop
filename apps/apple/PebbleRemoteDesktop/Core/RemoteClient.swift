@@ -73,6 +73,8 @@ final class RemoteClient: ObservableObject {
     @Published var reachableHostURLs: Set<String> = []
     @Published var pairingStatusMessage: String?
     @Published var pendingPairingSASCode: String?
+    @Published var pendingPairingHostName: String?
+    @Published var pendingHostJoinRequests: [PendingHostJoinRequest] = []
 
     // Settings, Diagnostics & Local iOS Preferences
     @Published var remoteSettings: RemoteSettings
@@ -1062,6 +1064,212 @@ final class RemoteClient: ObservableObject {
             await self?.refreshSettings()
         }
         return bootstrap
+    }
+
+    /// Initiates a real Pebble Mesh LAN pairing flow (6-digit SAS code + mandatory Host confirmation & OS auth)
+    /// against a LAN-discovered peer. Never enters the main app until the host explicitly approves.
+    func joinDiscoveredLANPeer(_ peer: FastLANDiscoveredPeer) async throws -> MeshJoinBootstrap {
+        let primaryURL = Self.normalizeBaseURL(peer.urlString)
+        guard !primaryURL.isEmpty else {
+            throw RemoteClientError.invalidURL(peer.urlString)
+        }
+
+        var candidates: [String] = []
+        if peer.port == 3789 && !peer.host.isEmpty {
+            candidates.append(Self.normalizeBaseURL("http://\(peer.host):7890"))
+        }
+        for alt in peer.alternateURLs {
+            let norm = Self.normalizeBaseURL(alt)
+            if !norm.isEmpty && !candidates.contains(where: { $0.lowercased() == norm.lowercased() }) {
+                candidates.append(norm)
+            }
+        }
+        if !candidates.contains(where: { $0.lowercased() == primaryURL.lowercased() }) {
+            candidates.append(primaryURL)
+        }
+
+        let targetBase: String
+        if candidates.count > 1,
+           let healthy = await raceHealthyDesktopEndpoint(candidates: candidates, timeout: 1.5) {
+            targetBase = healthy
+        } else {
+            targetBase = candidates.first ?? primaryURL
+        }
+
+        return try await joinLANHostURL(targetBase, displayName: peer.displayName)
+    }
+
+    /// Initiates a LAN Mesh join (`POST /api/mesh/lan-join`) requiring 6-digit SAS verification
+    /// and mandatory Host-side approval + OS authentication.
+    func joinLANHostURL(_ rawURL: String, displayName: String? = nil) async throws -> MeshJoinBootstrap {
+        let targetBase = Self.normalizeBaseURL(rawURL)
+        guard !targetBase.isEmpty, let joinURL = URL(string: targetBase + "/api/mesh/lan-join") else {
+            throw RemoteClientError.invalidURL(rawURL)
+        }
+
+        struct LANJoinRequest: Encodable {
+            var deviceName: String
+            var os: String
+            var arch: String
+            var peerId: String
+        }
+        struct LANJoinResponse: Decodable {
+            var status: String?
+            var requestId: String?
+            var sasCode: String?
+            var pollNonce: String?
+            var inviterName: String?
+            var bootstrap: MeshJoinBootstrap?
+        }
+
+        let payload = LANJoinRequest(
+            deviceName: Self.localDeviceName(),
+            os: Self.localOSName(),
+            arch: Self.localArchName(),
+            peerId: Self.localPeerID()
+        )
+
+        var req = URLRequest(url: joinURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONEncoder().encode(payload)
+
+        pendingPairingSASCode = nil
+        pendingPairingHostName = displayName
+        defer {
+            pendingPairingSASCode = nil
+            pendingPairingHostName = nil
+        }
+
+        let initial: LANJoinResponse = try await executeRequest(req)
+        let bootstrap: MeshJoinBootstrap
+        if initial.status?.lowercased() == "pending",
+           let requestId = initial.requestId, !requestId.isEmpty {
+            guard let pollNonce = initial.pollNonce, !pollNonce.isEmpty else {
+                throw RemoteClientError.invalidResponse
+            }
+            if let hostName = initial.inviterName, !hostName.isEmpty {
+                pendingPairingHostName = hostName
+            }
+            if let sas = initial.sasCode, !sas.isEmpty {
+                pendingPairingSASCode = sas
+                pairingStatusMessage = "Confirm on computer (code: \(sas))"
+            } else {
+                pairingStatusMessage = "Waiting for approval..."
+            }
+            bootstrap = try await pollJoinRequestApproval(
+                hostBaseURL: targetBase,
+                requestId: requestId,
+                pollNonce: pollNonce
+            )
+        } else if let direct = initial.bootstrap {
+            bootstrap = direct
+        } else {
+            throw RemoteClientError.invalidResponse
+        }
+
+        let inviterLabel = !bootstrap.inviterName.isEmpty
+            ? bootstrap.inviterName
+            : ((displayName?.isEmpty == false) ? displayName! : targetBase)
+
+        hostURLString = targetBase
+        activeDesktopTarget = nil
+        activeComputerName = nil
+        isUnauthorized = false
+        UserDefaults.standard.set(targetBase, forKey: Self.hostURLDefaultsKey)
+        upsertSavedHost(url: targetBase, name: inviterLabel)
+
+        if !bootstrap.sessionToken.isEmpty {
+            keychain.saveSessionToken(bootstrap.sessionToken, for: targetBase)
+        }
+        if !bootstrap.peers.isEmpty {
+            applyPairedPeers(bootstrap.peers)
+        }
+
+        pairingStatusMessage = "Paired with \(inviterLabel)"
+
+        connect()
+        Task { [weak self] in
+            await self?.refreshVault()
+            await self?.refreshMeshPeers()
+            await self?.refreshSettings()
+        }
+        return bootstrap
+    }
+
+    /// Starts/verifies the bundled local macOS host daemon and connects to it as this computer's Mesh Host.
+    func connectToLocalHostDaemon() async throws {
+        let result = await platformEnsureLocalDaemonRunning()
+        guard let url = result.url, !url.isEmpty else {
+            throw RemoteClientError.serverError(
+                statusCode: 503,
+                message: result.error ?? "Local Pebble Remote Desktop host daemon failed to start."
+            )
+        }
+        let normalized = Self.normalizeBaseURL(url)
+        setHostURL(normalized, displayName: Self.localDeviceName())
+        await refreshInfo()
+        await refreshMeshPeers()
+        await refreshVault()
+        await refreshSettings()
+        connect()
+    }
+
+    /// Verifies a manually provided host URL + session token before saving and entering the main UI.
+    func verifyAndConnectWithToken(url rawURL: String, displayName: String? = nil, token: String) async throws {
+        let targetBase = Self.normalizeBaseURL(rawURL)
+        guard !targetBase.isEmpty, let infoURL = URL(string: targetBase + "/api/info") else {
+            throw RemoteClientError.invalidURL(rawURL)
+        }
+        var req = URLRequest(url: infoURL)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let info: HostInfo = try await executeRequest(req)
+        let resolvedName = (displayName?.isEmpty == false) ? displayName! : info.hostname
+        setHostURL(targetBase, displayName: resolvedName, token: token)
+        hostInfo = info
+        connect()
+        Task { [weak self] in
+            await self?.refreshVault()
+            await self?.refreshMeshPeers()
+            await self?.refreshSettings()
+        }
+    }
+
+    var isLocalHostLoopback: Bool {
+        guard let host = URL(string: hostURLString)?.host?.lowercased() else { return false }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    func refreshPendingHostJoinRequests() async {
+        guard hasConfiguredHost, isLocalHostLoopback else {
+            pendingHostJoinRequests = []
+            return
+        }
+        struct ListResp: Decodable {
+            var requests: [PendingHostJoinRequest]?
+        }
+        do {
+            let resp: ListResp = try await requestJSON(method: "GET", path: "/api/mesh/join-requests")
+            pendingHostJoinRequests = (resp.requests ?? []).filter { $0.status == "pending" }
+        } catch {
+            // Ignore when non-host or daemon restarting.
+        }
+    }
+
+    func approveHostJoinRequest(_ requestID: String) async throws {
+        let escaped = requestID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestID
+        let _: [String: String] = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/approve")
+        pendingHostJoinRequests.removeAll { $0.id == requestID }
+        await refreshMeshPeers()
+    }
+
+    func rejectHostJoinRequest(_ requestID: String) async throws {
+        let escaped = requestID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestID
+        let _: [String: String] = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/reject")
+        pendingHostJoinRequests.removeAll { $0.id == requestID }
     }
 
     private func pollJoinRequestApproval(

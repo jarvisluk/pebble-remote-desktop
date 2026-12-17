@@ -92,30 +92,30 @@ enum PebbleTheme {
         "#c4605e"
     ]
 
-    // MARK: - Adaptive Neutral Surfaces (Pure Light / Pure Dark Hierarchy)
-    static let bgPrimary = Color(lightHex: "#F5F5F7", darkHex: "#000000")
-    static let bgSecondary = Color(lightHex: "#FFFFFF", darkHex: "#1C1C1E")
-    static let surfaceCard = Color(lightHex: "#FFFFFF", darkHex: "#1C1C1E")
-    static let surfaceElevated = Color(lightHex: "#EBEBEF", darkHex: "#2C2C2E")
+    // MARK: - Adaptive Neutral Surfaces (DESIGN.md & Pebble Monochrome Hierarchy)
+    static let bgPrimary = Color(lightHex: "#FFFFFF", darkHex: "#000000")
+    static let bgSecondary = Color(lightHex: "#F6F6F7", darkHex: "#171717")
+    static let surfaceCard = Color(lightHex: "#F6F6F7", darkHex: "#171717")
+    static let surfaceElevated = Color(lightHex: "#EDEDEF", darkHex: "#232323")
+    static let selectionFill = Color(lightHex: "#E6E6EB", darkHex: "#262626")
     /// Adaptive translucent glass for light/dark cards and pills.
-    static let surfaceGlass = Color(lightHex: "#FFFFFF", darkHex: "#1C1C1E", lightAlpha: 0.86, darkAlpha: 0.82)
+    static let surfaceGlass = Color(lightHex: "#FFFFFF", darkHex: "#171717", lightAlpha: 0.88, darkAlpha: 0.84)
     /// Dark translucent HUD glass strictly for overlays atop live dark video canvases.
-    static let stageGlass = Color(hex: "#1C1C1E").opacity(0.82)
-    static let borderSubtle = Color(lightHex: "#D1D1D6", darkHex: "#38383A", lightAlpha: 0.65, darkAlpha: 0.70)
+    static let stageGlass = Color(hex: "#1F1D1B").opacity(0.86)
+    static let borderSubtle = Color(lightHex: "#E2E2E7", darkHex: "#303030")
 
-    // MARK: - Accents & Semantic Status (WCAG AA >= 4.5:1)
-    /// Deep cobalt (#2E629E, 6.2:1 on #FFFFFF) in Light Mode; Cobalt Sky Stone (#7CB0E4, 8.7:1 on #111110) in Dark Mode.
-    static let accent = Color(lightHex: "#2E629E", darkHex: "#7CB0E4")
-    static let accentSoft = accent.opacity(0.16)
-    static let onAccent = Color(lightHex: "#FFFFFF", darkHex: "#111110")
-    static let success = Color(lightHex: "#1F7A4C", darkHex: "#30D158")
-    static let warning = Color(lightHex: "#B25E09", darkHex: "#FF9F0A")
-    static let danger = Color(lightHex: "#C62828", darkHex: "#FF453A")
+    // MARK: - Accents & Semantic Status (Neutral Monochrome Accent per DESIGN.md)
+    static let accent = Color(lightHex: "#171717", darkHex: "#F3F1EE")
+    static let accentSoft = Color(lightHex: "#E6E6EB", darkHex: "#2A2A2A")
+    static let onAccent = Color(lightHex: "#FFFFFF", darkHex: "#171717")
+    static let success = Color(lightHex: "#16A34A", darkHex: "#30D158")
+    static let warning = Color(lightHex: "#92400E", darkHex: "#FF9F0A")
+    static let danger = Color(lightHex: "#DC2626", darkHex: "#FF453A")
 
     // MARK: - Adaptive Typography Ink (WCAG AA >= 4.5:1)
-    static let textPrimary = Color(lightHex: "#111110", darkHex: "#F5F5F5")
-    static let textSecondary = Color(lightHex: "#525252", darkHex: "#AEAEB2")
-    static let textMuted = Color(lightHex: "#66666B", darkHex: "#8E8E93")
+    static let textPrimary = Color(lightHex: "#171717", darkHex: "#F3F1EE")
+    static let textSecondary = Color(lightHex: "#52525B", darkHex: "#CCC7C1")
+    static let textMuted = Color(lightHex: "#8E8E98", darkHex: "#948E88")
     static let mascotEye = Color(hex: "#1C1917")
     /// Signature Cobalt Sky Stone for Pebble Remote Desktop mascots (distinct from Pebble Bot's sage green; >=5.1:1 Light / >=7.6:1 Dark vs mascotEye).
     static let mascotPrimary = Color(lightHex: "#5A8EC8", darkHex: "#7CB0E4")

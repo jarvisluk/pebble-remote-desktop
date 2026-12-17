@@ -50,6 +50,7 @@ struct PebbleRemoteDesktopApp: App {
                 .tint(PebbleTheme.accent)
                 .font(AppFont.font(.body))
                 .pebbleApplyAppearance(client.appAppearance)
+                .pebbleMacSeamlessWindowToolbar()
                 .frame(minWidth: 760, minHeight: 540)
                 .onAppear {
                     ClientDiagnosticsLogger.shared.attach(client: client)

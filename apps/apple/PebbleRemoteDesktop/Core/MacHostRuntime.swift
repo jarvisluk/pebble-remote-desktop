@@ -340,7 +340,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
             }
         })
 
-        menu.addItem(makeActionItem(title: "Smart Autofill", image: symbolImage("lock.shield")) { [weak self] in
+        menu.addItem(makeActionItem(title: "Smart Autofill", image: symbolImage("key.horizontal")) { [weak self] in
             self?.bringMainWindowFront()
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .pebbleOpenAutofill, object: nil)

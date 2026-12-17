@@ -101,6 +101,39 @@ var platformDefaultWideLayout: Bool {
     #endif
 }
 
+var platformSupportsQRScanner: Bool {
+    #if os(iOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+var platformHasLocalHostDaemon: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+@MainActor
+func platformEnsureLocalDaemonRunning() async -> (url: String?, error: String?) {
+    #if os(macOS)
+    let daemon = MacDaemonManager.shared
+    daemon.startIfNeeded()
+    for _ in 0..<25 {
+        if await daemon.probeLocalHealth() {
+            return (daemon.listenAddress, nil)
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+    }
+    return (nil, daemon.lastError ?? "Local host daemon is not responding.")
+    #else
+    return (nil, "Local host daemon is only available on macOS.")
+    #endif
+}
+
 var platformMinHitTarget: CGFloat {
     #if os(macOS)
     return 28
@@ -286,6 +319,15 @@ extension View {
         case .large:
             self.navigationBarTitleDisplayMode(.large)
         }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleMacSeamlessWindowToolbar() -> some View {
+        #if os(macOS)
+        modifier(PebbleMacSeamlessWindowToolbarModifier())
         #else
         self
         #endif
@@ -714,6 +756,49 @@ private struct PebbleIOSQRCameraPreview: UIViewRepresentable {
                     onInvalidCode("Unrecognized QR code. Scan a Pebble Mesh pairing QR.")
                 }
             }
+        }
+    }
+}
+#endif
+
+#if os(macOS)
+private final class PebbleMacSeamlessTitlebarView: NSView {
+    weak var appliedWindow: NSWindow?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyIfNeeded()
+    }
+
+    func applyIfNeeded() {
+        guard let window, appliedWindow !== window else { return }
+        appliedWindow = window
+        DispatchQueue.main.async { [weak window] in
+            guard let window else { return }
+            if #unavailable(macOS 26.0) {
+                if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+            }
+            if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
+            if window.toolbarStyle != .unified { window.toolbarStyle = .unified }
+        }
+    }
+}
+
+private struct PebbleMacSeamlessTitlebarBridge: NSViewRepresentable {
+    func makeNSView(context: Context) -> PebbleMacSeamlessTitlebarView { PebbleMacSeamlessTitlebarView() }
+    func updateNSView(_ nsView: PebbleMacSeamlessTitlebarView, context: Context) { nsView.applyIfNeeded() }
+}
+
+private struct PebbleMacSeamlessWindowToolbarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.background(PebbleMacSeamlessTitlebarBridge())
+        } else if #available(macOS 15.0, *) {
+            content
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .background(PebbleMacSeamlessTitlebarBridge())
+        } else {
+            content.background(PebbleMacSeamlessTitlebarBridge())
         }
     }
 }

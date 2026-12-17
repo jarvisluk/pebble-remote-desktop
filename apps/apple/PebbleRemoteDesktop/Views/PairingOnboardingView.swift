@@ -1,9 +1,10 @@
 import PebbleDesktopKit
 import SwiftUI
 
-/// Pebble-aligned pairing & onboarding experience.
-/// Serves both as the full-screen Hero onboarding gate (`isGate == true`) when no host is configured
-/// and as the clean sheet (`isGate == false`) when adding another computer.
+/// Pebble-aligned Mesh pairing & onboarding experience.
+/// Serves both as the full-screen onboarding gate (`isGate == true`) when no mesh host is configured
+/// and as the sheet (`isGate == false`) when pairing another computer.
+/// Never bypasses Mesh pairing to enter the main workspace without an approved session.
 struct PairingOnboardingView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.dismiss) private var dismiss
@@ -16,6 +17,7 @@ struct PairingOnboardingView: View {
     @State private var scanning: Bool = false
     @State private var manualOpen: Bool = false
     @State private var manualAdvOpen: Bool = false
+    @State private var joinExpanded: Bool = false
     @State private var lanShowAll: Bool = false
 
     @State private var addressDraft: String = ""
@@ -24,6 +26,7 @@ struct PairingOnboardingView: View {
     @State private var errorMessage: String = ""
     @State private var infoHint: String = ""
     @State private var isSubmitting: Bool = false
+    @State private var isStartingLocalHost: Bool = false
     @State private var pairingFromScan: Bool = false
     @State private var pairingTask: Task<Void, Never>? = nil
     @State private var hostPendingDelete: SavedHost? = nil
@@ -32,13 +35,19 @@ struct PairingOnboardingView: View {
         deduplicatedLANPeers(client.lanBrowser.peers)
     }
 
+    private var useDesktopSetupCards: Bool {
+        isGate && platformHasLocalHostDaemon
+    }
+
     private var showHero: Bool {
         !manualOpen
     }
 
     var body: some View {
         ZStack {
-            if showHero {
+            if useDesktopSetupCards {
+                desktopSetupContainer
+            } else if showHero {
                 heroContainer
                     .transition(
                         reduceMotion
@@ -62,7 +71,7 @@ struct PairingOnboardingView: View {
         }
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: showHero)
         .onAppear {
-            if startScan || ProcessInfo.processInfo.arguments.contains("--start-scan") {
+            if platformSupportsQRScanner && (startScan || ProcessInfo.processInfo.arguments.contains("--start-scan")) {
                 scanning = true
             }
             client.lanBrowser.start()
@@ -93,7 +102,234 @@ struct PairingOnboardingView: View {
         }
     }
 
-    // MARK: - Hero Onboarding Container
+    // MARK: - Desktop Mesh Setup Flow (Matches Pebble MacSetupView)
+
+    private var desktopSetupContainer: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 24) {
+                    Spacer(minLength: 16)
+
+                    VStack(spacing: 12) {
+                        PebbleMascotView(
+                            size: 88,
+                            mood: (isSubmitting || isStartingLocalHost) ? .connected : (!errorMessage.isEmpty ? .error : .idle)
+                        )
+                        .frame(width: 88, height: 88)
+
+                        Text("Pebble Remote Desktop")
+                            .font(AppFont.font(.hero, weight: .bold))
+                            .foregroundStyle(PebbleTheme.textPrimary)
+
+                        Text("Join an existing Pebble Mesh on your local network, or set up this computer as a new Mesh host.")
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(PebbleTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    if isSubmitting || isStartingLocalHost {
+                        pairingStatusCard
+                    } else {
+                        VStack(spacing: 12) {
+                            desktopLANDiscoveryCard
+                            desktopCreateMeshCard
+                            desktopJoinMeshCard
+                        }
+                    }
+
+                    if !errorMessage.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(PebbleTheme.danger)
+                            Text(errorMessage)
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(PebbleTheme.danger)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity)
+                        .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+
+                    Spacer(minLength: 16)
+                }
+                .frame(maxWidth: 480)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
+            }
+        }
+        .background(PebbleTheme.bgPrimary.ignoresSafeArea())
+        .navigationTitle("")
+    }
+
+    private var desktopLANDiscoveryCard: some View {
+        let peers = uniqueLANPeers
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "wifi")
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Text("Nearby on Local Network")
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Spacer()
+                Button("Rescan") {
+                    client.lanBrowser.stop()
+                    client.lanBrowser.start()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+            }
+
+            if peers.isEmpty {
+                Text("Searching for Pebble Mesh devices on your local network…")
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(PebbleTheme.textSecondary)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(peers) { peer in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(peer.displayName)
+                                    .font(AppFont.font(.body, weight: .semibold))
+                                    .foregroundStyle(PebbleTheme.textPrimary)
+                                    .lineLimit(1)
+                                Text(peer.host)
+                                    .font(AppFont.mono(.caption))
+                                    .foregroundStyle(PebbleTheme.textMuted)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button("Join") {
+                                joinDiscoveredPeer(peer)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(PebbleTheme.accent)
+                            .pebbleProminentForeground(disabled: isSubmitting || isStartingLocalHost)
+                            .controlSize(platformControlSize)
+                            .disabled(isSubmitting || isStartingLocalHost)
+                        }
+                        .padding(10)
+                        .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var desktopCreateMeshCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "laptopcomputer")
+                    .font(AppFont.font(.title, weight: .semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Create New Mesh")
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
+                        .foregroundStyle(PebbleTheme.textPrimary)
+                    Text("Start Pebble Remote Desktop on this computer so other devices can pair with it.")
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(PebbleTheme.textSecondary)
+                }
+                Spacer()
+            }
+
+            Button {
+                startLocalMeshHost()
+            } label: {
+                Text("Use This Computer as Host")
+                    .font(AppFont.font(.body, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(PebbleTheme.accent)
+            .pebbleProminentForeground(disabled: isSubmitting || isStartingLocalHost)
+            .controlSize(platformControlSize)
+            .disabled(isSubmitting || isStartingLocalHost)
+        }
+        .padding(16)
+        .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var desktopJoinMeshCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    joinExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "network")
+                        .font(AppFont.font(.title, weight: .semibold))
+                        .foregroundStyle(PebbleTheme.textPrimary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Join Existing Mesh")
+                            .font(AppFont.font(.cardTitle, weight: .semibold))
+                            .foregroundStyle(PebbleTheme.textPrimary)
+                        Text("Paste a pebble://pair invite link or enter a local host address.")
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(PebbleTheme.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: joinExpanded ? "chevron.up" : "chevron.down")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(PebbleTheme.textMuted)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if joinExpanded {
+                Rectangle()
+                    .fill(PebbleTheme.borderSubtle)
+                    .frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        TextField("pebble://pair?... or http://192.168.x.x:7890", text: $addressDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(AppFont.mono(.secondary))
+                            .pebbleURLInputSemantics()
+
+                        Button("Paste Link") {
+                            pastePairingLink()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    }
+
+                    Text(
+                        ParsedPairingURI.isValid(addressDraft)
+                            ? "Pebble pairing link detected. Host confirmation and verification code required."
+                            : "Requires a 6-digit verification code and explicit approval on the host computer."
+                    )
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(PebbleTheme.textSecondary)
+
+                    let canJoin = !isSubmitting && !isStartingLocalHost && !addressDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Button {
+                        submitManual()
+                    } label: {
+                        Text("Pair & Join Mesh")
+                            .font(AppFont.font(.body, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(PebbleTheme.accent)
+                    .pebbleProminentForeground(disabled: !canJoin)
+                    .controlSize(platformControlSize)
+                    .disabled(!canJoin)
+                }
+            }
+        }
+        .padding(16)
+        .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - Hero Onboarding Container (iOS / Add Computer Sheet)
 
     @ViewBuilder
     private var heroContainer: some View {
@@ -120,14 +356,10 @@ struct PairingOnboardingView: View {
         }
     }
 
-    /// Two-zone layout:
-    /// 1) Flexible upper stage that swaps smoothly between Hero + Nearby Card and Inline QR Scanner.
-    /// 2) Bottom-anchored action dock whose Y position NEVER shifts when toggling "Scan QR Code"
-    ///    on tall aspect-ratio devices (such as iPhone Air).
     private var freshHeroContent: some View {
         VStack(spacing: 0) {
             ZStack {
-                if scanning && !isSubmitting {
+                if platformSupportsQRScanner && scanning && !isSubmitting {
                     PebbleInlineQRScannerBox(
                         onCode: { handleScannedCode($0) },
                         onMessage: { errorMessage = $0 }
@@ -161,8 +393,8 @@ struct PairingOnboardingView: View {
                                         .multilineTextAlignment(.center)
 
                                     Text("Control your computers and autofill vault secrets seamlessly over your local network or Pebble Mesh.")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
+                                        .font(AppFont.font(.secondary))
+                                        .foregroundStyle(PebbleTheme.textSecondary)
                                         .multilineTextAlignment(.center)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
@@ -187,29 +419,30 @@ struct PairingOnboardingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Pinned bottom action dock — stays fixed in place across Hero & QR Scanner states.
             if !isSubmitting {
                 VStack(spacing: 10) {
-                    Button {
-                        errorMessage = ""
-                        infoHint = ""
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)) {
-                            scanning.toggle()
+                    if platformSupportsQRScanner {
+                        Button {
+                            errorMessage = ""
+                            infoHint = ""
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)) {
+                                scanning.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: scanning ? "chevron.up" : "qrcode.viewfinder")
+                                    .font(AppFont.font(.body, weight: .semibold))
+                                Text(scanning ? "Hide Scanner" : "Scan QR Code")
+                                    .font(AppFont.font(.body, weight: .semibold))
+                            }
+                            .foregroundStyle(PebbleTheme.onAccent)
+                            .frame(maxWidth: .infinity)
                         }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: scanning ? "chevron.up" : "qrcode.viewfinder")
-                                .font(AppFont.font(.body, weight: .semibold))
-                            Text(scanning ? "Hide Scanner" : "Scan QR Code")
-                                .font(.body.weight(.semibold))
-                        }
-                        .foregroundStyle(PebbleTheme.onAccent)
-                        .frame(maxWidth: .infinity)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.roundedRectangle(radius: 14))
+                        .controlSize(.large)
+                        .tint(PebbleTheme.accent)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.roundedRectangle(radius: 14))
-                    .controlSize(.large)
-                    .tint(PebbleTheme.accent)
 
                     Button {
                         errorMessage = ""
@@ -219,8 +452,8 @@ struct PairingOnboardingView: View {
                             manualOpen = true
                         }
                     } label: {
-                        Text("Manual Setup")
-                            .font(.body.weight(.medium))
+                        Text(platformSupportsQRScanner ? "Manual Setup" : "Paste Invite Link or Address")
+                            .font(AppFont.font(.body, weight: .medium))
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
@@ -229,14 +462,14 @@ struct PairingOnboardingView: View {
 
                     if !errorMessage.isEmpty {
                         Text(errorMessage)
-                            .font(.footnote)
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(PebbleTheme.danger)
                             .multilineTextAlignment(.center)
                             .padding(.top, 4)
                     } else if !infoHint.isEmpty {
                         Text(infoHint)
-                            .font(.footnote)
-                            .foregroundStyle(PebbleTheme.accent)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(PebbleTheme.textSecondary)
                             .multilineTextAlignment(.center)
                             .padding(.top, 4)
                     }
@@ -258,27 +491,28 @@ struct PairingOnboardingView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "wifi")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PebbleTheme.accent)
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(PebbleTheme.success)
                 Text("Nearby on Local Network")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(PebbleTheme.textSecondary)
                 Spacer()
             }
 
             ForEach(visiblePeers) { peer in
                 HStack(spacing: 10) {
                     Text(peer.displayName)
-                        .font(.subheadline.weight(.semibold))
+                        .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(PebbleTheme.textPrimary)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Button("Connect") {
-                        connectDiscoveredPeer(peer)
+                    Button("Join") {
+                        joinDiscoveredPeer(peer)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .tint(PebbleTheme.accent)
+                    .foregroundStyle(PebbleTheme.onAccent)
                     .disabled(isSubmitting)
                 }
                 .padding(.vertical, 2)
@@ -291,8 +525,8 @@ struct PairingOnboardingView: View {
                     }
                 }
                 .buttonStyle(.borderless)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(AppFont.font(.caption, weight: .semibold))
+                .foregroundStyle(PebbleTheme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.top, 2)
             }
@@ -308,45 +542,56 @@ struct PairingOnboardingView: View {
 
     private var pairingStatusCard: some View {
         VStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.regular)
             if let sas = client.pendingPairingSASCode, !sas.isEmpty {
-                Text("Confirm on Computer")
-                    .font(.headline)
+                let targetHost = (client.pendingPairingHostName?.isEmpty == false)
+                    ? client.pendingPairingHostName!
+                    : "your computer"
+                Text("Confirm on \(targetHost)")
+                    .font(AppFont.font(.cardTitle, weight: .bold))
                     .foregroundStyle(PebbleTheme.textPrimary)
-                Text(formatPendingSASCode(sas))
-                    .font(.system(size: 30, weight: .bold, design: .monospaced))
-                    .tracking(4)
-                    .foregroundStyle(PebbleTheme.textPrimary)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-                    )
-                Text("Match this code and approve on your computer.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text("Match this 6-digit verification code and approve the pairing request on \(targetHost).")
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(PebbleTheme.textSecondary)
                     .multilineTextAlignment(.center)
+                VStack(spacing: 4) {
+                    Text("Verification Code")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(PebbleTheme.textMuted)
+                    Text(formatPendingSASCode(sas))
+                        .font(.system(size: 30, weight: .bold, design: .monospaced))
+                        .tracking(4)
+                        .foregroundStyle(PebbleTheme.textPrimary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .padding(.horizontal, 18)
+                .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                ProgressView()
+                    .controlSize(platformInlineProgressControlSize)
             } else {
-                Text(pairingFromScan ? "Pairing with Computer…" : "Connecting…")
-                    .font(.headline)
-                    .foregroundStyle(PebbleTheme.textPrimary)
+                ProgressView()
+                    .controlSize(platformInlineProgressControlSize)
                 Text(
-                    pairingFromScan
-                        ? "Exchanging mesh credentials and establishing a secure session."
-                        : "Connecting to your remote desktop device."
+                    isStartingLocalHost
+                        ? "Starting Local Mesh Host…"
+                        : (pairingFromScan ? "Pairing with Computer…" : "Requesting Mesh Pairing…")
                 )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(AppFont.font(.cardTitle, weight: .semibold))
+                .foregroundStyle(PebbleTheme.textPrimary)
+                Text(
+                    isStartingLocalHost
+                        ? "Initializing local Pebble Remote Desktop daemon."
+                        : "Waiting for host verification code and explicit approval."
+                )
+                .font(AppFont.font(.secondary))
+                .foregroundStyle(PebbleTheme.textSecondary)
                 .multilineTextAlignment(.center)
             }
             Button("Cancel") {
                 cancelPairing()
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(platformControlSize)
             .padding(.top, 2)
         }
         .padding(18)
@@ -374,22 +619,25 @@ struct PairingOnboardingView: View {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("Session Expired or Unauthorized", systemImage: "exclamationmark.shield.fill")
-                                .font(.subheadline.weight(.semibold))
+                                .font(AppFont.font(.secondary, weight: .semibold))
                                 .foregroundStyle(PebbleTheme.warning)
-                            Text("Your saved host requires a fresh pairing token. Scan the QR code on your computer to reconnect.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Button {
-                                errorMessage = ""
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) {
-                                    scanning = true
+                            Text("Your saved host requires a fresh pairing approval. Pair again via QR code or local network.")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(PebbleTheme.textSecondary)
+                            if platformSupportsQRScanner {
+                                Button {
+                                    errorMessage = ""
+                                    withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) {
+                                        scanning = true
+                                    }
+                                } label: {
+                                    Label("Scan QR to Re-Pair", systemImage: "qrcode.viewfinder")
+                                        .foregroundStyle(PebbleTheme.onAccent)
                                 }
-                            } label: {
-                                Label("Scan QR to Re-Pair", systemImage: "qrcode.viewfinder")
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .tint(PebbleTheme.accent)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .tint(PebbleTheme.accent)
                         }
                         .padding(.vertical, 4)
                     }
@@ -408,52 +656,55 @@ struct PairingOnboardingView: View {
                         ForEach(uniqueLANPeers) { peer in
                             HStack(spacing: 10) {
                                 Text(peer.displayName)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(.primary)
+                                    .font(AppFont.font(.body, weight: .medium))
+                                    .foregroundStyle(PebbleTheme.textPrimary)
                                     .lineLimit(1)
                                 Spacer()
-                                Button("Connect") {
-                                    connectDiscoveredPeer(peer)
+                                Button("Join") {
+                                    joinDiscoveredPeer(peer)
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                                 .tint(PebbleTheme.accent)
+                                .foregroundStyle(PebbleTheme.onAccent)
                                 .disabled(isSubmitting)
                             }
                         }
                     }
                 }
 
-                Section {
-                    Button {
-                        errorMessage = ""
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) {
-                            scanning.toggle()
+                if platformSupportsQRScanner {
+                    Section {
+                        Button {
+                            errorMessage = ""
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) {
+                                scanning.toggle()
+                            }
+                        } label: {
+                            Label(scanning ? "Hide Scanner" : "Scan QR Code", systemImage: "qrcode.viewfinder")
                         }
-                    } label: {
-                        Label(scanning ? "Hide Scanner" : "Scan QR Code", systemImage: "qrcode.viewfinder")
-                    }
-                    .disabled(isSubmitting)
+                        .disabled(isSubmitting)
 
-                    if scanning && !isSubmitting {
-                        PebbleInlineQRScannerBox(
-                            onCode: { handleScannedCode($0) },
-                            onMessage: { errorMessage = $0 }
-                        )
-                        .frame(height: 300)
-                        .listRowInsets(EdgeInsets())
+                        if scanning && !isSubmitting {
+                            PebbleInlineQRScannerBox(
+                                onCode: { handleScannedCode($0) },
+                                onMessage: { errorMessage = $0 }
+                            )
+                            .frame(height: 300)
+                            .listRowInsets(EdgeInsets())
+                        }
+                    } header: {
+                        Text("QR Pairing")
+                    } footer: {
+                        Text("Scan the Pebble Mesh QR code displayed on your computer.")
                     }
-                } header: {
-                    Text("QR Pairing")
-                } footer: {
-                    Text("Scan the Pebble Mesh QR code displayed on your computer.")
                 }
 
                 Section {
                     TextField(
-                        "Host Address or Pairing Link",
+                        "Pairing Link or Host Address",
                         text: $addressDraft,
-                        prompt: Text("http://192.168.x.x:7890 or pebble://pair?..."),
+                        prompt: Text("pebble://pair?... or http://192.168.x.x:7890"),
                         axis: .vertical
                     )
                     .font(AppFont.mono(.body))
@@ -474,23 +725,23 @@ struct PairingOnboardingView: View {
                             .pebbleNoAutocap()
                     }
                 } header: {
-                    Text("Manual Setup")
+                    Text("Manual Pairing")
                 } footer: {
                     if !infoHint.isEmpty {
                         Text(infoHint)
-                            .foregroundStyle(PebbleTheme.accent)
+                            .foregroundStyle(PebbleTheme.textPrimary)
                     } else if ParsedPairingURI.isValid(addressDraft) {
-                        Text("Pebble pairing link detected. Tap Connect to join automatically.")
-                            .foregroundStyle(PebbleTheme.accent)
+                        Text("Pebble pairing link detected. Tap Pair to request host approval.")
+                            .foregroundStyle(PebbleTheme.success)
                     } else {
-                        Text("Enter a host URL on your LAN/Tailscale network or paste a pebble://pair link.")
+                        Text("Paste a pebble://pair link or enter a local host URL to initiate 6-digit SAS Mesh pairing.")
                     }
                 }
 
                 if !errorMessage.isEmpty {
                     Section {
                         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
+                            .font(AppFont.font(.caption))
                             .foregroundStyle(PebbleTheme.danger)
                     }
                 }
@@ -500,24 +751,24 @@ struct PairingOnboardingView: View {
                         ForEach(client.savedHosts) { host in
                             let isSelected = host.url.lowercased() == client.hostURLString.lowercased()
                             Button {
-                                connectDirect(url: host.url, name: host.name)
+                                reconnectSavedHost(host)
                             } label: {
                                 HStack(spacing: 10) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(host.displayName)
-                                            .font(.body.weight(isSelected ? .semibold : .regular))
-                                            .foregroundStyle(.primary)
+                                            .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
+                                            .foregroundStyle(PebbleTheme.textPrimary)
                                         Text(host.url)
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(.secondary)
+                                            .font(AppFont.mono(.caption))
+                                            .foregroundStyle(PebbleTheme.textSecondary)
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                     }
                                     Spacer()
                                     if isSelected {
                                         Image(systemName: "checkmark")
-                                            .font(.footnote.weight(.bold))
-                                            .foregroundStyle(PebbleTheme.accent)
+                                            .font(AppFont.font(.caption, weight: .bold))
+                                            .foregroundStyle(PebbleTheme.textPrimary)
                                     }
                                 }
                             }
@@ -533,7 +784,7 @@ struct PairingOnboardingView: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Manual Setup")
+            .navigationTitle("Manual Pairing")
             .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -545,7 +796,7 @@ struct PairingOnboardingView: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Connect") {
+                    Button("Pair") {
                         submitManual()
                     }
                     .fontWeight(.semibold)
@@ -596,14 +847,45 @@ struct PairingOnboardingView: View {
 
         if ParsedPairingURI.isValid(trimmed) {
             joinPairingURI(trimmed, fromScan: false)
-        } else {
-            let cleanLabel = labelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanToken = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            connectDirect(
+            return
+        }
+
+        let cleanLabel = labelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !cleanToken.isEmpty {
+            verifyAndConnectDirect(
                 url: trimmed,
                 name: cleanLabel.isEmpty ? nil : cleanLabel,
-                token: cleanToken.isEmpty ? nil : cleanToken
+                token: cleanToken
             )
+        } else {
+            joinLANURL(trimmed, name: cleanLabel.isEmpty ? nil : cleanLabel)
+        }
+    }
+
+    private func startLocalMeshHost() {
+        pairingTask?.cancel()
+        isStartingLocalHost = true
+        isSubmitting = false
+        errorMessage = ""
+
+        pairingTask = Task {
+            do {
+                try await client.connectToLocalHostDaemon()
+                guard !Task.isCancelled else { return }
+                isStartingLocalHost = false
+                pairingTask = nil
+                if !isGate {
+                    dismiss()
+                }
+                onConnected?()
+            } catch {
+                guard !Task.isCancelled else { return }
+                isStartingLocalHost = false
+                pairingTask = nil
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -636,18 +918,89 @@ struct PairingOnboardingView: View {
         }
     }
 
-    private func connectDiscoveredPeer(_ peer: FastLANDiscoveredPeer) {
-        client.connectToDiscoveredPeer(peer)
-        if !isGate {
-            dismiss()
+    private func joinDiscoveredPeer(_ peer: FastLANDiscoveredPeer) {
+        pairingTask?.cancel()
+        pairingFromScan = false
+        isSubmitting = true
+        errorMessage = ""
+
+        pairingTask = Task {
+            do {
+                _ = try await client.joinDiscoveredLANPeer(peer)
+                guard !Task.isCancelled else { return }
+                platformHapticNotification(.success)
+                isSubmitting = false
+                pairingTask = nil
+                if !isGate {
+                    dismiss()
+                }
+                onConnected?()
+            } catch {
+                guard !Task.isCancelled else { return }
+                platformHapticNotification(.error)
+                isSubmitting = false
+                pairingTask = nil
+                errorMessage = error.localizedDescription
+            }
         }
-        onConnected?()
     }
 
-    private func connectDirect(url: String, name: String? = nil, token: String? = nil) {
-        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        client.setHostURL(trimmed, displayName: name, token: token)
+    private func joinLANURL(_ rawURL: String, name: String? = nil) {
+        pairingTask?.cancel()
+        pairingFromScan = false
+        isSubmitting = true
+        errorMessage = ""
+
+        pairingTask = Task {
+            do {
+                _ = try await client.joinLANHostURL(rawURL, displayName: name)
+                guard !Task.isCancelled else { return }
+                platformHapticNotification(.success)
+                isSubmitting = false
+                pairingTask = nil
+                if !isGate {
+                    dismiss()
+                }
+                onConnected?()
+            } catch {
+                guard !Task.isCancelled else { return }
+                platformHapticNotification(.error)
+                isSubmitting = false
+                pairingTask = nil
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func verifyAndConnectDirect(url: String, name: String?, token: String) {
+        pairingTask?.cancel()
+        pairingFromScan = false
+        isSubmitting = true
+        errorMessage = ""
+
+        pairingTask = Task {
+            do {
+                try await client.verifyAndConnectWithToken(url: url, displayName: name, token: token)
+                guard !Task.isCancelled else { return }
+                platformHapticNotification(.success)
+                isSubmitting = false
+                pairingTask = nil
+                if !isGate {
+                    dismiss()
+                }
+                onConnected?()
+            } catch {
+                guard !Task.isCancelled else { return }
+                platformHapticNotification(.error)
+                isSubmitting = false
+                pairingTask = nil
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func reconnectSavedHost(_ host: SavedHost) {
+        client.setHostURL(host.url, displayName: host.name)
         client.connect()
         if !isGate {
             dismiss()
@@ -660,6 +1013,7 @@ struct PairingOnboardingView: View {
         pairingTask = nil
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
             isSubmitting = false
+            isStartingLocalHost = false
             pairingFromScan = false
         }
         errorMessage = ""
