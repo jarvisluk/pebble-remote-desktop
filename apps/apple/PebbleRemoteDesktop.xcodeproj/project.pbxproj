@@ -13,6 +13,8 @@
 		A10000042C00000100000001 /* PebblePrimitives.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000042C00000100000001 /* PebblePrimitives.swift */; };
 		A10000052C00000100000001 /* RemoteModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000052C00000100000001 /* RemoteModels.swift */; };
 		A10000062C00000100000001 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000062C00000100000001 /* RemoteClient.swift */; };
+		A10000272C00000100000001 /* SmoothDesktopSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000272C00000100000001 /* SmoothDesktopSession.swift */; };
+		A10000282C00000100000001 /* SmoothHardwareDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000282C00000100000001 /* SmoothHardwareDesktopView.swift */; };
 		A100001B2C00000100000001 /* DiagnosticsLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001B2C00000100000001 /* DiagnosticsLogger.swift */; };
 		A10000252C00000100000001 /* SpeedtestClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000252C00000100000001 /* SpeedtestClient.swift */; };
 		A10000072C00000100000001 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000072C00000100000001 /* RootView.swift */; };
@@ -41,6 +43,8 @@
 		A20000042C00000100000001 /* PebblePrimitives.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000042C00000100000001 /* PebblePrimitives.swift */; };
 		A20000052C00000100000001 /* RemoteModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000052C00000100000001 /* RemoteModels.swift */; };
 		A20000062C00000100000001 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000062C00000100000001 /* RemoteClient.swift */; };
+		A20000272C00000100000001 /* SmoothDesktopSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000272C00000100000001 /* SmoothDesktopSession.swift */; };
+		A20000282C00000100000001 /* SmoothHardwareDesktopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000282C00000100000001 /* SmoothHardwareDesktopView.swift */; };
 		A200001B2C00000100000001 /* DiagnosticsLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001B2C00000100000001 /* DiagnosticsLogger.swift */; };
 		A20000252C00000100000001 /* SpeedtestClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000252C00000100000001 /* SpeedtestClient.swift */; };
 		A20000072C00000100000001 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000072C00000100000001 /* RootView.swift */; };
@@ -72,6 +76,8 @@
 		B10000042C00000100000001 /* PebblePrimitives.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PebblePrimitives.swift; sourceTree = "<group>"; };
 		B10000052C00000100000001 /* RemoteModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteModels.swift; sourceTree = "<group>"; };
 		B10000062C00000100000001 /* RemoteClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteClient.swift; sourceTree = "<group>"; };
+		B10000272C00000100000001 /* SmoothDesktopSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmoothDesktopSession.swift; sourceTree = "<group>"; };
+		B10000282C00000100000001 /* SmoothHardwareDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmoothHardwareDesktopView.swift; sourceTree = "<group>"; };
 		B100001B2C00000100000001 /* DiagnosticsLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsLogger.swift; sourceTree = "<group>"; };
 		B10000252C00000100000001 /* SpeedtestClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedtestClient.swift; sourceTree = "<group>"; };
 		B10000072C00000100000001 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
@@ -174,6 +180,7 @@
 				B10000152C00000100000001 /* SecureClipboard.swift */,
 				B10000192C00000100000001 /* MacHostRuntime.swift */,
 				B10000062C00000100000001 /* RemoteClient.swift */,
+				B10000272C00000100000001 /* SmoothDesktopSession.swift */,
 				B100001B2C00000100000001 /* DiagnosticsLogger.swift */,
 				B10000252C00000100000001 /* SpeedtestClient.swift */,
 			);
@@ -188,6 +195,7 @@
 				B10000102C00000100000001 /* QRPairingView.swift */,
 				B100001A2C00000100000001 /* PairingOnboardingView.swift */,
 				B10000092C00000100000001 /* RemoteDesktopView.swift */,
+				B10000282C00000100000001 /* SmoothHardwareDesktopView.swift */,
 				B100000A2C00000100000001 /* AutofillSheetView.swift */,
 				B100000B2C00000100000001 /* VaultView.swift */,
 				B10000162C00000100000001 /* SettingsView.swift */,
@@ -328,6 +336,8 @@
 				A10000152C00000100000001 /* SecureClipboard.swift in Sources */,
 				A10000192C00000100000001 /* MacHostRuntime.swift in Sources */,
 				A10000062C00000100000001 /* RemoteClient.swift in Sources */,
+				A10000272C00000100000001 /* SmoothDesktopSession.swift in Sources */,
+				A10000282C00000100000001 /* SmoothHardwareDesktopView.swift in Sources */,
 				A100001B2C00000100000001 /* DiagnosticsLogger.swift in Sources */,
 				A10000252C00000100000001 /* SpeedtestClient.swift in Sources */,
 				A10000072C00000100000001 /* RootView.swift in Sources */,
@@ -360,6 +370,8 @@
 				A20000152C00000100000001 /* SecureClipboard.swift in Sources */,
 				A20000192C00000100000001 /* MacHostRuntime.swift in Sources */,
 				A20000062C00000100000001 /* RemoteClient.swift in Sources */,
+				A20000272C00000100000001 /* SmoothDesktopSession.swift in Sources */,
+				A20000282C00000100000001 /* SmoothHardwareDesktopView.swift in Sources */,
 				A200001B2C00000100000001 /* DiagnosticsLogger.swift in Sources */,
 				A20000252C00000100000001 /* SpeedtestClient.swift in Sources */,
 				A20000072C00000100000001 /* RootView.swift in Sources */,
