@@ -248,6 +248,11 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
     private var currentBitrateKbps: Int = 0
     private var videoWidth: Int = 0
     private var videoHeight: Int = 0
+    private var decodeQueueWidth: Int = 0
+    private var decodeQueueHeight: Int = 0
+    private var lastSyncedDropped: UInt64 = 0
+    private var lastSyncedPLIs: UInt64 = 0
+    private var lastSyncedFlushes: UInt64 = 0
     private var lastDecodedAt: TimeInterval = 0
     private var lastFreezeMs: Int = 0
     private var hasRenderedFirstFrame: Bool = false
@@ -325,6 +330,11 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             self.ptsCounter = 0
             self.consecutiveDecodeFailures = 0
             self.lagGuard.reset()
+            self.decodeQueueWidth = 0
+            self.decodeQueueHeight = 0
+            self.lastSyncedDropped = 0
+            self.lastSyncedPLIs = 0
+            self.lastSyncedFlushes = 0
             self.flushLayerLocked(removeImage: removeImage)
 
             self.statsLock.lock()
@@ -429,12 +439,13 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             pendingQueueDepth: depthAtArrival,
             now: now
         )
-        syncLagGuardStatsLocked()
 
         switch decision {
         case .dropSilently:
+            syncLagGuardStatsIfChanged()
             return
         case .dropAndRequestPLI(let flushLayer, let shouldSendPLI):
+            syncLagGuardStatsIfChanged()
             if flushLayer {
                 flushLayerLocked(removeImage: false)
             }
@@ -499,12 +510,32 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
 
         let w = header.width > 0 ? Int(header.width) : Int(CMVideoFormatDescriptionGetDimensions(desc).width)
         let h = header.height > 0 ? Int(header.height) : Int(CMVideoFormatDescriptionGetDimensions(desc).height)
-        updateDimensionsIfNeeded(width: w, height: h)
+        let dimsChanged = (w > 0 && h > 0 && (w != decodeQueueWidth || h != decodeQueueHeight))
+        if dimsChanged {
+            decodeQueueWidth = w
+            decodeQueueHeight = h
+        }
 
         var shouldNotifyFirstFrame = false
         let codecForCallback = activeCodec ?? header.codec
+        let dropped = lagGuard.droppedFrames
+        let plis = lagGuard.pliRequests
+        let flushes = lagGuard.catchupFlushes
+        let lagStatsDirty = (dropped != lastSyncedDropped || plis != lastSyncedPLIs || flushes != lastSyncedFlushes)
 
         statsLock.lock()
+        if dimsChanged {
+            videoWidth = w
+            videoHeight = h
+        }
+        if lagStatsDirty {
+            droppedFramesTotal = dropped
+            pliRequestsTotal = plis
+            catchupFlushesTotal = flushes
+            lastSyncedDropped = dropped
+            lastSyncedPLIs = plis
+            lastSyncedFlushes = flushes
+        }
         let prevDecoded = lastDecodedAt
         decodedFramesTotal &+= 1
         windowFrames += 1
@@ -523,6 +554,9 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
         }
         statsLock.unlock()
 
+        if dimsChanged {
+            onDimensionsChanged?(w, h)
+        }
         if shouldNotifyFirstFrame {
             onFirstFrameRendered?(w, h, codecForCallback)
         }
@@ -530,27 +564,33 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
 
     private func updateDimensionsIfNeeded(width: Int, height: Int) {
         guard width > 0, height > 0 else { return }
+        guard width != decodeQueueWidth || height != decodeQueueHeight else { return }
+        decodeQueueWidth = width
+        decodeQueueHeight = height
         statsLock.lock()
-        let changed = (videoWidth != width || videoHeight != height)
-        if changed {
-            videoWidth = width
-            videoHeight = height
-        }
+        videoWidth = width
+        videoHeight = height
         statsLock.unlock()
-        if changed {
-            onDimensionsChanged?(width, height)
-        }
+        onDimensionsChanged?(width, height)
     }
 
-    private func syncLagGuardStatsLocked() {
+    private func syncLagGuardStatsIfChanged() {
         let dropped = lagGuard.droppedFrames
         let plis = lagGuard.pliRequests
         let flushes = lagGuard.catchupFlushes
+        guard dropped != lastSyncedDropped || plis != lastSyncedPLIs || flushes != lastSyncedFlushes else { return }
+        lastSyncedDropped = dropped
+        lastSyncedPLIs = plis
+        lastSyncedFlushes = flushes
         statsLock.lock()
         droppedFramesTotal = dropped
         pliRequestsTotal = plis
         catchupFlushesTotal = flushes
         statsLock.unlock()
+    }
+
+    private func syncLagGuardStatsLocked() {
+        syncLagGuardStatsIfChanged()
     }
 
     private func flushLayerLocked(removeImage: Bool) {
@@ -620,11 +660,21 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             return nil
         }
 
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: true) as? [NSMutableDictionary],
-           let dict = attachments.first {
-            dict[kCMSampleAttachmentKey_DisplayImmediately] = kCFBooleanTrue
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0,
+           let rawDict = CFArrayGetValueAtIndex(attachments, 0) {
+            let dict = unsafeBitCast(rawDict, to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                dict,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+            )
             if !isKeyframe {
-                dict[kCMSampleAttachmentKey_NotSync] = kCFBooleanTrue
+                CFDictionarySetValue(
+                    dict,
+                    Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(),
+                    Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+                )
             }
         }
         return buffer

@@ -152,19 +152,90 @@ type WSProxyStats struct {
 // Under backpressure on video streams, stale P-frames are dropped immediately
 // and awaitingIDR is set until the next IDR arrives, eliminating multi-second
 // double-hop bufferbloat.
+type wsFrameRing struct {
+	buf   []wsQueuedFrame
+	head  int
+	count int
+}
+
+func newWSFrameRing(capacity int) wsFrameRing {
+	if capacity < 1 {
+		capacity = 1
+	}
+	return wsFrameRing{
+		buf: make([]wsQueuedFrame, capacity),
+	}
+}
+
+func (r *wsFrameRing) len() int { return r.count }
+func (r *wsFrameRing) cap() int { return len(r.buf) }
+
+func (r *wsFrameRing) pushDropOldest(item wsQueuedFrame) (dropped wsQueuedFrame, didDrop bool) {
+	if r.count == len(r.buf) {
+		dropped = r.buf[r.head]
+		didDrop = true
+		r.buf[r.head] = item
+		r.head++
+		if r.head == len(r.buf) {
+			r.head = 0
+		}
+		return dropped, true
+	}
+	tail := r.head + r.count
+	if tail >= len(r.buf) {
+		tail -= len(r.buf)
+	}
+	r.buf[tail] = item
+	r.count++
+	return wsQueuedFrame{}, false
+}
+
+func (r *wsFrameRing) pop() (wsQueuedFrame, bool) {
+	if r.count == 0 {
+		return wsQueuedFrame{}, false
+	}
+	item := r.buf[r.head]
+	r.buf[r.head] = wsQueuedFrame{}
+	r.head++
+	if r.head == len(r.buf) {
+		r.head = 0
+	}
+	r.count--
+	return item, true
+}
+
+func (r *wsFrameRing) drain(fn func(wsQueuedFrame)) {
+	n := r.count
+	if n == 0 {
+		return
+	}
+	capLen := len(r.buf)
+	idx := r.head
+	for i := 0; i < n; i++ {
+		fn(r.buf[idx])
+		r.buf[idx] = wsQueuedFrame{}
+		idx++
+		if idx == capLen {
+			idx = 0
+		}
+	}
+	r.head = 0
+	r.count = 0
+}
+
 type wsProxyQueue struct {
-	mu            sync.Mutex
-	kind          wsProxyStreamKind
-	priority      []wsQueuedFrame
-	priorityCap   int
-	pendingConfig *wsQueuedFrame
-	pendingKey    *wsQueuedFrame
-	deltas        []wsQueuedFrame
-	deltaCap      int
-	awaitingIDR   bool
-	eof           bool
-	closed        bool
-	notifyCh      chan struct{}
+	mu               sync.Mutex
+	kind             wsProxyStreamKind
+	priority         wsFrameRing
+	pendingConfig    wsQueuedFrame
+	hasPendingConfig bool
+	pendingKey       wsQueuedFrame
+	hasPendingKey    bool
+	deltas           wsFrameRing
+	awaitingIDR      bool
+	eof              bool
+	closed           bool
+	notifyCh         chan struct{}
 
 	framesForwarded  atomic.Uint64
 	priorityFrames   atomic.Uint64
@@ -185,12 +256,10 @@ func newWSProxyQueue(kind wsProxyStreamKind) *wsProxyQueue {
 		deltaCap = wsProxyAudioQueueCap
 	}
 	return &wsProxyQueue{
-		kind:        kind,
-		priority:    make([]wsQueuedFrame, 0, min(prioCap, 64)),
-		priorityCap: prioCap,
-		deltas:      make([]wsQueuedFrame, 0, deltaCap),
-		deltaCap:    deltaCap,
-		notifyCh:    make(chan struct{}, 1),
+		kind:     kind,
+		priority: newWSFrameRing(prioCap),
+		deltas:   newWSFrameRing(deltaCap),
+		notifyCh: make(chan struct{}, 1),
 	}
 }
 
@@ -225,17 +294,12 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 
 	// Audio stream binary packets -> bounded drop-oldest ring so audio stays live.
 	if q.kind == wsProxyKindAudio {
-		if len(q.deltas) >= q.deltaCap {
-			oldest := q.deltas[0]
+		if oldest, dropped := q.deltas.pushDropOldest(wsQueuedFrame{msgType: msgType, buf: buf}); dropped {
 			q.deltasDropped.Add(1)
 			if oldest.buf != nil {
 				q.orphanBytesSaved.Add(uint64(oldest.buf.Len()))
 				releaseWSFrameBuf(oldest.buf)
 			}
-			copy(q.deltas, q.deltas[1:])
-			q.deltas[len(q.deltas)-1] = wsQueuedFrame{msgType: msgType, buf: buf}
-		} else {
-			q.deltas = append(q.deltas, wsQueuedFrame{msgType: msgType, buf: buf})
 		}
 		q.signalLocked()
 		return false
@@ -254,29 +318,28 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 
 	switch {
 	case v2Type == v2.MsgCodecConfig:
-		if q.pendingConfig != nil {
+		if q.hasPendingConfig {
 			releaseWSFrameBuf(q.pendingConfig.buf)
 		}
-		item := wsQueuedFrame{msgType: msgType, buf: buf}
-		q.pendingConfig = &item
+		q.pendingConfig = wsQueuedFrame{msgType: msgType, buf: buf}
+		q.hasPendingConfig = true
 		q.keyframes.Add(1)
 		q.signalLocked()
 		return false
 
 	case (v2Type == v2.MsgVideoFrame && (flags&v2.FlagKey) != 0) || v2Type == v2.MsgStillJPEG:
-		if q.pendingKey != nil {
+		if q.hasPendingKey {
 			releaseWSFrameBuf(q.pendingKey.buf)
 		}
-		for i := range q.deltas {
-			if q.deltas[i].buf != nil {
-				q.orphanBytesSaved.Add(uint64(q.deltas[i].buf.Len()))
-				releaseWSFrameBuf(q.deltas[i].buf)
+		q.deltas.drain(func(f wsQueuedFrame) {
+			if f.buf != nil {
+				q.orphanBytesSaved.Add(uint64(f.buf.Len()))
+				releaseWSFrameBuf(f.buf)
 			}
-		}
-		q.deltas = q.deltas[:0]
+		})
 		q.awaitingIDR = false
-		item := wsQueuedFrame{msgType: msgType, buf: buf}
-		q.pendingKey = &item
+		q.pendingKey = wsQueuedFrame{msgType: msgType, buf: buf}
+		q.hasPendingKey = true
 		q.keyframes.Add(1)
 		q.signalLocked()
 		return false
@@ -289,20 +352,19 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 			releaseWSFrameBuf(buf)
 			return false
 		}
-		if len(q.deltas) < q.deltaCap {
-			q.deltas = append(q.deltas, wsQueuedFrame{msgType: msgType, buf: buf})
+		if q.deltas.len() < q.deltas.cap() {
+			q.deltas.pushDropOldest(wsQueuedFrame{msgType: msgType, buf: buf})
 			q.signalLocked()
 			return false
 		}
 		// Backpressure: drop all queued stale deltas + current delta and await fresh IDR.
-		for i := range q.deltas {
+		q.deltas.drain(func(f wsQueuedFrame) {
 			q.deltasDropped.Add(1)
-			if q.deltas[i].buf != nil {
-				q.orphanBytesSaved.Add(uint64(q.deltas[i].buf.Len()))
-				releaseWSFrameBuf(q.deltas[i].buf)
+			if f.buf != nil {
+				q.orphanBytesSaved.Add(uint64(f.buf.Len()))
+				releaseWSFrameBuf(f.buf)
 			}
-		}
-		q.deltas = q.deltas[:0]
+		})
 		q.deltasDropped.Add(1)
 		q.orphanBytesSaved.Add(uint64(buf.Len()))
 		releaseWSFrameBuf(buf)
@@ -316,16 +378,10 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 }
 
 func (q *wsProxyQueue) enqueuePriorityLocked(msgType websocket.MessageType, buf *bytes.Buffer) {
-	if len(q.priority) >= q.priorityCap {
-		// Drop oldest to stay strictly non-blocking and bounded in memory.
-		oldest := q.priority[0]
+	if oldest, dropped := q.priority.pushDropOldest(wsQueuedFrame{msgType: msgType, buf: buf}); dropped {
 		if oldest.buf != nil {
 			releaseWSFrameBuf(oldest.buf)
 		}
-		copy(q.priority, q.priority[1:])
-		q.priority[len(q.priority)-1] = wsQueuedFrame{msgType: msgType, buf: buf}
-	} else {
-		q.priority = append(q.priority, wsQueuedFrame{msgType: msgType, buf: buf})
 	}
 	q.priorityFrames.Add(1)
 	q.signalLocked()
@@ -335,31 +391,25 @@ func (q *wsProxyQueue) PopNext() (wsQueuedFrame, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	if len(q.priority) > 0 {
-		item := q.priority[0]
-		copy(q.priority, q.priority[1:])
-		q.priority[len(q.priority)-1] = wsQueuedFrame{}
-		q.priority = q.priority[:len(q.priority)-1]
+	if item, ok := q.priority.pop(); ok {
 		q.framesForwarded.Add(1)
 		return item, true
 	}
-	if q.pendingConfig != nil {
-		item := *q.pendingConfig
-		q.pendingConfig = nil
+	if q.hasPendingConfig {
+		item := q.pendingConfig
+		q.pendingConfig = wsQueuedFrame{}
+		q.hasPendingConfig = false
 		q.framesForwarded.Add(1)
 		return item, true
 	}
-	if q.pendingKey != nil {
-		item := *q.pendingKey
-		q.pendingKey = nil
+	if q.hasPendingKey {
+		item := q.pendingKey
+		q.pendingKey = wsQueuedFrame{}
+		q.hasPendingKey = false
 		q.framesForwarded.Add(1)
 		return item, true
 	}
-	if len(q.deltas) > 0 {
-		item := q.deltas[0]
-		copy(q.deltas, q.deltas[1:])
-		q.deltas[len(q.deltas)-1] = wsQueuedFrame{}
-		q.deltas = q.deltas[:len(q.deltas)-1]
+	if item, ok := q.deltas.pop(); ok {
 		q.framesForwarded.Add(1)
 		return item, true
 	}
@@ -383,24 +433,22 @@ func (q *wsProxyQueue) IsEOF() bool {
 func (q *wsProxyQueue) Close() {
 	q.mu.Lock()
 	q.closed = true
-	for i := range q.priority {
-		releaseWSFrameBuf(q.priority[i].buf)
-		q.priority[i] = wsQueuedFrame{}
-	}
-	q.priority = q.priority[:0]
-	if q.pendingConfig != nil {
+	q.priority.drain(func(f wsQueuedFrame) {
+		releaseWSFrameBuf(f.buf)
+	})
+	if q.hasPendingConfig {
 		releaseWSFrameBuf(q.pendingConfig.buf)
-		q.pendingConfig = nil
+		q.pendingConfig = wsQueuedFrame{}
+		q.hasPendingConfig = false
 	}
-	if q.pendingKey != nil {
+	if q.hasPendingKey {
 		releaseWSFrameBuf(q.pendingKey.buf)
-		q.pendingKey = nil
+		q.pendingKey = wsQueuedFrame{}
+		q.hasPendingKey = false
 	}
-	for i := range q.deltas {
-		releaseWSFrameBuf(q.deltas[i].buf)
-		q.deltas[i] = wsQueuedFrame{}
-	}
-	q.deltas = q.deltas[:0]
+	q.deltas.drain(func(f wsQueuedFrame) {
+		releaseWSFrameBuf(f.buf)
+	})
 	q.signalLocked()
 	q.mu.Unlock()
 }

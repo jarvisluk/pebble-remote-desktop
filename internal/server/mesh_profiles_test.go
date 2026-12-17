@@ -371,3 +371,81 @@ func TestMeshProfileConcurrentAccessRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestMeshProfileCacheInvalidationAndEmptySwitchFreshness(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Date(2026, 12, 18, 13, 0, 0, 0, time.UTC)
+	srv := newMeshTestServer(t, dataDir, &now, []net.IP{net.ParseIP("192.168.1.42")})
+	hostH := hostTestHandler(srv)
+
+	// Warm /api/mesh/profiles cache (initially empty).
+	rec1 := doJSON(t, hostH, http.MethodGet, "/api/mesh/profiles", nil)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("GET /api/mesh/profiles status=%d", rec1.Code)
+	}
+
+	// Pair a peer and warm /api/mesh/peers cache.
+	pairTestPeerOnServer(t, srv, "Cached iPhone", "peer_cached_1")
+	_ = srv.FlushPeers()
+	peersRec1 := doJSON(t, hostH, http.MethodGet, "/api/mesh/peers", nil)
+	if peersRec1.Code != http.StatusOK || !strings.Contains(peersRec1.Body.String(), "peer_cached_1") {
+		t.Fatalf("expected peer_cached_1 in /api/mesh/peers, got status=%d body=%s", peersRec1.Code, peersRec1.Body.String())
+	}
+
+	// Switch to a brand-new empty Mesh -> BOTH /api/mesh/profiles cache AND /api/mesh/peers cache must reflect immediately!
+	swRec := doJSON(t, hostH, http.MethodPost, "/api/mesh/profiles/mesh_clean_target/switch", map[string]any{"meshName": "Clean"})
+	if swRec.Code != http.StatusOK {
+		t.Fatalf("switch status=%d body=%s", swRec.Code, swRec.Body.String())
+	}
+
+	peersRec2 := doJSON(t, hostH, http.MethodGet, "/api/mesh/peers", nil)
+	if strings.Contains(peersRec2.Body.String(), "peer_cached_1") {
+		t.Fatalf("stale peer leaked in /api/mesh/peers after switching to empty mesh: %s", peersRec2.Body.String())
+	}
+
+	rec2 := doJSON(t, hostH, http.MethodGet, "/api/mesh/profiles", nil)
+	var listResp struct {
+		CurrentMeshID string                `json:"currentMeshId"`
+		Profiles      []MeshProfileMetadata `json:"profiles"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal profiles: %v", err)
+	}
+	if listResp.CurrentMeshID != "mesh_clean_target" || len(listResp.Profiles) != 1 {
+		t.Fatalf("expected currentMeshId=mesh_clean_target and 1 backed-up profile, got %+v", listResp)
+	}
+}
+
+func TestBuildMeshPairURIWithMeshEncodingAndSASCode(t *testing.T) {
+	uri := BuildMeshPairURIWithMesh(
+		"http://192.168.1.42:7890",
+		"tok+1/2=3",
+		"node_abc",
+		"Jarvis's Mac Mini",
+		"inv_123",
+		"mesh_xyz",
+		3,
+	)
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("parse uri %q: %v", uri, err)
+	}
+	if strings.Contains(uri, "+") {
+		t.Fatalf("expected %%20 / percent-encoding without raw '+', got %q", uri)
+	}
+	q := u.Query()
+	if q.Get("host") != "http://192.168.1.42:7890" || q.Get("token") != "tok+1/2=3" || q.Get("name") != "Jarvis's Mac Mini" || q.Get("mesh") != "mesh_xyz" || q.Get("size") != "3" {
+		t.Fatalf("unexpected query params: %v", q)
+	}
+	for i := 0; i < 100; i++ {
+		code, err := generateSASCode()
+		if err != nil || len(code) != 6 {
+			t.Fatalf("generateSASCode: err=%v code=%q", err, code)
+		}
+		for j := 0; j < 6; j++ {
+			if code[j] < '0' || code[j] > '9' {
+				t.Fatalf("non-digit in SAS code %q", code)
+			}
+		}
+	}
+}

@@ -155,6 +155,7 @@ internal class HardwareDesktopNativeView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val decodeThreadLock = Any()
     private var decodeThread: HandlerThread? = null
+    @Volatile
     private var decodeHandler: Handler? = null
 
     private var surface: Surface? = null
@@ -208,17 +209,22 @@ internal class HardwareDesktopNativeView(
         controller.attach(this)
     }
 
-    private fun ensureDecodeHandler(): Handler = synchronized(decodeThreadLock) {
-        val existing = decodeHandler
-        val thread = decodeThread
-        if (existing != null && thread != null && thread.isAlive) {
-            return@synchronized existing
+    private fun ensureDecodeHandler(): Handler {
+        decodeHandler?.let { existing ->
+            if (!isDetached) return existing
         }
-        val nextThread = HandlerThread("pebble-v2-decode").apply { start() }
-        val nextHandler = Handler(nextThread.looper)
-        decodeThread = nextThread
-        decodeHandler = nextHandler
-        nextHandler
+        return synchronized(decodeThreadLock) {
+            val existing = decodeHandler
+            val thread = decodeThread
+            if (existing != null && thread != null && thread.isAlive) {
+                return@synchronized existing
+            }
+            val nextThread = HandlerThread("pebble-v2-decode").apply { start() }
+            val nextHandler = Handler(nextThread.looper)
+            decodeThread = nextThread
+            decodeHandler = nextHandler
+            nextHandler
+        }
     }
 
     private fun postDecode(block: () -> Unit) {

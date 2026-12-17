@@ -70,14 +70,28 @@ func sanitizeMeshProfileID(meshID string) (string, error) {
 }
 
 func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicInDir(dst, data, perm, false)
+}
+
+func writeFileAtomicInDir(dst string, data []byte, perm os.FileMode, dirEnsured bool) error {
 	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	if !dirEnsured {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
 	}
 	tmpPath := filepath.Join(dir, "."+filepath.Base(dst)+"-"+strconv.FormatUint(meshProfileTmpSeq.Add(1), 10)+".tmp")
 	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 	if err != nil {
-		return err
+		if dirEnsured && errors.Is(err, os.ErrNotExist) {
+			if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+				return mkErr
+			}
+			f, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	cleanup := true
 	defer func() {
@@ -100,17 +114,50 @@ func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
 }
 
 func copyFileAtomicIfExists(src, dst string, perm os.FileMode) (bool, error) {
+	copied, _, err := copyFileAtomicIfExistsInDir(src, dst, perm, false)
+	return copied, err
+}
+
+func copyFileAtomicIfExistsInDir(src, dst string, perm os.FileMode, dirEnsured bool) (bool, []byte, error) {
 	raw, err := os.ReadFile(src)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+			return false, nil, nil
 		}
-		return false, err
+		return false, nil, err
 	}
-	if err := writeFileAtomic(dst, raw, perm); err != nil {
-		return false, err
+	if err := writeFileAtomicInDir(dst, raw, perm, dirEnsured); err != nil {
+		return false, nil, err
 	}
-	return true, nil
+	return true, raw, nil
+}
+
+func appendMeshProfileMetadataJSON(b []byte, m MeshProfileMetadata) []byte {
+	b = append(b, `{"meshId":`...)
+	b = appendJSONString(b, m.MeshID)
+	b = append(b, `,"meshName":`...)
+	b = appendJSONString(b, m.MeshName)
+	b = append(b, `,"savedAt":`...)
+	b = appendJSONString(b, m.SavedAt)
+	b = append(b, `,"peerCount":`...)
+	b = strconv.AppendInt(b, int64(m.PeerCount), 10)
+	b = append(b, '}')
+	return b
+}
+
+func encodeMeshProfilesListResponse(currentMeshID string, profiles []MeshProfileMetadata) []byte {
+	b := make([]byte, 0, 64+len(profiles)*128)
+	b = append(b, `{"currentMeshId":`...)
+	b = appendJSONString(b, currentMeshID)
+	b = append(b, `,"profiles":[`...)
+	for i := range profiles {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = appendMeshProfileMetadataJSON(b, profiles[i])
+	}
+	b = append(b, "]}\n"...)
+	return b
 }
 
 func removeFileIfExists(path string) error {
@@ -206,7 +253,7 @@ func (s *Server) backupCurrentMeshProfileLocked(meshID, meshName string) (MeshPr
 	// Copy mesh-peers.json if present; otherwise remove stale backup copy.
 	srcPeers := filepath.Join(s.dataDir, meshPeersFilename)
 	dstPeers := filepath.Join(profileDir, meshPeersFilename)
-	copiedPeers, err := copyFileAtomicIfExists(srcPeers, dstPeers, 0o600)
+	copiedPeers, _, err := copyFileAtomicIfExistsInDir(srcPeers, dstPeers, 0o600, true)
 	if err != nil {
 		return MeshProfileMetadata{}, err
 	}
@@ -220,7 +267,7 @@ func (s *Server) backupCurrentMeshProfileLocked(meshID, meshName string) (MeshPr
 	for _, vf := range meshProfileVaultFiles {
 		srcVault := filepath.Join(s.dataDir, vf)
 		dstVault := filepath.Join(profileDir, vf)
-		copiedVault, err := copyFileAtomicIfExists(srcVault, dstVault, 0o600)
+		copiedVault, _, err := copyFileAtomicIfExistsInDir(srcVault, dstVault, 0o600, true)
 		if err != nil {
 			return MeshProfileMetadata{}, err
 		}
@@ -231,14 +278,15 @@ func (s *Server) backupCurrentMeshProfileLocked(meshID, meshName string) (MeshPr
 		}
 	}
 
-	metaBytes, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return MeshProfileMetadata{}, err
-	}
+	var metaBuf [256]byte
+	metaBytes := appendMeshProfileMetadataJSON(metaBuf[:0], meta)
 	metaBytes = append(metaBytes, '\n')
-	if err := writeFileAtomic(filepath.Join(profileDir, meshProfileMetaFilename), metaBytes, 0o600); err != nil {
+	if err := writeFileAtomicInDir(filepath.Join(profileDir, meshProfileMetaFilename), metaBytes, 0o600, true); err != nil {
 		return MeshProfileMetadata{}, err
 	}
+
+	s.meshProfileVersion.Add(1)
+	s.meshProfilesCache.Store(nil)
 
 	return meta, nil
 }
@@ -283,6 +331,7 @@ func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshPro
 		info, statErr := os.Stat(targetDir)
 		restored := statErr == nil && info.IsDir()
 
+		var restoredPeersRaw []byte
 		if restored {
 			// Load stored meshName if caller did not supply one.
 			if targetName == "" {
@@ -295,15 +344,18 @@ func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshPro
 			}
 
 			// Restore mesh-peers.json (or remove active file if target backup had none).
-			copiedPeers, err := copyFileAtomicIfExists(
+			copiedPeers, peersRaw, err := copyFileAtomicIfExistsInDir(
 				filepath.Join(targetDir, meshPeersFilename),
 				filepath.Join(s.dataDir, meshPeersFilename),
 				0o600,
+				true,
 			)
 			if err != nil {
 				return MeshProfileSwitchResult{}, fmt.Errorf("restore mesh peers: %w", err)
 			}
-			if !copiedPeers {
+			if copiedPeers {
+				restoredPeersRaw = peersRaw
+			} else {
 				if err := removeFileIfExists(filepath.Join(s.dataDir, meshPeersFilename)); err != nil {
 					return MeshProfileSwitchResult{}, fmt.Errorf("clear mesh peers: %w", err)
 				}
@@ -311,10 +363,11 @@ func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshPro
 
 			// Restore vault state files (or remove active file if absent in target backup).
 			for _, vf := range meshProfileVaultFiles {
-				copiedVault, err := copyFileAtomicIfExists(
+				copiedVault, _, err := copyFileAtomicIfExistsInDir(
 					filepath.Join(targetDir, vf),
 					filepath.Join(s.dataDir, vf),
 					0o600,
+					true,
 				)
 				if err != nil {
 					return MeshProfileSwitchResult{}, fmt.Errorf("restore vault file %s: %w", vf, err)
@@ -337,20 +390,24 @@ func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshPro
 			}
 		}
 
-		// Reload in-memory meshPairing peers and token index from disk.
+		// Reload in-memory meshPairing peers and token index directly from already-read bytes.
 		peerCount := 0
 		if s.meshPairing != nil {
-			peerCount = s.meshPairing.reloadFromDisk()
+			peerCount = s.meshPairing.reloadFromBytes(restoredPeersRaw)
 		}
 
 		s.activeMeshID = targetID
 		s.activeMeshName = targetName
+		s.meshProfileVersion.Add(1)
+		s.meshProfilesCache.Store(nil)
 
-		s.broadcastEvent("peers_updated", map[string]any{
-			"reason":   "mesh_profile_switched",
-			"meshId":   targetID,
-			"restored": restored,
-		})
+		if s.events != nil && s.events.subCount.Load() > 0 {
+			s.broadcastEvent("peers_updated", map[string]any{
+				"reason":   "mesh_profile_switched",
+				"meshId":   targetID,
+				"restored": restored,
+			})
+		}
 
 		return MeshProfileSwitchResult{
 			MeshID:    targetID,
@@ -378,62 +435,94 @@ func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshPro
 	}, nil
 }
 
+// loadMeshProfilesSnapshot returns a cached snapshot of backed-up Mesh profiles and
+// pre-encoded HTTP response bytes, scanning <dataDir>/mesh-profiles/ only on cache miss.
+func (s *Server) loadMeshProfilesSnapshot() (*cachedMeshProfilesPayload, error) {
+	nowNano := time.Now().UnixNano()
+	ver := s.meshProfileVersion.Load()
+	if snap := s.meshProfilesCache.Load(); snap != nil &&
+		nowNano < snap.expiresAt &&
+		snap.profileVersion == ver {
+		return snap, nil
+	}
+
+	s.meshProfileMu.RLock()
+	curID := s.currentMeshIDLocked()
+	ver = s.meshProfileVersion.Load()
+	rootDir := s.meshProfilesRootDir()
+	var profiles []MeshProfileMetadata
+	if rootDir == "" {
+		profiles = []MeshProfileMetadata{}
+	} else {
+		entries, err := os.ReadDir(rootDir)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				profiles = []MeshProfileMetadata{}
+			} else {
+				s.meshProfileMu.RUnlock()
+				return nil, err
+			}
+		} else {
+			profiles = make([]MeshProfileMetadata, 0, len(entries))
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				metaPath := filepath.Join(rootDir, entry.Name(), meshProfileMetaFilename)
+				raw, err := os.ReadFile(metaPath)
+				if err != nil {
+					continue
+				}
+				var meta MeshProfileMetadata
+				if err := json.Unmarshal(raw, &meta); err != nil {
+					continue
+				}
+				if strings.TrimSpace(meta.MeshID) == "" {
+					meta.MeshID = entry.Name()
+				}
+				profiles = append(profiles, meta)
+			}
+			sort.Slice(profiles, func(i, j int) bool {
+				if profiles[i].SavedAt != profiles[j].SavedAt {
+					return profiles[i].SavedAt > profiles[j].SavedAt
+				}
+				return profiles[i].MeshID < profiles[j].MeshID
+			})
+		}
+	}
+	s.meshProfileMu.RUnlock()
+
+	snap := &cachedMeshProfilesPayload{
+		profiles:       profiles,
+		jsonBytes:      encodeMeshProfilesListResponse(curID, profiles),
+		currentMeshID:  curID,
+		profileVersion: ver,
+		expiresAt:      time.Now().Add(meshProfilesCacheTTL).UnixNano(),
+	}
+	if s.meshProfileVersion.Load() == ver {
+		s.meshProfilesCache.Store(snap)
+	}
+	return snap, nil
+}
+
 // listMeshProfiles returns metadata for all backed-up Mesh profiles in <dataDir>/mesh-profiles/.
 func (s *Server) listMeshProfiles() ([]MeshProfileMetadata, error) {
-	rootDir := s.meshProfilesRootDir()
-	if rootDir == "" {
-		return []MeshProfileMetadata{}, nil
-	}
-	s.meshProfileMu.Lock()
-	defer s.meshProfileMu.Unlock()
-
-	entries, err := os.ReadDir(rootDir)
+	snap, err := s.loadMeshProfilesSnapshot()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return []MeshProfileMetadata{}, nil
-		}
 		return nil, err
 	}
-
-	profiles := make([]MeshProfileMetadata, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		metaPath := filepath.Join(rootDir, entry.Name(), meshProfileMetaFilename)
-		raw, err := os.ReadFile(metaPath)
-		if err != nil {
-			continue
-		}
-		var meta MeshProfileMetadata
-		if err := json.Unmarshal(raw, &meta); err != nil {
-			continue
-		}
-		if strings.TrimSpace(meta.MeshID) == "" {
-			meta.MeshID = entry.Name()
-		}
-		profiles = append(profiles, meta)
-	}
-
-	sort.Slice(profiles, func(i, j int) bool {
-		if profiles[i].SavedAt != profiles[j].SavedAt {
-			return profiles[i].SavedAt > profiles[j].SavedAt
-		}
-		return profiles[i].MeshID < profiles[j].MeshID
-	})
-	return profiles, nil
+	out := make([]MeshProfileMetadata, len(snap.profiles))
+	copy(out, snap.profiles)
+	return out, nil
 }
 
 func (s *Server) handleMeshProfilesList(w http.ResponseWriter, r *http.Request) {
-	profiles, err := s.listMeshProfiles()
+	snap, err := s.loadMeshProfilesSnapshot()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list mesh profiles")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"currentMeshId": s.currentMeshID(),
-		"profiles":      profiles,
-	})
+	writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
 }
 
 func (s *Server) handleMeshProfileSwitch(w http.ResponseWriter, r *http.Request) {

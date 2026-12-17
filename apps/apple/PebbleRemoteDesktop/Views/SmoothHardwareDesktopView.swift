@@ -25,10 +25,12 @@ struct SmoothHardwareDesktopView: View {
     @State private var remoteAspect: CGFloat
     @State private var remoteCursorShape: DesktopCursorShape
     @State private var viewOnly: Bool
+    #if canImport(UIKit)
     @State private var viewport: DesktopViewportState
     @State private var pointerMode: DesktopPointerMode
     @State private var virtualCursor: DesktopVirtualCursorState
     @State private var tapRipples: [DesktopTapRipple]
+    #endif
 
     init(session: SmoothDesktopSession) {
         self.session = session
@@ -38,10 +40,12 @@ struct SmoothHardwareDesktopView: View {
         self._remoteAspect = State(initialValue: session.remoteAspect)
         self._remoteCursorShape = State(initialValue: session.remoteCursorShape)
         self._viewOnly = State(initialValue: session.viewOnly)
+        #if canImport(UIKit)
         self._viewport = State(initialValue: session.viewport)
         self._pointerMode = State(initialValue: session.pointerMode)
         self._virtualCursor = State(initialValue: session.virtualCursor)
         self._tapRipples = State(initialValue: session.tapRipples)
+        #endif
     }
 
     var body: some View {
@@ -113,6 +117,7 @@ struct SmoothHardwareDesktopView: View {
         .onReceive(session.$viewOnly.removeDuplicates()) { vo in
             viewOnly = vo
         }
+        #if canImport(UIKit)
         .onReceive(session.$viewport.removeDuplicates()) { vp in
             viewport = vp
         }
@@ -125,6 +130,7 @@ struct SmoothHardwareDesktopView: View {
         .onReceive(session.$tapRipples) { ripples in
             tapRipples = ripples
         }
+        #endif
     }
 
     #if canImport(UIKit)
@@ -229,8 +235,24 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     private var scrollAccumX: CGFloat = 0
     private var scrollAccumY: CGFloat = 0
     private var windowResignObserver: NSObjectProtocol?
+    private var cachedVideoRect: CGRect = .zero
+    private var cachedVideoRectSize: CGSize = .zero
+    private var cachedVideoRectAspect: CGFloat = 0
 
-    var remoteAspect: CGFloat = 16.0 / 9.0
+    private static let modifierPairs: [(NSEvent.ModifierFlags, String)] = [
+        (.command, "cmd"),
+        (.control, "ctrl"),
+        (.option, "alt"),
+        (.shift, "shift"),
+    ]
+
+    var remoteAspect: CGFloat = 16.0 / 9.0 {
+        didSet {
+            if abs(oldValue - remoteAspect) > 0.0001 {
+                cachedVideoRectAspect = 0
+            }
+        }
+    }
     var viewOnly: Bool = false
 
     override var acceptsFirstResponder: Bool { true }
@@ -283,6 +305,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func layout() {
         super.layout()
+        cachedVideoRectSize = .zero
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         displayLayer.frame = bounds
@@ -324,7 +347,16 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     private func normalizedPoint(for event: NSEvent) -> (Double, Double)? {
         let pt = convert(event.locationInWindow, from: nil)
-        let videoRect = SmoothHardwareDesktopView.fittedVideoRect(in: bounds.size, aspect: remoteAspect)
+        let size = bounds.size
+        let videoRect: CGRect
+        if cachedVideoRectSize == size && cachedVideoRectAspect == remoteAspect {
+            videoRect = cachedVideoRect
+        } else {
+            videoRect = SmoothHardwareDesktopView.fittedVideoRect(in: size, aspect: remoteAspect)
+            cachedVideoRect = videoRect
+            cachedVideoRectSize = size
+            cachedVideoRectAspect = remoteAspect
+        }
         guard videoRect.width > 1, videoRect.height > 1 else { return nil }
         let nx = min(max((pt.x - videoRect.minX) / videoRect.width, 0.0), 1.0)
         let ny = min(max((pt.y - videoRect.minY) / videoRect.height, 0.0), 1.0)
@@ -451,13 +483,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         let changed = nextFlags.symmetricDifference(activeModifierFlags)
         activeModifierFlags = nextFlags
 
-        let pairs: [(NSEvent.ModifierFlags, String)] = [
-            (.command, "cmd"),
-            (.control, "ctrl"),
-            (.option, "alt"),
-            (.shift, "shift"),
-        ]
-        for (flag, name) in pairs where changed.contains(flag) {
+        for (flag, name) in Self.modifierPairs where changed.contains(flag) {
             if nextFlags.contains(flag) {
                 session?.sendKeyDown(key: name, modifiers: [])
             } else {
@@ -468,13 +494,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     private func releaseHeldModifiers() {
         guard !activeModifierFlags.isEmpty else { return }
-        let pairs: [(NSEvent.ModifierFlags, String)] = [
-            (.command, "cmd"),
-            (.control, "ctrl"),
-            (.option, "alt"),
-            (.shift, "shift"),
-        ]
-        for (flag, name) in pairs where activeModifierFlags.contains(flag) {
+        for (flag, name) in Self.modifierPairs where activeModifierFlags.contains(flag) {
             session?.sendKeyUp(key: name, modifiers: [])
         }
         activeModifierFlags = []

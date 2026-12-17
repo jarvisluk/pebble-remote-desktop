@@ -37,6 +37,7 @@ const (
 	infoCacheTTL                    = 2 * time.Second
 	bootstrapCacheTTL               = 1 * time.Second
 	peersRespCacheTTL               = 1 * time.Second
+	meshProfilesCacheTTL            = 2 * time.Second
 	frameFreshTTL                   = 100 * time.Millisecond
 	frameStaleTTL                   = 500 * time.Millisecond
 	activeStreamFrameMaxAge         = 5 * time.Minute
@@ -135,6 +136,14 @@ type cachedPeersRespPayload struct {
 	lanIPsFnPtr  uintptr
 	hostPort     string
 	pebbleLinked bool
+}
+
+type cachedMeshProfilesPayload struct {
+	profiles       []MeshProfileMetadata
+	jsonBytes      []byte
+	currentMeshID  string
+	profileVersion uint64
+	expiresAt      int64
 }
 
 type frameCacheKey struct {
@@ -242,9 +251,12 @@ type Server struct {
 	pebbleClient         *bridge.PebbleDaemonClient
 	uiFS                 fs.FS
 	meshPairing          *meshPairingStore
-	meshProfileMu        sync.Mutex
+	meshProfileMu        sync.RWMutex
+	defaultMeshIDVal     string
 	activeMeshID         string
 	activeMeshName       string
+	meshProfileVersion   atomic.Uint64
+	meshProfilesCache    atomic.Pointer[cachedMeshProfilesPayload]
 	settings             *settingsStore
 	events               *eventBroker
 	diagLogs             *diaglog.Store
@@ -351,6 +363,7 @@ func New(cfg Config) *Server {
 		pebbleClient:         cfg.PebbleClient,
 		uiFS:                 cfg.UI,
 		meshPairing:          newMeshPairingStore(cfg.DataDir),
+		defaultMeshIDVal:     computeDefaultMeshID(nodeID, hostname),
 		settings:             newSettingsStore(cfg.DataDir),
 		events:               newEventBroker(),
 		diagLogs:             diaglog.NewStore(diagPath, diaglog.DefaultCapacity),

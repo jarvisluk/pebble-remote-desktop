@@ -217,6 +217,15 @@ export async function probeBestWebCodec(hostSupportsHevc: boolean): Promise<Pref
   return promise;
 }
 
+function bytesEqual(a: Uint8Array | null, b: Uint8Array | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export interface WebCodecsCallbacks {
   onFrame: (frame: VideoFrame) => void;
   onError: (reason: string) => void;
@@ -231,6 +240,10 @@ export interface WebCodecsCallbacks {
 export class V2WebCodecsDecoder {
   private decoder: VideoDecoder | null = null;
   private configured = false;
+  private activeCodecStr = '';
+  private activeWidth = 0;
+  private activeHeight = 0;
+  private activeDescription: Uint8Array | null = null;
   private waitingForKey = true;
   private lastEpoch = -1;
   private closed = false;
@@ -289,6 +302,23 @@ export class V2WebCodecsDecoder {
     const decoder = this.ensureDecoder();
     if (!decoder) return false;
 
+    // Fast path: skip redundant isConfigSupported() IPC and hardware decoder reset
+    // when the incoming codec config matches the already-active configuration.
+    if (
+      this.configured &&
+      decoder.state === 'configured' &&
+      this.activeCodecStr === cfg.codecStr &&
+      this.activeWidth === header.width &&
+      this.activeHeight === header.height &&
+      bytesEqual(this.activeDescription, cfg.description)
+    ) {
+      if (header.streamEpoch !== this.lastEpoch) {
+        this.lastEpoch = header.streamEpoch;
+        this.waitingForKey = true;
+      }
+      return true;
+    }
+
     const baseConfig: VideoDecoderConfig = {
       codec: cfg.codecStr,
       codedWidth: header.width,
@@ -319,6 +349,10 @@ export class V2WebCodecsDecoder {
       if (this.closed) return false;
       decoder.configure(chosenConfig);
       this.configured = true;
+      this.activeCodecStr = cfg.codecStr;
+      this.activeWidth = header.width;
+      this.activeHeight = header.height;
+      this.activeDescription = cfg.description;
       this.waitingForKey = true;
       this.lastEpoch = header.streamEpoch;
       return true;
@@ -371,6 +405,10 @@ export class V2WebCodecsDecoder {
   close(): void {
     this.closed = true;
     this.configured = false;
+    this.activeCodecStr = '';
+    this.activeWidth = 0;
+    this.activeHeight = 0;
+    this.activeDescription = null;
     const dec = this.decoder;
     this.decoder = null;
     if (dec) {

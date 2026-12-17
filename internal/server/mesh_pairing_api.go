@@ -5,12 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -371,6 +371,19 @@ func (st *meshPairingStore) hasPeers() bool {
 // reloadFromDisk discards any pending async persist timer, clears in-memory peers/invites/indexes
 // (preserving active pendingJoins), and reloads mesh-peers.json from disk.
 func (st *meshPairingStore) reloadFromDisk() int {
+	var raw []byte
+	if path := st.peersFilePath(); path != "" {
+		if b, err := os.ReadFile(path); err == nil {
+			raw = b
+		}
+	}
+	return st.reloadFromBytes(raw)
+}
+
+// reloadFromBytes discards any pending async persist timer, clears in-memory peers/invites/indexes
+// (preserving active pendingJoins), and parses persisted peers directly from raw JSON bytes without
+// re-reading mesh-peers.json from disk.
+func (st *meshPairingStore) reloadFromBytes(raw []byte) int {
 	st.persistTimerMu.Lock()
 	if st.persistTimer != nil {
 		st.persistTimer.Stop()
@@ -380,21 +393,38 @@ func (st *meshPairingStore) reloadFromDisk() int {
 	st.persistQueued.Store(false)
 	st.persistDirty.Store(false)
 
+	var doc persistedMeshPeers
+	hasPeersDoc := len(raw) > 0 && json.Unmarshal(raw, &doc) == nil
+
 	st.persistMu.Lock()
 	defer st.persistMu.Unlock()
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
-	st.peers = make(map[string]*MeshPeer)
+	st.peers = make(map[string]*MeshPeer, len(doc.Peers))
 	clear(st.peerIDs)
 	clear(st.tokenHashIndex)
 	clear(st.peerIDIndex)
 	st.invites = make(map[string]*MeshInvite)
 	st.enforcedTokens.Store(0)
-	st.rebuildTokenIndexLocked()
 
-	st.loadPeersBestEffort()
+	if hasPeersDoc {
+		for _, p := range doc.Peers {
+			if strings.TrimSpace(p.ID) == "" {
+				continue
+			}
+			cp := p
+			st.putPeerLocked(&cp)
+			st.peerIDs[cp.ID] = struct{}{}
+			if cp.PeerID != "" {
+				st.peerIDs[cp.PeerID] = struct{}{}
+			}
+		}
+	}
+	st.peersVersion.Add(1)
+	st.rebuildTokenIndexLocked()
+	st.persistedEmpty.Store(len(st.peers) == 0)
 	return len(st.peers)
 }
 
@@ -795,11 +825,31 @@ func (st *meshPairingStore) findPeerByTokenHashLocked(candidate string) (string,
 }
 
 func generateSASCode() (string, error) {
-	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
-	if err != nil {
-		return "", err
+	// Uniform 6-digit decimal via rejection sampling over uint32 (max multiple of 1,000,000 <= 2^32).
+	const limit uint32 = 4_294_000_000
+	var raw [4]byte
+	for {
+		if _, err := rand.Read(raw[:]); err != nil {
+			return "", err
+		}
+		v := binary.LittleEndian.Uint32(raw[:])
+		if v < limit {
+			n := v % 1_000_000
+			var out [6]byte
+			out[5] = byte('0' + n%10)
+			n /= 10
+			out[4] = byte('0' + n%10)
+			n /= 10
+			out[3] = byte('0' + n%10)
+			n /= 10
+			out[2] = byte('0' + n%10)
+			n /= 10
+			out[1] = byte('0' + n%10)
+			n /= 10
+			out[0] = byte('0' + n)
+			return string(out[:]), nil
+		}
 	}
-	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
 func (s *Server) resolveHostPort(r *http.Request) string {
@@ -833,8 +883,19 @@ func (s *Server) bestReachableHostURL(r *http.Request) string {
 	return "http://" + net.JoinHostPort(host, port)
 }
 
-func encodeQueryParam(v string) string {
-	return strings.ReplaceAll(url.QueryEscape(v), "+", "%20")
+const upperHex = "0123456789ABCDEF"
+
+func appendQueryParam(b *strings.Builder, s string) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(upperHex[c>>4])
+			b.WriteByte(upperHex[c&0x0f])
+		}
+	}
 }
 
 // BuildMeshPairURI builds the Pebble-compatible QR pairing URI.
@@ -844,35 +905,50 @@ func BuildMeshPairURI(hostURL, enrollToken, peerID, hostname, inviteID string) s
 
 // BuildMeshPairURIWithMesh builds the unified QR pairing URI carrying meshId and meshSize for automatic direction resolution.
 func BuildMeshPairURIWithMesh(hostURL, enrollToken, peerID, hostname, inviteID, meshID string, meshSize int) string {
-	base := fmt.Sprintf(
-		"pebble://pair?host=%s&token=%s&peer=%s&name=%s&invite=%s",
-		encodeQueryParam(hostURL),
-		encodeQueryParam(enrollToken),
-		encodeQueryParam(peerID),
-		encodeQueryParam(hostname),
-		encodeQueryParam(inviteID),
-	)
-	if m := strings.TrimSpace(meshID); m != "" {
-		base += "&mesh=" + encodeQueryParam(m)
-	}
+	m := strings.TrimSpace(meshID)
 	if meshSize <= 0 {
 		meshSize = 1
 	}
-	base += "&size=" + strconv.Itoa(meshSize)
-	return base
+	var b strings.Builder
+	b.Grow(96 + len(hostURL)*2 + len(enrollToken) + len(peerID) + len(hostname)*2 + len(inviteID) + len(m))
+	b.WriteString("pebble://pair?host=")
+	appendQueryParam(&b, hostURL)
+	b.WriteString("&token=")
+	appendQueryParam(&b, enrollToken)
+	b.WriteString("&peer=")
+	appendQueryParam(&b, peerID)
+	b.WriteString("&name=")
+	appendQueryParam(&b, hostname)
+	b.WriteString("&invite=")
+	appendQueryParam(&b, inviteID)
+	if m != "" {
+		b.WriteString("&mesh=")
+		appendQueryParam(&b, m)
+	}
+	b.WriteString("&size=")
+	var numBuf [20]byte
+	b.Write(strconv.AppendInt(numBuf[:0], int64(meshSize), 10))
+	return b.String()
+}
+
+func computeDefaultMeshID(nodeID, hostname string) string {
+	if id := mesh.MeshIDFromSeed(nodeID); id != "" {
+		return id
+	}
+	return mesh.MeshIDFromSeed(hostname)
 }
 
 func (s *Server) defaultMeshID() string {
-	if id := mesh.MeshIDFromSeed(s.nodeID); id != "" {
-		return id
+	if s.defaultMeshIDVal != "" {
+		return s.defaultMeshIDVal
 	}
-	return mesh.MeshIDFromSeed(s.hostname)
+	return computeDefaultMeshID(s.nodeID, s.hostname)
 }
 
 func (s *Server) currentMeshID() string {
-	s.meshProfileMu.Lock()
+	s.meshProfileMu.RLock()
 	id := strings.TrimSpace(s.activeMeshID)
-	s.meshProfileMu.Unlock()
+	s.meshProfileMu.RUnlock()
 	if id != "" {
 		return id
 	}
@@ -880,6 +956,25 @@ func (s *Server) currentMeshID() string {
 }
 
 func (s *Server) currentMeshSize(ctx context.Context, r *http.Request) int {
+	if s.pebbleClient == nil {
+		s.meshPairing.mu.RLock()
+		count := len(s.meshPairing.peers)
+		hasSelf := false
+		for _, p := range s.meshPairing.peers {
+			if p != nil && (p.IsSelf || (s.nodeID != "" && strings.EqualFold(p.PeerID, s.nodeID))) {
+				hasSelf = true
+				break
+			}
+		}
+		s.meshPairing.mu.RUnlock()
+		if !hasSelf {
+			count++
+		}
+		if count < 1 {
+			count = 1
+		}
+		return count
+	}
 	s.meshPairing.mu.RLock()
 	localPeers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.RUnlock()
@@ -975,7 +1070,9 @@ func (s *Server) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Request)
 	cp := *rec
 	s.meshPairing.mu.Unlock()
 
-	s.broadcastEvent("peers_updated", map[string]any{"reason": "invite_created", "inviteId": cp.ID})
+	if s.events != nil && s.events.subCount.Load() > 0 {
+		s.broadcastEvent("peers_updated", map[string]any{"reason": "invite_created", "inviteId": cp.ID})
+	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"invite": cp,
@@ -1082,22 +1179,6 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	reqOS := strings.TrimSpace(body.OS)
 	reqArch := strings.TrimSpace(body.Arch)
 
-	reqIDHex, err := mesh.RandomHexToken(8)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to generate join request id")
-		return
-	}
-	pollNonce, err := mesh.RandomHexToken(32)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to generate poll nonce")
-		return
-	}
-	sasCode, err := generateSASCode()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to generate verification code")
-		return
-	}
-
 	s.meshPairing.mu.Lock()
 	s.meshPairing.prunePendingJoinsLocked(now)
 
@@ -1191,7 +1272,8 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		}
 		tokenHash := hashSessionToken(sessionToken)
 		meshID := s.currentMeshID()
-		nowStr := now.Format(time.RFC3339)
+		var timeBuf [32]byte
+		nowStr := string(now.AppendFormat(timeBuf[:0], time.RFC3339))
 		createdID := "peer_" + newPeerHex
 		peerID := reqPeerID
 		if peerID == "" {
@@ -1223,7 +1305,9 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 
 		mergedPeers := s.mergePebbleMeshPeers(r.Context(), r, localPeers)
 		s.meshPairing.schedulePersist()
-		s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_pulled", "peerId": createdID})
+		if s.events != nil && s.events.subCount.Load() > 0 {
+			s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_pulled", "peerId": createdID})
+		}
 
 		bootstrap := MeshBootstrap{
 			MeshID:        meshID,
@@ -1239,6 +1323,23 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			"status":    "approved",
 			"bootstrap": bootstrap,
 		})
+		return
+	}
+	s.meshPairing.mu.Unlock()
+
+	reqIDHex, err := mesh.RandomHexToken(8)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate join request id")
+		return
+	}
+	pollNonce, err := mesh.RandomHexToken(32)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate poll nonce")
+		return
+	}
+	sasCode, err := generateSASCode()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate verification code")
 		return
 	}
 
@@ -1271,26 +1372,28 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		expiresAtTime:   expiresAt,
 		notifyCh:        make(chan struct{}),
 	}
+	s.meshPairing.mu.Lock()
 	s.meshPairing.pendingJoins[pending.ID] = pending
-	eventPayload := map[string]any{
-		"requestId":      pending.ID,
-		"inviteId":       pending.InviteID,
-		"deviceName":     pending.DeviceName,
-		"os":             pending.OS,
-		"arch":           pending.Arch,
-		"peerId":         pending.PeerID,
-		"remoteAddr":     pending.RemoteAddr,
-		"direction":      pending.Direction,
-		"targetMeshId":   pending.TargetMeshID,
-		"targetMeshName": pending.TargetMeshName,
-		"sasCode":        pending.SASCode,
-		"status":         pending.Status,
-		"createdAt":      pending.CreatedAt,
-		"expiresAt":      pending.ExpiresAt,
-	}
 	s.meshPairing.mu.Unlock()
 
-	s.broadcastEvent("pairing_request", eventPayload)
+	if s.events != nil && s.events.subCount.Load() > 0 {
+		s.broadcastEvent("pairing_request", map[string]any{
+			"requestId":      pending.ID,
+			"inviteId":       pending.InviteID,
+			"deviceName":     pending.DeviceName,
+			"os":             pending.OS,
+			"arch":           pending.Arch,
+			"peerId":         pending.PeerID,
+			"remoteAddr":     pending.RemoteAddr,
+			"direction":      pending.Direction,
+			"targetMeshId":   pending.TargetMeshID,
+			"targetMeshName": pending.TargetMeshName,
+			"sasCode":        pending.SASCode,
+			"status":         pending.Status,
+			"createdAt":      pending.CreatedAt,
+			"expiresAt":      pending.ExpiresAt,
+		})
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"status":    "pending",
@@ -1641,10 +1744,7 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 
 	// Compute SHA-256 hash and meshID outside the mutex.
 	tokenHash := hashSessionToken(sessionToken)
-	meshID := mesh.MeshIDFromSeed(s.nodeID)
-	if meshID == "" {
-		meshID = mesh.MeshIDFromSeed(s.hostname)
-	}
+	meshID := s.defaultMeshID()
 	approveNow := s.meshPairing.now()
 	nowStr := approveNow.Format(time.RFC3339)
 
@@ -1773,6 +1873,26 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 	})
 }
 
+var pullEnrollHTTPClient = &http.Client{
+	Timeout: 10 * time.Second,
+	Transport: &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	},
+}
+
+type pullEnrollPayload struct {
+	InviteID   string `json:"inviteId"`
+	Token      string `json:"token"`
+	DeviceName string `json:"deviceName"`
+	OS         string `json:"os"`
+	Arch       string `json:"arch"`
+	PeerID     string `json:"peerId"`
+	HostURL    string `json:"hostUrl"`
+}
+
 func (s *Server) completePullEnroll(ctx context.Context, rawInviteURI, selfHostURL string) (MeshBootstrap, error) {
 	u, err := url.Parse(strings.TrimSpace(rawInviteURI))
 	if err != nil {
@@ -1786,14 +1906,14 @@ func (s *Server) completePullEnroll(ctx context.Context, rawInviteURI, selfHostU
 		return MeshBootstrap{}, errors.New("target invite uri missing host or token")
 	}
 
-	payload := map[string]any{
-		"inviteId":   inviteID,
-		"token":      token,
-		"deviceName": s.hostname,
-		"os":         runtime.GOOS,
-		"arch":       runtime.GOARCH,
-		"peerId":     s.nodeID,
-		"hostUrl":    selfHostURL,
+	payload := pullEnrollPayload{
+		InviteID:   inviteID,
+		Token:      token,
+		DeviceName: s.hostname,
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+		PeerID:     s.nodeID,
+		HostURL:    selfHostURL,
 	}
 	rawBody, err := json.Marshal(payload)
 	if err != nil {
@@ -1807,8 +1927,7 @@ func (s *Server) completePullEnroll(ctx context.Context, rawInviteURI, selfHostU
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
-	cli := &http.Client{Timeout: 10 * time.Second}
-	resp, err := cli.Do(httpReq)
+	resp, err := pullEnrollHTTPClient.Do(httpReq)
 	if err != nil {
 		return MeshBootstrap{}, err
 	}
