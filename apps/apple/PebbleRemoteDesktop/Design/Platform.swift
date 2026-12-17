@@ -259,6 +259,14 @@ var platformMinHitTarget: CGFloat {
     #endif
 }
 
+var platformStageControlSize: CGFloat {
+    #if os(macOS)
+    return 28
+    #else
+    return 40
+    #endif
+}
+
 var platformControlSize: ControlSize {
     #if os(macOS)
     return .small
@@ -590,11 +598,30 @@ extension View {
     }
 
     @ViewBuilder
-    func pebbleDesktopWindowFit(videoWidth: Int, videoHeight: Int) -> some View {
+    func pebbleStageBorderlessMenu() -> some View {
+        #if os(macOS)
+        self
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleDesktopWindowFit(
+        videoWidth: Int,
+        videoHeight: Int,
+        onFullScreenChanged: ((Bool) -> Void)? = nil
+    ) -> some View {
         #if os(macOS)
         self.background(
-            PebbleMacDesktopWindowFitBridge(videoWidth: videoWidth, videoHeight: videoHeight)
-                .frame(width: 0, height: 0)
+            PebbleMacDesktopWindowFitBridge(
+                videoWidth: videoWidth,
+                videoHeight: videoHeight,
+                onFullScreenChanged: onFullScreenChanged
+            )
+            .frame(width: 0, height: 0)
         )
         #else
         self
@@ -992,6 +1019,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
     private var enterFullScreenObserver: NSObjectProtocol?
     private var exitFullScreenObserver: NSObjectProtocol?
     private var didRestore = false
+    var onFullScreenChanged: ((Bool) -> Void)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -1037,6 +1065,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         ) { [weak self] _ in
             guard let self, let win = self.managedWindow else { return }
             self.applyImmersiveChrome(to: win)
+            self.onFullScreenChanged?(true)
         }
 
         exitFullScreenObserver = NotificationCenter.default.addObserver(
@@ -1046,6 +1075,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         ) { [weak self] _ in
             guard let self, let win = self.managedWindow else { return }
             self.applyImmersiveChrome(to: win)
+            self.onFullScreenChanged?(false)
             self.lastAppliedResolution = nil
             self.applyAspectFit(
                 to: win,
@@ -1053,6 +1083,11 @@ private final class PebbleMacDesktopWindowFitView: NSView {
                 videoHeight: self.currentResolution.1,
                 animate: true
             )
+        }
+
+        let initialFullScreen = window.styleMask.contains(.fullScreen)
+        DispatchQueue.main.async { [weak self] in
+            self?.onFullScreenChanged?(initialFullScreen)
         }
     }
 
@@ -1189,14 +1224,17 @@ private final class PebbleMacDesktopWindowFitView: NSView {
 private struct PebbleMacDesktopWindowFitBridge: NSViewRepresentable {
     let videoWidth: Int
     let videoHeight: Int
+    let onFullScreenChanged: ((Bool) -> Void)?
 
     func makeNSView(context: Context) -> PebbleMacDesktopWindowFitView {
         let view = PebbleMacDesktopWindowFitView()
+        view.onFullScreenChanged = onFullScreenChanged
         view.update(videoWidth: videoWidth, videoHeight: videoHeight)
         return view
     }
 
     func updateNSView(_ nsView: PebbleMacDesktopWindowFitView, context: Context) {
+        nsView.onFullScreenChanged = onFullScreenChanged
         nsView.update(videoWidth: videoWidth, videoHeight: videoHeight)
     }
 
