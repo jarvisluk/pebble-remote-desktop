@@ -6,11 +6,13 @@ import {
   CODEC_JPEG,
   createJpegBlob,
   createV2FrameHeader,
+  encodeMouseMoveControl,
+  encodeMouseWheelControl,
   getCachedWebCodec,
   MSG_CODEC_CONFIG,
   MSG_STILL_JPEG,
   MSG_VIDEO_FRAME,
-  normalizeCanvasCoords,
+  normalizeCanvasCoordsInto,
   parseV2FrameInto,
   probeBestWebCodec,
   V2WebCodecsDecoder,
@@ -82,10 +84,11 @@ export function DesktopView({
   const decoderRef = useRef<V2WebCodecsDecoder | null>(null);
   const inputSeqRef = useRef(0);
   const mouseRafRef = useRef(0);
-  const pendingMoveRef = useRef<{ clientX: number; clientY: number } | null>(null);
-  const lastSentMoveRef = useRef<{ nx: number; ny: number } | null>(null);
+  const pendingMoveRef = useRef({ active: false, clientX: 0, clientY: 0 });
+  const lastSentMoveRef = useRef({ valid: false, nx: 0, ny: 0 });
   const wheelRafRef = useRef(0);
-  const pendingWheelRef = useRef<{ clientX: number; clientY: number; deltaX: number; deltaY: number } | null>(null);
+  const pendingWheelRef = useRef({ active: false, clientX: 0, clientY: 0, deltaX: 0, deltaY: 0 });
+  const normCoordScratchRef = useRef({ x: 0, y: 0 });
   const canvasRectRef = useRef<DOMRect | null>(null);
   const v2HeaderRef = useRef<V2FrameHeader>(createV2FrameHeader());
   const frameCounterRef = useRef({ count: 0, lastTick: performance.now() });
@@ -311,9 +314,9 @@ export function DesktopView({
       cancelAnimationFrame(wheelRafRef.current);
       wheelRafRef.current = 0;
     }
-    pendingMoveRef.current = null;
-    lastSentMoveRef.current = null;
-    pendingWheelRef.current = null;
+    pendingMoveRef.current.active = false;
+    lastSentMoveRef.current.valid = false;
+    pendingWheelRef.current.active = false;
     pendingJpegRef.current = null;
     stopHttpFallback();
 
@@ -584,11 +587,47 @@ export function DesktopView({
         setConnectPhase((cur) => (cur === 'handshake' ? 'decoding' : cur));
       };
 
-      ws.onmessage = async (ev) => {
+      const handleBinaryFrame = (buf: ArrayBuffer) => {
+        if (cancelled || disconnectedRef.current || wsRef.current !== ws || buf.byteLength === 0) return;
+        const header = v2HeaderRef.current;
+        const payload = parseV2FrameInto(buf, header);
+        if (payload) {
+          if (header.msgType === MSG_VIDEO_FRAME) {
+            decoderRef.current?.decode(header, payload);
+          } else if (header.msgType === MSG_STILL_JPEG || header.codec === CODEC_JPEG) {
+            void renderJpegBytes(payload);
+          } else if (header.msgType === MSG_CODEC_CONFIG) {
+            const dec = decoderRef.current;
+            if (dec) {
+              // Snapshot header dimensions/epoch since configure() is async
+              const cfgHeader: V2FrameHeader = { ...header };
+              void dec.configure(cfgHeader, payload).then((ok) => {
+                if (!ok && !cancelled && !disconnectedRef.current) {
+                  downgradeToJpeg('Codec configuration unsupported');
+                }
+              });
+            }
+          }
+          return;
+        }
+
+        // Raw JPEG SOI fallback
+        const bytes = new Uint8Array(buf);
+        if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+          void renderJpegBytes(bytes);
+        }
+      };
+
+      ws.onmessage = (ev) => {
         if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
-        if (typeof ev.data === 'string') {
+        const data = ev.data;
+        if (data instanceof ArrayBuffer) {
+          handleBinaryFrame(data);
+          return;
+        }
+        if (typeof data === 'string') {
           try {
-            const msg = JSON.parse(ev.data) as {
+            const msg = JSON.parse(data) as {
               type?: string;
               codec?: string;
               error?: string;
@@ -611,34 +650,8 @@ export function DesktopView({
           }
           return;
         }
-
-        const buf = ev.data instanceof Blob ? await ev.data.arrayBuffer() : (ev.data as ArrayBuffer);
-        if (cancelled || disconnectedRef.current || !(buf instanceof ArrayBuffer) || buf.byteLength === 0) return;
-
-        const header = v2HeaderRef.current;
-        const payload = parseV2FrameInto(buf, header);
-        if (payload) {
-          if (header.msgType === MSG_STILL_JPEG || header.codec === CODEC_JPEG) {
-            void renderJpegBytes(payload);
-          } else if (header.msgType === MSG_CODEC_CONFIG) {
-            if (decoderRef.current) {
-              // Snapshot header dimensions/epoch since configure() is async
-              const cfgHeader: V2FrameHeader = { ...header };
-              const ok = await decoderRef.current.configure(cfgHeader, payload);
-              if (!ok && !cancelled && !disconnectedRef.current) {
-                downgradeToJpeg('Codec configuration unsupported');
-              }
-            }
-          } else if (header.msgType === MSG_VIDEO_FRAME) {
-            decoderRef.current?.decode(header, payload);
-          }
-          return;
-        }
-
-        // Raw JPEG SOI fallback
-        const bytes = new Uint8Array(buf);
-        if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-          void renderJpegBytes(bytes);
+        if (data instanceof Blob) {
+          void data.arrayBuffer().then(handleBinaryFrame);
         }
       };
 
@@ -728,24 +741,30 @@ export function DesktopView({
     };
   }, []);
 
+  const sendControlRaw = useCallback((msgType: string, payload: string, seqId: number) => {
+    const ws = controlWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (pendingInputSentRef.current.size > 64) {
+      pendingInputSentRef.current.clear();
+    }
+    pendingInputSentRef.current.set(seqId, { ts: performance.now(), type: msgType });
+    try {
+      ws.send(payload);
+    } catch {
+      pendingInputSentRef.current.delete(seqId);
+    }
+  }, []);
+
   const sendControl = useCallback((msg: Record<string, unknown>) => {
     const ws = controlWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     inputSeqRef.current += 1;
     const seqId = inputSeqRef.current;
     const msgType = typeof msg.type === 'string' ? msg.type : 'input';
-    if (pendingInputSentRef.current.size > 64) {
-      pendingInputSentRef.current.clear();
-    }
-    pendingInputSentRef.current.set(seqId, { ts: performance.now(), type: msgType });
-    try {
-      ws.send(JSON.stringify({ id: seqId, ...msg }));
-    } catch {
-      pendingInputSentRef.current.delete(seqId);
-    }
-  }, []);
+    sendControlRaw(msgType, JSON.stringify({ id: seqId, ...msg }), seqId);
+  }, [sendControlRaw]);
 
-  const getNormCoords = (clientX: number, clientY: number) => {
+  const fillNormCoords = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     let rect = canvasRectRef.current;
@@ -753,25 +772,36 @@ export function DesktopView({
       rect = canvas.getBoundingClientRect();
       canvasRectRef.current = rect;
     }
-    return normalizeCanvasCoords(clientX, clientY, rect);
+    const out = normCoordScratchRef.current;
+    return normalizeCanvasCoordsInto(clientX, clientY, rect, out) ? out : null;
   };
 
   const mapButton = (b: number) => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left');
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    pendingMoveRef.current = { clientX: e.clientX, clientY: e.clientY };
+    const pm = pendingMoveRef.current;
+    pm.active = true;
+    pm.clientX = e.clientX;
+    pm.clientY = e.clientY;
     if (!mouseRafRef.current) {
       mouseRafRef.current = requestAnimationFrame(() => {
         mouseRafRef.current = 0;
         const p = pendingMoveRef.current;
-        if (p) {
-          pendingMoveRef.current = null;
-          const coords = getNormCoords(p.clientX, p.clientY);
+        if (p.active) {
+          p.active = false;
+          const coords = fillNormCoords(p.clientX, p.clientY);
           if (coords) {
             const prev = lastSentMoveRef.current;
-            if (!prev || prev.nx !== coords.x || prev.ny !== coords.y) {
-              lastSentMoveRef.current = { nx: coords.x, ny: coords.y };
-              sendControl({ type: 'mouse_move', nx: coords.x, ny: coords.y });
+            if (!prev.valid || prev.nx !== coords.x || prev.ny !== coords.y) {
+              prev.valid = true;
+              prev.nx = coords.x;
+              prev.ny = coords.y;
+              const ws = controlWsRef.current;
+              if (ws && ws.readyState === WebSocket.OPEN) {
+                inputSeqRef.current += 1;
+                const seqId = inputSeqRef.current;
+                sendControlRaw('mouse_move', encodeMouseMoveControl(seqId, coords.x, coords.y), seqId);
+              }
             }
           }
         }
@@ -782,13 +812,13 @@ export function DesktopView({
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     canvasRef.current?.focus();
-    const coords = getNormCoords(e.clientX, e.clientY);
+    const coords = fillNormCoords(e.clientX, e.clientY);
     if (!coords) return;
     sendControl({ type: 'mouse_down', nx: coords.x, ny: coords.y, button: mapButton(e.button) });
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const coords = getNormCoords(e.clientX, e.clientY);
+    const coords = fillNormCoords(e.clientX, e.clientY);
     if (!coords) return;
     sendControl({ type: 'mouse_up', nx: coords.x, ny: coords.y, button: mapButton(e.button) });
   };
@@ -796,37 +826,38 @@ export function DesktopView({
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     const cur = pendingWheelRef.current;
-    if (cur) {
+    if (cur.active) {
       cur.clientX = e.clientX;
       cur.clientY = e.clientY;
       cur.deltaX += e.deltaX;
       cur.deltaY += e.deltaY;
     } else {
-      pendingWheelRef.current = {
-        clientX: e.clientX,
-        clientY: e.clientY,
-        deltaX: e.deltaX,
-        deltaY: e.deltaY,
-      };
+      cur.active = true;
+      cur.clientX = e.clientX;
+      cur.clientY = e.clientY;
+      cur.deltaX = e.deltaX;
+      cur.deltaY = e.deltaY;
     }
     if (!wheelRafRef.current) {
       wheelRafRef.current = requestAnimationFrame(() => {
         wheelRafRef.current = 0;
         const w = pendingWheelRef.current;
-        if (!w) return;
-        pendingWheelRef.current = null;
+        if (!w.active) return;
+        w.active = false;
         const dx = Math.round(w.deltaX);
         const dy = Math.round(w.deltaY);
         if (dx === 0 && dy === 0) return;
-        const coords = getNormCoords(w.clientX, w.clientY);
-        sendControl({
-          type: 'mouse_wheel',
-          nx: coords?.x,
-          ny: coords?.y,
-          deltaX: dx,
-          deltaY: dy,
-          scrollUnit: 'pixel',
-        });
+        const coords = fillNormCoords(w.clientX, w.clientY);
+        const ws = controlWsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          inputSeqRef.current += 1;
+          const seqId = inputSeqRef.current;
+          sendControlRaw(
+            'mouse_wheel',
+            encodeMouseWheelControl(seqId, coords?.x, coords?.y, dx, dy),
+            seqId
+          );
+        }
       });
     }
   };

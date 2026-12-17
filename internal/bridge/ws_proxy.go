@@ -45,15 +45,25 @@ var (
 		},
 	}
 
-	wsCopyScratchPool = sync.Pool{
-		New: func() any {
-			b := make([]byte, 32<<10)
-			return &b
-		},
-	}
-
 	pliRequestPayload = []byte(`{"type":"request_keyframe"}`)
 )
+
+type wsWriteDeadline struct {
+	deadlineUnixNano atomic.Int64
+}
+
+func (d *wsWriteDeadline) arm(timeout time.Duration) {
+	d.deadlineUnixNano.Store(time.Now().Add(timeout).UnixNano())
+}
+
+func (d *wsWriteDeadline) disarm() {
+	d.deadlineUnixNano.Store(0)
+}
+
+func (d *wsWriteDeadline) expired(nowUnixNano int64) bool {
+	dl := d.deadlineUnixNano.Load()
+	return dl > 0 && nowUnixNano >= dl
+}
 
 func acquireWSFrameBuf() *bytes.Buffer {
 	buf := wsFrameBufPool.Get().(*bytes.Buffer)
@@ -77,10 +87,7 @@ func readWSMessagePooled(ctx context.Context, conn *websocket.Conn) (websocket.M
 		return 0, nil, err
 	}
 	buf := acquireWSFrameBuf()
-	scratchPtr := wsCopyScratchPool.Get().(*[]byte)
-	_, copyErr := io.CopyBuffer(buf, reader, *scratchPtr)
-	wsCopyScratchPool.Put(scratchPtr)
-	if copyErr != nil {
+	if _, copyErr := buf.ReadFrom(reader); copyErr != nil {
 		releaseWSFrameBuf(buf)
 		return 0, nil, copyErr
 	}
@@ -95,8 +102,16 @@ func isWebSocketUpgrade(r *http.Request) bool {
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
 		return false
 	}
-	for _, v := range r.Header.Values("Connection") {
-		for _, part := range strings.Split(v, ",") {
+	for _, v := range r.Header["Connection"] {
+		for len(v) > 0 {
+			var part string
+			if comma := strings.IndexByte(v, ','); comma >= 0 {
+				part = v[:comma]
+				v = v[comma+1:]
+			} else {
+				part = v
+				v = ""
+			}
 			if strings.EqualFold(strings.TrimSpace(part), "upgrade") {
 				return true
 			}
@@ -331,12 +346,17 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 		if q.hasPendingKey {
 			releaseWSFrameBuf(q.pendingKey.buf)
 		}
-		q.deltas.drain(func(f wsQueuedFrame) {
+		var savedBytes uint64
+		for q.deltas.count > 0 {
+			f, _ := q.deltas.pop()
 			if f.buf != nil {
-				q.orphanBytesSaved.Add(uint64(f.buf.Len()))
+				savedBytes += uint64(f.buf.Len())
 				releaseWSFrameBuf(f.buf)
 			}
-		})
+		}
+		if savedBytes > 0 {
+			q.orphanBytesSaved.Add(savedBytes)
+		}
 		q.awaitingIDR = false
 		q.pendingKey = wsQueuedFrame{msgType: msgType, buf: buf}
 		q.hasPendingKey = true
@@ -358,16 +378,19 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 			return false
 		}
 		// Backpressure: drop all queued stale deltas + current delta and await fresh IDR.
-		q.deltas.drain(func(f wsQueuedFrame) {
-			q.deltasDropped.Add(1)
+		var dropped uint64 = 1
+		savedBytes := uint64(buf.Len())
+		for q.deltas.count > 0 {
+			f, _ := q.deltas.pop()
+			dropped++
 			if f.buf != nil {
-				q.orphanBytesSaved.Add(uint64(f.buf.Len()))
+				savedBytes += uint64(f.buf.Len())
 				releaseWSFrameBuf(f.buf)
 			}
-		})
-		q.deltasDropped.Add(1)
-		q.orphanBytesSaved.Add(uint64(buf.Len()))
+		}
 		releaseWSFrameBuf(buf)
+		q.deltasDropped.Add(dropped)
+		q.orphanBytesSaved.Add(savedBytes)
 		q.awaitingIDR = true
 		return true
 
@@ -686,6 +709,11 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		}
 	}()
 
+	var (
+		downDeadline wsWriteDeadline
+		upDeadline   wsWriteDeadline
+	)
+
 	// 2. Downstream writer: strictly pops priority > CodecConfig > IDR > deltas and writes to client.
 	wg.Add(1)
 	go func() {
@@ -697,9 +725,9 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 				if !ok {
 					break
 				}
-				wCtx, wCancel := context.WithTimeout(sessionCtx, writeTimeout)
-				err := clientConn.Write(wCtx, item.msgType, item.buf.Bytes())
-				wCancel()
+				downDeadline.arm(writeTimeout)
+				err := clientConn.Write(sessionCtx, item.msgType, item.buf.Bytes())
+				downDeadline.disarm()
 				releaseWSFrameBuf(item.buf)
 				if err != nil {
 					return
@@ -741,9 +769,9 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 				if !ok {
 					break
 				}
-				wCtx, wCancel := context.WithTimeout(sessionCtx, wsProxyControlWriteTimeout)
-				err := upstreamConn.Write(wCtx, item.msgType, item.buf.Bytes())
-				wCancel()
+				upDeadline.arm(wsProxyControlWriteTimeout)
+				err := upstreamConn.Write(sessionCtx, item.msgType, item.buf.Bytes())
+				upDeadline.disarm()
 				releaseWSFrameBuf(item.buf)
 				if err != nil {
 					return
@@ -757,17 +785,27 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		}
 	}()
 
-	// 5. Keepalive ping loop: detects half-open TCP drops and keeps long 10+ minute sessions healthy.
+	// 5. Keepalive ping & write-deadline watchdog loop: detects stalled writes and half-open TCP drops.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ticker := time.NewTicker(wsProxyKeepaliveInterval)
+		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
+		lastPingAt := time.Now()
 		for {
 			select {
 			case <-sessionCtx.Done():
 				return
-			case <-ticker.C:
+			case now := <-ticker.C:
+				nowUnix := now.UnixNano()
+				if downDeadline.expired(nowUnix) || upDeadline.expired(nowUnix) {
+					shutdown()
+					return
+				}
+				if now.Sub(lastPingAt) < wsProxyKeepaliveInterval {
+					continue
+				}
+				lastPingAt = now
 				pCtx, pCancel := context.WithTimeout(sessionCtx, wsProxyPingTimeout)
 				errUp := upstreamConn.Ping(pCtx)
 				errClient := clientConn.Ping(pCtx)

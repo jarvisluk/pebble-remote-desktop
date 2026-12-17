@@ -280,9 +280,18 @@ fun RemoteDesktopScreen(
 
                         while (true) {
                             val event = awaitPointerEvent()
-                            val pressed = event.changes.filter { it.pressed }
+                            var pressedCount = 0
+                            var firstPressed: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                            val changes = event.changes
+                            for (i in changes.indices) {
+                                val c = changes[i]
+                                if (c.pressed) {
+                                    if (firstPressed == null) firstPressed = c
+                                    pressedCount++
+                                }
+                            }
 
-                            if (pressed.size >= 2) {
+                            if (pressedCount >= 2) {
                                 if (isDragging && state.touchMode == TouchInputMode.Direct && !state.isReadOnly) {
                                     lastDragNorm?.let { (nx, ny) ->
                                         state.client.sendMouseUp(nx, ny, button = "left")
@@ -318,7 +327,7 @@ fun RemoteDesktopScreen(
                                 continue
                             }
 
-                            if (pressed.isEmpty()) {
+                            if (pressedCount == 0) {
                                 if (!isMultiTouch && !state.isReadOnly) {
                                     val upTime = System.currentTimeMillis()
                                     if (isDragging) {
@@ -363,8 +372,8 @@ fun RemoteDesktopScreen(
                                 break
                             }
 
-                            if (!isMultiTouch && pressed.size == 1) {
-                                val change = pressed.first()
+                            if (!isMultiTouch && pressedCount == 1) {
+                                val change = firstPressed ?: continue
                                 val pos = change.position
                                 if (state.isReadOnly) {
                                     if (zoomScale > 1.03f) {
@@ -466,12 +475,14 @@ fun RemoteDesktopScreen(
             }
         }
 
-        val chromeColors = PebbleStageChromeColors(
-            surface = p.card.copy(alpha = 0.92f),
-            border = p.s2,
-            ink = p.text,
-            accent = p.brand,
-        )
+        val chromeColors = remember(p) {
+            PebbleStageChromeColors(
+                surface = p.card.copy(alpha = 0.92f),
+                border = p.s2,
+                ink = p.text,
+                accent = p.brand,
+            )
+        }
 
         PebbleStageChromeLayout(
             isZoomed = isZoomed,

@@ -96,6 +96,41 @@ func fnPointer(fn any) uintptr {
 	return v.Pointer()
 }
 
+func (s *Server) permissionsFnPtr() uintptr {
+	if s.permissionsFn == nil {
+		return 0
+	}
+	return fnPointer(s.permissionsFn)
+}
+
+func (s *Server) listPermissionsFnPtr() uintptr {
+	if s.listPermissionsFn == nil {
+		return 0
+	}
+	return fnPointer(s.listPermissionsFn)
+}
+
+func (s *Server) displaysFnPtr() uintptr {
+	if s.displaysFn == nil {
+		return 0
+	}
+	return fnPointer(s.displaysFn)
+}
+
+func (s *Server) frameFnPtr() uintptr {
+	if s.frameFn == nil {
+		return 0
+	}
+	return fnPointer(s.frameFn)
+}
+
+func (s *Server) lanIPsFnPtr() uintptr {
+	if s.meshPairing == nil || s.meshPairing.lanIPsFn == nil {
+		return 0
+	}
+	return fnPointer(s.meshPairing.lanIPsFn)
+}
+
 type cachedLocalPerms struct {
 	resp      *desktop.PermissionsResponse
 	summary   PermissionsSummary
@@ -265,6 +300,8 @@ type Server struct {
 	diagLogs             *diaglog.Store
 	diagLogsOnce         sync.Once
 	fallbackDiagLogs     *diaglog.Store
+	diagLogsHTTPOnce     sync.Once
+	diagLogsHTTP         *diaglog.HTTPHandler
 	slowAPIThreshold     time.Duration
 	sseHeartbeatInterval time.Duration
 	permissionsFn        func(ctx context.Context) PermissionsSummary
@@ -677,9 +714,9 @@ func (s *Server) clearFrameCache() {
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
-	permsPtr := fnPointer(s.permissionsFn)
-	listPermsPtr := fnPointer(s.listPermissionsFn)
-	displaysPtr := fnPointer(s.displaysFn)
+	permsPtr := s.permissionsFnPtr()
+	listPermsPtr := s.listPermissionsFnPtr()
+	displaysPtr := s.displaysFnPtr()
 
 	now := time.Now().UnixNano()
 	if snap := s.infoCache.Load(); snap != nil &&
@@ -687,10 +724,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		snap.permsFnPtr == permsPtr &&
 		snap.listPermsFnPtr == listPermsPtr &&
 		snap.displaysFnPtr == displaysPtr {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Content-Length", strconv.Itoa(len(snap.jsonBytes)))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(snap.jsonBytes)
+		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
 		return
 	}
 
@@ -933,15 +967,23 @@ func (s *Server) slowAPIMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+var (
+	corsAllowCredentialsHeader = []string{"true"}
+	corsVaryOriginHeader       = []string{"Origin"}
+	corsAllowMethodsHeader     = []string{"GET, POST, PUT, PATCH, DELETE, OPTIONS"}
+	corsAllowHeadersHeader     = []string{"Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN, X-Pebble-Client, X-Pebble-Client-Id, X-Pebble-Protocol"}
+)
+
 func lanCORSMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" && isSameOrigin(origin, r) {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN, X-Pebble-Client, X-Pebble-Client-Id, X-Pebble-Protocol")
+			h := w.Header()
+			h["Access-Control-Allow-Origin"] = []string{origin}
+			h["Access-Control-Allow-Credentials"] = corsAllowCredentialsHeader
+			h["Vary"] = corsVaryOriginHeader
+			h["Access-Control-Allow-Methods"] = corsAllowMethodsHeader
+			h["Access-Control-Allow-Headers"] = corsAllowHeadersHeader
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -1007,12 +1049,31 @@ func queryParamFast(rawQuery, key string) string {
 	return ""
 }
 
-var jsonContentTypeHeader = []string{"application/json; charset=utf-8"}
+var (
+	jsonContentTypeHeader        = []string{"application/json; charset=utf-8"}
+	jpegContentTypeHeader        = []string{"image/jpeg"}
+	octetStreamContentTypeHeader = []string{"application/octet-stream"}
+	noStoreCacheControlHeader    = []string{"no-store"}
+	smallContentLengthHeaders    [4096][]string
+)
+
+func init() {
+	for i := range smallContentLengthHeaders {
+		smallContentLengthHeaders[i] = []string{strconv.Itoa(i)}
+	}
+}
+
+func contentLengthHeader(n int) []string {
+	if n >= 0 && n < len(smallContentLengthHeaders) {
+		return smallContentLengthHeaders[n]
+	}
+	return []string{strconv.Itoa(n)}
+}
 
 func writePreEncodedJSON(w http.ResponseWriter, status int, raw []byte) {
 	h := w.Header()
 	h["Content-Type"] = jsonContentTypeHeader
-	h.Set("Content-Length", strconv.Itoa(len(raw)))
+	h["Content-Length"] = contentLengthHeader(len(raw))
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }
@@ -1033,7 +1094,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	b := p.buf.Bytes()
 	h := w.Header()
 	h["Content-Type"] = jsonContentTypeHeader
-	h.Set("Content-Length", strconv.Itoa(len(b)))
+	h["Content-Length"] = contentLengthHeader(len(b))
 	w.WriteHeader(status)
 	_, _ = w.Write(b)
 	if p.buf.Cap() <= 64<<10 {

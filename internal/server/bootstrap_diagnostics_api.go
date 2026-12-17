@@ -92,10 +92,10 @@ type bootstrapResponsePayload struct {
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	peersVer := s.meshPairing.peersVersion.Load()
 	settingsVer := s.settings.Version()
-	permsPtr := fnPointer(s.permissionsFn)
-	listPermsPtr := fnPointer(s.listPermissionsFn)
-	displaysPtr := fnPointer(s.displaysFn)
-	lanIPsPtr := fnPointer(s.meshPairing.lanIPsFn)
+	permsPtr := s.permissionsFnPtr()
+	listPermsPtr := s.listPermissionsFnPtr()
+	displaysPtr := s.displaysFnPtr()
+	lanIPsPtr := s.lanIPsFnPtr()
 	hostPort := s.resolveHostPort(r)
 	pebbleLinked := s.pebbleClient != nil
 

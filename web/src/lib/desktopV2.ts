@@ -120,6 +120,28 @@ export function createJpegBlob(bytes: Uint8Array): Blob {
 
 /**
  * Normalizes pointer coordinates against a canvas rect to [0, 1] rounded to 5 decimals
+ * into a reusable output object (zero heap allocations on 120Hz mouse_move/wheel hot paths).
+ */
+export function normalizeCanvasCoordsInto(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  out: { x: number; y: number }
+): boolean {
+  if (!rect.width || !rect.height) return false;
+  let x = (clientX - rect.left) / rect.width;
+  let y = (clientY - rect.top) / rect.height;
+  if (x < 0) x = 0;
+  else if (x > 1) x = 1;
+  if (y < 0) y = 0;
+  else if (y > 1) y = 1;
+  out.x = Math.round(x * 100000) / 100000;
+  out.y = Math.round(y * 100000) / 100000;
+  return true;
+}
+
+/**
+ * Normalizes pointer coordinates against a canvas rect to [0, 1] rounded to 5 decimals
  * using pure arithmetic (zero string allocations).
  */
 export function normalizeCanvasCoords(
@@ -127,17 +149,33 @@ export function normalizeCanvasCoords(
   clientY: number,
   rect: { left: number; top: number; width: number; height: number }
 ): { x: number; y: number } | null {
-  if (!rect.width || !rect.height) return null;
-  let x = (clientX - rect.left) / rect.width;
-  let y = (clientY - rect.top) / rect.height;
-  if (x < 0) x = 0;
-  else if (x > 1) x = 1;
-  if (y < 0) y = 0;
-  else if (y > 1) y = 1;
-  return {
-    x: Math.round(x * 100000) / 100000,
-    y: Math.round(y * 100000) / 100000,
-  };
+  const out = { x: 0, y: 0 };
+  return normalizeCanvasCoordsInto(clientX, clientY, rect, out) ? out : null;
+}
+
+/**
+ * Fast-path JSON encoder for high-frequency mouse_move control messages without
+ * intermediate object spread or JSON.stringify reflection.
+ */
+export function encodeMouseMoveControl(id: number, nx: number, ny: number): string {
+  return `{"id":${id},"type":"mouse_move","nx":${nx},"ny":${ny}}`;
+}
+
+/**
+ * Fast-path JSON encoder for high-frequency mouse_wheel control messages without
+ * intermediate object spread or JSON.stringify reflection.
+ */
+export function encodeMouseWheelControl(
+  id: number,
+  nx: number | undefined,
+  ny: number | undefined,
+  deltaX: number,
+  deltaY: number
+): string {
+  if (nx !== undefined && ny !== undefined) {
+    return `{"id":${id},"type":"mouse_wheel","nx":${nx},"ny":${ny},"deltaX":${deltaX},"deltaY":${deltaY},"scrollUnit":"pixel"}`;
+  }
+  return `{"id":${id},"type":"mouse_wheel","deltaX":${deltaX},"deltaY":${deltaY},"scrollUnit":"pixel"}`;
 }
 
 export function parseV2CodecConfig(payload: Uint8Array): V2CodecConfig | null {

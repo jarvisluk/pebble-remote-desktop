@@ -9,7 +9,10 @@ import {
   V2_WIRE_VERSION,
   createJpegBlob,
   createV2FrameHeader,
+  encodeMouseMoveControl,
+  encodeMouseWheelControl,
   normalizeCanvasCoords,
+  normalizeCanvasCoordsInto,
   parseV2CodecConfig,
   parseV2Frame,
   parseV2FrameInto,
@@ -232,4 +235,50 @@ test('benchmarks: web client hot paths', () => {
 
   assert.ok(fastFmtMs < legacyFmtMs, 'cached Intl.DateTimeFormat should be faster');
   assert.ok(fastCoordsMs < legacyCoordsMs, 'arithmetic coord normalization should be faster');
+});
+
+test('R7: normalizeCanvasCoordsInto and fast-path control encoders match JSON.stringify', () => {
+  const rect = { left: 100, top: 50, width: 1280, height: 720 };
+  const out = { x: 0, y: 0 };
+  assert.equal(normalizeCanvasCoordsInto(740, 410, rect, out), true);
+  assert.deepEqual(out, { x: 0.5, y: 0.5 });
+
+  assert.deepEqual(
+    JSON.parse(encodeMouseMoveControl(42, 0.51234, 0.48765)),
+    { id: 42, type: 'mouse_move', nx: 0.51234, ny: 0.48765 }
+  );
+  assert.deepEqual(
+    JSON.parse(encodeMouseWheelControl(43, 0.5, 0.5, 12, -24)),
+    { id: 43, type: 'mouse_wheel', nx: 0.5, ny: 0.5, deltaX: 12, deltaY: -24, scrollUnit: 'pixel' }
+  );
+  assert.deepEqual(
+    JSON.parse(encodeMouseWheelControl(44, undefined, undefined, 0, 15)),
+    { id: 44, type: 'mouse_wheel', deltaX: 0, deltaY: 15, scrollUnit: 'pixel' }
+  );
+
+  // Microbenchmark: fast template encoding vs object spread + JSON.stringify (200k HID events)
+  const N = 200_000;
+  let sink = 0;
+  for (let i = 0; i < 10_000; i++) {
+    sink += JSON.stringify({ id: i, ...{ type: 'mouse_move', nx: 0.51234, ny: 0.48765 } }).length;
+    sink += encodeMouseMoveControl(i, 0.51234, 0.48765).length;
+  }
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const msg = { type: 'mouse_move', nx: 0.51234, ny: 0.48765 };
+    sink += JSON.stringify({ id: i, ...msg }).length;
+  }
+  const legacyMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  for (let i = 0; i < N; i++) {
+    sink += encodeMouseMoveControl(i, 0.51234, 0.48765).length;
+  }
+  const fastMs = performance.now() - t1;
+
+  assert.ok(sink > 0);
+  console.log(
+    `[WEB BENCH R7] encodeMouseMoveControl (${N}): before=${legacyMs.toFixed(2)}ms after=${fastMs.toFixed(2)}ms speedup=${(legacyMs / fastMs).toFixed(2)}x`
+  );
+  assert.ok(fastMs < legacyMs, 'fast template control encoder should beat object spread + JSON.stringify');
 });

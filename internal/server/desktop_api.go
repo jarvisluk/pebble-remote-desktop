@@ -20,7 +20,7 @@ import (
 )
 
 func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
-	fnPtr := fnPointer(s.displaysFn)
+	fnPtr := s.displaysFnPtr()
 	now := time.Now().UnixNano()
 	if snap := s.displaysCache.Load(); snap != nil && snap.fnPtr == fnPtr && now < snap.expiresAt {
 		return snap.displays
@@ -153,7 +153,7 @@ func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
 		_ = s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/displays")
 		return
 	}
-	fnPtr := fnPointer(s.displaysFn)
+	fnPtr := s.displaysFnPtr()
 	now := time.Now().UnixNano()
 	if snap := s.displaysCache.Load(); snap != nil && snap.fnPtr == fnPtr && now < snap.expiresAt && len(snap.jsonBytes) > 0 {
 		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
@@ -525,9 +525,10 @@ func pebbleDaemonErrorStatus(err error) int {
 }
 
 func writeJPEGFrame(w http.ResponseWriter, imgBytes []byte) {
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Length", strconv.Itoa(len(imgBytes)))
+	h := w.Header()
+	h["Content-Type"] = jpegContentTypeHeader
+	h["Cache-Control"] = noStoreCacheControlHeader
+	h["Content-Length"] = contentLengthHeader(len(imgBytes))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(imgBytes)
 }
@@ -557,7 +558,7 @@ func (s *Server) inspectLocalPermissionsUncached(ctx context.Context) (*desktop.
 }
 
 func (s *Server) inspectLocalPermissionsCached(ctx context.Context) (*cachedLocalPerms, error) {
-	fnPtr := fnPointer(s.listPermissionsFn)
+	fnPtr := s.listPermissionsFnPtr()
 	now := time.Now().UnixNano()
 	if snap := s.localPermsCache.Load(); snap != nil && snap.fnPtr == fnPtr && now < snap.expiresAt {
 		return snap, nil
@@ -713,7 +714,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		maxWidth:   maxWidth,
 		quality:    quality,
 		hasHop:     hasHop,
-		frameFnPtr: fnPointer(s.frameFn),
+		frameFnPtr: s.frameFnPtr(),
 	}
 
 	now := time.Now().UnixNano()

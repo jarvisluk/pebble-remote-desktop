@@ -43,13 +43,27 @@ type speedtestSummaryReport struct {
 	Err          string  `json:"err"`
 }
 
+type speedtestUploadResponse struct {
+	OK           bool    `json:"ok"`
+	Bytes        int64   `json:"bytes"`
+	ServerRecvMs float64 `json:"serverRecvMs"`
+	UplinkMbps   float64 `json:"uplinkMbps"`
+	ServerTs     int64   `json:"serverTs"`
+}
+
+type speedtestReportResponse struct {
+	OK       bool   `json:"ok"`
+	Recorded bool   `json:"recorded"`
+	Level    string `json:"level"`
+}
+
 func parseSpeedtestBytes(r *http.Request) int {
-	q := r.URL.Query()
-	ping := strings.TrimSpace(q.Get("ping"))
+	rawQuery := r.URL.RawQuery
+	ping := trimASCIIWhitespace(queryParamFast(rawQuery, "ping"))
 	if ping == "1" || strings.EqualFold(ping, "true") {
 		return 0
 	}
-	raw := strings.TrimSpace(q.Get("bytes"))
+	raw := trimASCIIWhitespace(queryParamFast(rawQuery, "bytes"))
 	if raw == "" {
 		return defaultSpeedtestBytes
 	}
@@ -68,11 +82,13 @@ func parseSpeedtestBytes(r *http.Request) int {
 
 func (s *Server) handleSpeedtestGet(w http.ResponseWriter, r *http.Request) {
 	n := parseSpeedtestBytes(r)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Speedtest-Server-Ts", strconv.FormatInt(time.Now().UTC().UnixMilli(), 10))
-	w.Header().Set("X-Speedtest-Bytes", strconv.Itoa(n))
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(n))
+	h := w.Header()
+	h["Cache-Control"] = noStoreCacheControlHeader
+	h["X-Speedtest-Server-Ts"] = []string{strconv.FormatInt(time.Now().UTC().UnixMilli(), 10)}
+	lenHdr := contentLengthHeader(n)
+	h["X-Speedtest-Bytes"] = lenHdr
+	h["Content-Type"] = octetStreamContentTypeHeader
+	h["Content-Length"] = lenHdr
 	w.WriteHeader(http.StatusOK)
 
 	remaining := n
@@ -89,7 +105,7 @@ func (s *Server) handleSpeedtestGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSpeedtestPost(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header()["Cache-Control"] = noStoreCacheControlHeader
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(ct, "application/json") {
 		s.handleSpeedtestReportPost(w, r)
@@ -114,12 +130,12 @@ func (s *Server) handleSpeedtestPost(w http.ResponseWriter, r *http.Request) {
 	if dur > 0 && n > 0 {
 		uplinkMbps = (float64(n) * 8.0) / dur.Seconds() / 1_000_000.0
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"bytes":        n,
-		"serverRecvMs": math.Round(recvMs*100) / 100,
-		"uplinkMbps":   math.Round(uplinkMbps*100) / 100,
-		"serverTs":     time.Now().UTC().UnixMilli(),
+	writeJSON(w, http.StatusOK, speedtestUploadResponse{
+		OK:           true,
+		Bytes:        n,
+		ServerRecvMs: math.Round(recvMs*100) / 100,
+		UplinkMbps:   math.Round(uplinkMbps*100) / 100,
+		ServerTs:     time.Now().UTC().UnixMilli(),
 	})
 }
 
@@ -174,9 +190,9 @@ func (s *Server) handleSpeedtestReportPost(w http.ResponseWriter, r *http.Reques
 		target, rep.RTTAvgMs, rep.DownlinkMbps, rep.UplinkMbps, status)
 	s.logDiag(level, "perf", msg, fields)
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"recorded": true,
-		"level":    level,
+	writeJSON(w, http.StatusOK, speedtestReportResponse{
+		OK:       true,
+		Recorded: true,
+		Level:    level,
 	})
 }

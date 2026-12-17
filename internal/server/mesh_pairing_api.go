@@ -2003,7 +2003,7 @@ func (s *Server) handleMeshJoinRequestReject(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
 	peersVer := s.meshPairing.peersVersion.Load()
-	lanFnPtr := fnPointer(s.meshPairing.lanIPsFn)
+	lanFnPtr := s.lanIPsFnPtr()
 	hostPort := s.resolveHostPort(r)
 	pebbleLinked := s.pebbleClient != nil
 

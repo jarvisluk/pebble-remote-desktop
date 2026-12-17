@@ -429,11 +429,47 @@ func (s *Server) matchesLocalSessionToken(candidate string) bool {
 	return subtle.ConstantTimeCompare([]byte(candidate), s.localSessionTokenBytes) == 1
 }
 
+func cookieValueFast(h http.Header, name string) (string, bool) {
+	if len(h) == 0 || name == "" {
+		return "", false
+	}
+	for _, line := range h["Cookie"] {
+		for len(line) > 0 {
+			var part string
+			if semi := strings.IndexByte(line, ';'); semi >= 0 {
+				part = line[:semi]
+				line = line[semi+1:]
+			} else {
+				part = line
+				line = ""
+			}
+			part = trimASCIIWhitespace(part)
+			if part == "" {
+				continue
+			}
+			eq := strings.IndexByte(part, '=')
+			if eq <= 0 {
+				continue
+			}
+			k := trimASCIIWhitespace(part[:eq])
+			if k != name {
+				continue
+			}
+			v := trimASCIIWhitespace(part[eq+1:])
+			if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+				v = v[1 : len(v)-1]
+			}
+			return v, true
+		}
+	}
+	return "", false
+}
+
 func (s *Server) authenticateLocalSession(r *http.Request) bool {
 	if !isLoopbackRemoteAddr(r.RemoteAddr) {
 		return false
 	}
-	if cookie, err := r.Cookie(localSessionCookieName); err == nil && s.matchesLocalSessionToken(cookie.Value) {
+	if val, ok := cookieValueFast(r.Header, localSessionCookieName); ok && s.matchesLocalSessionToken(val) {
 		return true
 	}
 	if s.matchesLocalSessionToken(r.Header.Get(localTokenHeaderName)) {
@@ -508,10 +544,12 @@ func newPeerSessionTracker() *peerSessionTracker {
 	}
 }
 
+var noopCancelFunc = func() {}
+
 func (t *peerSessionTracker) register(peerID string, cancel context.CancelFunc) func() {
 	peerID = strings.TrimSpace(peerID)
 	if t == nil || peerID == "" || cancel == nil {
-		return func() {}
+		return noopCancelFunc
 	}
 	t.mu.Lock()
 	t.nextID++

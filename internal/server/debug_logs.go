@@ -21,9 +21,12 @@ func (s *Server) getDiagLogs() *diaglog.Store {
 }
 
 func (s *Server) diagLogHTTPHandler() *diaglog.HTTPHandler {
-	return diaglog.NewHTTPHandler(diaglog.HTTPHandlerConfig{
-		Store: s.getDiagLogs,
+	s.diagLogsHTTPOnce.Do(func() {
+		s.diagLogsHTTP = diaglog.NewHTTPHandler(diaglog.HTTPHandlerConfig{
+			Store: s.getDiagLogs,
+		})
 	})
+	return s.diagLogsHTTP
 }
 
 func (s *Server) logDiag(level, category, msg string, fields map[string]string) {

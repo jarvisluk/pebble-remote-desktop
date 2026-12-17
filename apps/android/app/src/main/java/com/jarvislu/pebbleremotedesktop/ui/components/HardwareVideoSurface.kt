@@ -169,13 +169,17 @@ internal class HardwareDesktopNativeView(
     private var lastConfigHeader: DesktopV2FrameHeader? = null
     private var lastConfig: DesktopV2CodecConfig? = null
     private var pendingKeyFrame: PendingVideoFrame? = null
-    private val pendingFrames = ArrayDeque<PendingVideoFrame>()
+    private val videoQueueLock = Any()
+    private val pendingFrames = ArrayDeque<PendingVideoFrame>(16)
+    private var videoDrainScheduled: Boolean = false
+    private val drainVideoRunnable = Runnable { drainPendingFramesLoop() }
     private val bufferInfo = MediaCodec.BufferInfo()
     private var syntheticPtsUs: Long = 0L
 
     private val jpegLock = Any()
     private var latestStillJpeg: PendingStillJpeg? = null
     private var stillJpegScheduled: Boolean = false
+    private val drainStillJpegRunnable = Runnable { processStillJpegLoop() }
 
     private var videoW: Int = 0
     private var videoH: Int = 0
@@ -310,7 +314,10 @@ internal class HardwareDesktopNativeView(
         }
         postDecodeIfAlive {
             releaseCodecLocked()
-            pendingFrames.clear()
+            synchronized(videoQueueLock) {
+                pendingFrames.clear()
+                videoDrainScheduled = false
+            }
             pendingKeyFrame = null
             lastConfigHeader = null
             lastConfig = null
@@ -364,10 +371,9 @@ internal class HardwareDesktopNativeView(
     }
 
     private fun enqueuePendingVideoFrame(frame: PendingVideoFrame) {
-        postDecode {
-            if (frame.header.isKey) {
-                pendingKeyFrame = frame
-            }
+        if (isDetached) return
+        val shouldSchedule: Boolean
+        synchronized(videoQueueLock) {
             if (pendingFrames.size >= 8) {
                 // Drop oldest non-key frames to keep glass-to-glass latency low
                 while (pendingFrames.size >= 4 && !pendingFrames.first().header.isKey) {
@@ -375,11 +381,16 @@ internal class HardwareDesktopNativeView(
                 }
             }
             pendingFrames.addLast(frame)
-            drainPendingFramesLocked()
+            shouldSchedule = !videoDrainScheduled
+            if (shouldSchedule) videoDrainScheduled = true
+        }
+        if (shouldSchedule) {
+            ensureDecodeHandler().post(drainVideoRunnable)
         }
     }
 
     fun enqueueStillJpeg(header: DesktopV2FrameHeader, raw: ByteArray, offset: Int, length: Int) {
+        if (isDetached) return
         val shouldSchedule: Boolean
         synchronized(jpegLock) {
             latestStillJpeg = PendingStillJpeg(header, raw, offset, length)
@@ -387,7 +398,7 @@ internal class HardwareDesktopNativeView(
             if (shouldSchedule) stillJpegScheduled = true
         }
         if (shouldSchedule) {
-            postDecode { processStillJpegLoop() }
+            ensureDecodeHandler().post(drainStillJpegRunnable)
         }
     }
 
@@ -475,9 +486,18 @@ internal class HardwareDesktopNativeView(
         }
     }
 
-    private fun drainPendingFramesLocked() {
-        while (pendingFrames.isNotEmpty()) {
-            val frame = pendingFrames.removeFirst()
+    private fun drainPendingFramesLoop() {
+        while (true) {
+            val frame = synchronized(videoQueueLock) {
+                if (pendingFrames.isEmpty()) {
+                    videoDrainScheduled = false
+                    return
+                }
+                pendingFrames.removeFirst()
+            }
+            if (frame.header.isKey) {
+                pendingKeyFrame = frame
+            }
             decodeVideoFrameLocked(frame)
         }
     }

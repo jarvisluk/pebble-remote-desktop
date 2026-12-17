@@ -163,8 +163,10 @@ final class SmoothDesktopPreviewCache: @unchecked Sendable {
         return dir
     }()
 
+    private static let allowedFileNameChars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+
     private func sanitizedFileName(for key: String) -> String {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let allowed = Self.allowedFileNameChars
         let cleaned = key.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
         let base = String(cleaned.prefix(80))
         return base.isEmpty ? "default.jpg" : "\(base).jpg"
@@ -608,32 +610,36 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
         isKeyframe: Bool
     ) -> CMSampleBuffer? {
         let length = payload.count
+        guard length > 0 else { return nil }
+
+        // Zero-copy CMBlockBuffer backed directly by the retained NSData storage,
+        // eliminating per-frame malloc + memcpy on the 60fps VideoToolbox decode path.
+        let nsData = payload as NSData
+        let retained = Unmanaged.passRetained(nsData)
+        var customSource = CMBlockBufferCustomBlockSource(
+            version: kCMBlockBufferCustomBlockSourceVersion,
+            AllocateBlock: nil,
+            FreeBlock: { refcon, _, _ in
+                if let refcon {
+                    Unmanaged<NSData>.fromOpaque(refcon).release()
+                }
+            },
+            refCon: retained.toOpaque()
+        )
         var blockBuffer: CMBlockBuffer?
         let createStatus = CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
+            memoryBlock: UnsafeMutableRawPointer(mutating: nsData.bytes),
             blockLength: length,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
+            blockAllocator: nil,
+            customBlockSource: &customSource,
             offsetToData: 0,
             dataLength: length,
             flags: 0,
             blockBufferOut: &blockBuffer
         )
         guard createStatus == kCMBlockBufferNoErr, let block = blockBuffer else {
-            return nil
-        }
-
-        let replaceStatus = payload.withUnsafeBytes { rawBuf -> OSStatus in
-            guard let base = rawBuf.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
-            return CMBlockBufferReplaceDataBytes(
-                with: base,
-                blockBuffer: block,
-                offsetIntoDestination: 0,
-                dataLength: length
-            )
-        }
-        guard replaceStatus == kCMBlockBufferNoErr else {
+            retained.release()
             return nil
         }
 
