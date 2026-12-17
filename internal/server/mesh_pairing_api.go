@@ -639,8 +639,6 @@ func (s *Server) handleMeshInvitesList(w http.ResponseWriter, r *http.Request) {
 	peers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.Unlock()
 
-	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_joined"})
-
 	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -858,8 +856,6 @@ func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
 	s.meshPairing.mu.RLock()
 	peers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.RUnlock()
-
-	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_joined"})
 
 	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
 

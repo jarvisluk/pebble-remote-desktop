@@ -38,8 +38,9 @@ const (
 	maxVaultProxyBodyBytes   = 4 << 20  // 4 MiB
 	maxDesktopFrameBodyBytes = 16 << 20 // 16 MiB
 
-	daemonPermsCacheTTL = 2 * time.Second
-	meshPeersCacheTTL   = 2 * time.Second
+	daemonPermsCacheTTL    = 2 * time.Second
+	meshPeersCacheTTL      = 2 * time.Second
+	meshPeersCacheStaleTTL = 30 * time.Second
 	vaultReadCacheTTL   = 2 * time.Second
 	daemonFrameCacheTTL = 80 * time.Millisecond
 	maxDaemonFrameItems = 64
@@ -207,8 +208,9 @@ type cachedPermsEntry struct {
 }
 
 type cachedPeersEntry struct {
-	peers     []PebbleMeshPeer
-	expiresAt int64
+	peers      []PebbleMeshPeer
+	expiresAt  int64
+	staleUntil int64
 }
 
 type cachedVaultResponse struct {
@@ -605,9 +607,34 @@ func (c *PebbleDaemonClient) InvalidateMeshPeersCache() {
 	c.peersMu.Unlock()
 }
 
+// CachedMeshPeerCount returns the number of cached Pebble Mesh peers without blocking.
+func (c *PebbleDaemonClient) CachedMeshPeerCount() int {
+	if c == nil {
+		return 0
+	}
+	c.peersMu.RLock()
+	defer c.peersMu.RUnlock()
+	if c.peersCache == nil {
+		return 0
+	}
+	return len(c.peersCache.peers)
+}
+
+// WarmMeshPeersCache asynchronously populates the mesh peers cache so the first
+// client request to /api/mesh/peers returns in <1ms without waiting on daemon I/O.
+func (c *PebbleDaemonClient) WarmMeshPeersCache(ctx context.Context) {
+	if c == nil || c.baseURL == "" {
+		return
+	}
+	go func() {
+		_, _ = c.refreshMeshPeers(ctx)
+	}()
+}
+
 // FetchMeshPeers retrieves live Pebble Mesh host peers from GET /api/cluster/status
 // and enriches remote peer LAN IPs from GET /api/bootstrap meshEntryLinks when available.
-// Results are cached briefly (2s TTL) with singleflight coalescing.
+// Uses stale-while-revalidate caching (2s fresh, 30s stale) with singleflight coalescing
+// so request paths stay sub-millisecond without blocking on daemon HTTP round-trips.
 func (c *PebbleDaemonClient) FetchMeshPeers(ctx context.Context) ([]PebbleMeshPeer, error) {
 	if c == nil || c.baseURL == "" {
 		return nil, ErrPebbleDaemonUnreachable
@@ -615,13 +642,30 @@ func (c *PebbleDaemonClient) FetchMeshPeers(ctx context.Context) ([]PebbleMeshPe
 
 	now := time.Now().UnixNano()
 	c.peersMu.RLock()
-	if c.peersCache != nil && now < c.peersCache.expiresAt {
-		out := append([]PebbleMeshPeer(nil), c.peersCache.peers...)
-		c.peersMu.RUnlock()
-		return out, nil
+	if c.peersCache != nil {
+		if now < c.peersCache.expiresAt {
+			out := append([]PebbleMeshPeer(nil), c.peersCache.peers...)
+			c.peersMu.RUnlock()
+			return out, nil
+		}
+		if now < c.peersCache.staleUntil {
+			out := append([]PebbleMeshPeer(nil), c.peersCache.peers...)
+			c.peersMu.RUnlock()
+			go func() {
+				_, _ = c.refreshMeshPeers(context.Background())
+			}()
+			return out, nil
+		}
 	}
 	c.peersMu.RUnlock()
 
+	return c.refreshMeshPeers(ctx)
+}
+
+func (c *PebbleDaemonClient) refreshMeshPeers(ctx context.Context) ([]PebbleMeshPeer, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	peers, err := c.peersFlight.Do("peers", func() ([]PebbleMeshPeer, error) {
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
@@ -666,10 +710,12 @@ func (c *PebbleDaemonClient) FetchMeshPeers(ctx context.Context) ([]PebbleMeshPe
 		}
 
 		out := c.normalizeMeshPeers(&status, peerIPs)
+		nowTime := time.Now()
 		c.peersMu.Lock()
 		c.peersCache = &cachedPeersEntry{
-			peers:     out,
-			expiresAt: time.Now().Add(meshPeersCacheTTL).UnixNano(),
+			peers:      out,
+			expiresAt:  nowTime.Add(meshPeersCacheTTL).UnixNano(),
+			staleUntil: nowTime.Add(meshPeersCacheStaleTTL).UnixNano(),
 		}
 		c.peersMu.Unlock()
 		return out, nil

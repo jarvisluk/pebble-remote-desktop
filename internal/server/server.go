@@ -364,6 +364,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
 	s.mux.HandleFunc("POST /api/mesh/leave", s.handleMeshLeave)
 	s.mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
+	s.mux.HandleFunc("GET /api/peers", s.handleMeshPeersList)
+	s.mux.HandleFunc("GET /api/hosts", s.handleMeshPeersList)
 	s.mux.HandleFunc("DELETE /api/mesh/peers/{id}", s.handleMeshPeerDelete)
 
 	// Embedded Web UI
