@@ -375,6 +375,93 @@ func TestWSProxySustainedHighRateSoakZeroGoroutineLeak(t *testing.T) {
 	}
 }
 
+func TestWSProxyOriginValidationBeforeUpstreamDial(t *testing.T) {
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"ok"}`))
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL: upstream.URL,
+		Token:   "origin-tok",
+	})
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = client.ProxyDesktopRequest(w, r, "/api/desktop/v2/video/ws")
+	}))
+	defer proxySrv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(proxySrv.URL, "http") + "/ws/desktop/v2?target=host:mac-mini"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Cross-origin Origin must be rejected with 403 Forbidden WITHOUT dialing upstream.
+	_, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Origin": []string{"https://evil.example"},
+		},
+	})
+	if err == nil {
+		t.Fatalf("expected cross-origin WS upgrade to fail, but it succeeded")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		code := 0
+		if resp != nil {
+			code = resp.StatusCode
+		}
+		t.Fatalf("cross-origin status = %d, want 403 Forbidden (err=%v)", code, err)
+	}
+	if resp.Body != nil {
+		resp.Body.Close()
+	}
+	if hits := upstreamHits.Load(); hits != 0 {
+		t.Fatalf("upstream was dialed %d times on rejected cross-origin upgrade, want 0", hits)
+	}
+
+	// 2. Empty Origin (native clients) must succeed.
+	connEmpty, respEmpty, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("empty Origin WS dial failed: %v", err)
+	}
+	if respEmpty != nil && respEmpty.Body != nil {
+		respEmpty.Body.Close()
+	}
+	mt, data, err := connEmpty.Read(ctx)
+	if err != nil || mt != websocket.MessageText || string(data) != `{"type":"ok"}` {
+		t.Fatalf("empty Origin read = (%v, %q, %v), want ok", mt, string(data), err)
+	}
+	_ = connEmpty.Close(websocket.StatusNormalClosure, "done")
+
+	// 3. Same-origin Origin must succeed.
+	connSame, respSame, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Origin": []string{proxySrv.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("same-origin WS dial failed: %v", err)
+	}
+	if respSame != nil && respSame.Body != nil {
+		respSame.Body.Close()
+	}
+	mt, data, err = connSame.Read(ctx)
+	if err != nil || mt != websocket.MessageText || string(data) != `{"type":"ok"}` {
+		t.Fatalf("same-origin read = (%v, %q, %v), want ok", mt, string(data), err)
+	}
+	_ = connSame.Close(websocket.StatusNormalClosure, "done")
+
+	if hits := upstreamHits.Load(); hits != 2 {
+		t.Fatalf("expected 2 upstream dials (empty + same-origin), got %d", hits)
+	}
+}
+
 func BenchmarkWSProxyQueueEnqueuePop(b *testing.B) {
 	q := newWSProxyQueue(wsProxyKindVideo)
 	defer q.Close()

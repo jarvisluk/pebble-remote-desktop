@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -160,6 +162,7 @@ type wsProxyQueue struct {
 	deltas        []wsQueuedFrame
 	deltaCap      int
 	awaitingIDR   bool
+	eof           bool
 	closed        bool
 	notifyCh      chan struct{}
 
@@ -363,6 +366,20 @@ func (q *wsProxyQueue) PopNext() (wsQueuedFrame, bool) {
 	return wsQueuedFrame{}, false
 }
 
+func (q *wsProxyQueue) MarkEOF() {
+	q.mu.Lock()
+	q.eof = true
+	q.signalLocked()
+	q.mu.Unlock()
+}
+
+func (q *wsProxyQueue) IsEOF() bool {
+	q.mu.Lock()
+	eof := q.eof || q.closed
+	q.mu.Unlock()
+	return eof
+}
+
 func (q *wsProxyQueue) Close() {
 	q.mu.Lock()
 	q.closed = true
@@ -415,10 +432,73 @@ func (c *PebbleDaemonClient) buildUpstreamWSURL(upstreamPath, rawQuery string) (
 	return u.String(), nil
 }
 
+func normalizeOriginHostPort(scheme, hostPort string) string {
+	hostPort = strings.TrimSpace(hostPort)
+	if hostPort == "" {
+		return ""
+	}
+	defPort := "80"
+	if scheme == "https" {
+		defPort = "443"
+	}
+	host, port, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		host = strings.Trim(hostPort, "[]")
+		port = defPort
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	port = strings.TrimSpace(port)
+	if port == "" {
+		port = defPort
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// isSameOriginWSRequest allows native clients without an Origin header, and strictly
+// enforces exact same-origin scheme+host:port matching against r.Host whenever an
+// Origin header is present (matching internal/server/auth.go isSameOriginRequest).
+func isSameOriginWSRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	rawOrigin := strings.TrimSpace(r.Header.Get("Origin"))
+	if rawOrigin == "" {
+		return true
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if reqHost == "" {
+		return false
+	}
+	u, err := url.Parse(rawOrigin)
+	if err != nil {
+		return false
+	}
+	originScheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if originScheme != "http" && originScheme != "https" {
+		return false
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return false
+	}
+	reqScheme := "http"
+	if r.TLS != nil {
+		reqScheme = "https"
+	}
+	if originScheme != reqScheme {
+		return false
+	}
+	return normalizeOriginHostPort(originScheme, u.Host) == normalizeOriginHostPort(reqScheme, reqHost)
+}
+
 // proxyDesktopWebSocket performs a zero-copy / pooled, V2-frame-aware WebSocket
 // proxy between a client connected to pebble-remote-desktop and the linked local
 // Pebble host-daemon.
 func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *http.Request, upstreamPath string) error {
+	if !isSameOriginWSRequest(r) {
+		http.Error(w, "websocket origin not allowed", http.StatusForbidden)
+		return errors.New("bridge: websocket origin not allowed")
+	}
+
 	wsURL, err := c.buildUpstreamWSURL(upstreamPath, r.URL.RawQuery)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("pebble daemon proxy error: %v", err), http.StatusBadGateway)
@@ -481,9 +561,8 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		acceptSubprotocols = []string{negotiated}
 	}
 	clientConn, acceptErr := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-		Subprotocols:       acceptSubprotocols,
-		CompressionMode:    websocket.CompressionDisabled,
+		Subprotocols:    acceptSubprotocols,
+		CompressionMode: websocket.CompressionDisabled,
 	})
 	if acceptErr != nil {
 		_ = upstreamConn.Close(websocket.StatusInternalError, "client accept failed")
@@ -542,10 +621,12 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	defer shutdown()
 
 	// 1. Upstream reader: continuously drains 127.0.0.1:3789 without ever blocking on client writes.
+	// On EOF/close, marks downQ EOF so the downstream writer drains any final queued messages
+	// (e.g. terminal error frames or echo replies) before closing clientConn.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer shutdown()
+		defer downQ.MarkEOF()
 		for {
 			msgType, buf, err := readWSMessagePooled(sessionCtx, upstreamConn)
 			if err != nil {
@@ -575,6 +656,9 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 				if err != nil {
 					return
 				}
+			}
+			if downQ.IsEOF() {
+				return
 			}
 			select {
 			case <-sessionCtx.Done():

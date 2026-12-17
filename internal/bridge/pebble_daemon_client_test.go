@@ -522,14 +522,14 @@ func TestPebbleDaemonClientProxyDesktopRequestHTTPAndWebSocket(t *testing.T) {
 		t.Fatalf("unexpected upstream HTTP body: %q", gotHTTP.Body)
 	}
 
-	// 2. WebSocket Upgrade proxying with LAN Origin rewritten to upstreamURL.
+	// 2. WebSocket Upgrade proxying with same-origin client Origin rewritten to upstreamURL.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	wsURL := "ws" + strings.TrimPrefix(proxySrv.URL, "http") + "/ws/desktop/v2?target=host:predator-a0c1&preset=smooth"
 	conn, wsResp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{
-			"Origin": []string{"http://192.168.31.100:7890"},
+			"Origin": []string{proxySrv.URL},
 		},
 	})
 	if err != nil {
