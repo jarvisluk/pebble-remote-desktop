@@ -492,16 +492,19 @@ func DiscoverPebbleAPIToken(homeDir string) string {
 	var configCandidates []string
 	if home != "" {
 		configCandidates = append(configCandidates,
+			filepath.Join(home, "Library", "Application Support", "Pebble", "config", "bots.json"),
 			filepath.Join(home, "Library", "Application Support", "bot-hub", "config", "bots.json"),
 		)
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
 		configCandidates = append(configCandidates,
+			filepath.Join(xdg, "Pebble", "config", "bots.json"),
 			filepath.Join(xdg, "bot-hub", "config", "bots.json"),
 		)
 	}
 	if home != "" {
 		configCandidates = append(configCandidates,
+			filepath.Join(home, ".config", "Pebble", "config", "bots.json"),
 			filepath.Join(home, ".config", "bot-hub", "config", "bots.json"),
 		)
 	}

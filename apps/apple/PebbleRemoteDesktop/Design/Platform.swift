@@ -117,6 +117,40 @@ var platformHasLocalHostDaemon: Bool {
     #endif
 }
 
+struct LocalSiblingMeshInfo: Equatable, Sendable {
+    let appName: String
+    let nodeName: String
+    let peerCount: Int
+    let isRunning: Bool
+    let peerIDShort: String?
+}
+
+@MainActor
+func platformDetectLocalPebbleMesh() async -> LocalSiblingMeshInfo? {
+    #if os(macOS)
+    return await MacLocalPebbleDetector.detect()
+    #else
+    return nil
+    #endif
+}
+
+@MainActor
+func platformLinkLocalPebbleMesh() async -> (url: String?, error: String?) {
+    #if os(macOS)
+    let daemon = MacDaemonManager.shared
+    daemon.enablePebbleLinkAndRestart()
+    for _ in 0..<25 {
+        if await daemon.probeLocalHealth() {
+            return (daemon.listenAddress, nil)
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+    }
+    return (nil, daemon.lastError ?? "Local host daemon is not responding.")
+    #else
+    return (nil, "Same-computer Pebble Mesh linking is only available on macOS.")
+    #endif
+}
+
 @MainActor
 func platformEnsureLocalDaemonRunning() async -> (url: String?, error: String?) {
     #if os(macOS)

@@ -83,8 +83,22 @@ func DiscoverLocalPebble(homeDir string) LocalPebbleInfo {
 	pebbleDir := filepath.Join(home, ".pebble")
 	agentToken := filepath.Join(pebbleDir, "agent-vault.token")
 	sharedArchive := filepath.Join(pebbleDir, DefaultSharedArchiveName)
+	macPebbleStateDir := filepath.Join(home, "Library", "Application Support", "Pebble", "state")
+	macBotHubStateDir := filepath.Join(home, "Library", "Application Support", "bot-hub", "state")
 	botHubStateDir := filepath.Join(home, "codespace", "bot-hub", "state")
+
+	botHubVaultCandidates := []string{
+		filepath.Join(macPebbleStateDir, "vault"),
+		filepath.Join(macBotHubStateDir, "vault"),
+		filepath.Join(botHubStateDir, "vault"),
+	}
 	botHubVaultDir := filepath.Join(botHubStateDir, "vault")
+	for _, cand := range botHubVaultCandidates {
+		if dirExists(cand) {
+			botHubVaultDir = cand
+			break
+		}
+	}
 
 	info.PebbleDir = pebbleDir
 	info.HasPebbleDir = dirExists(pebbleDir)
@@ -100,6 +114,8 @@ func DiscoverLocalPebble(homeDir string) LocalPebbleInfo {
 
 	// Probe standard locations for an existing Pebble-Bot Mesh identity.
 	identityCandidates := []string{
+		mesh.IdentityPath(macPebbleStateDir),
+		mesh.IdentityPath(macBotHubStateDir),
 		mesh.IdentityPath(pebbleDir),
 		mesh.IdentityPath(botHubStateDir),
 		mesh.IdentityPath(botHubVaultDir),

@@ -27,6 +27,8 @@ struct PairingOnboardingView: View {
     @State private var infoHint: String = ""
     @State private var isSubmitting: Bool = false
     @State private var isStartingLocalHost: Bool = false
+    @State private var isLinkingLocalPebble: Bool = false
+    @State private var localPebbleMesh: LocalSiblingMeshInfo? = nil
     @State private var pairingFromScan: Bool = false
     @State private var pairingTask: Task<Void, Never>? = nil
     @State private var hostPendingDelete: SavedHost? = nil
@@ -113,7 +115,7 @@ struct PairingOnboardingView: View {
                     VStack(spacing: 12) {
                         PebbleMascotView(
                             size: 88,
-                            mood: (isSubmitting || isStartingLocalHost) ? .connected : (!errorMessage.isEmpty ? .error : .idle)
+                            mood: (isSubmitting || isStartingLocalHost || isLinkingLocalPebble) ? .connected : (!errorMessage.isEmpty ? .error : .idle)
                         )
                         .frame(width: 88, height: 88)
 
@@ -127,10 +129,13 @@ struct PairingOnboardingView: View {
                             .multilineTextAlignment(.center)
                     }
 
-                    if isSubmitting || isStartingLocalHost {
+                    if isSubmitting || isStartingLocalHost || isLinkingLocalPebble {
                         pairingStatusCard
                     } else {
                         VStack(spacing: 12) {
+                            if let sibling = localPebbleMesh {
+                                desktopLocalPebbleLinkCard(sibling)
+                            }
                             desktopLANDiscoveryCard
                             desktopCreateMeshCard
                             desktopJoinMeshCard
@@ -161,6 +166,80 @@ struct PairingOnboardingView: View {
         }
         .background(PebbleTheme.bgPrimary.ignoresSafeArea())
         .navigationTitle("")
+        .task {
+            localPebbleMesh = await platformDetectLocalPebbleMesh()
+        }
+    }
+
+    private func desktopLocalPebbleLinkCard(_ sibling: LocalSiblingMeshInfo) -> some View {
+        let busy = isSubmitting || isStartingLocalHost || isLinkingLocalPebble
+        let statusLine: String = {
+            var parts = [sibling.nodeName]
+            if sibling.isRunning {
+                if sibling.peerCount > 0 {
+                    parts.append("\(sibling.peerCount) connected \(sibling.peerCount == 1 ? "peer" : "peers")")
+                } else {
+                    parts.append("Running on this computer")
+                }
+            } else {
+                parts.append("Configured on this computer")
+            }
+            if let shortID = sibling.peerIDShort, !shortID.isEmpty {
+                parts.append(shortID)
+            }
+            return parts.joined(separator: " · ")
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "link.circle")
+                    .font(AppFont.font(.title, weight: .semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Existing \(sibling.appName) Mesh Detected")
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
+                        .foregroundStyle(PebbleTheme.textPrimary)
+                    Text("This computer is already in a Pebble Mesh. Join it directly without verification code.")
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(PebbleTheme.textSecondary)
+                }
+                Spacer()
+            }
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(sibling.isRunning ? PebbleTheme.success : PebbleTheme.textMuted)
+                    .frame(width: 7, height: 7)
+                Text(statusLine)
+                    .font(AppFont.mono(.caption))
+                    .foregroundStyle(PebbleTheme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            Button {
+                linkLocalPebbleMesh()
+            } label: {
+                Text("Join This Computer's Mesh")
+                    .font(AppFont.font(.body, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(PebbleTheme.accent)
+            .pebbleProminentForeground(disabled: busy)
+            .controlSize(platformControlSize)
+            .disabled(busy)
+        }
+        .padding(16)
+        .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+        )
     }
 
     private var desktopLANDiscoveryCard: some View {
@@ -572,16 +651,20 @@ struct PairingOnboardingView: View {
                 ProgressView()
                     .controlSize(platformInlineProgressControlSize)
                 Text(
-                    isStartingLocalHost
-                        ? "Starting Local Mesh Host…"
-                        : (pairingFromScan ? "Pairing with Computer…" : "Requesting Mesh Pairing…")
+                    isLinkingLocalPebble
+                        ? "Joining Local Pebble Mesh…"
+                        : (isStartingLocalHost
+                            ? "Starting Local Mesh Host…"
+                            : (pairingFromScan ? "Pairing with Computer…" : "Requesting Mesh Pairing…"))
                 )
                 .font(AppFont.font(.cardTitle, weight: .semibold))
                 .foregroundStyle(PebbleTheme.textPrimary)
                 Text(
-                    isStartingLocalHost
-                        ? "Initializing local Pebble Remote Desktop daemon."
-                        : "Waiting for host verification code and explicit approval."
+                    isLinkingLocalPebble
+                        ? "Linking with this computer's existing Pebble Mesh."
+                        : (isStartingLocalHost
+                            ? "Initializing local Pebble Remote Desktop daemon."
+                            : "Waiting for host verification code and explicit approval.")
                 )
                 .font(AppFont.font(.secondary))
                 .foregroundStyle(PebbleTheme.textSecondary)
@@ -867,6 +950,7 @@ struct PairingOnboardingView: View {
     private func startLocalMeshHost() {
         pairingTask?.cancel()
         isStartingLocalHost = true
+        isLinkingLocalPebble = false
         isSubmitting = false
         errorMessage = ""
 
@@ -883,6 +967,32 @@ struct PairingOnboardingView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 isStartingLocalHost = false
+                pairingTask = nil
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func linkLocalPebbleMesh() {
+        pairingTask?.cancel()
+        isLinkingLocalPebble = true
+        isStartingLocalHost = false
+        isSubmitting = false
+        errorMessage = ""
+
+        pairingTask = Task {
+            do {
+                try await client.connectToLocalLinkedPebbleMesh()
+                guard !Task.isCancelled else { return }
+                isLinkingLocalPebble = false
+                pairingTask = nil
+                if !isGate {
+                    dismiss()
+                }
+                onConnected?()
+            } catch {
+                guard !Task.isCancelled else { return }
+                isLinkingLocalPebble = false
                 pairingTask = nil
                 errorMessage = error.localizedDescription
             }
@@ -1014,6 +1124,7 @@ struct PairingOnboardingView: View {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
             isSubmitting = false
             isStartingLocalHost = false
+            isLinkingLocalPebble = false
             pairingFromScan = false
         }
         errorMessage = ""

@@ -1240,6 +1240,24 @@ final class RemoteClient: ObservableObject {
         connect()
     }
 
+    /// Links this computer's local host daemon to an existing same-machine Pebble Mesh (explicit user action, no SAS/OS auth).
+    func connectToLocalLinkedPebbleMesh() async throws {
+        let result = await platformLinkLocalPebbleMesh()
+        guard let url = result.url, !url.isEmpty else {
+            throw RemoteClientError.serverError(
+                statusCode: 503,
+                message: result.error ?? "Failed to link with this computer's Pebble Mesh."
+            )
+        }
+        let normalized = Self.normalizeBaseURL(url)
+        setHostURL(normalized, displayName: Self.localDeviceName())
+        await refreshInfo()
+        await refreshMeshPeers()
+        await refreshVault()
+        await refreshSettings()
+        connect()
+    }
+
     /// Verifies a manually provided host URL + session token before saving and entering the main UI.
     func verifyAndConnectWithToken(url rawURL: String, displayName: String? = nil, token: String) async throws {
         let targetBase = Self.normalizeBaseURL(rawURL)
