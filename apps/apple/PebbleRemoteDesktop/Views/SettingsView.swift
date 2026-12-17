@@ -171,7 +171,9 @@ struct SettingsView: View {
                                     .foregroundStyle(PebbleTheme.accent)
                             }
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.borderless)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button {
                             hostPendingDelete = host
@@ -189,6 +191,7 @@ struct SettingsView: View {
                 Label("Add Host", systemImage: "plus.circle.fill")
                     .foregroundStyle(PebbleTheme.accent)
             }
+            .buttonStyle(.borderless)
 
             if client.hasConfiguredHost {
                 HStack {
@@ -458,7 +461,10 @@ struct SettingsView: View {
                             .controlSize(.small)
                     }
                 }
+                .foregroundStyle(PebbleTheme.danger)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
             .disabled(isLeavingNetwork)
         } header: {
             Text("Network & Membership")
