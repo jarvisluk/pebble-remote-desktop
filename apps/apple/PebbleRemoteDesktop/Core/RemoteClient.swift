@@ -612,16 +612,33 @@ final class RemoteClient: ObservableObject {
         desktopSession.virtualCursor.isVisible = (defaultPointerMode == .trackpad)
         desktopSession.keyRemapMode = defaultKeyRemapMode
 
+        // Fast path: when running on macOS with a linked local Pebble host-daemon and connecting
+        // to a remote Mesh peer (e.g. LAN Mac Mini), connect Video/Control/Audio WS directly to
+        // 127.0.0.1:3789 (/api/desktop/v2/...) — the exact same endpoint as Pebble.app — instead
+        // of bouncing every frame through the local :7890 httputil.ReverseProxy hop.
+        var streamHostURL = baseURL
+        var streamToken = token
+        if isLocalHostLoopback,
+           effectiveTarget != nil,
+           let direct = platformResolveLocalPebbleDirectEndpoint() {
+            streamHostURL = direct.url
+            streamToken = direct.token
+        }
+        let usePebbleDaemonPaths = (streamHostURL.port == 3789)
+        let resolvedPreset = Self.desktopPreset(from: remoteSettings.defaultPreset)
+
         let config = PebbleDesktopConnectionConfig(
-            hostURL: baseURL,
-            token: token,
+            hostURL: streamHostURL,
+            token: streamToken,
             target: effectiveTarget,
-            preset: Self.desktopPreset(from: remoteSettings.defaultPreset),
+            preset: resolvedPreset,
             viewOnly: desktopSession.viewOnly,
-            videoPath: "/ws/desktop/v2",
-            controlPath: "/ws/desktop/control",
-            audioPath: "/ws/desktop/audio",
-            stillSnapshotPath: "/api/desktop/frame"
+            videoPath: usePebbleDaemonPaths ? "/api/desktop/v2/video/ws" : "/ws/desktop/v2",
+            controlPath: usePebbleDaemonPaths ? "/api/desktop/v2/control/ws" : "/ws/desktop/control",
+            audioPath: usePebbleDaemonPaths ? "/api/desktop/v2/audio/ws" : "/ws/desktop/audio",
+            stillSnapshotPath: usePebbleDaemonPaths ? "/api/desktop/frame.jpg" : "/api/desktop/frame",
+            maxWidth: resolvedPreset == .crisp ? 3840 : 2560,
+            maxHeight: resolvedPreset == .crisp ? 2160 : 1600
         )
         let now = CFAbsoluteTimeGetCurrent()
         connectStartedAt = now

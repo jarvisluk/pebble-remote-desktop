@@ -279,12 +279,22 @@ final class MacDaemonManager: ObservableObject {
         statusText = "Checking local host…"
 
         Task { @MainActor in
-            if await probeLocalHealth() {
-                isRunning = true
-                isManagedProcess = false
-                statusText = "Running (External)"
-                starting = false
-                return
+            if let runningVersion = await probeLocalHealthVersion() {
+                let bundledVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if bundledVersion.isEmpty || runningVersion == bundledVersion {
+                    isRunning = true
+                    isManagedProcess = false
+                    statusText = "Running (External)"
+                    starting = false
+                    return
+                }
+                // Stale external daemon from an older app bundle is occupying :7890; replace it.
+                terminateStaleLocalDaemons()
+                for _ in 0..<15 {
+                    if !(await probeLocalHealth()) { break }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
             }
 
             binaryPath = Self.resolveBinaryPath()
@@ -414,19 +424,68 @@ final class MacDaemonManager: ObservableObject {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    func probeLocalHealth() async -> Bool {
-        guard let url = URL(string: "\(listenAddress)/api/health") else { return false }
+    /// Resolves the local Pebble host-daemon (`http://127.0.0.1:3789`) + API token so macOS
+    /// remote-mesh desktop streams can connect directly to `pebble host-daemon` without an
+    /// extra local `:7890` WebSocket reverse-proxy hop.
+    nonisolated static func resolveLocalPebbleDirectEndpoint() -> (url: URL, token: String)? {
+        let env = ProcessInfo.processInfo.environment
+        let rawBase = (env["PEBBLE_URL"] ?? "http://127.0.0.1:3789")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: rawBase),
+              let host = url.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost" || host == "::1" else {
+            return nil
+        }
+        if let envTok = env["PEBBLE_API_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envTok.isEmpty {
+            return (url, envTok)
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.pebble/api.token",
+            "\(home)/.bot-hub/api.token",
+        ]
+        for path in candidates {
+            if let raw = try? String(contentsOfFile: path, encoding: .utf8) {
+                let tok = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tok.isEmpty {
+                    return (url, tok)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func terminateStaleLocalDaemons() {
+        let killProc = Process()
+        killProc.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        killProc.arguments = ["-TERM", "-f", "pebble-remote-desktop --addr 127.0.0.1:7890"]
+        killProc.standardOutput = FileHandle.nullDevice
+        killProc.standardError = FileHandle.nullDevice
+        try? killProc.run()
+        killProc.waitUntilExit()
+    }
+
+    func probeLocalHealthVersion() async -> String? {
+        guard let url = URL(string: "\(listenAddress)/api/health") else { return nil }
         var req = URLRequest(url: url)
         req.timeoutInterval = 1.5
         do {
-            let (_, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await URLSession.shared.data(for: req)
             if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
-                return true
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let ver = obj["version"] as? String {
+                    return ver.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return ""
             }
         } catch {
-            return false
+            return nil
         }
-        return false
+        return nil
+    }
+
+    func probeLocalHealth() async -> Bool {
+        return (await probeLocalHealthVersion()) != nil
     }
 
     func verifyLocalSessionToken(_ token: String) async -> Bool {
