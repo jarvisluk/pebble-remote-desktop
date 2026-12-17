@@ -33,38 +33,106 @@ if [ -z "$OUT_DIR" ]; then
 fi
 mkdir -p "$OUT_DIR"
 
+# Reuse a shared Go build cache across parallel target builds.
+if [ -z "${GOCACHE:-}" ]; then
+  GOCACHE="$(go env GOCACHE)"
+  export GOCACHE
+fi
+
+GO_JOBS="${PEBBLE_GO_JOBS:-4}"
+MAX_JOBS="${PEBBLE_RELEASE_JOBS:-4}"
+HAVE_PIGZ=0
+if command -v pigz >/dev/null 2>&1; then
+  HAVE_PIGZ=1
+fi
+
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pebble-rd-desktop.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-for target in $PLATFORMS; do
-  GOOS="${target%/*}"
-  GOARCH="${target#*/}"
-  EXT=""
-  if [ "$GOOS" = "windows" ]; then
-    EXT=".exe"
+build_target() {
+  local target="$1"
+  local goos="${target%/*}"
+  local goarch="${target#*/}"
+  local ext=""
+  if [ "$goos" = "windows" ]; then
+    ext=".exe"
   fi
-  STAGE="$WORK_DIR/pebble-remote-desktop_${VERSION}_${GOOS}_${GOARCH}"
-  mkdir -p "$STAGE"
-  echo "Building ${GOOS}/${GOARCH}..."
-  CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$GOOS" GOARCH="$GOARCH" \
-    go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
-    -o "$STAGE/pebble-remote-desktop${EXT}" ./cmd/pebble-remote-desktop
-  if [ "$GOOS" = "windows" ]; then
-    echo "Building ${GOOS}/${GOARCH} Wails GUI..."
-    CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$GOOS" GOARCH="$GOARCH" \
-      go build -trimpath -tags wails -ldflags "-s -w -H=windowsgui -X main.version=${VERSION}" \
-      -o "$STAGE/PebbleRemoteDesktop.exe" ./cmd/pebble-remote-desktop-wails
-  fi
-  cp LICENSE README.md "$STAGE/"
 
-  if [ "$GOOS" = "windows" ]; then
-    ARCHIVE="$OUT_DIR/pebble-remote-desktop_${VERSION}_${GOOS}_${GOARCH}.zip"
-    rm -f "$ARCHIVE"
-    (cd "$WORK_DIR" && zip -qry "$ARCHIVE" "pebble-remote-desktop_${VERSION}_${GOOS}_${GOARCH}")
+  local pkg_name="pebble-remote-desktop_${VERSION}_${goos}_${goarch}"
+  local stage="$WORK_DIR/$pkg_name"
+  mkdir -p "$stage"
+
+  echo "Building ${goos}/${goarch}..."
+  if [ "$goos" = "windows" ]; then
+    # Build CLI and Wails GUI concurrently within the target worker (sharing GOCACHE).
+    CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$goos" GOARCH="$goarch" \
+      go build -p "$GO_JOBS" -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+      -o "$stage/pebble-remote-desktop${ext}" ./cmd/pebble-remote-desktop &
+    local cli_pid=$!
+
+    echo "Building ${goos}/${goarch} Wails GUI..."
+    CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$goos" GOARCH="$goarch" \
+      go build -p "$GO_JOBS" -trimpath -tags wails -ldflags "-s -w -H=windowsgui -X main.version=${VERSION}" \
+      -o "$stage/PebbleRemoteDesktop.exe" ./cmd/pebble-remote-desktop-wails &
+    local gui_pid=$!
+
+    wait "$cli_pid"
+    wait "$gui_pid"
   else
-    ARCHIVE="$OUT_DIR/pebble-remote-desktop_${VERSION}_${GOOS}_${GOARCH}.tar.gz"
-    rm -f "$ARCHIVE"
-    (cd "$WORK_DIR" && COPYFILE_DISABLE=1 tar -czf "$ARCHIVE" "pebble-remote-desktop_${VERSION}_${GOOS}_${GOARCH}")
+    CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$goos" GOARCH="$goarch" \
+      go build -p "$GO_JOBS" -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+      -o "$stage/pebble-remote-desktop${ext}" ./cmd/pebble-remote-desktop
   fi
-  echo "Created $ARCHIVE"
+
+  cp LICENSE README.md "$stage/"
+
+  local archive
+  if [ "$goos" = "windows" ]; then
+    archive="$OUT_DIR/${pkg_name}.zip"
+    rm -f "$archive"
+    (cd "$WORK_DIR" && zip -qry -6 "$archive" "$pkg_name")
+  else
+    archive="$OUT_DIR/${pkg_name}.tar.gz"
+    rm -f "$archive"
+    if [ "$HAVE_PIGZ" = "1" ]; then
+      (cd "$WORK_DIR" && COPYFILE_DISABLE=1 tar -I "pigz -6" -cf "$archive" "$pkg_name")
+    else
+      (cd "$WORK_DIR" && COPYFILE_DISABLE=1 GZIP=-6 tar -czf "$archive" "$pkg_name")
+    fi
+  fi
+  echo "Created $archive"
+}
+
+pids=()
+fail=0
+for target in $PLATFORMS; do
+  while [ "${#pids[@]}" -ge "$MAX_JOBS" ]; do
+    new_pids=()
+    for pid in "${pids[@]}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        new_pids+=("$pid")
+      else
+        if ! wait "$pid"; then
+          fail=1
+        fi
+      fi
+    done
+    pids=("${new_pids[@]}")
+    if [ "${#pids[@]}" -ge "$MAX_JOBS" ]; then
+      sleep 0.2
+    fi
+  done
+  build_target "$target" &
+  pids+=("$!")
 done
+
+for pid in "${pids[@]}"; do
+  if ! wait "$pid"; then
+    fail=1
+  fi
+done
+
+if [ "$fail" != "0" ]; then
+  echo "ERROR: one or more desktop release builds failed" >&2
+  exit 1
+fi

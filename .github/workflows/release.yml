@@ -27,6 +27,10 @@ on:
         default: false
         type: boolean
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: ${{ inputs.draft == true }}
+
 permissions:
   contents: read
 
@@ -101,8 +105,33 @@ jobs:
           name: release-notes
           path: release-notes.md
 
-  build-desktop-linux-win:
+  build-web:
     needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Web UI once for desktop release targets
+        run: cd web && npm ci && npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: ui/dist
+          retention-days: 1
+
+  build-desktop-linux-win:
+    needs: [prepare, build-web]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
     steps:
@@ -117,9 +146,16 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: pebble-remote-desktop/ui/dist
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: pebble-remote-desktop/go.mod
+          cache: true
+          cache-dependency-path: pebble-remote-desktop/go.sum
 
       - name: Build Linux and Windows archives
         working-directory: pebble-remote-desktop
@@ -134,7 +170,7 @@ jobs:
           path: pebble-remote-desktop/dist/release/${{ needs.prepare.outputs.version }}/*
 
   build-macos:
-    needs: prepare
+    needs: [prepare, build-web]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: xcode-27
     steps:
@@ -149,9 +185,27 @@ jobs:
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: pebble-remote-desktop/ui/dist
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: pebble-remote-desktop/go.mod
+          cache: true
+          cache-dependency-path: pebble-remote-desktop/go.sum
+
+      - name: Cache Xcode build and SwiftPM caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/Pebble
+            ~/Library/Caches/org.swift.swiftpm
+            pebble-remote-desktop/dist/macos-derived/SourcePackages
+          key: xcode-macos-${{ runner.os }}-${{ hashFiles('pebble-remote-desktop/apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            xcode-macos-${{ runner.os }}-
 
       - name: Build macOS binary and app bundle
         working-directory: pebble-remote-desktop
@@ -184,6 +238,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Accept Android SDK licenses
         run: |
@@ -259,6 +317,17 @@ jobs:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Cache Xcode build and SwiftPM caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/Pebble
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData/*/SourcePackages
+          key: xcode-ios-${{ runner.os }}-${{ hashFiles('pebble-remote-desktop/apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            xcode-ios-${{ runner.os }}-
 
       - name: Package unsigned iOS IPA (GitHub Releases)
         working-directory: pebble-remote-desktop
