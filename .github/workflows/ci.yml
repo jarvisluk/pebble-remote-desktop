@@ -25,7 +25,7 @@ jobs:
       guards: ${{ steps.filter.outputs.guards }}
       android: ${{ steps.filter.outputs.android }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v3
         id: filter
         with:
@@ -71,7 +71,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout pebble-remote-desktop
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify version, icons, and release scripts
         run: |
@@ -90,10 +90,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout pebble-remote-desktop
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -106,7 +106,7 @@ jobs:
           node scripts/web-layout-audit.mjs
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -124,19 +124,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout pebble-remote-desktop
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: pebble-remote-desktop
 
       - name: Checkout private pebble-kit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: pebble-remote-desktop/go.mod
           cache: true
@@ -153,19 +153,19 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout pebble-remote-desktop
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: pebble-remote-desktop
 
       - name: Checkout private pebble-kit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: pebble-remote-desktop/go.mod
           cache: true
@@ -194,18 +194,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout pebble-remote-desktop
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: pebble-remote-desktop
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
 

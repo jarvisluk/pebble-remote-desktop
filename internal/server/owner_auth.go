@@ -5,18 +5,23 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/jarvisluk/pebble-kit/pairing"
 )
 
 var (
 	// ErrOwnerAuthFailed is returned when host owner verification fails.
-	ErrOwnerAuthFailed = errors.New("host owner authentication failed")
+	ErrOwnerAuthFailed error = pairing.ErrOwnerAuthFailed
 	// ErrOwnerAuthUnavailable is returned when no host owner authentication mechanism is configured or available.
-	ErrOwnerAuthUnavailable = errors.New("host owner authentication unavailable")
+	ErrOwnerAuthUnavailable error = pairing.ErrOwnerAuthUnavailable
 	// ErrOwnerAuthCancelled is returned when the host owner cancels the authentication prompt.
-	ErrOwnerAuthCancelled = errors.New("host owner authentication cancelled")
+	ErrOwnerAuthCancelled error = pairing.ErrOwnerAuthCancelled
 )
 
-const hostPINHeader = "X-Pebble-Host-PIN"
+const (
+	ownerPINHeader = "X-Pebble-Owner-PIN"
+	hostPINHeader  = "X-Pebble-Host-PIN"
+)
 
 // OwnerAuthFunc verifies physical/OS presence of the host owner (Touch ID, macOS login password, or host PIN).
 type OwnerAuthFunc func(ctx context.Context, reason string) error
@@ -39,6 +44,13 @@ func requestHostPINFromContext(ctx context.Context) string {
 	return v
 }
 
+func extractRequestOwnerPIN(r *http.Request) string {
+	if pin := strings.TrimSpace(r.Header.Get(ownerPINHeader)); pin != "" {
+		return pin
+	}
+	return strings.TrimSpace(r.Header.Get(hostPINHeader))
+}
+
 func (s *Server) verifyHostOwnerAuth(ctx context.Context, reason string) error {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -51,7 +63,7 @@ func (s *Server) verifyHostOwnerAuth(ctx context.Context, reason string) error {
 }
 
 func (s *Server) requireHostOwnerAuth(w http.ResponseWriter, r *http.Request, reason string) bool {
-	ctx := withRequestHostPIN(r.Context(), r.Header.Get(hostPINHeader))
+	ctx := withRequestHostPIN(r.Context(), extractRequestOwnerPIN(r))
 	if err := s.verifyHostOwnerAuth(ctx, reason); err != nil {
 		code := "owner_auth_failed"
 		switch {

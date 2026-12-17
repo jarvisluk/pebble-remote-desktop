@@ -44,7 +44,7 @@ func (s *Server) buildCapabilities() HostCapabilities {
 		Audio:        s.desktopV2 != nil,
 		Files:        s.desktopV2 != nil,
 		Curtain:      runtime.GOOS == "darwin" || pebbleLinked,
-		Autofill:     s.autofill != nil || pebbleLinked,
+		Autofill:     s.autofill != nil,
 		PebbleLinked: pebbleLinked,
 	}
 }

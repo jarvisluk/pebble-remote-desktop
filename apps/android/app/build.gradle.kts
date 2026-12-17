@@ -31,7 +31,7 @@ android {
     defaultConfig {
         applicationId = "com.jarvislu.pebbleremotedesktop"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
         if (requestedAbis.isNotEmpty()) {

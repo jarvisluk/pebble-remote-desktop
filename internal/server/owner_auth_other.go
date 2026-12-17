@@ -15,6 +15,9 @@ func verifyPlatformOwnerAuth(ctx context.Context, _ string, hostPIN string) erro
 	}
 	expected := strings.TrimSpace(hostPIN)
 	if expected == "" {
+		expected = strings.TrimSpace(os.Getenv("PEBBLE_OWNER_PIN"))
+	}
+	if expected == "" {
 		expected = strings.TrimSpace(os.Getenv("PEBBLE_HOST_PIN"))
 	}
 	if expected == "" {
