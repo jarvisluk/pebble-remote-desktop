@@ -12,6 +12,7 @@ import {
 import { SettingsView } from './components/SettingsView';
 import { PairingApprovalModal } from './components/PairingApprovalModal';
 import { VaultView } from './components/VaultView';
+import { WinWindowControls } from './components/WinWindowControls';
 import { detectInitialLocale, dictionaries, type MessageKey } from './i18n/messages';
 import {
   ApiError,
@@ -307,13 +308,16 @@ export function App() {
 
   if (authRequired) {
     return (
-      <AuthGate
-        t={t}
-        onUnlocked={() => {
-          setAuthRequired(false);
-          loadBootstrap();
-        }}
-      />
+      <>
+        <WinWindowControls />
+        <AuthGate
+          t={t}
+          onUnlocked={() => {
+            setAuthRequired(false);
+            loadBootstrap();
+          }}
+        />
+      </>
     );
   }
 
@@ -328,11 +332,12 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <WinWindowControls onDarkStage={route === 'desktop'} />
       {/* Wide-screen left sidebar */}
       <aside className="sidebar" aria-label="Primary navigation">
         <div className="sidebar-brand">
           <div className="sidebar-brand-mark">
-            <IconPebbleMark size={16} />
+            <IconPebbleMark size={28} />
           </div>
           <div className="sidebar-brand-text">
             <span className="sidebar-brand-title">{t('appTitle')}</span>
@@ -372,7 +377,7 @@ export function App() {
         <header className="mobile-header">
           <div className="mobile-header-title">
             <div className="sidebar-brand-mark" style={{ width: 24, height: 24 }}>
-              <IconPebbleMark size={14} />
+              <IconPebbleMark size={24} />
             </div>
             <span>{t('appTitle')}</span>
           </div>

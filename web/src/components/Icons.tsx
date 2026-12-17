@@ -1,3 +1,5 @@
+import { useId } from 'react';
+
 interface IconProps {
   size?: number;
 }
@@ -14,12 +16,67 @@ const baseProps = (size: number) => ({
   'aria-hidden': true,
 });
 
-export function IconPebbleMark({ size = 16 }: IconProps) {
+export function IconPebbleMark({ size = 28 }: IconProps) {
+  const uid = useId().replace(/:/g, '');
+  const screenGradId = `prd-screen-${uid}`;
+  const cobaltGradId = `prd-cobalt-${uid}`;
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="3" y="3" width="18" height="18" rx="6" fill="currentColor" />
-      <rect x="8.2" y="9" width="2.2" height="5" rx="1.1" fill="var(--accent-text)" />
-      <rect x="13.6" y="9" width="2.2" height="5" rx="1.1" fill="var(--accent-text)" />
+    <svg width={size} height={size} viewBox="0 0 1024 1024" fill="none" aria-hidden="true">
+      <defs>
+        <radialGradient id={screenGradId} cx="70%" cy="32%" r="78%">
+          <stop offset="0%" stopColor="#203142" />
+          <stop offset="100%" stopColor="#101419" />
+        </radialGradient>
+        <linearGradient id={cobaltGradId} x1="15%" y1="12%" x2="85%" y2="88%">
+          <stop offset="0%" stopColor="#72A6DF" />
+          <stop offset="55%" stopColor="#5A8EC8" />
+          <stop offset="100%" stopColor="#487AB5" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="16"
+        y="16"
+        width="992"
+        height="992"
+        rx="224"
+        fill="#FFFFFF"
+        stroke="#000000"
+        strokeOpacity="0.10"
+        strokeWidth="20"
+      />
+      <rect x="200" y="138" width="712" height="538" rx="88" fill="#16191D" />
+      <rect x="234" y="172" width="644" height="470" rx="58" fill={`url(#${screenGradId})`} />
+      <rect x="282" y="214" width="128" height="22" rx="11" fill="#7CB0E4" fillOpacity="0.62" />
+      <circle cx="816" cy="225" r="14" fill="#7CB0E4" fillOpacity="0.90" />
+      <rect x="520" y="576" width="286" height="30" rx="15" fill="#F3F1EE" fillOpacity="0.16" />
+      <g transform="translate(43 341) scale(6.1)">
+        <g transform="rotate(-8 50 50)">
+          <path
+            d="M 85.73 56.25 Q 85.43 83.23 56.79 83.63 L 42.47 83.83 Q 13.82 84.23 14.47 57.25 L 14.79 43.76 Q 15.44 16.77 43.73 16.37 L 57.88 16.17 Q 86.18 15.77 85.88 42.75 Z"
+            fill={`url(#${cobaltGradId})`}
+          />
+        </g>
+        <rect
+          x="40"
+          y="36.5"
+          width="10"
+          height="19"
+          rx="5"
+          fill="#1C1917"
+          fillOpacity="0.94"
+          transform="rotate(-14 45 46)"
+        />
+        <rect
+          x="59"
+          y="36.5"
+          width="10"
+          height="19"
+          rx="5"
+          fill="#1C1917"
+          fillOpacity="0.94"
+          transform="rotate(-14 64 46)"
+        />
+      </g>
     </svg>
   );
 }

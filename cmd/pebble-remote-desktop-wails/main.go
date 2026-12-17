@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +27,42 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
+
+//go:embed assets/app_icon.png
+var appIcon []byte
+
+//go:embed assets/tray_mac_template.png
+var trayMacTemplateIcon []byte
+
+//go:embed assets/tray_color.png
+var trayColorIcon []byte
+
+func buildWindowOptions(uiURL, goos string) application.WebviewWindowOptions {
+	cfg := windowShellConfigForOS(goos)
+	return application.WebviewWindowOptions{
+		Title:                desktopAppName,
+		Width:                defaultWindowWidth,
+		Height:               defaultWindowHeight,
+		MinWidth:             minWindowWidth,
+		MinHeight:            minWindowHeight,
+		Frameless:            cfg.Frameless,
+		AllowSimpleEventEmit: cfg.AllowSimpleEventEmit,
+		BackgroundColour:     application.NewRGB(cfg.BackgroundRGB[0], cfg.BackgroundRGB[1], cfg.BackgroundRGB[2]),
+		URL:                  uiURL,
+		JS:                   cfg.InitJS,
+		Mac: application.MacWindow{
+			TitleBar: application.MacTitleBarHiddenInset,
+			WebviewPreferences: application.MacWebviewPreferences{
+				FullscreenEnabled: application.Enabled,
+			},
+		},
+		Windows: application.WindowsWindow{
+			Theme:                             application.SystemDefault,
+			DisableFramelessWindowDecorations: cfg.DisableFramelessWindowDecorations,
+			NonClientRegionSupport:            cfg.NonClientRegionSupport,
+		},
+	}
+}
 
 func main() {
 	log.SetFlags(log.Ltime | log.Lmsgprefix)
@@ -146,6 +183,7 @@ func main() {
 	app := application.New(application.Options{
 		Name:        desktopAppName,
 		Description: "Pebble Remote Desktop",
+		Icon:        appIcon,
 		Assets: application.AssetOptions{
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				setShellSecurityHeaders(w, r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html"))
@@ -163,22 +201,8 @@ func main() {
 		},
 	})
 
-	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            desktopAppName,
-		Width:            defaultWindowWidth,
-		Height:           defaultWindowHeight,
-		MinWidth:         minWindowWidth,
-		MinHeight:        minWindowHeight,
-		BackgroundColour: application.NewRGB(255, 255, 255),
-		URL:              uiURL,
-		JS:               "if(/Mac/.test(navigator.platform)){window.__pebbleDesktopShell=true;document.documentElement.classList.add('mac-app');}",
-		Mac: application.MacWindow{
-			TitleBar: application.MacTitleBarHiddenInset,
-			WebviewPreferences: application.MacWebviewPreferences{
-				FullscreenEnabled: application.Enabled,
-			},
-		},
-	})
+	isWin := runtime.GOOS == "windows"
+	win := app.Window.NewWithOptions(buildWindowOptions(uiURL, runtime.GOOS))
 
 	win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {
 		configureMacWindow(win.NativeWindow())
@@ -186,6 +210,35 @@ func main() {
 	win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
 		configureMacWindow(win.NativeWindow())
 	})
+	if isWin {
+		syncWinShellState := func() {
+			win.ExecJS(fmt.Sprintf(
+				"window.__pebbleWinShell=true;document.documentElement.classList.add('win-app');document.documentElement.classList.toggle('win-maximized',%t);",
+				win.IsMaximised(),
+			))
+		}
+		win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
+			syncWinShellState()
+		})
+		win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) {
+			win.ExecJS("document.documentElement.classList.toggle('win-maximized',true);")
+		})
+		win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) {
+			win.ExecJS("document.documentElement.classList.toggle('win-maximized',false);")
+		})
+		win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) {
+			win.ExecJS("document.documentElement.classList.toggle('win-maximized',false);")
+		})
+		app.Event.On("pebble:win:minimize", func(*application.CustomEvent) {
+			win.Minimise()
+		})
+		app.Event.On("pebble:win:maximize", func(*application.CustomEvent) {
+			win.ToggleMaximise()
+		})
+		app.Event.On("pebble:win:close", func(*application.CustomEvent) {
+			win.Close()
+		})
+	}
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		win.Hide()
 		e.Cancel()
@@ -195,6 +248,11 @@ func main() {
 	})
 
 	tray := app.SystemTray.New()
+	if runtime.GOOS == "darwin" {
+		tray.SetTemplateIcon(trayMacTemplateIcon)
+	} else {
+		tray.SetIcon(trayColorIcon)
+	}
 	menu := app.NewMenu()
 	menu.Add("Open Pebble Remote Desktop").OnClick(func(*application.Context) {
 		win.Show()

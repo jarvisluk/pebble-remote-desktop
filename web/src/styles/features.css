@@ -278,6 +278,30 @@
   color: var(--stage-text);
   overflow-x: auto;
   scrollbar-width: none;
+  app-region: drag;
+  -webkit-app-region: drag;
+  --wails-draggable: drag;
+}
+
+.desktop-bar button,
+.desktop-bar select,
+.desktop-bar input,
+.desktop-bar a {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  --wails-draggable: no-drag;
+}
+
+html.win-app .desktop-bar {
+  top: 38px;
+}
+
+html.win-app .stage-popover {
+  top: 82px;
+}
+
+html.win-app .autofill-drawer-header {
+  padding-right: 146px;
 }
 
 .desktop-bar::-webkit-scrollbar {

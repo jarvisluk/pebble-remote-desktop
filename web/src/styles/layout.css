@@ -26,18 +26,32 @@
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-2);
+  app-region: drag;
+  -webkit-app-region: drag;
+  --wails-draggable: drag;
+}
+
+.sidebar-brand button,
+.sidebar-brand a,
+.sidebar-brand input {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  --wails-draggable: no-drag;
 }
 
 .sidebar-brand-mark {
   width: 28px;
   height: 28px;
   border-radius: var(--r-sm);
-  background: var(--accent);
-  color: var(--accent-text);
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.sidebar-brand-mark svg {
+  display: block;
 }
 
 .sidebar-brand-text {
@@ -167,6 +181,20 @@
   justify-content: space-between;
   gap: var(--sp-4);
   flex-wrap: wrap;
+  app-region: drag;
+  -webkit-app-region: drag;
+  --wails-draggable: drag;
+}
+
+.page-header button,
+.page-header a,
+.page-header input,
+.page-header select,
+.page-header textarea,
+.page-actions {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  --wails-draggable: no-drag;
 }
 
 .page-title-group {
@@ -288,4 +316,114 @@
     bottom: calc(72px + env(safe-area-inset-bottom));
     max-width: none;
   }
+}
+
+/* Windows 11 integrated frameless titlebar & Fluent caption controls */
+.win-caption-controls {
+  display: none;
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 80;
+  height: 32px;
+  align-items: stretch;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  --wails-draggable: no-drag;
+}
+
+html.win-app .win-caption-controls {
+  display: flex;
+}
+
+.win-caption-btn {
+  width: 46px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  cursor: default;
+  transition: background-color 100ms ease, color 100ms ease;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  --wails-draggable: no-drag;
+}
+
+.win-caption-btn:hover {
+  background: var(--s1);
+}
+
+.win-caption-btn:active {
+  background: var(--s2);
+}
+
+.win-caption-controls.on-dark-stage .win-caption-btn {
+  color: var(--stage-text);
+}
+
+.win-caption-controls.on-dark-stage .win-caption-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.win-caption-controls.on-dark-stage .win-caption-btn:active {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.win-caption-btn.win-caption-close:hover,
+.win-caption-controls.on-dark-stage .win-caption-btn.win-caption-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.win-caption-btn.win-caption-close:active,
+.win-caption-controls.on-dark-stage .win-caption-btn.win-caption-close:active {
+  background: #a62417;
+  color: #ffffff;
+}
+
+.win-icon-restore {
+  display: none;
+}
+
+html.win-maximized .win-icon-max {
+  display: none;
+}
+
+html.win-maximized .win-icon-restore {
+  display: block;
+}
+
+html.win-app .page-header {
+  padding-right: 146px;
+}
+
+html.win-app .mobile-header {
+  padding-right: 146px;
+  app-region: drag;
+  -webkit-app-region: drag;
+  --wails-draggable: drag;
+}
+
+html.win-app .mobile-header button,
+html.win-app .mobile-header a,
+html.win-app .mobile-header input {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  --wails-draggable: no-drag;
+}
+
+html.win-app .auth-screen {
+  app-region: drag;
+  -webkit-app-region: drag;
+  --wails-draggable: drag;
+}
+
+html.win-app .auth-card {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  --wails-draggable: no-drag;
 }

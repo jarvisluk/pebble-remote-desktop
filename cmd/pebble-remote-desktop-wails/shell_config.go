@@ -17,7 +17,36 @@ const (
 	minWindowWidth     = 720
 	minWindowHeight    = 520
 	desktopShellCSP    = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+	macShellInitJS     = "if(/Mac/.test(navigator.platform)){window.__pebbleDesktopShell=true;document.documentElement.classList.add('mac-app');}"
+	winShellInitJS     = "if(/Win/i.test(navigator.platform)||/Windows/i.test(navigator.userAgent)){window.__pebbleWinShell=true;document.documentElement.classList.add('win-app');}"
 )
+
+type windowShellConfig struct {
+	Frameless                         bool
+	AllowSimpleEventEmit              bool
+	BackgroundRGB                     [3]uint8
+	DisableFramelessWindowDecorations bool
+	NonClientRegionSupport            bool
+	InitJS                            string
+}
+
+func windowShellConfigForOS(goos string) windowShellConfig {
+	isWin := goos == "windows"
+	bg := [3]uint8{255, 255, 255}
+	initJS := macShellInitJS
+	if isWin {
+		bg = [3]uint8{23, 23, 23}
+		initJS = macShellInitJS + winShellInitJS
+	}
+	return windowShellConfig{
+		Frameless:                         isWin,
+		AllowSimpleEventEmit:              isWin,
+		BackgroundRGB:                     bg,
+		DisableFramelessWindowDecorations: false,
+		NonClientRegionSupport:            true,
+		InitJS:                            initJS,
+	}
+}
 
 var version = server.DefaultVersion
 

@@ -49,6 +49,12 @@ for target in $PLATFORMS; do
   CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$GOOS" GOARCH="$GOARCH" \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
     -o "$STAGE/pebble-remote-desktop${EXT}" ./cmd/pebble-remote-desktop
+  if [ "$GOOS" = "windows" ]; then
+    echo "Building ${GOOS}/${GOARCH} Wails GUI..."
+    CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$GOOS" GOARCH="$GOARCH" \
+      go build -trimpath -tags wails -ldflags "-s -w -H=windowsgui -X main.version=${VERSION}" \
+      -o "$STAGE/PebbleRemoteDesktop.exe" ./cmd/pebble-remote-desktop-wails
+  fi
   cp LICENSE README.md "$STAGE/"
 
   if [ "$GOOS" = "windows" ]; then
