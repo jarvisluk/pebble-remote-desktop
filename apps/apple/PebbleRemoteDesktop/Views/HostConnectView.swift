@@ -61,13 +61,15 @@ struct HostConnectView: View {
 
         let configuredName: String = {
             if let raw = client.hostInfo?.hostname, !raw.isEmpty {
-                return raw.hasSuffix(".local") ? String(raw.dropLast(6)) : raw
+                let cleaned = PebbleHostNameCleaner.clean(raw)
+                return cleaned.isEmpty ? raw : cleaned
             }
             if let selfPeer = matchingSelfPeer {
                 return selfPeer.cleanDisplayName
             }
             if let host = URL(string: configuredURL)?.host, !host.isEmpty {
-                return host.hasSuffix(".local") ? String(host.dropLast(6)) : host
+                let cleaned = PebbleHostNameCleaner.clean(host)
+                return cleaned.isEmpty ? host : cleaned
             }
             return "Remote Computer"
         }()
@@ -774,14 +776,6 @@ private struct PebbleStageOverlay: View {
     }
 }
 
-func deduplicatedLANPeers(_ peers: [LANDiscoveredPeer]) -> [LANDiscoveredPeer] {
-    var seen = Set<String>()
-    var result: [LANDiscoveredPeer] = []
-    for peer in peers {
-        let hostKey = "\(peer.host.lowercased()):\(peer.port)"
-        if seen.insert(hostKey).inserted {
-            result.append(peer)
-        }
-    }
-    return result
+func deduplicatedLANPeers(_ peers: [FastLANDiscoveredPeer]) -> [FastLANDiscoveredPeer] {
+    FastLANDiscoveryBrowser.deduplicate(peers)
 }

@@ -658,10 +658,12 @@ struct SavedHost: Codable, Identifiable, Hashable, Sendable {
     var displayName: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            return trimmed.hasSuffix(".local") ? String(trimmed.dropLast(6)) : trimmed
+            let cleaned = PebbleHostNameCleaner.clean(trimmed)
+            return cleaned.isEmpty ? trimmed : cleaned
         }
         if let host = URL(string: url)?.host, !host.isEmpty {
-            return host.hasSuffix(".local") ? String(host.dropLast(6)) : host
+            let cleaned = PebbleHostNameCleaner.clean(host)
+            return cleaned.isEmpty ? host : cleaned
         }
         return url
     }

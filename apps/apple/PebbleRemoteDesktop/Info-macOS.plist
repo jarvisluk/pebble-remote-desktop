@@ -32,6 +32,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_http._tcp</string>
+		<string>_pebble-desktop._tcp</string>
 		<string>_pebble._tcp</string>
 		<string>_pebble-remote._tcp</string>
 	</array>

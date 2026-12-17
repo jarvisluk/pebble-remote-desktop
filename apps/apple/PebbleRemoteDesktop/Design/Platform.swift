@@ -425,25 +425,74 @@ struct PlatformMacHostSettingsSection: View {
 
 func platformHasScannerCameraHardware() -> Bool {
     #if os(iOS)
-    return selectPebbleScannerCamera() != nil
+    return PebbleCameraWarmup.shared.hasCameraHardware()
     #else
     return false
     #endif
 }
 
+/// Pre-warms camera hardware discovery on a background queue so tapping "Scan QR Code"
+/// opens instantaneously with zero main-thread hitch.
+func platformPrewarmQRScanner() {
+    #if os(iOS)
+    PebbleCameraWarmup.shared.prewarm()
+    #endif
+}
+
 #if os(iOS)
+private final class PebbleCameraWarmup: @unchecked Sendable {
+    static let shared = PebbleCameraWarmup()
+    private let lock = NSLock()
+    private let warmupQueue = DispatchQueue(label: "ai.pebble.remotedesktop.camera.warmup", qos: .userInitiated)
+    private var didProbe = false
+    private var cachedDevice: AVCaptureDevice?
+
+    func prewarm() {
+        warmupQueue.async { [weak self] in
+            _ = self?.resolveDeviceSync()
+        }
+    }
+
+    func cachedOrResolveDevice() -> AVCaptureDevice? {
+        lock.lock()
+        let probed = didProbe
+        let dev = cachedDevice
+        lock.unlock()
+        if probed { return dev }
+        return resolveDeviceSync()
+    }
+
+    func hasCameraHardware() -> Bool {
+        lock.lock()
+        let probed = didProbe
+        let dev = cachedDevice
+        lock.unlock()
+        if probed { return dev != nil }
+        return resolveDeviceSync() != nil
+    }
+
+    private func resolveDeviceSync() -> AVCaptureDevice? {
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [
+                .builtInTripleCamera,
+                .builtInDualWideCamera,
+                .builtInDualCamera,
+                .builtInWideAngleCamera
+            ],
+            mediaType: .video,
+            position: .back
+        )
+        let found = discovery.devices.first ?? AVCaptureDevice.default(for: .video)
+        lock.lock()
+        cachedDevice = found
+        didProbe = true
+        lock.unlock()
+        return found
+    }
+}
+
 private func selectPebbleScannerCamera() -> AVCaptureDevice? {
-    let discovery = AVCaptureDevice.DiscoverySession(
-        deviceTypes: [
-            .builtInTripleCamera,
-            .builtInDualWideCamera,
-            .builtInDualCamera,
-            .builtInWideAngleCamera
-        ],
-        mediaType: .video,
-        position: .back
-    )
-    return discovery.devices.first ?? AVCaptureDevice.default(for: .video)
+    PebbleCameraWarmup.shared.cachedOrResolveDevice()
 }
 #endif
 
@@ -486,64 +535,66 @@ private struct PebbleIOSQRCameraPreview: UIViewRepresentable {
         view.previewLayer.videoGravity = .resizeAspectFill
         coordinator.previewLayer = view.previewLayer
 
-        if let device = selectPebbleScannerCamera() {
+        let previewLayer = view.previewLayer
+        coordinator.sessionQueue.async {
+            guard !coordinator.disposed else { return }
+            guard let device = selectPebbleScannerCamera() else {
+                DispatchQueue.main.async {
+                    coordinator.onHasTorch(false)
+                }
+                return
+            }
+
             coordinator.device = device
             let hasTorch = device.hasTorch
             DispatchQueue.main.async {
-                coordinator.onHasTorch(hasTorch)
-            }
-
-            let rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: view.previewLayer)
-            coordinator.rotationCoordinator = rotationCoordinator
-            coordinator.rotationObs = rotationCoordinator.observe(
-                \.videoRotationAngleForHorizonLevelPreview,
-                options: [.initial, .new]
-            ) { [weak layer = view.previewLayer] _, change in
-                guard let angle = change.newValue else { return }
-                DispatchQueue.main.async {
-                    if let conn = layer?.connection, conn.isVideoRotationAngleSupported(angle) {
-                        conn.videoRotationAngle = angle
-                    }
-                }
-            }
-
-            coordinator.sessionQueue.async {
                 guard !coordinator.disposed else { return }
-                let session = coordinator.session
-                session.beginConfiguration()
-                if session.canSetSessionPreset(.high) {
-                    session.sessionPreset = .high
-                }
-                if let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) {
-                    session.addInput(input)
-                }
-                let output = AVCaptureMetadataOutput()
-                if session.canAddOutput(output) {
-                    session.addOutput(output)
-                    output.setMetadataObjectsDelegate(coordinator, queue: .main)
-                    if output.availableMetadataObjectTypes.contains(.qr) {
-                        output.metadataObjectTypes = [.qr]
+                coordinator.onHasTorch(hasTorch)
+                let rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
+                coordinator.rotationCoordinator = rotationCoordinator
+                coordinator.rotationObs = rotationCoordinator.observe(
+                    \.videoRotationAngleForHorizonLevelPreview,
+                    options: [.initial, .new]
+                ) { [weak layer = previewLayer] _, change in
+                    guard let angle = change.newValue else { return }
+                    DispatchQueue.main.async {
+                        if let conn = layer?.connection, conn.isVideoRotationAngleSupported(angle) {
+                            conn.videoRotationAngle = angle
+                        }
                     }
-                }
-                session.commitConfiguration()
-
-                if (try? device.lockForConfiguration()) != nil {
-                    if device.isFocusModeSupported(.continuousAutoFocus) {
-                        device.focusMode = .continuousAutoFocus
-                    }
-                    if device.isAutoFocusRangeRestrictionSupported {
-                        device.autoFocusRangeRestriction = .near
-                    }
-                    device.unlockForConfiguration()
-                }
-
-                if !coordinator.disposed && !session.isRunning {
-                    session.startRunning()
                 }
             }
-        } else {
-            DispatchQueue.main.async {
-                coordinator.onHasTorch(false)
+
+            let session = coordinator.session
+            session.beginConfiguration()
+            if session.canSetSessionPreset(.high) {
+                session.sessionPreset = .high
+            }
+            if let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) {
+                session.addInput(input)
+            }
+            let output = AVCaptureMetadataOutput()
+            if session.canAddOutput(output) {
+                session.addOutput(output)
+                output.setMetadataObjectsDelegate(coordinator, queue: .main)
+                if output.availableMetadataObjectTypes.contains(.qr) {
+                    output.metadataObjectTypes = [.qr]
+                }
+            }
+            session.commitConfiguration()
+
+            if (try? device.lockForConfiguration()) != nil {
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isAutoFocusRangeRestrictionSupported {
+                    device.autoFocusRangeRestriction = .near
+                }
+                device.unlockForConfiguration()
+            }
+
+            if !coordinator.disposed && !session.isRunning {
+                session.startRunning()
             }
         }
 

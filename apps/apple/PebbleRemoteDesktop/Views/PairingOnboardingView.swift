@@ -28,7 +28,7 @@ struct PairingOnboardingView: View {
     @State private var pairingTask: Task<Void, Never>? = nil
     @State private var hostPendingDelete: SavedHost? = nil
 
-    private var uniqueLANPeers: [LANDiscoveredPeer] {
+    private var uniqueLANPeers: [FastLANDiscoveredPeer] {
         deduplicatedLANPeers(client.lanBrowser.peers)
     }
 
@@ -62,10 +62,11 @@ struct PairingOnboardingView: View {
         }
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: showHero)
         .onAppear {
-            if startScan {
+            if startScan || ProcessInfo.processInfo.arguments.contains("--start-scan") {
                 scanning = true
             }
             client.lanBrowser.start()
+            platformPrewarmQRScanner()
         }
         .onDisappear {
             client.lanBrowser.stop()
@@ -119,121 +120,131 @@ struct PairingOnboardingView: View {
         }
     }
 
+    /// Two-zone layout:
+    /// 1) Flexible upper stage that swaps smoothly between Hero + Nearby Card and Inline QR Scanner.
+    /// 2) Bottom-anchored action dock whose Y position NEVER shifts when toggling "Scan QR Code"
+    ///    on tall aspect-ratio devices (such as iPhone Air).
     private var freshHeroContent: some View {
-        GeometryReader { geo in
-            let heroScannerHeight = min(max(geo.size.height - 280, 260), 460)
-            ScrollView {
-                VStack(spacing: 0) {
-                    if !scanning {
-                        Spacer(minLength: isGate ? 32 : 16)
-                        VStack(spacing: 14) {
-                            PebbleMascotView(
-                                size: 96,
-                                mood: isSubmitting ? .connected : (!errorMessage.isEmpty ? .error : .idle)
-                            )
-                            .frame(width: 96, height: 96)
+        VStack(spacing: 0) {
+            ZStack {
+                if scanning && !isSubmitting {
+                    PebbleInlineQRScannerBox(
+                        onCode: { handleScannedCode($0) },
+                        onMessage: { errorMessage = $0 }
+                    )
+                    .frame(maxWidth: 512, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 16)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+                } else {
+                    GeometryReader { upperGeo in
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                Spacer(minLength: isGate ? 24 : 12)
 
-                            Text("Pebble Remote Desktop")
-                                .font(PebbleTheme.heroFont(.bold))
-                                .foregroundStyle(PebbleTheme.textPrimary)
-                                .multilineTextAlignment(.center)
+                                VStack(spacing: 14) {
+                                    PebbleMascotView(
+                                        size: 96,
+                                        mood: isSubmitting ? .connected : (!errorMessage.isEmpty ? .error : .idle)
+                                    )
+                                    .frame(width: 96, height: 96)
 
-                            Text("Control your computers and autofill vault secrets seamlessly over your local network or Pebble Mesh.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
-                        Spacer(minLength: 24)
-                    } else {
-                        Spacer().frame(height: 12)
-                    }
+                                    Text("Pebble Remote Desktop")
+                                        .font(PebbleTheme.heroFont(.bold))
+                                        .foregroundStyle(PebbleTheme.textPrimary)
+                                        .multilineTextAlignment(.center)
 
-                    if isSubmitting {
-                        pairingStatusCard
-                            .padding(.bottom, 16)
-                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
-                    } else {
-                        if !scanning && !uniqueLANPeers.isEmpty {
-                            lanNearbyHeroCard
-                                .padding(.bottom, 16)
-                        }
-
-                        if scanning {
-                            PebbleInlineQRScannerBox(
-                                onCode: { handleScannedCode($0) },
-                                onMessage: { errorMessage = $0 }
-                            )
-                            .frame(height: heroScannerHeight)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-                            )
-                            .padding(.bottom, 14)
-                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
-                        }
-
-                        VStack(spacing: 10) {
-                            Button {
-                                errorMessage = ""
-                                infoHint = ""
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) {
-                                    scanning.toggle()
+                                    Text("Control your computers and autofill vault secrets seamlessly over your local network or Pebble Mesh.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: scanning ? "chevron.up" : "qrcode.viewfinder")
-                                        .font(AppFont.font(.body, weight: .semibold))
-                                    Text(scanning ? "Hide Scanner" : "Scan QR Code")
-                                        .font(.body.weight(.semibold))
+
+                                Spacer(minLength: 20)
+
+                                if isSubmitting {
+                                    pairingStatusCard
+                                        .padding(.bottom, 16)
+                                } else if !uniqueLANPeers.isEmpty {
+                                    lanNearbyHeroCard
+                                        .padding(.bottom, 16)
                                 }
-                                .foregroundStyle(PebbleTheme.onAccent)
-                                .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.roundedRectangle(radius: 14))
-                            .controlSize(.large)
-                            .tint(PebbleTheme.accent)
-
-                            Button {
-                                errorMessage = ""
-                                infoHint = ""
-                                scanning = false
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88)) {
-                                    manualOpen = true
-                                }
-                            } label: {
-                                Text("Manual Setup")
-                                    .font(.body.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.roundedRectangle(radius: 14))
-                            .controlSize(.large)
+                            .padding(.horizontal, 24)
+                            .frame(maxWidth: 420)
+                            .frame(maxWidth: .infinity, minHeight: upperGeo.size.height)
                         }
                     }
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // Pinned bottom action dock — stays fixed in place across Hero & QR Scanner states.
+            if !isSubmitting {
+                VStack(spacing: 10) {
+                    Button {
+                        errorMessage = ""
+                        infoHint = ""
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)) {
+                            scanning.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: scanning ? "chevron.up" : "qrcode.viewfinder")
+                                .font(AppFont.font(.body, weight: .semibold))
+                            Text(scanning ? "Hide Scanner" : "Scan QR Code")
+                                .font(.body.weight(.semibold))
+                        }
+                        .foregroundStyle(PebbleTheme.onAccent)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .controlSize(.large)
+                    .tint(PebbleTheme.accent)
+
+                    Button {
+                        errorMessage = ""
+                        infoHint = ""
+                        scanning = false
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88)) {
+                            manualOpen = true
+                        }
+                    } label: {
+                        Text("Manual Setup")
+                            .font(.body.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .controlSize(.large)
 
                     if !errorMessage.isEmpty {
                         Text(errorMessage)
                             .font(.footnote)
                             .foregroundStyle(PebbleTheme.danger)
                             .multilineTextAlignment(.center)
-                            .padding(.top, 12)
+                            .padding(.top, 4)
                     } else if !infoHint.isEmpty {
                         Text(infoHint)
                             .font(.footnote)
                             .foregroundStyle(PebbleTheme.accent)
                             .multilineTextAlignment(.center)
-                            .padding(.top, 12)
+                            .padding(.top, 4)
                     }
-
-                    Spacer(minLength: 24)
                 }
-                .padding(.horizontal, scanning ? 16 : 24)
-                .frame(maxWidth: scanning ? 512 : 420)
-                .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 24)
+                .frame(maxWidth: 420)
+                .frame(maxWidth: .infinity)
             }
         }
     }
@@ -257,19 +268,13 @@ struct PairingOnboardingView: View {
 
             ForEach(visiblePeers) { peer in
                 HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(peer.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(PebbleTheme.textPrimary)
-                            .lineLimit(1)
-                        Text("\(peer.host):\(peer.port)")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    Text(peer.displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PebbleTheme.textPrimary)
+                        .lineLimit(1)
                     Spacer(minLength: 8)
                     Button("Connect") {
-                        connectDirect(url: peer.urlString, name: peer.name)
+                        connectDiscoveredPeer(peer)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -374,17 +379,13 @@ struct PairingOnboardingView: View {
                     Section("Nearby on Local Network") {
                         ForEach(uniqueLANPeers) { peer in
                             HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(peer.name)
-                                        .font(.body.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Text("\(peer.host):\(peer.port)")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text(peer.displayName)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
                                 Spacer()
                                 Button("Connect") {
-                                    connectDirect(url: peer.urlString, name: peer.name)
+                                    connectDiscoveredPeer(peer)
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
@@ -605,6 +606,14 @@ struct PairingOnboardingView: View {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private func connectDiscoveredPeer(_ peer: FastLANDiscoveredPeer) {
+        client.connectToDiscoveredPeer(peer)
+        if !isGate {
+            dismiss()
+        }
+        onConnected?()
     }
 
     private func connectDirect(url: String, name: String? = nil, token: String? = nil) {

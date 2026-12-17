@@ -613,8 +613,7 @@ private fun EmptyOnboardingHero(
                 error = lanError,
                 onRescan = { state.lanDiscovery.startScan() },
                 onConnectHost = { host ->
-                    state.lanDiscovery.stopScan()
-                    state.addAndSelectHost(host.displayName, host.url)
+                    state.connectToDiscoveredLanHost(host)
                 },
             )
 
@@ -774,21 +773,13 @@ private fun NearbyLanHostsCard(
                     }
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.Center,
                     ) {
                         Text(
                             text = found.displayName,
                             color = p.text,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = found.url,
-                            color = p.mute,
-                            fontSize = 11.sp,
-                            fontFamily = MonoFont,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

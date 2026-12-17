@@ -393,15 +393,25 @@ class RemoteAppState(
             showToast("Please enter a valid host address")
             return
         }
+        val cleanName = cleanDeviceLabel(name.trim().ifBlank { hostDisplayLabel(normalized) })
         savedHosts = storage.upsertHost(
             SavedHost(
                 id = UUID.randomUUID().toString(),
-                name = name.trim().ifBlank { hostDisplayLabel(normalized) },
+                name = cleanName,
                 url = normalized,
                 addedAt = System.currentTimeMillis(),
             ),
         )
-        updateHostUrl(normalized, displayName = name.trim().takeIf { it.isNotBlank() })
+        updateHostUrl(normalized, displayName = cleanName)
+    }
+
+    fun connectToDiscoveredLanHost(host: DiscoveredLanHost) {
+        lanDiscovery.stopScan()
+        val cleanName = host.displayName
+        scope.launch {
+            val bestUrl = client.raceHealthyDesktopEndpoint(host.candidateUrls) ?: host.url
+            addAndSelectHost(cleanName, bestUrl)
+        }
     }
 
     fun selectSavedHost(host: SavedHost) {
