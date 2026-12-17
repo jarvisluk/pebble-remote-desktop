@@ -27,7 +27,7 @@ enum Variant {
     case tinted
 }
 
-/// Exact canonical Pebble mascot geometry shared with Pebble-Bot.
+/// Exact canonical Pebble mascot geometry shared with Pebble-Bot & PebbleKit.
 struct PebbleSpec {
     static let n = 4
     static let circ: CGFloat = 49.0
@@ -88,19 +88,6 @@ struct PebbleSpec {
         }
         path.closeSubpath()
         return path
-    }
-
-    static func bodySVGPathD() -> String {
-        let V = polygonVertices()
-        func fmt(_ p: CGPoint) -> String { String(format: "%.2f %.2f", Double(p.x), Double(p.y)) }
-        var d = ""
-        for i in 0..<V.count {
-            let P = V[(i - 1 + V.count) % V.count]
-            let v = V[i]
-            let N = V[(i + 1) % V.count]
-            d += (i == 0 ? "M" : "L") + fmt(cut(v, P, corner)) + "Q" + fmt(v) + " " + fmt(cut(v, N, corner))
-        }
-        return d + "Z"
     }
 }
 
@@ -177,6 +164,7 @@ func drawBackground(ctx: CGContext, rect: CGRect, variant: Variant) {
     }
 }
 
+/// Draws the Cobalt Sky Stone Pebble head (Pebble Remote Desktop palette).
 func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Variant) {
     let scale = size / 100.0
     ctx.saveGState()
@@ -194,10 +182,10 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
         ctx.setShadow(
             offset: CGSize(width: 2.0 * scale, height: -4.2 * scale),
             blur: 9.5 * scale,
-            color: RGB(hex: 0x000000, alpha: variant == .light ? 0.28 : 0.36).cgColor
+            color: RGB(hex: 0x000000, alpha: variant == .light ? 0.26 : 0.36).cgColor
         )
         ctx.addPath(bodyPath)
-        ctx.setFillColor(RGB(hex: 0x7AAA98).cgColor)
+        ctx.setFillColor(RGB(hex: variant == .light ? 0x5A8EC8 : 0x7CB0E4).cgColor)
         ctx.fillPath()
         ctx.restoreGState()
     } else {
@@ -212,7 +200,7 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
         ctx.restoreGState()
     }
 
-    // Body fill
+    // Body fill — Cobalt Sky Stone (#5A8EC8 Light / #7CB0E4 Dark)
     ctx.saveGState()
     ctx.translateBy(x: 50, y: 50)
     ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
@@ -224,7 +212,7 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
     case .light:
         drawLinearGradient(
             ctx: ctx,
-            colors: [RGB(hex: 0x86B9A6).cgColor, RGB(hex: 0x7AAA98).cgColor, RGB(hex: 0x6A9B89).cgColor],
+            colors: [RGB(hex: 0x72A6DF).cgColor, RGB(hex: 0x5A8EC8).cgColor, RGB(hex: 0x487AB5).cgColor],
             locations: [0.0, 0.55, 1.0],
             start: CGPoint(x: 15, y: 12),
             end: CGPoint(x: 85, y: 88)
@@ -232,7 +220,7 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
     case .dark:
         drawLinearGradient(
             ctx: ctx,
-            colors: [RGB(hex: 0x88BBA8).cgColor, RGB(hex: 0x7AAA98).cgColor, RGB(hex: 0x669785).cgColor],
+            colors: [RGB(hex: 0x92C4F4).cgColor, RGB(hex: 0x7CB0E4).cgColor, RGB(hex: 0x6296CC).cgColor],
             locations: [0.0, 0.55, 1.0],
             start: CGPoint(x: 15, y: 12),
             end: CGPoint(x: 85, y: 88)
@@ -248,7 +236,7 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
     }
     ctx.restoreGState()
 
-    // Signature tilted capsule eyes
+    // Signature tilted capsule eyes (#1C1917)
     let eyeCxs = [
         PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0,
         PebbleSpec.eyeEx + PebbleSpec.eyeGap / 2.0,
@@ -267,9 +255,9 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
         ctx.addPath(eyePath)
         switch variant {
         case .light:
-            ctx.setFillColor(RGB(hex: 0x1C140E, alpha: 0.92).cgColor)
+            ctx.setFillColor(RGB(hex: 0x1C1917, alpha: 0.94).cgColor)
         case .dark:
-            ctx.setFillColor(RGB(hex: 0x14100D, alpha: 0.94).cgColor)
+            ctx.setFillColor(RGB(hex: 0x1C1917, alpha: 0.96).cgColor)
         case .tinted:
             ctx.setFillColor(RGB(hex: 0x171717).cgColor)
         }
@@ -280,17 +268,9 @@ func drawPebbleHead(ctx: CGContext, center: CGPoint, size: CGFloat, variant: Var
     ctx.restoreGState()
 }
 
-/// Variant 3: Pure minimal glass screen backing at upper-right + bold Pebble at bottom-left.
-/// - Light mode: crisp white card -> dark obsidian glass screen
-/// - Dark mode: deep dark card -> bright white screen
-func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
-    let (rep, ctx) = makeBitmapContext(size: size)
-    let s = CGFloat(size)
-    let u = s / 1024.0
-    let rect = CGRect(x: 0, y: 0, width: s, height: s)
-
-    drawBackground(ctx: ctx, rect: rect, variant: variant)
-
+/// Draws the foreground artwork (minimal desktop screen + Cobalt Sky Stone Pebble)
+/// inside a 1024x1024 virtual coordinate space.
+func drawArtwork(ctx: CGContext, u: CGFloat, variant: Variant) {
     // Back layer: Pure minimal rounded desktop screen (upper-right)
     let frameRect = CGRect(x: 200 * u, y: 138 * u, width: 712 * u, height: 538 * u)
     let framePath = CGPath(roundedRect: frameRect, cornerWidth: 88 * u, cornerHeight: 88 * u, transform: nil)
@@ -310,9 +290,8 @@ func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
     ctx.addPath(framePath)
     switch variant {
     case .light:
-        ctx.setFillColor(RGB(hex: 0x171A19).cgColor)
+        ctx.setFillColor(RGB(hex: 0x16191D).cgColor)
     case .dark:
-        // Bright white bezel in Dark Mode
         ctx.setFillColor(RGB(hex: 0xE6E5E1).cgColor)
     case .tinted:
         ctx.setFillColor(RGB(hex: 0x9C9C9C).cgColor)
@@ -329,13 +308,12 @@ func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
     case .light:
         drawRadialGradient(
             ctx: ctx,
-            colors: [RGB(hex: 0x24352F).cgColor, RGB(hex: 0x111514).cgColor],
+            colors: [RGB(hex: 0x203142).cgColor, RGB(hex: 0x101419).cgColor],
             locations: [0.0, 1.0],
             center: CGPoint(x: screenRect.minX + screenRect.width * 0.70, y: screenRect.minY + screenRect.height * 0.32),
             radius: screenRect.width * 0.78
         )
     case .dark:
-        // Crisp bright white screen in Dark Mode
         drawLinearGradient(
             ctx: ctx,
             colors: [RGB(hex: 0xFFFFFF).cgColor, RGB(hex: 0xF3F2EE).cgColor],
@@ -353,7 +331,7 @@ func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
     let barPath = CGPath(roundedRect: barRect, cornerWidth: 11 * u, cornerHeight: 11 * u, transform: nil)
     switch variant {
     case .light:
-        ctx.setFillColor(RGB(hex: 0x7AAA98, alpha: 0.58).cgColor)
+        ctx.setFillColor(RGB(hex: 0x7CB0E4, alpha: 0.62).cgColor)
     case .dark:
         ctx.setFillColor(RGB(hex: 0x1C1917, alpha: 0.16).cgColor)
     case .tinted:
@@ -366,9 +344,9 @@ func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
     let dotR = 14 * u
     switch variant {
     case .light:
-        ctx.setFillColor(RGB(hex: 0x7AAA98, alpha: 0.85).cgColor)
+        ctx.setFillColor(RGB(hex: 0x7CB0E4, alpha: 0.90).cgColor)
     case .dark:
-        ctx.setFillColor(RGB(hex: 0x7AAA98, alpha: 0.92).cgColor)
+        ctx.setFillColor(RGB(hex: 0x5A8EC8, alpha: 0.95).cgColor)
     case .tinted:
         ctx.setFillColor(RGB(hex: 0xE4E4E4, alpha: 0.80).cgColor)
     }
@@ -396,7 +374,140 @@ func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
         size: 610 * u,
         variant: variant
     )
+}
 
+func renderRemoteDesktopIcon(size: Int, variant: Variant) -> NSBitmapImageRep {
+    let (rep, ctx) = makeBitmapContext(size: size)
+    let s = CGFloat(size)
+    let u = s / 1024.0
+    let rect = CGRect(x: 0, y: 0, width: s, height: s)
+
+    drawBackground(ctx: ctx, rect: rect, variant: variant)
+    drawArtwork(ctx: ctx, u: u, variant: variant)
+
+    return rep
+}
+
+/// Android Adaptive Icon Background (1024x1024 solid crisp white, unified with Pebble-Bot).
+func renderAndroidBackground(size: Int) -> NSBitmapImageRep {
+    let (rep, ctx) = makeBitmapContext(size: size)
+    let s = CGFloat(size)
+    ctx.setFillColor(RGB(hex: 0xFFFFFF).cgColor)
+    ctx.fill(CGRect(x: 0, y: 0, width: s, height: s))
+    return rep
+}
+
+/// Android Adaptive Icon Foreground (1024x1024 transparent PNG).
+/// Artwork is optically centered and scaled inside Android's 66/108 (~61%) circular safe zone
+/// so it never clips on HyperOS, Pixel Circle, Squircle, or Rounded-Square masks.
+func renderAndroidForeground(size: Int) -> NSBitmapImageRep {
+    let (rep, ctx) = makeBitmapContext(size: size)
+    let s = CGFloat(size)
+
+    // In 1024-unit virtual artwork space:
+    //   Screen spans x: 200..912, y: 138..676
+    //   Pebble (center 348, 646, size 610) spans approx x: 85..611, y: 383..909
+    //   Combined bounding box: x: 85..912 (w=827, cx=498.5), y: 138..909 (h=771, cy=523.5)
+    // Scale 0.64 places combined bbox into ~529x493px centered at (512, 512),
+    // keeping all corners comfortably inside the 66/108 (625px diameter) safe circle.
+    let safeScale: CGFloat = 0.62
+    let artworkCenter = CGPoint(x: 498.5, y: 523.5)
+    let u = s / 1024.0
+
+    ctx.saveGState()
+    ctx.translateBy(x: s * 0.5, y: s * 0.5)
+    ctx.scaleBy(x: safeScale, y: safeScale)
+    ctx.translateBy(x: -artworkCenter.x * u, y: -artworkCenter.y * u)
+    drawArtwork(ctx: ctx, u: u, variant: .light)
+    ctx.restoreGState()
+
+    return rep
+}
+
+/// Android 13+ Monochrome Themed Icon (1024x1024 transparent PNG, pure white silhouette)
+/// centered inside the same 66/108 adaptive safe zone.
+func renderAndroidMonochrome(size: Int) -> NSBitmapImageRep {
+    let (rep, ctx) = makeBitmapContext(size: size)
+    let s = CGFloat(size)
+    let u = s / 1024.0
+    let safeScale: CGFloat = 0.62
+    let artworkCenter = CGPoint(x: 498.5, y: 523.5)
+
+    ctx.saveGState()
+    ctx.translateBy(x: s * 0.5, y: s * 0.5)
+    ctx.scaleBy(x: safeScale, y: safeScale)
+    ctx.translateBy(x: -artworkCenter.x * u, y: -artworkCenter.y * u)
+
+    // Screen outline frame (white stroke)
+    let frameRect = CGRect(x: 218 * u, y: 156 * u, width: 676 * u, height: 502 * u)
+    let framePath = CGPath(roundedRect: frameRect, cornerWidth: 74 * u, cornerHeight: 74 * u, transform: nil)
+    ctx.addPath(framePath)
+    ctx.setStrokeColor(RGB(hex: 0xFFFFFF).cgColor)
+    ctx.setLineWidth(44 * u)
+    ctx.strokePath()
+
+    // Subtle status dot inside screen
+    let dotCenter = CGPoint(x: 806 * u, y: 235 * u)
+    let dotR = 20 * u
+    ctx.setFillColor(RGB(hex: 0xFFFFFF).cgColor)
+    ctx.fillEllipse(in: CGRect(x: dotCenter.x - dotR, y: dotCenter.y - dotR, width: dotR * 2, height: dotR * 2))
+
+    // Cut out halo around Pebble so it cleanly separates from the screen outline
+    let pebbleCenter = CGPoint(x: 348 * u, y: 646 * u)
+    let pebbleSize = 610 * u
+    let scale = pebbleSize / 100.0
+    let bodyPath = PebbleSpec.bodyCGPath()
+
+    ctx.saveGState()
+    ctx.translateBy(x: pebbleCenter.x - 50.0 * scale, y: pebbleCenter.y - 50.0 * scale)
+    ctx.scaleBy(x: scale, y: scale)
+
+    // Clear stroke halo
+    ctx.saveGState()
+    ctx.setBlendMode(.clear)
+    ctx.translateBy(x: 50, y: 50)
+    ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
+    ctx.translateBy(x: -50, y: -50)
+    ctx.addPath(bodyPath)
+    ctx.setLineWidth(12.0)
+    ctx.strokePath()
+    ctx.addPath(bodyPath)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    // Solid white Pebble body
+    ctx.saveGState()
+    ctx.translateBy(x: 50, y: 50)
+    ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
+    ctx.translateBy(x: -50, y: -50)
+    ctx.addPath(bodyPath)
+    ctx.setFillColor(RGB(hex: 0xFFFFFF).cgColor)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    // Cut out signature tilted capsule eyes
+    ctx.setBlendMode(.clear)
+    let eyeCxs = [
+        PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0,
+        PebbleSpec.eyeEx + PebbleSpec.eyeGap / 2.0,
+    ]
+    let w = PebbleSpec.eyeW * 2.0
+    let h = PebbleSpec.eyeH * 2.0
+    let rx = min(PebbleSpec.eyeW, PebbleSpec.eyeH)
+    for cx in eyeCxs {
+        ctx.saveGState()
+        ctx.translateBy(x: cx, y: PebbleSpec.eyeEy)
+        ctx.rotate(by: PebbleSpec.eyeLeanDeg * .pi / 180.0)
+        ctx.translateBy(x: -cx, y: -PebbleSpec.eyeEy)
+        let eyeRect = CGRect(x: cx - PebbleSpec.eyeW, y: PebbleSpec.eyeEy - PebbleSpec.eyeH, width: w, height: h)
+        let eyePath = CGPath(roundedRect: eyeRect, cornerWidth: rx, cornerHeight: rx, transform: nil)
+        ctx.addPath(eyePath)
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
+
+    ctx.restoreGState()
+    ctx.restoreGState()
     return rep
 }
 
@@ -437,79 +548,16 @@ func savePNG(_ rep: NSBitmapImageRep, to path: String, stripAlpha: Bool = false)
     try data.write(to: url)
 }
 
-func writeAndroidVectorForeground(to path: String) throws {
-    let bodyD = PebbleSpec.bodySVGPathD()
-    let xml = """
-    <?xml version="1.0" encoding="utf-8"?>
-    <vector xmlns:android="http://schemas.android.com/apk/res/android"
-        android:width="108dp"
-        android:height="108dp"
-        android:viewportWidth="108"
-        android:viewportHeight="108">
-
-        <!-- Back layer: Crisp white screen on dark adaptive icon background -->
-        <path
-            android:fillColor="#E6E5E1"
-            android:pathData="M34,22 L82,22 C86.4,22 90,25.6 90,30 L90,58 C90,62.4 86.4,66 82,66 L34,66 C29.6,66 26,62.4 26,58 L26,30 C26,25.6 29.6,22 34,22 Z" />
-
-        <path
-            android:fillColor="#FFFFFF"
-            android:pathData="M35,25 L81,25 C83.8,25 86,27.2 86,30 L86,58 C86,60.8 83.8,63 81,63 L35,63 C32.2,63 30,60.8 30,58 L30,30 C30,27.2 32.2,25 35,25 Z" />
-
-        <!-- Subtle menu pill & dock on white screen -->
-        <path
-            android:fillColor="#261C1917"
-            android:pathData="M35,29 L47,29 C47.6,29 48,29.4 48,30 C48,30.6 47.6,31 47,31 L35,31 C34.4,31 34,30.6 34,30 C34,29.4 34.4,29 35,29 Z" />
-        <path
-            android:fillColor="#7AAA98"
-            android:pathData="M80,29 A1.5,1.5 0 1,0 80,32 A1.5,1.5 0 1,0 80,29 Z" />
-        <path
-            android:fillColor="#201C1917"
-            android:pathData="M56,57 L79,57 C79.8,57 80.5,57.7 80.5,58.5 C80.5,59.3 79.8,60 79,60 L56,60 C55.2,60 54.5,59.3 54.5,58.5 C54.5,57.7 55.2,57 56,57 Z" />
-
-        <!-- Front layer: Oversized canonical Pebble mascot head at bottom-left -->
-        <group
-            android:translateX="15"
-            android:translateY="34"
-            android:scaleX="0.52"
-            android:scaleY="0.52">
-            <group
-                android:pivotX="50"
-                android:pivotY="50"
-                android:rotation="-8">
-                <path
-                    android:fillColor="#7AAA98"
-                    android:pathData="\(bodyD)" />
-            </group>
-            <group
-                android:pivotX="45"
-                android:pivotY="46"
-                android:rotation="-14">
-                <path
-                    android:fillColor="#1C140E"
-                    android:pathData="M45,36.5 C47.76,36.5 50,38.74 50,41.5 L50,50.5 C50,53.26 47.76,55.5 45,55.5 C42.24,55.5 40,53.26 40,50.5 L40,41.5 C40,38.74 42.24,36.5 45,36.5 Z" />
-            </group>
-            <group
-                android:pivotX="64"
-                android:pivotY="46"
-                android:rotation="-14">
-                <path
-                    android:fillColor="#1C140E"
-                    android:pathData="M64,36.5 C66.76,36.5 69,38.74 69,41.5 L69,50.5 C69,53.26 66.76,55.5 64,55.5 C61.24,55.5 59,53.26 59,50.5 L59,41.5 C59,38.74 61.24,36.5 64,36.5 Z" />
-            </group>
-        </group>
-    </vector>
-    """
-    try xml.write(toFile: path, atomically: true, encoding: .utf8)
-}
-
 let root = FileManager.default.currentDirectoryPath
 let appleIconDir = "\(root)/apps/apple/PebbleRemoteDesktop/Assets.xcassets/AppIcon.appiconset"
-let androidFgPath = "\(root)/apps/android/app/src/main/res/drawable/ic_launcher_foreground.xml"
+let androidNodpiDir = "\(root)/apps/android/app/src/main/res/drawable-nodpi"
 
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .light), to: "\(appleIconDir)/icon.png", stripAlpha: true)
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png", stripAlpha: true)
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png", stripAlpha: true)
-try writeAndroidVectorForeground(to: androidFgPath)
 
-print("Generated Variant 3 icons (Light=dark screen, Dark=white screen, Tinted + Android) successfully.")
+try savePNG(renderAndroidBackground(size: 1024), to: "\(androidNodpiDir)/ic_launcher_background_img.png")
+try savePNG(renderAndroidForeground(size: 1024), to: "\(androidNodpiDir)/ic_launcher_foreground_img.png")
+try savePNG(renderAndroidMonochrome(size: 1024), to: "\(androidNodpiDir)/ic_launcher_monochrome_img.png")
+
+print("Generated Cobalt Sky Stone icons (Apple Light/Dark/Tinted + Android 1024px Adaptive PNGs) successfully.")
