@@ -210,6 +210,10 @@ type Server struct {
 	infoCache  atomic.Pointer[cachedInfoPayload]
 	infoFlight flightGroup[[]byte]
 
+	activeStreamsMu sync.Mutex
+	activeStreams   map[uint64]context.CancelFunc
+	nextStreamID    uint64
+
 	frameCacheMu sync.RWMutex
 	frameCache   map[frameCacheKey]*cachedFrameEntry
 	frameFlight  flightGroup[[]byte]
@@ -357,6 +361,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/mesh/invites", s.handleMeshInvitesList)
 	s.mux.HandleFunc("DELETE /api/mesh/invites/{id}", s.handleMeshInviteDelete)
 	s.mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
+	s.mux.HandleFunc("POST /api/mesh/leave", s.handleMeshLeave)
 	s.mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
 	s.mux.HandleFunc("DELETE /api/mesh/peers/{id}", s.handleMeshPeerDelete)
 
@@ -384,6 +389,44 @@ func (s *Server) invalidatePermissionsCache() {
 	if s.pebbleClient != nil {
 		s.pebbleClient.InvalidateDesktopPermissionsCache("")
 	}
+}
+
+func (s *Server) registerActiveStream(cancel context.CancelFunc) uint64 {
+	s.activeStreamsMu.Lock()
+	defer s.activeStreamsMu.Unlock()
+	if s.activeStreams == nil {
+		s.activeStreams = make(map[uint64]context.CancelFunc)
+	}
+	s.nextStreamID++
+	id := s.nextStreamID
+	s.activeStreams[id] = cancel
+	return id
+}
+
+func (s *Server) unregisterActiveStream(id uint64) {
+	s.activeStreamsMu.Lock()
+	defer s.activeStreamsMu.Unlock()
+	delete(s.activeStreams, id)
+}
+
+func (s *Server) disconnectActiveStreams() int {
+	s.activeStreamsMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.activeStreams))
+	for id, fn := range s.activeStreams {
+		cancels = append(cancels, fn)
+		delete(s.activeStreams, id)
+	}
+	s.activeStreamsMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+	return len(cancels)
+}
+
+func (s *Server) clearFrameCache() {
+	s.frameCacheMu.Lock()
+	clear(s.frameCache)
+	s.frameCacheMu.Unlock()
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {

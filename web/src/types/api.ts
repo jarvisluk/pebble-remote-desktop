@@ -86,6 +86,15 @@ export interface MeshBootstrap {
   peers: MeshPeer[];
 }
 
+export interface MeshLeaveResponse {
+  ok: boolean;
+  scope: 'network' | 'self';
+  clearedPeers: number;
+  clearedInvites: number;
+  disconnectedStreams: number;
+  leftAt: string;
+}
+
 export interface VaultStatus {
   unlocked?: boolean;
   totalItems?: number;

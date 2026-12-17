@@ -217,6 +217,7 @@ class RemoteAppState(
     var meshPeersError by mutableStateOf<String?>(null)
         private set
     var revokingPeerIds by mutableStateOf<Set<String>>(emptySet())
+    var isLeavingNetwork by mutableStateOf(false)
         private set
     var connectingPeerId by mutableStateOf<String?>(null)
         private set
@@ -1328,6 +1329,38 @@ class RemoteAppState(
                 showToast("移除失败: ${e.message}")
             } finally {
                 revokingPeerIds = revokingPeerIds - id
+            }
+        }
+    }
+
+    fun leaveNetwork() {
+        if (isLeavingNetwork) return
+        scope.launch {
+            isLeavingNetwork = true
+            try {
+                val activeUrl = hostUrl.trim()
+                if (activeUrl.isNotBlank()) {
+                    runCatching { client.leaveMeshNetwork(activeUrl) }
+                }
+                exitDesktopSession()
+                storage.clearNetworkCredentials()
+                hostUrl = ""
+                savedHosts = emptyList()
+                hostInfo = null
+                displays = emptyList()
+                meshPeers = emptyList()
+                vaultItems = emptyList()
+                auditEvents = emptyList()
+                previewFrames.clear()
+                activeDesktopTarget = null
+                activeComputerName = null
+                hostError = null
+                meshPeersError = null
+                peerSwitchStatusMessage = null
+                clearAuthError()
+                showToast("Left network")
+            } finally {
+                isLeavingNetwork = false
             }
         }
     }
