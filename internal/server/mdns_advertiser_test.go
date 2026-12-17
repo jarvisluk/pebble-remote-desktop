@@ -23,8 +23,8 @@ func TestIsLoopbackListenAddr(t *testing.T) {
 		{"192.168.31.86:7890", false},
 	}
 	for _, tc := range cases {
-		if got := isLoopbackListenAddr(tc.addr); got != tc.want {
-			t.Fatalf("isLoopbackListenAddr(%q) = %v, want %v", tc.addr, got, tc.want)
+		if got := mesh.IsLoopbackListenAddr(tc.addr); got != tc.want {
+			t.Fatalf("mesh.IsLoopbackListenAddr(%q) = %v, want %v", tc.addr, got, tc.want)
 		}
 	}
 }
@@ -46,8 +46,8 @@ func TestCleanLANHostname(t *testing.T) {
 		{"", ""},
 	}
 	for _, tc := range cases {
-		if got := cleanLANHostname(tc.in); got != tc.want {
-			t.Fatalf("cleanLANHostname(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := mesh.CleanDisplayHostname(tc.in); got != tc.want {
+			t.Fatalf("mesh.CleanDisplayHostname(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
@@ -80,110 +80,21 @@ func TestBuildLANServiceInfoAndMDNSRoundTrip(t *testing.T) {
 	}
 
 	info.IPs = []net.IP{net.ParseIP("192.168.31.86")}
-	pkt, err := buildMDNSResponsePacketFast(info, 120)
+	pkt, err := mesh.BuildMDNSResponsePacketForService(info, mesh.MDNSRemoteDesktopServiceType, 120)
 	if err != nil {
-		t.Fatalf("buildMDNSResponsePacketFast failed: %v", err)
+		t.Fatalf("BuildMDNSResponsePacketForService failed: %v", err)
 	}
 
-	// Must be 100% wire-compatible with upstream pebble-kit parser.
-	kitPeers, ok := mesh.ParseMDNSResponsePacket(pkt, nil)
-	if !ok || len(kitPeers) != 1 {
-		t.Fatalf("mesh.ParseMDNSResponsePacket failed: ok=%v len=%d", ok, len(kitPeers))
-	}
-	if kitPeers[0].HTTPPort != 7890 || kitPeers[0].Name != "Junrongs-Mac-mini" || kitPeers[0].Service != AppName {
-		t.Fatalf("unexpected kit parsed peer: %+v", kitPeers[0])
-	}
-
-	// Must also parse cleanly with our fast-path parser.
-	fastPeers, ok := parseMDNSResponseFast(pkt, nil)
-	if !ok || len(fastPeers) != 1 {
-		t.Fatalf("parseMDNSResponseFast failed: ok=%v len=%d", ok, len(fastPeers))
-	}
-	if fastPeers[0].HTTPPort != 7890 || fastPeers[0].Name != "Junrongs-Mac-mini" ||
-		fastPeers[0].Service != AppName || len(fastPeers[0].Addrs) != 1 || fastPeers[0].Addrs[0] != "192.168.31.86:7890" {
-		t.Fatalf("unexpected fast parsed peer: %+v", fastPeers[0])
-	}
-}
-
-func TestMDNSPacketCacheHitAndInvalidation(t *testing.T) {
-	s := New(Config{
-		Version:    "0.2.0",
-		NodeID:     "30c02bfeee01",
-		Hostname:   "Junrongs-Mac-mini.local",
-		ListenAddr: "[::]:7890",
+	kitPeers, ok := mesh.ParseMDNSResponsePacketForServices(pkt, nil, []string{
+		mesh.MDNSRemoteDesktopServiceType,
+		mesh.MDNSDesktopLegacyServiceType,
 	})
-	info, _ := s.buildLANServiceInfo()
-	info.IPs = []net.IP{net.ParseIP("192.168.31.86")}
-
-	var cache mdnsPacketCache
-	p1, err := cache.Get(info, 120)
-	if err != nil {
-		t.Fatal(err)
+	if !ok || len(kitPeers) != 1 {
+		t.Fatalf("mesh.ParseMDNSResponsePacketForServices failed: ok=%v len=%d", ok, len(kitPeers))
 	}
-	p2, err := cache.Get(info, 120)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if &p1[0] != &p2[0] {
-		t.Fatal("expected identical cached backing slice on unchanged state")
-	}
-
-	// Mutating MeshPeers must invalidate cache.
-	info.MeshPeers = 3
-	p3, err := cache.Get(info, 120)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if &p1[0] == &p3[0] {
-		t.Fatal("expected cache invalidation when MeshPeers changed")
-	}
-}
-
-func TestMatchMDNSQueryFast(t *testing.T) {
-	qRemote, err := mesh.BuildMDNSQueryPacket(mesh.MDNSRemoteDesktopServiceType)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if matched, wantsUnicast, _ := matchMDNSQueryFast(qRemote, canonicalMDNSServiceType); !matched || wantsUnicast {
-		t.Fatalf("expected PTR query for _pebble-remote._tcp.local. to match multicast, got matched=%v unicast=%v", matched, wantsUnicast)
-	}
-
-	// Set QU (unicast response) bit on question class and non-zero txID.
-	qUnicast := append([]byte(nil), qRemote...)
-	qUnicast[0], qUnicast[1] = 0x12, 0x34
-	qUnicast[len(qUnicast)-2] |= 0x80
-	if matched, wantsUnicast, txID := matchMDNSQueryFast(qUnicast, canonicalMDNSServiceType); !matched || !wantsUnicast || txID != 0x1234 {
-		t.Fatalf("expected unicast match txID=0x1234, got matched=%v unicast=%v txID=0x%x", matched, wantsUnicast, txID)
-	}
-
-	// Bot-hub _pebble._tcp.local. query must NOT match remote-desktop advertiser.
-	qBotHub, err := mesh.BuildMDNSQueryPacket(mesh.MDNSServiceType)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if matched, _, _ := matchMDNSQueryFast(qBotHub, canonicalMDNSServiceType); matched {
-		t.Fatal("expected _pebble._tcp.local. query NOT to match _pebble-remote._tcp.local.")
-	}
-
-	// Unrelated AirPlay query must NOT match.
-	qAirPlay, err := mesh.BuildMDNSQueryPacket("_airplay._tcp.local.")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if matched, _, _ := matchMDNSQueryFast(qAirPlay, canonicalMDNSServiceType); matched {
-		t.Fatal("expected _airplay._tcp.local. query NOT to match")
-	}
-
-	// Response packets (QR=1) must NOT match as queries.
-	s := New(Config{Version: "0.2.0", NodeID: "30c02bfeee01", Hostname: "predator", ListenAddr: ":7890"})
-	info, _ := s.buildLANServiceInfo()
-	info.IPs = []net.IP{net.ParseIP("192.168.31.13")}
-	respPkt, err := buildMDNSResponsePacketFast(info, 120)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if matched, _, _ := matchMDNSQueryFast(respPkt, canonicalMDNSServiceType); matched {
-		t.Fatal("expected mDNS response packet NOT to match as a query")
+	if kitPeers[0].HTTPPort != 7890 || kitPeers[0].Name != "Junrongs-Mac-mini" || kitPeers[0].Service != AppName ||
+		len(kitPeers[0].Addrs) != 1 || kitPeers[0].Addrs[0] != "192.168.31.86:7890" {
+		t.Fatalf("unexpected kit parsed peer: %+v", kitPeers[0])
 	}
 }
 
@@ -241,7 +152,7 @@ func TestDeduplicateLANPeers(t *testing.T) {
 		},
 	}
 
-	got := deduplicateLANPeers(input)
+	got := mesh.DeduplicateRemoteDesktopLANPeers(input)
 	if len(got) != 2 {
 		t.Fatalf("expected 2 deduplicated remote-desktop peers, got %d: %+v", len(got), got)
 	}
@@ -264,7 +175,7 @@ func TestBuildNativeDNSSDArgsIsolation(t *testing.T) {
 	if !ok {
 		t.Fatal("buildLANServiceInfo failed")
 	}
-	args, sig, ok := buildNativeDNSSDArgs(info)
+	args, sig, ok := mesh.BuildNativeDNSSDArgs(info, mesh.MDNSRemoteDesktopServiceType)
 	if !ok || sig == "" {
 		t.Fatal("expected valid native dns-sd args")
 	}

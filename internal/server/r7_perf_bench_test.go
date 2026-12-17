@@ -165,17 +165,21 @@ func TestR7CookieValueFast(t *testing.T) {
 	}
 }
 
-func TestR7ParseSpeedtestBytes(t *testing.T) {
-	rPing := httptest.NewRequest(http.MethodGet, "/api/speedtest?ping=1&bytes=4096", nil)
-	if got := parseSpeedtestBytes(rPing); got != 0 {
-		t.Fatalf("ping=1 got %d, want 0", got)
+func TestR7HandleSpeedtestGetBytes(t *testing.T) {
+	srv := New(Config{NodeID: "node-r7-st"})
+	recPing := httptest.NewRecorder()
+	srv.handleSpeedtestGet(recPing, httptest.NewRequest(http.MethodGet, "/api/debug/speedtest?ping=1&bytes=4096", nil))
+	if recPing.Code != http.StatusOK || !strings.Contains(recPing.Body.String(), `"ok":true`) {
+		t.Fatalf("ping=1 got status=%d body=%s", recPing.Code, recPing.Body.String())
 	}
-	rBytes := httptest.NewRequest(http.MethodGet, "/api/speedtest?bytes=2048", nil)
-	if got := parseSpeedtestBytes(rBytes); got != 2048 {
-		t.Fatalf("bytes=2048 got %d, want 2048", got)
+	recBytes := httptest.NewRecorder()
+	srv.handleSpeedtestGet(recBytes, httptest.NewRequest(http.MethodGet, "/api/debug/speedtest?bytes=2048", nil))
+	if recBytes.Code != http.StatusOK || recBytes.Body.Len() != 2048 {
+		t.Fatalf("bytes=2048 got status=%d len=%d, want 2048", recBytes.Code, recBytes.Body.Len())
 	}
-	rDefault := httptest.NewRequest(http.MethodGet, "/api/speedtest", nil)
-	if got := parseSpeedtestBytes(rDefault); got != defaultSpeedtestBytes {
-		t.Fatalf("default got %d, want %d", got, defaultSpeedtestBytes)
+	recDefault := httptest.NewRecorder()
+	srv.handleSpeedtestGet(recDefault, httptest.NewRequest(http.MethodGet, "/api/debug/speedtest", nil))
+	if recDefault.Code != http.StatusOK || recDefault.Body.Len() != defaultSpeedtestBytes {
+		t.Fatalf("default got status=%d len=%d, want %d", recDefault.Code, recDefault.Body.Len(), defaultSpeedtestBytes)
 	}
 }
