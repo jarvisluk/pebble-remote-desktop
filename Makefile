@@ -17,8 +17,9 @@ IOS_DERIVED := $(DIST_DIR)/ios-derived
 MACOS_DERIVED := $(DIST_DIR)/macos-derived
 IOS_DEVICE ?=
 GO_LDFLAGS ?= -s -w -X main.version=$(VERSION)
+AUTO_RELEASE_THRESHOLD ?= 30
 
-.PHONY: build web desktop-wails app macos-native vet test check-arch check-i18n check-web check-native check-ui clean ios-install ios-archive ios-export ios-testflight android-apk
+.PHONY: build web desktop-wails app macos-native vet test check-arch check-i18n check-web check-native check-ui clean ios-install ios-archive ios-export ios-testflight android-apk version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
 
 build:
 	@mkdir -p $(DIST_DIR)
@@ -127,3 +128,40 @@ ios-testflight:
 
 android-apk:
 	cd apps/android && ./gradlew assembleDebug
+
+version:
+	python3 scripts/version.py show
+
+version-check:
+	python3 scripts/version.py check
+
+version-sync:
+	python3 scripts/version.py sync
+
+version-plan:
+	python3 scripts/version.py plan --auto-release-threshold "$(AUTO_RELEASE_THRESHOLD)"
+
+bump:
+	python3 scripts/version.py bump "$(or $(BUMP),patch)" $(BUMP_ARGS)
+
+release-prepare:
+	@if [ -z "$(BUMP)" ]; then \
+		echo "Usage: make release-prepare BUMP=<patch|minor|major|alpha|beta|rc|build|current|X.Y.Z[-pre]>" >&2; \
+		exit 1; \
+	fi
+	./scripts/release/prepare.sh "$(BUMP)" $(RELEASE_ARGS)
+
+release-desktop:
+	./scripts/release/build-desktop.sh
+
+release-android:
+	./scripts/release/package-android.sh
+
+release-ios:
+	./scripts/release/archive-ios.sh
+
+release-ios-ipa:
+	./scripts/release/package-ios.sh
+
+release-checksums:
+	./scripts/release/checksums.sh

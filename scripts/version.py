@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import plistlib
 import re
 import subprocess
 import sys
@@ -17,7 +18,9 @@ SEMVER_RE = re.compile(
 )
 PRERELEASE_CHANNEL_RE = re.compile(r"^(alpha|beta|rc)\.([1-9]\d*|0)$")
 CHANNEL_ORDER = {"alpha": 1, "beta": 2, "rc": 3}
-CONVENTIONAL_HEADER_RE = re.compile(r"^(?P<type>[A-Za-z]+)(?:\((?P<scope>[^)]+)\))?(?P<bang>!)?:\s*(?P<desc>.+)$")
+CONVENTIONAL_HEADER_RE = re.compile(
+    r"^(?P<type>[A-Za-z]+)(?:\((?P<scope>[^)]+)\))?(?P<bang>!)?:\s*(?P<desc>.+)$"
+)
 RELEASE_COMMIT_RE = re.compile(
     r"^chore\(release\):\s*(?P<tag>v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?:\s|\(|$)"
 )
@@ -49,6 +52,20 @@ TYPE_TO_SECTION = {
 
 
 @dataclass(frozen=True)
+class CompatSpec:
+    min_peer_version: str
+    min_node_version: str
+    min_client_version: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "minPeerVersion": self.min_peer_version,
+            "minNodeVersion": self.min_node_version,
+            "minClientVersion": self.min_client_version,
+        }
+
+
+@dataclass(frozen=True)
 class VersionState:
     version: str
     build: int
@@ -56,6 +73,7 @@ class VersionState:
     minor: int
     patch: int
     prerelease: str | None
+    compat: CompatSpec | None = None
 
     @property
     def base(self) -> str:
@@ -69,14 +87,27 @@ class VersionState:
     def is_prerelease(self) -> bool:
         return bool(self.prerelease)
 
+    @property
+    def effective_compat(self) -> CompatSpec:
+        if self.compat is not None:
+            return self.compat
+        return CompatSpec(
+            min_peer_version=self.version,
+            min_node_version=self.version,
+            min_client_version=self.version,
+        )
+
     def to_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "version": self.version,
             "base": self.base,
             "build": self.build,
             "tag": self.tag,
             "prerelease": self.is_prerelease,
         }
+        if self.compat is not None:
+            out["compat"] = self.compat.to_dict()
+        return out
 
 
 def parse_semver(raw: str) -> tuple[int, int, int, str | None]:
@@ -124,6 +155,28 @@ def format_semver(major: int, minor: int, patch: int, pre: str | None = None) ->
     return f"{base}-{pre}" if pre else base
 
 
+def _validate_compat(raw_compat: object, version: str) -> CompatSpec:
+    if not isinstance(raw_compat, dict):
+        raise ValueError("version.json 'compat' must be a JSON object")
+    fields: dict[str, str] = {}
+    for key in ("minPeerVersion", "minNodeVersion", "minClientVersion"):
+        val = raw_compat.get(key)
+        if not isinstance(val, str):
+            raise ValueError(f"version.json compat.{key} must be a SemVer string")
+        maj, min_, pat, pre = parse_semver(val)
+        norm = format_semver(maj, min_, pat, pre)
+        if norm != val:
+            raise ValueError(f"version.json compat.{key} must not have leading 'v' or whitespace: {val!r}")
+        if compare_semver_str(norm, version) > 0:
+            raise ValueError(f"version.json compat.{key} ({norm}) must be <= version ({version})")
+        fields[key] = norm
+    return CompatSpec(
+        min_peer_version=fields["minPeerVersion"],
+        min_node_version=fields["minNodeVersion"],
+        min_client_version=fields["minClientVersion"],
+    )
+
+
 def load_version(root: Path) -> VersionState:
     vfile = root / "version.json"
     if not vfile.is_file():
@@ -141,17 +194,40 @@ def load_version(root: Path) -> VersionState:
     norm_ver = format_semver(major, minor, patch, pre)
     if norm_ver != raw_ver:
         raise ValueError(f"version.json 'version' must not have leading 'v' or whitespace: {raw_ver!r}")
-    return VersionState(version=norm_ver, build=raw_build, major=major, minor=minor, patch=patch, prerelease=pre)
+    compat: CompatSpec | None = None
+    if "compat" in data and data["compat"] is not None:
+        compat = _validate_compat(data["compat"], norm_ver)
+    return VersionState(
+        version=norm_ver,
+        build=raw_build,
+        major=major,
+        minor=minor,
+        patch=patch,
+        prerelease=pre,
+        compat=compat,
+    )
 
 
-def save_version(root: Path, version: str, build: int) -> VersionState:
+def save_version(root: Path, version: str, build: int, compat: CompatSpec | None = None) -> VersionState:
     major, minor, patch, pre = parse_semver(version)
     norm = format_semver(major, minor, patch, pre)
     if build < 1:
         raise ValueError("build must be >= 1")
     vfile = root / "version.json"
-    vfile.write_text(json.dumps({"version": norm, "build": build}, indent=2) + "\n", encoding="utf-8")
-    return VersionState(version=norm, build=build, major=major, minor=minor, patch=patch, prerelease=pre)
+    payload: dict[str, object] = {"version": norm, "build": build}
+    if compat is not None:
+        compat = _validate_compat(compat.to_dict(), norm)
+        payload["compat"] = compat.to_dict()
+    vfile.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return VersionState(
+        version=norm,
+        build=build,
+        major=major,
+        minor=minor,
+        patch=patch,
+        prerelease=pre,
+        compat=compat,
+    )
 
 
 def compute_bump(
@@ -220,6 +296,14 @@ def _write_if_changed(path: Path, new_text: str) -> bool:
     return True
 
 
+def _render_apple_xcconfig(state: VersionState) -> str:
+    return (
+        "// Managed by scripts/version.py from root version.json. Do not edit manually.\n"
+        f"MARKETING_VERSION = {state.base}\n"
+        f"CURRENT_PROJECT_VERSION = {state.build}\n"
+    )
+
+
 def _render_android_properties(state: VersionState) -> str:
     return (
         "# Managed by scripts/version.py from root version.json. Do not edit manually.\n"
@@ -228,29 +312,95 @@ def _render_android_properties(state: VersionState) -> str:
     )
 
 
+def _update_plist_text(text: str, short_ver: str, bundle_ver: str) -> str:
+    short_re = re.compile(r"(<key>CFBundleShortVersionString</key>\s*<string>)([^<]*)(</string>)")
+    build_re = re.compile(r"(<key>CFBundleVersion</key>\s*<string>)([^<]*)(</string>)")
+    if not short_re.search(text):
+        raise ValueError("CFBundleShortVersionString not found in Info.plist")
+    if not build_re.search(text):
+        raise ValueError("CFBundleVersion not found in Info.plist")
+    out = short_re.sub(rf"\g<1>{short_ver}\g<3>", text, count=1)
+    out = build_re.sub(rf"\g<1>{bundle_ver}\g<3>", out, count=1)
+    return out
+
+
 def sync_all(root: Path, state: VersionState) -> list[str]:
     changed: list[str] = []
 
-    pbx_path = root / "apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj"
-    if pbx_path.is_file():
-        pbx_txt = pbx_path.read_text(encoding="utf-8")
-        new_pbx = re.sub(
-            r"(MARKETING_VERSION\s*=\s*)[^;]+(;)",
-            rf"\g<1>{state.base}\g<2>",
-            pbx_txt,
-        )
-        new_pbx = re.sub(
-            r"(CURRENT_PROJECT_VERSION\s*=\s*)[^;]+(;)",
-            rf"\g<1>{state.build}\g<2>",
-            new_pbx,
-        )
-        if _write_if_changed(pbx_path, new_pbx):
-            changed.append("apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj")
+    proto_path = root / "internal/protocol/protocol.go"
+    if proto_path.is_file():
+        proto_text = proto_path.read_text(encoding="utf-8")
+        app_ver_re = re.compile(r'^(var AppVersion = ")([^"]*)(")$', re.MULTILINE)
+        if not app_ver_re.search(proto_text):
+            raise ValueError(f"Could not locate 'var AppVersion = ...' in {proto_path}")
+        new_proto = app_ver_re.sub(rf'\g<1>{state.version}\g<3>', proto_text, count=1)
+        if state.compat is not None:
+            for var_name, want_val in (
+                ("MinPeerVersion", state.compat.min_peer_version),
+                ("MinNodeVersion", state.compat.min_node_version),
+                ("MinClientVersion", state.compat.min_client_version),
+            ):
+                var_re = re.compile(rf'^(\s*(?:var\s+)?{var_name}\s*=\s*")([^"]*)(")$', re.MULTILINE)
+                if not var_re.search(new_proto):
+                    raise ValueError(f"Could not locate '{var_name} = ...' in {proto_path}")
+                new_proto = var_re.sub(rf'\g<1>{want_val}\g<3>', new_proto, count=1)
+        if _write_if_changed(proto_path, new_proto):
+            changed.append("internal/protocol/protocol.go")
+
+    pkg_path = root / "web/package.json"
+    if pkg_path.is_file():
+        pkg_data = json.loads(pkg_path.read_text(encoding="utf-8"))
+        if pkg_data.get("version") != state.version:
+            pkg_data["version"] = state.version
+            if _write_if_changed(pkg_path, json.dumps(pkg_data, indent=2, ensure_ascii=False) + "\n"):
+                changed.append("web/package.json")
+
+    lock_path = root / "web/package-lock.json"
+    if lock_path.is_file():
+        lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+        dirty = False
+        if lock_data.get("version") != state.version:
+            lock_data["version"] = state.version
+            dirty = True
+        root_pkg = lock_data.get("packages", {}).get("")
+        if isinstance(root_pkg, dict) and root_pkg.get("version") != state.version:
+            root_pkg["version"] = state.version
+            dirty = True
+        if dirty and _write_if_changed(lock_path, json.dumps(lock_data, indent=2, ensure_ascii=False) + "\n"):
+            changed.append("web/package-lock.json")
+
+    xcconfig_path = root / "apps/apple/Config/Version.xcconfig"
+    if xcconfig_path.is_file():
+        if _write_if_changed(xcconfig_path, _render_apple_xcconfig(state)):
+            changed.append("apps/apple/Config/Version.xcconfig")
+    else:
+        pbx_path = root / "apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj"
+        if pbx_path.is_file():
+            pbx_txt = pbx_path.read_text(encoding="utf-8")
+            new_pbx = re.sub(
+                r"(MARKETING_VERSION\s*=\s*)[^;]+(;)",
+                rf"\g<1>{state.base}\g<2>",
+                pbx_txt,
+            )
+            new_pbx = re.sub(
+                r"(CURRENT_PROJECT_VERSION\s*=\s*)[^;]+(;)",
+                rf"\g<1>{state.build}\g<2>",
+                new_pbx,
+            )
+            if _write_if_changed(pbx_path, new_pbx):
+                changed.append("apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj")
 
     if (root / "apps/android").is_dir():
         props_path = root / "apps/android/version.properties"
         if _write_if_changed(props_path, _render_android_properties(state)):
             changed.append("apps/android/version.properties")
+
+    plist_path = root / "build/darwin/Info.plist"
+    if plist_path.is_file():
+        plist_text = plist_path.read_text(encoding="utf-8")
+        new_plist = _update_plist_text(plist_text, state.base, str(state.build))
+        if _write_if_changed(plist_path, new_plist):
+            changed.append("build/darwin/Info.plist")
 
     return changed
 
@@ -264,8 +414,63 @@ def check_all(root: Path, state: VersionState, expect_tag: str | None = None) ->
         if norm_tag != state.tag:
             errors.append(f"tag mismatch: expected {norm_tag!r}, version.json has {state.tag!r}")
 
+    proto_path = root / "internal/protocol/protocol.go"
+    if proto_path.is_file():
+        proto_txt = proto_path.read_text(encoding="utf-8")
+        m = re.search(r'^var AppVersion = "([^"]*)"$', proto_txt, re.MULTILINE)
+        if not m or m.group(1) != state.version:
+            got = m.group(1) if m else "<missing>"
+            errors.append(f"internal/protocol/protocol.go: AppVersion={got!r}, want {state.version!r}")
+        if state.compat is not None:
+            for var_name, want_val in (
+                ("MinPeerVersion", state.compat.min_peer_version),
+                ("MinNodeVersion", state.compat.min_node_version),
+                ("MinClientVersion", state.compat.min_client_version),
+            ):
+                mc = re.search(rf'^\s*(?:var\s+)?{var_name}\s*=\s*"([^"]*)"$', proto_txt, re.MULTILINE)
+                if not mc or mc.group(1) != want_val:
+                    got = mc.group(1) if mc else "<missing>"
+                    errors.append(f"internal/protocol/protocol.go: {var_name}={got!r}, want {want_val!r}")
+
+    pkg_path = root / "web/package.json"
+    if pkg_path.is_file():
+        pkg_data = json.loads(pkg_path.read_text(encoding="utf-8"))
+        if pkg_data.get("version") != state.version:
+            errors.append(f"web/package.json: version={pkg_data.get('version')!r}, want {state.version!r}")
+
+    lock_path = root / "web/package-lock.json"
+    if lock_path.is_file():
+        lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+        if lock_data.get("version") != state.version:
+            errors.append(f"web/package-lock.json: version={lock_data.get('version')!r}, want {state.version!r}")
+        root_pkg_ver = lock_data.get("packages", {}).get("", {}).get("version")
+        if root_pkg_ver != state.version:
+            errors.append(
+                f"web/package-lock.json: packages[''].version={root_pkg_ver!r}, want {state.version!r}"
+            )
+
+    xcconfig_path = root / "apps/apple/Config/Version.xcconfig"
     pbx_path = root / "apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj"
-    if pbx_path.is_file():
+    if xcconfig_path.is_file():
+        xtxt = xcconfig_path.read_text(encoding="utf-8")
+        m_ver = re.search(r"^MARKETING_VERSION\s*=\s*(.+)$", xtxt, re.MULTILINE)
+        m_bld = re.search(r"^CURRENT_PROJECT_VERSION\s*=\s*(.+)$", xtxt, re.MULTILINE)
+        got_ver = m_ver.group(1).strip() if m_ver else None
+        got_bld = m_bld.group(1).strip() if m_bld else None
+        if got_ver != state.base:
+            errors.append(f"apps/apple/Config/Version.xcconfig: MARKETING_VERSION={got_ver!r}, want {state.base!r}")
+        if got_bld != str(state.build):
+            errors.append(
+                f"apps/apple/Config/Version.xcconfig: CURRENT_PROJECT_VERSION={got_bld!r}, want {str(state.build)!r}"
+            )
+        if pbx_path.is_file():
+            pbx_txt = pbx_path.read_text(encoding="utf-8")
+            if re.search(r"^\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\s*=", pbx_txt, re.MULTILINE):
+                errors.append(
+                    "apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj: "
+                    "contains hardcoded MARKETING_VERSION or CURRENT_PROJECT_VERSION overrides"
+                )
+    elif pbx_path.is_file():
         pbx_txt = pbx_path.read_text(encoding="utf-8")
         mv = set(re.findall(r"MARKETING_VERSION\s*=\s*([^;]+);", pbx_txt))
         cv = set(re.findall(r"CURRENT_PROJECT_VERSION\s*=\s*([^;]+);", pbx_txt))
@@ -288,6 +493,19 @@ def check_all(root: Path, state: VersionState, expect_tag: str | None = None) ->
                 errors.append(f"apps/android/version.properties: VERSION_NAME={got_name!r}, want {state.version!r}")
             if got_code != str(state.build):
                 errors.append(f"apps/android/version.properties: VERSION_CODE={got_code!r}, want {str(state.build)!r}")
+
+    plist_path = root / "build/darwin/Info.plist"
+    if plist_path.is_file():
+        with plist_path.open("rb") as fh:
+            plist_data = plistlib.load(fh)
+        if plist_data.get("CFBundleShortVersionString") != state.base:
+            errors.append(
+                f"build/darwin/Info.plist: CFBundleShortVersionString={plist_data.get('CFBundleShortVersionString')!r}, want {state.base!r}"
+            )
+        if plist_data.get("CFBundleVersion") != str(state.build):
+            errors.append(
+                f"build/darwin/Info.plist: CFBundleVersion={plist_data.get('CFBundleVersion')!r}, want {str(state.build)!r}"
+            )
 
     return errors
 
@@ -616,39 +834,53 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_show = sub.add_parser("show", help="Show current version metadata")
-    p_show.add_argument("--json", action="store_true")
-    p_show.add_argument("--field", choices=["version", "base", "build", "tag", "prerelease"])
+    p_show.add_argument("--json", action="store_true", help="Output JSON")
+    p_show.add_argument("--field", choices=["version", "base", "build", "tag", "prerelease"], help="Print a single field")
 
     sub.add_parser("sync", help="Sync version.json to all project files")
 
     p_check = sub.add_parser("check", help="Verify all project files match version.json")
-    p_check.add_argument("--expect-tag")
+    p_check.add_argument("--expect-tag", help="Verify version.json tag matches this tag")
 
     p_bump = sub.add_parser("bump", help="Bump version.json and sync all files")
-    p_bump.add_argument("target")
-    p_bump.add_argument("--base", choices=["patch", "minor", "major"], default="minor")
-    p_bump.add_argument("--build", type=int)
-    p_bump.add_argument("--no-build-inc", action="store_true")
-    p_bump.add_argument("--dry-run", action="store_true")
+    p_bump.add_argument("target", help="patch | minor | major | alpha | beta | rc | build | current | explicit SemVer")
+    p_bump.add_argument(
+        "--base",
+        choices=["patch", "minor", "major"],
+        default="minor",
+        help="Base bump when starting a prerelease from a stable version (default: minor)",
+    )
+    p_bump.add_argument("--build", type=int, help="Explicit build number (>= 1)")
+    p_bump.add_argument("--no-build-inc", action="store_true", help="Do not increment build number")
+    p_bump.add_argument("--min-peer", help="Override compat.minPeerVersion (SemVer)")
+    p_bump.add_argument("--min-node", help="Override compat.minNodeVersion (SemVer)")
+    p_bump.add_argument("--min-client", help="Override compat.minClientVersion (SemVer)")
+    p_bump.add_argument("--raise-compat", action="store_true", help="Raise all compat.min*Version floors to the new version")
+    p_bump.add_argument("--dry-run", action="store_true", help="Print result without modifying files")
 
     p_log = sub.add_parser("changelog", help="Generate Conventional Commits release notes")
-    p_log.add_argument("--from", dest="from_ref")
-    p_log.add_argument("--to", dest="to_ref", default="HEAD")
-    p_log.add_argument("--version")
-    p_log.add_argument("--date")
-    p_log.add_argument("--write", type=Path)
-    p_log.add_argument("--no-header", action="store_true")
+    p_log.add_argument("--from", dest="from_ref", help="Start git ref (exclusive)")
+    p_log.add_argument("--to", dest="to_ref", default="HEAD", help="End git ref (inclusive)")
+    p_log.add_argument("--version", help="Version header to render (defaults to version.json)")
+    p_log.add_argument("--date", help="Release date YYYY-MM-DD (defaults to today)")
+    p_log.add_argument("--write", type=Path, help="Update CHANGELOG.md file in place")
+    p_log.add_argument("--no-header", action="store_true", help="Omit '## [vX.Y.Z] - YYYY-MM-DD' header")
 
     p_plan = sub.add_parser("plan", help="Determine next SemVer bump from Conventional Commits")
-    p_plan.add_argument("--from", dest="from_ref")
-    p_plan.add_argument("--to", dest="to_ref", default="HEAD")
-    p_plan.add_argument("--force", dest="force_bump")
-    p_plan.add_argument("--auto-release-threshold", type=int, default=0)
-    p_plan.add_argument("--json", action="store_true")
+    p_plan.add_argument("--from", dest="from_ref", help="Start git ref (exclusive)")
+    p_plan.add_argument("--to", dest="to_ref", default="HEAD", help="End git ref (inclusive)")
+    p_plan.add_argument("--force", dest="force_bump", help="Explicit bump override (patch|minor|major|rc|build|X.Y.Z)")
+    p_plan.add_argument(
+        "--auto-release-threshold",
+        type=int,
+        default=0,
+        help="Releasable commit count threshold to trigger automatic release (0 disables)",
+    )
+    p_plan.add_argument("--json", action="store_true", help="Output JSON")
 
     p_det = sub.add_parser("detect-release", help="Detect whether ref is an untagged release commit")
-    p_det.add_argument("--ref", default="HEAD")
-    p_det.add_argument("--json", action="store_true")
+    p_det.add_argument("--ref", default="HEAD", help="Git ref to inspect (default: HEAD)")
+    p_det.add_argument("--json", action="store_true", help="Output JSON")
 
     return parser
 
@@ -694,10 +926,25 @@ def main(argv: list[str] | None = None) -> int:
                 explicit_build=args.build,
                 no_build_inc=args.no_build_inc,
             )
+            next_compat = state.compat
+            if args.raise_compat or args.min_peer or args.min_node or args.min_client:
+                base_compat = state.effective_compat
+                next_compat = CompatSpec(
+                    min_peer_version=next_ver if args.raise_compat else (args.min_peer or base_compat.min_peer_version),
+                    min_node_version=next_ver if args.raise_compat else (args.min_node or base_compat.min_node_version),
+                    min_client_version=next_ver if args.raise_compat else (args.min_client or base_compat.min_client_version),
+                )
+                if args.min_peer:
+                    next_compat = CompatSpec(args.min_peer, next_compat.min_node_version, next_compat.min_client_version)
+                if args.min_node:
+                    next_compat = CompatSpec(next_compat.min_peer_version, args.min_node, next_compat.min_client_version)
+                if args.min_client:
+                    next_compat = CompatSpec(next_compat.min_peer_version, next_compat.min_node_version, args.min_client)
+                next_compat = _validate_compat(next_compat.to_dict(), next_ver)
             if args.dry_run:
                 print(f"[dry-run] {state.version} (build {state.build}) -> {next_ver} (build {next_build})")
                 return 0
-            new_state = save_version(root, next_ver, next_build)
+            new_state = save_version(root, next_ver, next_build, compat=next_compat)
             changed = sync_all(root, new_state)
             print(f"Bumped {state.version} (build {state.build}) -> {new_state.version} (build {new_state.build})")
             if changed:
@@ -749,7 +996,10 @@ def main(argv: list[str] | None = None) -> int:
                     f"[{plan['bump']}: {plan['reason']}{extra}]"
                 )
             else:
-                print(f"No release needed ({plan['currentVersion']}, build {plan['currentBuild']}; reason={plan['reason']})")
+                print(
+                    f"No release needed ({plan['currentVersion']}, build {plan['currentBuild']}; "
+                    f"reason={plan['reason']})"
+                )
             return 0
         if args.cmd == "detect-release":
             info = detect_release_commit(root, ref=args.ref)

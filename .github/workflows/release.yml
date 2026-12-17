@@ -163,7 +163,7 @@ jobs:
           mkdir -p "$OUT_DIR"
           CGO_ENABLED=1 PLATFORMS="darwin/arm64" ./scripts/release/build-desktop.sh --version "$RELEASE_VERSION" --out-dir "$OUT_DIR"
           make app VERSION="$RELEASE_VERSION"
-          (cd dist && COPYFILE_DISABLE=1 zip -qry "$OUT_DIR/PebbleRemoteDesktop_${RELEASE_VERSION}_macos_arm64.app.zip" "Pebble Remote Desktop.app")
+          (cd dist && COPYFILE_DISABLE=1 zip -qry "$OUT_DIR/PebbleRemoteDesktop_${RELEASE_VERSION}_macos_arm64.app.zip" "PebbleRemoteDesktop.app")
 
       - uses: actions/upload-artifact@v4
         with:
@@ -347,12 +347,16 @@ jobs:
           fi
           if [ "$IS_DRAFT" = "true" ]; then
             ARGS+=("--draft")
-          elif [ "$IS_LATEST" = "true" ]; then
-            ARGS+=("--latest")
+          else
+            ARGS+=("--latest=$IS_LATEST")
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "${ARGS[@]}"
+            EDIT_ARGS=("$TAG" "--notes-file" "release-notes/release-notes.md")
+            if [ "$IS_DRAFT" != "true" ]; then
+              EDIT_ARGS+=("--latest=$IS_LATEST")
+            fi
+            gh release edit "${EDIT_ARGS[@]}"
           else
             gh release create "${ARGS[@]}"
           fi
@@ -365,9 +369,18 @@ jobs:
           fi
           for attempt in 1 2 3; do
             if gh release upload "$TAG" "${ASSETS[@]}" --clobber; then
-              exit 0
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
             fi
             echo "Upload attempt $attempt failed; retrying in 5s..." >&2
             sleep 5
           done
-          exit 1
+
+      - name: Publish static update manifest
+        if: ${{ inputs.draft != true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: ./scripts/release/publish-manifest.sh --repo "$RELEASE_REPO"
