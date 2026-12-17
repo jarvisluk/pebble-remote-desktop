@@ -319,12 +319,21 @@
 }
 
 /* Windows 11 integrated frameless titlebar & Fluent caption controls */
+html.win-app:not(.win-maximized)::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  border: 1px solid var(--s2);
+  pointer-events: none;
+  z-index: 10000;
+}
+
 .win-caption-controls {
   display: none;
   position: fixed;
   top: 0;
   right: 0;
-  z-index: 80;
+  z-index: 9999;
   height: 32px;
   align-items: stretch;
   app-region: no-drag;
