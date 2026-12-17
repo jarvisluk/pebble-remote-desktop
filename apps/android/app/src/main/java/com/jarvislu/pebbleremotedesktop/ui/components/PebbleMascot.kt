@@ -50,6 +50,16 @@ enum class PebbleMascotMood {
 
 private data class PebblePressFX(val sx: Double, val sy: Double, val dy: Double, val eye: Double)
 
+private object PebbleLaunchSeeds {
+    val sessionToken: String = java.util.UUID.randomUUID().toString().take(8)
+    private val counter = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun resolve(slot: String?): String {
+        val suffix = if (!slot.isNullOrBlank()) slot else "auto-${counter.incrementAndGet()}"
+        return "prd:$sessionToken:$suffix"
+    }
+}
+
 private fun PebbleMascotMood.toCoreMood(): String = when (this) {
     PebbleMascotMood.Idle -> ""
     PebbleMascotMood.Connected -> "reply"
@@ -97,14 +107,15 @@ fun PebbleMascot(
     mood: PebbleMascotMood = PebbleMascotMood.Idle,
     size: Dp = 44.dp,
     modifier: Modifier = Modifier,
-    seed: String = "pebble-v6",
+    seed: String? = null,
     interactive: Boolean = true,
     showStatusDot: Boolean = false,
 ) {
     val p = LocalPalette.current
     val isStarted = LocalIsLifecycleStarted.current
     val reduceMotion = LocalReduceMotion.current
-    val params = remember(seed) { pebbleParams(seed) }
+    val resolvedSeed = remember(seed) { PebbleLaunchSeeds.resolve(seed) }
+    val params = remember(resolvedSeed) { pebbleParams(resolvedSeed) }
     val bodyPath = remember { Path() }
 
     var startNanos by remember { mutableLongStateOf(0L) }
@@ -144,15 +155,15 @@ fun PebbleMascot(
     }
 
     val bodyColor = when (mood) {
-        PebbleMascotMood.Idle -> p.brand
-        PebbleMascotMood.Connected -> p.brand
+        PebbleMascotMood.Idle -> p.mascotPrimary
+        PebbleMascotMood.Connected -> p.mascotPrimary
         PebbleMascotMood.Autofill -> p.lilacInk
-        PebbleMascotMood.Locked -> p.busy
-        PebbleMascotMood.Error -> p.danger
+        PebbleMascotMood.Locked -> p.mascotLocked
+        PebbleMascotMood.Error -> p.mascotError
     }
 
     val statusColor = when (mood) {
-        PebbleMascotMood.Idle -> p.brand
+        PebbleMascotMood.Idle -> p.mascotPrimary
         PebbleMascotMood.Connected -> p.sageInk
         PebbleMascotMood.Autofill -> p.lilacInk
         PebbleMascotMood.Locked -> p.busy
@@ -216,7 +227,7 @@ fun PebbleMascot(
                 for (e in frame.eyes) {
                     rotate(degrees = e.lean.toFloat(), pivot = Offset((e.cx * k).toFloat(), (e.cy * k).toFloat())) {
                         drawRoundRect(
-                            color = p.eye,
+                            color = p.mascotEye,
                             topLeft = Offset((e.x * k).toFloat(), (e.y * k).toFloat()),
                             size = Size((e.width * k).toFloat(), (e.height * k).toFloat()),
                             cornerRadius = CornerRadius((e.rx * k).toFloat(), (e.rx * k).toFloat()),

@@ -12,20 +12,38 @@ enum PebbleMascotMood: String, CaseIterable, Sendable {
     case error
 }
 
+/// Generates a fresh per-launch session salt so every Pebble in the UI has its own
+/// distinct organic silhouette and refreshes cleanly on each app launch without mid-session flicker.
+private enum PebbleLaunchSeeds {
+    static let sessionToken: String = String(UUID().uuidString.prefix(8)).lowercased()
+    private static let lock = NSLock()
+    private static var counter: Int = 0
+
+    static func resolve(slot: String?) -> String {
+        if let slot, !slot.isEmpty {
+            return "prd:\(sessionToken):\(slot)"
+        }
+        lock.lock()
+        counter += 1
+        let next = counter
+        lock.unlock()
+        return "prd:\(sessionToken):auto-\(next)"
+    }
+}
+
 /// Native SwiftUI renderer for Pebble's Living Soft-Stone character backed by `PebbleDesktopKit.PebbleCore`.
 struct PebbleMascotView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let size: CGFloat
     let mood: PebbleMascotMood
-    let seed: String
-
+    @State private var resolvedSeed: String
     @State private var startTime = Date()
 
-    init(size: CGFloat = 44, mood: PebbleMascotMood = .idle, seed: String = "pebble-remote-desktop") {
+    init(size: CGFloat = 44, mood: PebbleMascotMood = .idle, seed: String? = nil) {
         self.size = size
         self.mood = mood
-        self.seed = seed
+        _resolvedSeed = State(initialValue: PebbleLaunchSeeds.resolve(slot: seed))
     }
 
     private var coreMood: PebbleMood? {
@@ -46,22 +64,22 @@ struct PebbleMascotView: View {
     private var bodyColor: Color {
         switch mood {
         case .idle, .connected:
-            return PebbleTheme.accent
+            return PebbleTheme.mascotPrimary
         case .autofill:
             return PebbleTheme.lilacInk
         case .locked:
-            return Color(hex: "#6a887d")
+            return PebbleTheme.mascotLocked
         case .error:
-            return Color(hex: "#c4605e")
+            return PebbleTheme.mascotError
         }
     }
 
     private var auraColor: Color {
         switch mood {
         case .idle:
-            return PebbleTheme.accent.opacity(0.16)
+            return PebbleTheme.mascotPrimary.opacity(0.18)
         case .connected:
-            return PebbleTheme.success.opacity(0.24)
+            return PebbleTheme.mascotPrimary.opacity(0.28)
         case .autofill:
             return PebbleTheme.lilacInk.opacity(0.28)
         case .locked:
@@ -83,7 +101,7 @@ struct PebbleMascotView: View {
     }
 
     var body: some View {
-        let params = pebbleParams(seed)
+        let params = pebbleParams(resolvedSeed)
         let shouldAnimate = !reduceMotion && mood != .idle
 
         ZStack {

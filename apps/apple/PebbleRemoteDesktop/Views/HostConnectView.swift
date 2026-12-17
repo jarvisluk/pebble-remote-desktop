@@ -757,7 +757,7 @@ private struct PebbleStageOverlay: View {
                             .position(x: posX, y: floorLineY)
                             .opacity(actor.isVisible ? 1 : 0)
 
-                        PebbleMascotView(size: actor.size, mood: .idle)
+                        PebbleMascotView(size: actor.size, mood: .idle, seed: "stage-\(actor.id)")
                             .rotationEffect(.degrees(actor.tiltDeg))
                             .scaleEffect(
                                 x: actor.isJumping ? 0.91 : 1.05,

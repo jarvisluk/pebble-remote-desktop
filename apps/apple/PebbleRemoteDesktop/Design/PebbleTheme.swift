@@ -117,6 +117,10 @@ enum PebbleTheme {
     static let textSecondary = Color(lightHex: "#525252", darkHex: "#AEAEB2")
     static let textMuted = Color(lightHex: "#66666B", darkHex: "#8E8E93")
     static let mascotEye = Color(hex: "#1C1917")
+    /// Signature Cobalt Sky Stone for Pebble Remote Desktop mascots (distinct from Pebble Bot's sage green; >=5.1:1 Light / >=7.6:1 Dark vs mascotEye).
+    static let mascotPrimary = Color(lightHex: "#5A8EC8", darkHex: "#7CB0E4")
+    static let mascotLocked = Color(lightHex: "#6D7DA6", darkHex: "#8B9CC7")
+    static let mascotError = Color(lightHex: "#C4605E", darkHex: "#E07A78")
 
     // MARK: - Secondary Tints
     static let sageSoft = Color(lightHex: "#E7F2EE", darkHex: "#14261C")
