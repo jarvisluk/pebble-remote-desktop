@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "node -e \"import('node:child_process').then(async ({spawn}) => { const run = (bin, args) => new Promise((res, rej) => { const p = spawn(bin, args, {stdio:'inherit', shell: process.platform === 'win32'}); p.on('exit', c => c === 0 ? res() : rej(new Error(bin + ' exited ' + c))); }); try { await Promise.all([run('tsc', ['--noEmit']), run('vite', ['build'])]); } catch (e) { console.error(e.message); process.exit(1); } })\"",
+    "build:fast": "vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "audit:layout": "node ../scripts/web-layout-audit.mjs",
