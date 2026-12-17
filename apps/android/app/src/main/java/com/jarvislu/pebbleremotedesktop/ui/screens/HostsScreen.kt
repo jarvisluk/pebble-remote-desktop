@@ -353,7 +353,7 @@ fun HostsScreen(
                         shape = PebbleDimens.pillShape,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        PebbleIcon(PebbleIcons.Hub, contentDescription = null, tint = p.eye, size = 16.dp)
+                        PebbleIcon(PebbleIcons.QrCodeScanner, contentDescription = null, tint = p.eye, size = 16.dp)
                         Spacer(Modifier.width(8.dp))
                         Text("Re-pair via QR Code", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -631,7 +631,7 @@ private fun EmptyOnboardingHero(
                     .fillMaxWidth()
                     .height(52.dp),
             ) {
-                PebbleIcon(PebbleIcons.Hub, contentDescription = null, tint = p.eye, size = 19.dp)
+                PebbleIcon(PebbleIcons.QrCodeScanner, contentDescription = null, tint = p.eye, size = 19.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "Scan or Paste Pairing Link",
@@ -1048,7 +1048,7 @@ private fun AddComputerModal(
                     .fillMaxWidth()
                     .height(52.dp),
             ) {
-                PebbleIcon(PebbleIcons.Hub, contentDescription = "扫码组网", tint = p.eye, size = 20.dp)
+                PebbleIcon(PebbleIcons.QrCodeScanner, contentDescription = "QR Mesh Pair", tint = p.eye, size = 20.dp)
                 Spacer(Modifier.width(8.dp))
                 Text("扫码组网 · QR Mesh Pair", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
@@ -1147,7 +1147,7 @@ private fun MeshPairingModal(
                         contentAlignment = Alignment.Center,
                     ) {
                         PebbleIcon(
-                            iconRes = PebbleIcons.Hub,
+                            iconRes = PebbleIcons.QrCodeScanner,
                             contentDescription = null,
                             tint = p.brand,
                             size = 20.dp,

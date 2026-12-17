@@ -397,7 +397,7 @@ fun VaultScreen(state: RemoteAppState) {
 
                     if (filteredItems.isEmpty()) {
                         VaultEmptyStateCard(
-                            iconRes = if (state.vaultItems.isEmpty()) PebbleIcons.VpnKey else PebbleIcons.Search,
+                            iconRes = if (state.vaultItems.isEmpty()) PebbleIcons.Lock else PebbleIcons.Search,
                             title = when {
                                 state.isLoadingVault -> "Syncing Vault…"
                                 state.vaultError != null -> "Unable to Load Vault"
@@ -620,7 +620,7 @@ private fun iconForVaultItem(item: VaultItem): Int {
     val sub = item.resolvedSubtype.lowercase()
     if (sub == "api_env" || item.envKeys.isNotEmpty()) return PebbleIcons.Tune
     return when (item.kind.lowercase()) {
-        "ssh", "ssh_key" -> PebbleIcons.Keyboard
+        "ssh", "ssh_key" -> PebbleIcons.Code
         "env", "api_env", "api" -> PebbleIcons.Tune
         "os_password", "system", "system_key" -> PebbleIcons.DesktopWindows
         else -> PebbleIcons.Public
@@ -1387,7 +1387,7 @@ private fun VaultItemDetailBottomSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 PebbleIcon(
-                                    iconRes = PebbleIcons.VpnKey,
+                                    iconRes = PebbleIcons.Lock,
                                     contentDescription = null,
                                     tint = p.brand,
                                     size = 22.dp,

@@ -2,8 +2,10 @@ package archcheck
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -38,6 +40,8 @@ func TestRequiredDocsAndVersionExist(t *testing.T) {
 		"version.json",
 		"Makefile",
 		"scripts/sync_i18n.py",
+		"scripts/sync_icons.py",
+		"scripts/icons.manifest.json",
 	}
 	for _, rel := range required {
 		abs := filepath.Join(root, rel)
@@ -66,6 +70,40 @@ func TestRequiredDocsAndVersionExist(t *testing.T) {
 	}
 }
 
+func TestAgentsDocsRulesLinksComplete(t *testing.T) {
+	root := repoRoot(t)
+	agentsRaw, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read AGENTS.md: %v", err)
+	}
+	agentsText := string(agentsRaw)
+
+	rulesDir := filepath.Join(root, "docs", "rules")
+	entries, err := os.ReadDir(rulesDir)
+	if err != nil {
+		t.Fatalf("read docs/rules: %v", err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("docs/rules/ must contain rule documents")
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		relLink := "docs/rules/" + entry.Name()
+		if !strings.Contains(agentsText, relLink) {
+			t.Errorf("AGENTS.md does not link to %s", relLink)
+		}
+	}
+
+	linkRE := regexp.MustCompile(`docs/rules/[A-Za-z0-9_.-]+\.md`)
+	for _, m := range linkRE.FindAllString(agentsText, -1) {
+		if _, err := os.Stat(filepath.Join(root, m)); err != nil {
+			t.Errorf("AGENTS.md links to missing rule doc %s", m)
+		}
+	}
+}
+
 func TestNoFakeBashLauncherInMakefile(t *testing.T) {
 	root := repoRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "Makefile"))
@@ -87,13 +125,18 @@ func TestNoFakeBashLauncherInMakefile(t *testing.T) {
 
 	requiredTargets := []string{
 		"web:",
+		"test-web:",
 		"desktop-wails:",
+		"verify-wails:",
 		"app:",
 		"check-arch:",
 		"check-i18n:",
 		"check-web:",
 		"check-native:",
+		"check-icons:",
+		"check-web-layout:",
 		"check-ui:",
+		"worktree-bootstrap:",
 	}
 	for _, target := range requiredTargets {
 		if !strings.Contains(content, "\n"+target) && !strings.HasPrefix(content, target) {
@@ -138,5 +181,144 @@ func TestWailsDesktopShellLayout(t *testing.T) {
 		if err != nil || info.IsDir() {
 			t.Errorf("missing Wails desktop shell file: %s", rel)
 		}
+	}
+}
+
+func TestNoMeshInternalTermsInUserI18n(t *testing.T) {
+	root := repoRoot(t)
+	targets := []string{
+		"i18n/en.json",
+		"i18n/zh-CN.json",
+		"web/src/i18n/messages.ts",
+		"apps/android/app/src/main/res/values/strings.xml",
+	}
+	forbidden := []string{
+		"host:",
+		"This Host",
+		"当前宿主",
+		"宿主节点",
+	}
+	var violations []string
+	for _, rel := range targets {
+		abs := filepath.Join(root, rel)
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		for idx, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, "mesh:allow-term") {
+				continue
+			}
+			for _, term := range forbidden {
+				if strings.Contains(line, term) {
+					violations = append(violations, fmt.Sprintf("%s:%d contains internal mesh term %q: %s", rel, idx+1, term, strings.TrimSpace(line)))
+				}
+			}
+		}
+	}
+	if len(violations) > 0 {
+		t.Fatalf("internal mesh terminology leaked into user-facing i18n:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestPebbleKitDeduplication(t *testing.T) {
+	root := repoRoot(t)
+	internalDir := filepath.Join(root, "internal")
+	forbiddenSymbols := []struct {
+		needle string
+		reason string
+	}{
+		{"CGPreflightScreenCaptureAccess", "macOS Screen Recording checks must be imported from pebble-kit/desktop"},
+		{"CGRequestScreenCaptureAccess", "macOS Screen Recording prompts must be imported from pebble-kit/desktop"},
+		{"AXIsProcessTrustedWithOptions", "macOS Accessibility checks must be imported from pebble-kit/desktop"},
+		{"CGWindowListCreateImage", "macOS screen capture must be imported from pebble-kit/desktop"},
+	}
+	var violations []string
+	err := filepath.WalkDir(internalDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for idx, line := range strings.Split(string(raw), "\n") {
+			for _, f := range forbiddenSymbols {
+				if strings.Contains(line, f.needle) {
+					violations = append(violations, fmt.Sprintf("%s:%d duplicates pebble-kit symbol %s (%s)", filepath.ToSlash(rel), idx+1, f.needle, f.reason))
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal/: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("pebble-kit deduplication violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestNoTimeSleepInTests(t *testing.T) {
+	root := repoRoot(t)
+	dirs := []string{"cmd", "internal"}
+	sleepRE := regexp.MustCompile(`\btime\.Sleep\s*\(`)
+	// Pre-existing test time.Sleep baselines; ratchet down to 0 by replacing with channels/polling.
+	// TODO: replace legacy time.Sleep calls in bridge/server tests with condition polling or channels.
+	baselineMaxSleep := map[string]int{
+		"internal/bridge/pebble_daemon_client_test.go": 2,
+		"internal/bridge/pebble_link_test.go":          2,
+		"internal/server/desktop_api_test.go":          3,
+		"internal/server/mesh_leave_bench_test.go":     1,
+		"internal/server/pairing_perf_bench_test.go":   2,
+	}
+	fileCounts := map[string]int{}
+	fileSamples := map[string][]string{}
+	for _, relDir := range dirs {
+		absDir := filepath.Join(root, relDir)
+		if _, err := os.Stat(absDir); os.IsNotExist(err) {
+			continue
+		}
+		err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), "_test.go") {
+				return walkErr
+			}
+			rel, _ := filepath.Rel(root, path)
+			slashRel := filepath.ToSlash(rel)
+			if slashRel == "internal/archcheck/guard_test.go" {
+				return nil
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for idx, line := range strings.Split(string(raw), "\n") {
+				trim := strings.TrimSpace(line)
+				if strings.HasPrefix(trim, "//") || strings.Contains(trim, "sleep:allow") {
+					continue
+				}
+				if sleepRE.MatchString(line) {
+					fileCounts[slashRel]++
+					fileSamples[slashRel] = append(fileSamples[slashRel], fmt.Sprintf("%s:%d %s", slashRel, idx+1, trim))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", relDir, err)
+		}
+	}
+	var violations []string
+	for slashRel, count := range fileCounts {
+		if count > baselineMaxSleep[slashRel] {
+			violations = append(violations, fileSamples[slashRel]...)
+		}
+	}
+	if len(violations) > 0 {
+		t.Fatalf("time.Sleep found in tests (use channels or bounded polling with deadline, or document with // sleep:allow):\n%s", strings.Join(violations, "\n"))
 	}
 }

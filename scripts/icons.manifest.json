@@ -1,0 +1,204 @@
+{
+  "assets": {
+    "apps/android/app/src/main/res/drawable-nodpi/ic_launcher_background_img.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 20607,
+      "color_type": 6,
+      "height": 1024,
+      "kind": "png",
+      "sha256": "c806319847dcb9624a9ab29d036b8ee90f7e745db7795c7e4d130fb92e32af0f",
+      "width": 1024
+    },
+    "apps/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground_img.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 188243,
+      "color_type": 6,
+      "height": 1024,
+      "kind": "png",
+      "sha256": "25eab9276efb490b75aa0abc230576f70abf6ae50735bd0ebdc83ef9507050e9",
+      "width": 1024
+    },
+    "apps/android/app/src/main/res/drawable-nodpi/ic_launcher_monochrome_img.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 31419,
+      "color_type": 6,
+      "height": 1024,
+      "kind": "png",
+      "sha256": "18b19170f460ffc105999fcabf9cafa99441cdb14d360f153313c40bb969f90a",
+      "width": 1024
+    },
+    "apps/android/app/src/main/res/drawable/ic_stat_pebble.xml": {
+      "bytes": 1659,
+      "kind": "xml",
+      "root_tag": "vector",
+      "sha256": "55b7de4636da8f0f2d487f877a5a66a5fcaabca1a549855e996f24443e3c5d01"
+    },
+    "apps/apple/PebbleRemoteDesktop/Assets.xcassets/AppIcon.appiconset/icon-dark.png": {
+      "alpha": false,
+      "bit_depth": 8,
+      "bytes": 573856,
+      "color_type": 2,
+      "height": 1024,
+      "kind": "png",
+      "sha256": "c90462c37276de83f8bff50c7fa55ff3f6af9d421f85fcbb3fdb436c443c9f26",
+      "width": 1024
+    },
+    "apps/apple/PebbleRemoteDesktop/Assets.xcassets/AppIcon.appiconset/icon-tinted.png": {
+      "alpha": false,
+      "bit_depth": 8,
+      "bytes": 109763,
+      "color_type": 2,
+      "height": 1024,
+      "kind": "png",
+      "sha256": "06d947d358acbfdc75ac3105b68b69574aa7ef333cac6eaa8c1a09abe717b2e5",
+      "width": 1024
+    },
+    "apps/apple/PebbleRemoteDesktop/Assets.xcassets/AppIcon.appiconset/icon.png": {
+      "alpha": false,
+      "bit_depth": 8,
+      "bytes": 339690,
+      "color_type": 2,
+      "height": 1024,
+      "kind": "png",
+      "sha256": "f20d14ea7bcf8a60537182998247feeafdce94357895263aec350ff432a30989",
+      "width": 1024
+    },
+    "apps/apple/PebbleRemoteDesktop/Assets.xcassets/MenuBarIcon.imageset/menubar@1x.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 413,
+      "color_type": 6,
+      "height": 18,
+      "kind": "png",
+      "sha256": "5d067e31043362d8dd9328ed4f33639f0edac704c04ab91fd2fe435ba22c60b5",
+      "width": 18
+    },
+    "apps/apple/PebbleRemoteDesktop/Assets.xcassets/MenuBarIcon.imageset/menubar@2x.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 662,
+      "color_type": 6,
+      "height": 36,
+      "kind": "png",
+      "sha256": "322be6f49181638d6201b6bd9f90bcb47847cdb640e8b5f204367e1e552e4b7f",
+      "width": 36
+    },
+    "apps/apple/PebbleRemoteDesktop/Assets.xcassets/MenuBarIcon.imageset/menubar@3x.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 967,
+      "color_type": 6,
+      "height": 54,
+      "kind": "png",
+      "sha256": "ee292556e2465e34325758405c5e73ef68d41d0cd9ad2565d371e6801785092f",
+      "width": 54
+    },
+    "cmd/pebble-remote-desktop-wails/assets/app_icon.ico": {
+      "bytes": 49371,
+      "frames": 7,
+      "kind": "ico",
+      "sha256": "a21c7ecbecc639ef8fad2fe5fe5bfeab738fb66a62b6606f5bd24cf574cf1871",
+      "sizes": [
+        16,
+        24,
+        32,
+        48,
+        64,
+        128,
+        256
+      ]
+    },
+    "cmd/pebble-remote-desktop-wails/assets/app_icon.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 37910,
+      "color_type": 6,
+      "height": 256,
+      "kind": "png",
+      "sha256": "baca774271244882c2a6394a9c6dcf93cf6a88fc6daf71b249e4b8cbbae36c9e",
+      "width": 256
+    },
+    "cmd/pebble-remote-desktop-wails/assets/tray_color.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 4346,
+      "color_type": 6,
+      "height": 64,
+      "kind": "png",
+      "sha256": "09297f7e884e266f3f580b899f4bf071801d4f41265aef9b19d0809325bf9955",
+      "width": 64
+    },
+    "cmd/pebble-remote-desktop-wails/assets/tray_mac_template.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 803,
+      "color_type": 6,
+      "height": 44,
+      "kind": "png",
+      "sha256": "066a0cfa76d1e17883c11c1057969d64721bcf8cd4c3b032edb7a6f1c7a8f805",
+      "width": 44
+    },
+    "cmd/pebble-remote-desktop-wails/rsrc_windows_amd64.syso": {
+      "bytes": 49978,
+      "kind": "syso",
+      "machine": 34404,
+      "section": ".rsrc",
+      "sections": 1,
+      "sha256": "d61d6a654e19221941f3e6e6092483836688fd1f8b377c2b92f560610df36835"
+    },
+    "cmd/pebble-remote-desktop-wails/rsrc_windows_arm64.syso": {
+      "bytes": 49978,
+      "kind": "syso",
+      "machine": 43620,
+      "section": ".rsrc",
+      "sections": 1,
+      "sha256": "1119d83b713a0f59266a1530a1dd97d537f97b9e49752762421bfe4973b04a06"
+    },
+    "web/public/apple-touch-icon.png": {
+      "alpha": false,
+      "bit_depth": 8,
+      "bytes": 16508,
+      "color_type": 2,
+      "height": 180,
+      "kind": "png",
+      "sha256": "63dcca78776dd9304dbd682d59ecbfbd2ab788bef7801ec8ae975414b1fa7955",
+      "width": 180
+    },
+    "web/public/favicon.ico": {
+      "bytes": 49371,
+      "frames": 7,
+      "kind": "ico",
+      "sha256": "a21c7ecbecc639ef8fad2fe5fe5bfeab738fb66a62b6606f5bd24cf574cf1871",
+      "sizes": [
+        16,
+        24,
+        32,
+        48,
+        64,
+        128,
+        256
+      ]
+    },
+    "web/public/favicon.png": {
+      "alpha": true,
+      "bit_depth": 8,
+      "bytes": 4346,
+      "color_type": 6,
+      "height": 64,
+      "kind": "png",
+      "sha256": "09297f7e884e266f3f580b899f4bf071801d4f41265aef9b19d0809325bf9955",
+      "width": 64
+    },
+    "web/public/favicon.svg": {
+      "bytes": 1896,
+      "kind": "svg",
+      "root_tag": "svg",
+      "sha256": "3cdbd948e813bc1e77ba5cd1606c846982a516c380a5833f35bb7716b4f70afe"
+    }
+  },
+  "generator": "scripts/sync_icons.py",
+  "schema_version": 1
+}

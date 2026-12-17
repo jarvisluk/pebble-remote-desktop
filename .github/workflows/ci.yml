@@ -31,17 +31,53 @@ jobs:
         with:
           go-version-file: pebble-remote-desktop/go.mod
 
-      - name: Verify version metadata and release scripts
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: pebble-remote-desktop/web/package-lock.json
+
+      - name: Build Web UI
+        working-directory: pebble-remote-desktop/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify version, icons, web layout, and release scripts
         working-directory: pebble-remote-desktop
         run: |
           python3 -m pip install --quiet pillow
           python3 scripts/version.py check
           python3 scripts/generate-win-syso.py --check
           cmp -s cmd/pebble-remote-desktop-wails/assets/app_icon.ico web/public/favicon.ico
+          python3 scripts/sync_icons.py --check
+          node scripts/web-layout-audit.mjs
           python3 -m unittest discover -s scripts -p 'test_*.py'
 
-      - name: Run Go vet and tests
+      - name: Run Go vet, race tests, Wails and Windows cross-compile checks
         working-directory: pebble-remote-desktop
         run: |
           go vet ./...
           go test -race -count=1 ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/pebble-remote-desktop
+
+  android-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout pebble-remote-desktop
+        uses: actions/checkout@v4
+        with:
+          path: pebble-remote-desktop
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Run Android unit tests
+        working-directory: pebble-remote-desktop/apps/android
+        run: ./gradlew testDebugUnitTest --no-daemon
