@@ -32,6 +32,11 @@ private struct StageZoomSnapshot: Equatable {
     }
 }
 
+private struct StageResolution: Equatable {
+    let width: Int
+    let height: Int
+}
+
 /// Decoupled stage host that deliberately avoids `@ObservedObject var session` so high-frequency
 /// video telemetry (FPS, RTT, bitrate, cursor) never invalidates toolbar/chrome buttons or drops taps.
 private struct RemoteDesktopStageContent: View {
@@ -47,6 +52,7 @@ private struct RemoteDesktopStageContent: View {
     @State private var isStageActive: Bool
     @State private var isConnected: Bool
     @State private var zoomSnapshot: StageZoomSnapshot
+    @State private var stageResolution: StageResolution
     @State private var showKeyboardBar = ProcessInfo.processInfo.arguments.contains("--show-keybar")
     @State private var isControlsCollapsed = false
     @State private var showDiagnosticsSheet = false
@@ -68,6 +74,20 @@ private struct RemoteDesktopStageContent: View {
         self._isStageActive = State(initialValue: Self.stageActive(for: session.state))
         self._isConnected = State(initialValue: session.isConnected)
         self._zoomSnapshot = State(initialValue: StageZoomSnapshot(viewport: session.viewport))
+        let initialWidth: Int
+        let initialHeight: Int
+        if session.videoWidth > 0, session.videoHeight > 0 {
+            initialWidth = session.videoWidth
+            initialHeight = session.videoHeight
+        } else if let active = session.displays.first(where: { $0.id == session.activeDisplayId }) ?? session.displays.first,
+                  active.width > 0, active.height > 0 {
+            initialWidth = active.width
+            initialHeight = active.height
+        } else {
+            initialWidth = 0
+            initialHeight = 0
+        }
+        self._stageResolution = State(initialValue: StageResolution(width: initialWidth, height: initialHeight))
     }
 
     private static func stageActive(for state: DesktopSessionState) -> Bool {
@@ -187,6 +207,7 @@ private struct RemoteDesktopStageContent: View {
             )
         }
         .pebbleHideSystemOverlays()
+        .pebbleDesktopWindowFit(videoWidth: stageResolution.width, videoHeight: stageResolution.height)
         .onReceive(session.$state.map(Self.stageActive(for:)).removeDuplicates()) { active in
             isStageActive = active
         }
@@ -195,6 +216,27 @@ private struct RemoteDesktopStageContent: View {
         }
         .onReceive(session.$viewport.map(StageZoomSnapshot.init(viewport:)).removeDuplicates()) { snap in
             zoomSnapshot = snap
+        }
+        .onReceive(
+            Publishers.CombineLatest(session.$videoWidth, session.$videoHeight)
+                .map { StageResolution(width: $0, height: $1) }
+                .removeDuplicates()
+        ) { res in
+            if res.width > 0, res.height > 0 {
+                stageResolution = res
+            }
+        }
+        .onReceive(
+            Publishers.CombineLatest(session.$displays, session.$activeDisplayId)
+                .map { displays, activeId -> StageResolution in
+                    let active = displays.first(where: { $0.id == activeId }) ?? displays.first
+                    return StageResolution(width: active?.width ?? 0, height: active?.height ?? 0)
+                }
+                .removeDuplicates()
+        ) { res in
+            if (stageResolution.width <= 0 || stageResolution.height <= 0), res.width > 0, res.height > 0 {
+                stageResolution = res
+            }
         }
         .sheet(isPresented: $showDiagnosticsSheet) {
             NavigationStack {

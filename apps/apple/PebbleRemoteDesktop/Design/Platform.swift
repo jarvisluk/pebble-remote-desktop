@@ -552,13 +552,15 @@ extension View {
                 .statusBarHidden(true)
         }
         #else
-        ZStack {
-            self
+        Group {
             if isPresented.wrappedValue {
                 content()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .pebbleMacHideSessionToolbar()
                     .transition(.opacity)
-                    .zIndex(10)
+            } else {
+                self
+                    .frame(minWidth: 760, minHeight: 540)
             }
         }
         .onChange(of: isPresented.wrappedValue) { wasPresented, nowPresented in
@@ -566,6 +568,36 @@ extension View {
                 onDismiss?()
             }
         }
+        #endif
+    }
+
+    @ViewBuilder
+    private func pebbleMacHideSessionToolbar() -> some View {
+        #if os(macOS)
+        if #available(macOS 15.0, *) {
+            self
+                .toolbar(removing: .title)
+                .toolbar(removing: .sidebarToggle)
+                .toolbar(.hidden, for: .windowToolbar)
+        } else {
+            self
+                .toolbar(removing: .sidebarToggle)
+                .toolbar(.hidden, for: .windowToolbar)
+        }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleDesktopWindowFit(videoWidth: Int, videoHeight: Int) -> some View {
+        #if os(macOS)
+        self.background(
+            PebbleMacDesktopWindowFitBridge(videoWidth: videoWidth, videoHeight: videoHeight)
+                .frame(width: 0, height: 0)
+        )
+        #else
+        self
         #endif
     }
 
@@ -939,6 +971,237 @@ private struct PebbleMacSeamlessWindowToolbarModifier: ViewModifier {
         } else {
             content.background(PebbleMacSeamlessTitlebarBridge())
         }
+    }
+}
+
+private final class PebbleMacDesktopWindowFitView: NSView {
+    struct SavedWindowState {
+        let frame: NSRect
+        let toolbarVisible: Bool
+        let titleVisibility: NSWindow.TitleVisibility
+        let titlebarAppearsTransparent: Bool
+        let contentAspectRatio: NSSize
+        let contentMinSize: NSSize
+        let hadFullSizeContentView: Bool
+    }
+
+    private weak var managedWindow: NSWindow?
+    private var savedState: SavedWindowState?
+    private var lastAppliedResolution: (Int, Int)?
+    private var currentResolution: (Int, Int) = (0, 0)
+    private var enterFullScreenObserver: NSObjectProtocol?
+    private var exitFullScreenObserver: NSObjectProtocol?
+    private var didRestore = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window {
+            attach(to: window)
+            applyChromeAndAspect(videoWidth: currentResolution.0, videoHeight: currentResolution.1)
+        } else {
+            restoreWindowIfNeeded()
+        }
+    }
+
+    deinit {
+        removeObservers()
+    }
+
+    func update(videoWidth: Int, videoHeight: Int) {
+        currentResolution = (videoWidth, videoHeight)
+        guard let window else { return }
+        attach(to: window)
+        applyChromeAndAspect(videoWidth: videoWidth, videoHeight: videoHeight)
+    }
+
+    private func attach(to window: NSWindow) {
+        guard managedWindow !== window else { return }
+        restoreWindowIfNeeded()
+        removeObservers()
+        didRestore = false
+        managedWindow = window
+        savedState = SavedWindowState(
+            frame: window.frame,
+            toolbarVisible: window.toolbar?.isVisible ?? true,
+            titleVisibility: window.titleVisibility,
+            titlebarAppearsTransparent: window.titlebarAppearsTransparent,
+            contentAspectRatio: window.contentAspectRatio,
+            contentMinSize: window.contentMinSize,
+            hadFullSizeContentView: window.styleMask.contains(.fullSizeContentView)
+        )
+
+        enterFullScreenObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didEnterFullScreenNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, let win = self.managedWindow else { return }
+            self.applyImmersiveChrome(to: win)
+        }
+
+        exitFullScreenObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didExitFullScreenNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, let win = self.managedWindow else { return }
+            self.applyImmersiveChrome(to: win)
+            self.lastAppliedResolution = nil
+            self.applyAspectFit(
+                to: win,
+                videoWidth: self.currentResolution.0,
+                videoHeight: self.currentResolution.1,
+                animate: true
+            )
+        }
+    }
+
+    private func removeObservers() {
+        if let enterFullScreenObserver {
+            NotificationCenter.default.removeObserver(enterFullScreenObserver)
+            self.enterFullScreenObserver = nil
+        }
+        if let exitFullScreenObserver {
+            NotificationCenter.default.removeObserver(exitFullScreenObserver)
+            self.exitFullScreenObserver = nil
+        }
+    }
+
+    private func applyChromeAndAspect(videoWidth: Int, videoHeight: Int) {
+        guard let window = managedWindow else { return }
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.managedWindow === window, !self.didRestore else { return }
+            self.applyImmersiveChrome(to: window)
+            self.applyAspectFit(to: window, videoWidth: videoWidth, videoHeight: videoHeight, animate: true)
+        }
+    }
+
+    private func applyImmersiveChrome(to window: NSWindow) {
+        if window.toolbar?.isVisible == true {
+            window.toolbar?.isVisible = false
+        }
+        if window.titleVisibility != .hidden {
+            window.titleVisibility = .hidden
+        }
+        if !window.titlebarAppearsTransparent {
+            window.titlebarAppearsTransparent = true
+        }
+        if !window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.insert(.fullSizeContentView)
+        }
+    }
+
+    private func applyAspectFit(to window: NSWindow, videoWidth: Int, videoHeight: Int, animate: Bool) {
+        guard videoWidth > 0, videoHeight > 0 else { return }
+        if let last = lastAppliedResolution, last.0 == videoWidth && last.1 == videoHeight {
+            return
+        }
+
+        let rawAspect = CGFloat(videoWidth) / CGFloat(videoHeight)
+        guard rawAspect.isFinite, rawAspect >= 0.25, rawAspect <= 6.0 else { return }
+
+        // Do not attempt to resize a native fullscreen Space window; re-apply on exit.
+        guard !window.styleMask.contains(.fullScreen) else { return }
+
+        lastAppliedResolution = (videoWidth, videoHeight)
+
+        let screenVisible = window.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let maxW = max(480, floor(screenVisible.width * 0.92))
+        let maxH = max(320, floor(screenVisible.height * 0.92))
+
+        // Keep proportional minimum bounds that never conflict with the remote aspect ratio.
+        let minShort: CGFloat = 320
+        let minW: CGFloat
+        let minH: CGFloat
+        if rawAspect >= 1.0 {
+            minH = min(minShort, maxH)
+            minW = min(round(minH * rawAspect), maxW)
+        } else {
+            minW = min(minShort, maxW)
+            minH = min(round(minW / rawAspect), maxH)
+        }
+        window.contentMinSize = NSSize(width: minW, height: minH)
+        window.contentAspectRatio = NSSize(width: CGFloat(videoWidth), height: CGFloat(videoHeight))
+
+        let currentFrame = window.frame
+        var targetW = min(max(currentFrame.width, 960), maxW)
+        var targetH = targetW / rawAspect
+
+        if targetH > maxH {
+            targetH = maxH
+            targetW = targetH * rawAspect
+        }
+        if targetW > maxW {
+            targetW = maxW
+            targetH = targetW / rawAspect
+        }
+
+        targetW = max(minW, round(targetW))
+        targetH = max(minH, round(targetW / rawAspect))
+
+        // Re-center around the current window center and keep fully inside visibleFrame.
+        var originX = round(currentFrame.midX - targetW / 2.0)
+        var originY = round(currentFrame.midY - targetH / 2.0)
+        originX = min(max(originX, screenVisible.minX), max(screenVisible.minX, screenVisible.maxX - targetW))
+        originY = min(max(originY, screenVisible.minY), max(screenVisible.minY, screenVisible.maxY - targetH))
+
+        let newFrame = NSRect(x: originX, y: originY, width: targetW, height: targetH)
+        if abs(newFrame.width - currentFrame.width) > 1.0 || abs(newFrame.height - currentFrame.height) > 1.0 {
+            window.setFrame(newFrame, display: true, animate: animate)
+        }
+    }
+
+    func restoreWindowIfNeeded() {
+        guard !didRestore, let window = managedWindow, let saved = savedState else { return }
+        didRestore = true
+        removeObservers()
+        managedWindow = nil
+        savedState = nil
+        lastAppliedResolution = nil
+
+        let applyRestore: (NSWindow) -> Void = { win in
+            win.contentAspectRatio = saved.contentAspectRatio
+            win.contentMinSize = saved.contentMinSize
+            win.titleVisibility = saved.titleVisibility
+            win.titlebarAppearsTransparent = saved.titlebarAppearsTransparent
+            if !saved.hadFullSizeContentView && win.styleMask.contains(.fullSizeContentView) {
+                win.styleMask.remove(.fullSizeContentView)
+            }
+            win.toolbar?.isVisible = saved.toolbarVisible
+            if !win.styleMask.contains(.fullScreen) {
+                win.setFrame(saved.frame, display: true, animate: true)
+            }
+        }
+
+        applyRestore(window)
+        // SwiftUI may reattach the NavigationSplitView toolbar on the next runloop turn.
+        DispatchQueue.main.async { [weak window] in
+            guard let window else { return }
+            window.toolbar?.isVisible = saved.toolbarVisible
+            window.titleVisibility = saved.titleVisibility
+        }
+    }
+}
+
+private struct PebbleMacDesktopWindowFitBridge: NSViewRepresentable {
+    let videoWidth: Int
+    let videoHeight: Int
+
+    func makeNSView(context: Context) -> PebbleMacDesktopWindowFitView {
+        let view = PebbleMacDesktopWindowFitView()
+        view.update(videoWidth: videoWidth, videoHeight: videoHeight)
+        return view
+    }
+
+    func updateNSView(_ nsView: PebbleMacDesktopWindowFitView, context: Context) {
+        nsView.update(videoWidth: videoWidth, videoHeight: videoHeight)
+    }
+
+    static func dismantleNSView(_ nsView: PebbleMacDesktopWindowFitView, coordinator: ()) {
+        nsView.restoreWindowIfNeeded()
     }
 }
 #endif
