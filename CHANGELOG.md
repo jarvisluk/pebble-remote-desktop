@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.1.5] - 2026-12-17
+
+### Features
+- **motion**: unify Pebble Motion System, 3-node connect progress, and native Stage collapse (`ffcff03`)
+
+### Bug Fixes
+- **discovery**: evict stale LAN cache and clear peers on rescan (`0ca9260`)
+- **web**: prevent host-card and vault-row badge flex overflow on narrow pseudo-locale viewports (`fc8fff9`)
+- **ci**: gate embedded ui/dist asset check behind PEBBLE_REQUIRE_WEB_DIST in parallel CI (`c3548bc`)
+- **ci**: eliminate Server TempDir cleanup race and cross-OS ICO/SYSO check drift (`35f39d6`)
+
 ## [v1.1.3] - 2026-12-17
 
 ### Features
