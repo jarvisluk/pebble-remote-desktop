@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvislu.pebbleremotedesktop.data.ClientDiagnosticsLogger
 import com.jarvislu.pebbleremotedesktop.data.DisplayInfo
 import com.jarvislu.pebbleremotedesktop.data.KeepScreenOnEffect
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
@@ -126,8 +127,20 @@ fun RemoteDesktopScreen(
 
     // On-demand streaming: connect on enter, disconnect on exit
     DisposableEffect(Unit) {
+        ClientDiagnosticsLogger.log(
+            level = "info",
+            category = "desktop",
+            message = "desktop_stage_appear",
+            fields = mapOf("target" to (state.activeDesktopTarget ?: "local")),
+        )
         state.enterDesktopSession()
         onDispose {
+            ClientDiagnosticsLogger.log(
+                level = "info",
+                category = "desktop",
+                message = "desktop_stage_disappear",
+                fields = mapOf("target" to (state.activeDesktopTarget ?: "local")),
+            )
             state.exitDesktopSession()
         }
     }

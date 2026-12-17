@@ -118,6 +118,35 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 	return false
 }
 
+func isPrivateOrLoopbackRemoteAddr(remoteAddr string) bool {
+	addr := trimASCIIWhitespace(remoteAddr)
+	if addr == "" {
+		return false
+	}
+	var ip netip.Addr
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		ip = ap.Addr().Unmap()
+	} else {
+		host := strings.Trim(addr, "[]")
+		parsed, err := netip.ParseAddr(host)
+		if err != nil {
+			return false
+		}
+		ip = parsed.Unmap()
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	// Allow CGNAT 100.64.0.0/10 (Tailscale / Tailcat private mesh range).
+	if ip.Is4() {
+		b := ip.As4()
+		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+			return true
+		}
+	}
+	return false
+}
+
 func remoteIPString(remoteAddr string) string {
 	addr := trimASCIIWhitespace(remoteAddr)
 	if addr == "" {
@@ -287,8 +316,8 @@ func isAuthWhitelistedRequest(r *http.Request) bool {
 	if r.Method == http.MethodGet && path == "/api/health" {
 		return true
 	}
-	// Mesh pairing join endpoint authenticates via invite enrollToken.
-	if r.Method == http.MethodPost && path == "/api/mesh/join" {
+	// Mesh pairing join endpoints authenticate via invite enrollToken or private LAN SAS approval.
+	if r.Method == http.MethodPost && (path == "/api/mesh/join" || path == "/api/mesh/lan-join") {
 		return true
 	}
 	// Mesh join-request poll endpoint authenticates via X-Pebble-Join-Nonce.

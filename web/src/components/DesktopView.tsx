@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson, buildWsUrl, getSessionToken, isMacOSPlatform } from '../lib/api';
+import { diagLogger } from '../lib/diagnosticsLogger';
 import {
   CODEC_JPEG,
   getCachedWebCodec,
@@ -77,6 +78,15 @@ export function DesktopView({
   const onToastRef = useRef(onToast);
   tRef.current = t;
   onToastRef.current = onToast;
+  const sessionStartRef = useRef(0);
+  const lastFrameAtRef = useRef(0);
+  const lastStallLogRef = useRef(0);
+  const totalFramesRef = useRef(0);
+  const stallCountRef = useRef(0);
+  const activeTransportRef = useRef<'ws' | 'http'>('ws');
+  const activeCodecRef = useRef<PreferredCodec>('h264');
+  const pendingInputSentRef = useRef<Map<number, { ts: number; type: string }>>(new Map());
+  const lastInputRttLogRef = useRef(0);
 
   const [selectedDisplay, setSelectedDisplay] = useState<string>(() => {
     const primary = displays.find((d) => d.primary) || displays[0];
@@ -147,15 +157,50 @@ export function DesktopView({
     if (!ctx) return;
     ctx.drawImage(source, 0, 0, width, height);
 
+    const now = performance.now();
+    totalFramesRef.current += 1;
+
     if (!hasFrameRef.current) {
       hasFrameRef.current = true;
       setStatus('live');
       setErrorText('');
+      const firstFrameMs = Math.max(0, Math.round(now - sessionStartRef.current));
+      diagLogger.log(
+        firstFrameMs >= 1500 ? 'warn' : 'info',
+        'desktop',
+        `video_first_frame target=${target} codec=${activeCodecRef.current} (${firstFrameMs}ms)`,
+        {
+          target,
+          codec: activeCodecRef.current,
+          transport: activeTransportRef.current,
+          durMs: String(firstFrameMs),
+          width: String(width),
+          height: String(height),
+        }
+      );
+    } else if (lastFrameAtRef.current > 0) {
+      const gapMs = now - lastFrameAtRef.current;
+      if (gapMs >= 250 && now - lastStallLogRef.current >= 3000) {
+        lastStallLogRef.current = now;
+        stallCountRef.current += 1;
+        diagLogger.log(
+          'warn',
+          'desktop',
+          `desktop_decode_stall target=${target} gap=${Math.round(gapMs)}ms`,
+          {
+            target,
+            codec: activeCodecRef.current,
+            transport: activeTransportRef.current,
+            gapMs: String(Math.round(gapMs)),
+            queueSize: String(decoderRef.current?.getQueueSize() ?? 0),
+          }
+        );
+      }
     }
+    lastFrameAtRef.current = now;
 
     const fc = frameCounterRef.current;
     fc.count += 1;
-    const now = performance.now();
     if (now - fc.lastTick >= 1000) {
       const nextFps = Math.round((fc.count * 1000) / (now - fc.lastTick));
       if (fpsStatRef.current) {
@@ -164,7 +209,7 @@ export function DesktopView({
       fc.count = 0;
       fc.lastTick = now;
     }
-  }, []);
+  }, [target]);
 
   const renderJpegBytes = useCallback(
     async (bytes: Uint8Array) => {
@@ -292,6 +337,7 @@ export function DesktopView({
 
   const startHttpFallback = useCallback(() => {
     if (disconnectedRef.current || httpPollRef.current !== null) return;
+    activeTransportRef.current = 'http';
     setStatus('http');
     const intervalMs = Math.max(160, Math.round(1000 / Math.min(fps, 8)));
 
@@ -344,6 +390,13 @@ export function DesktopView({
     let cancelled = false;
     disconnectedRef.current = false;
     hasFrameRef.current = false;
+    sessionStartRef.current = performance.now();
+    lastFrameAtRef.current = 0;
+    lastStallLogRef.current = 0;
+    totalFramesRef.current = 0;
+    stallCountRef.current = 0;
+    activeTransportRef.current = 'ws';
+    pendingInputSentRef.current.clear();
     setStatus('connecting');
     setErrorText('');
     if (fpsStatRef.current) {
@@ -360,7 +413,25 @@ export function DesktopView({
 
     const startSockets = (chosenCodec: PreferredCodec) => {
       if (cancelled || disconnectedRef.current) return;
+      activeCodecRef.current = chosenCodec;
       setActiveCodec(chosenCodec);
+
+      diagLogger.log('info', 'desktop', `desktop_session_open target=${target} codec=${chosenCodec}`, {
+        target,
+        codec: chosenCodec,
+        fps: String(fps),
+        preset,
+        transport: 'ws',
+      });
+
+      const audioSupported = Boolean(capabilities?.audio);
+      const audioEnabled = settings?.audioEnabled ?? true;
+      diagLogger.log('info', 'desktop', `desktop_audio_perf target=${target} supported=${audioSupported} enabled=${audioEnabled}`, {
+        target,
+        supported: String(audioSupported),
+        enabled: String(audioEnabled),
+        status: audioSupported && audioEnabled ? 'ready' : 'inactive',
+      });
 
       // Control WebSocket
       try {
@@ -372,7 +443,38 @@ export function DesktopView({
         cws.onmessage = (ev) => {
           if (cancelled || disconnectedRef.current || typeof ev.data !== 'string') return;
           try {
-            const msg = JSON.parse(ev.data) as { type?: string; text?: string; error?: string };
+            const msg = JSON.parse(ev.data) as {
+              type?: string;
+              text?: string;
+              error?: string;
+              id?: number;
+              ackId?: number;
+            };
+            const ackId = typeof msg.ackId === 'number' ? msg.ackId : typeof msg.id === 'number' ? msg.id : undefined;
+            if (ackId !== undefined) {
+              const sent = pendingInputSentRef.current.get(ackId);
+              if (sent) {
+                pendingInputSentRef.current.delete(ackId);
+                const now = performance.now();
+                const rttMs = Math.round(now - sent.ts);
+                const isSlow = rttMs >= 120;
+                const minInterval = isSlow ? 500 : 2500;
+                if (now - lastInputRttLogRef.current >= minInterval) {
+                  lastInputRttLogRef.current = now;
+                  diagLogger.log(
+                    isSlow ? 'warn' : 'info',
+                    'desktop',
+                    `desktop_input_rtt target=${target} type=${sent.type} (${rttMs}ms)`,
+                    {
+                      target,
+                      type: sent.type,
+                      rttMs: String(rttMs),
+                      transport: 'ws',
+                    }
+                  );
+                }
+              }
+            }
             if (msg.type === 'clipboard_data' && typeof msg.text === 'string') {
               setClipboardText(msg.text);
             }
@@ -395,6 +497,20 @@ export function DesktopView({
           },
           onError: (reason) => {
             downgradeToJpeg(reason);
+          },
+          onDecodeStall: (gapMs, queueSize) => {
+            const now = performance.now();
+            if (now - lastStallLogRef.current >= 3000) {
+              lastStallLogRef.current = now;
+              stallCountRef.current += 1;
+              diagLogger.log('warn', 'desktop', `desktop_decode_stall target=${target} gap=${gapMs}ms`, {
+                target,
+                codec: activeCodecRef.current,
+                transport: activeTransportRef.current,
+                gapMs: String(gapMs),
+                queueSize: String(queueSize),
+              });
+            }
           },
         });
       }
@@ -435,6 +551,7 @@ export function DesktopView({
             if (msg.type === 'ready' && msg.codec) {
               const c = msg.codec.toLowerCase();
               if (c === 'hevc' || c === 'h264' || c === 'jpeg') {
+                activeCodecRef.current = c;
                 setActiveCodec(c);
               }
             } else if (msg.type === 'error' && msg.error) {
@@ -509,9 +626,20 @@ export function DesktopView({
 
     return () => {
       cancelled = true;
+      const sessionMs = Math.max(0, Math.round(performance.now() - sessionStartRef.current));
+      diagLogger.log('info', 'desktop', `desktop_session_close target=${target} dur=${sessionMs}ms frames=${totalFramesRef.current}`, {
+        target,
+        codec: activeCodecRef.current,
+        transport: activeTransportRef.current,
+        sessionMs: String(sessionMs),
+        durationMs: String(sessionMs),
+        frames: String(totalFramesRef.current),
+        stalls: String(stallCountRef.current),
+      });
       detachAndCloseStreams();
     };
   }, [
+    capabilities?.audio,
     capabilities?.hevc,
     detachAndCloseStreams,
     drawSourceToCanvas,
@@ -521,6 +649,7 @@ export function DesktopView({
     reconnectNonce,
     renderJpegBytes,
     selectedDisplay,
+    settings?.audioEnabled,
     startHttpFallback,
     stopHttpFallback,
     target,
@@ -537,10 +666,16 @@ export function DesktopView({
     const ws = controlWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     inputSeqRef.current += 1;
+    const seqId = inputSeqRef.current;
+    const msgType = typeof msg.type === 'string' ? msg.type : 'input';
+    if (pendingInputSentRef.current.size > 64) {
+      pendingInputSentRef.current.clear();
+    }
+    pendingInputSentRef.current.set(seqId, { ts: performance.now(), type: msgType });
     try {
-      ws.send(JSON.stringify({ id: inputSeqRef.current, ...msg }));
+      ws.send(JSON.stringify({ id: seqId, ...msg }));
     } catch {
-      // ignore
+      pendingInputSentRef.current.delete(seqId);
     }
   }, []);
 

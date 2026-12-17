@@ -3,9 +3,16 @@ import type { HostSettings, PermissionsSummary } from '../types/api';
 const TOKEN_KEY = 'pebble.sessionToken';
 
 let unauthorizedHandler: (() => void) | null = null;
+let apiErrorReporter: ((level: string, message: string, fields?: Record<string, string>) => void) | null = null;
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
+}
+
+export function setApiErrorReporter(
+  fn: ((level: string, message: string, fields?: Record<string, string>) => void) | null
+): void {
+  apiErrorReporter = fn;
 }
 
 export function getSessionToken(): string {
@@ -83,6 +90,13 @@ export async function apiJson<T>(
       (typeof obj.message === 'string' && obj.message) ||
       `HTTP ${res.status}`;
     const code = typeof obj.code === 'string' ? obj.code : undefined;
+    if (apiErrorReporter && !path.startsWith('/api/debug/logs')) {
+      apiErrorReporter(res.status >= 500 ? 'error' : 'warn', `api_error ${rest.method || 'GET'} ${path}`, {
+        status: String(res.status),
+        error: msg,
+        ...(code ? { code } : {}),
+      });
+    }
     throw new ApiError(msg, res.status, code, parsed);
   }
 

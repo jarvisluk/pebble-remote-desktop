@@ -73,6 +73,8 @@ final class RemoteClient: ObservableObject {
     @Published var reachableHostURLs: Set<String> = []
     @Published var pairingStatusMessage: String?
     @Published var pendingPairingSASCode: String?
+    @Published var pendingPairingHostName: String?
+    @Published var pendingHostJoinRequests: [PendingHostJoinRequest] = []
 
     // Settings, Diagnostics & Local iOS Preferences
     @Published var remoteSettings: RemoteSettings
@@ -117,6 +119,15 @@ final class RemoteClient: ObservableObject {
     private let keychain = AuthKeychainStore.shared
     private var shouldStayConnected: Bool = false
     private var cancellables: Set<AnyCancellable> = []
+
+    // Telemetry tracking state
+    private var connectStartedAt: CFAbsoluteTime? = nil
+    private var sessionOpenedAt: CFAbsoluteTime? = nil
+    private var firstFrameRecordedForSession: Bool = false
+    private var lastNonZeroFrameAt: CFAbsoluteTime? = nil
+    private var lastDecodeStallLogAt: CFAbsoluteTime = 0
+    private var lastInputRttLogAt: CFAbsoluteTime = 0
+    private var audioEnableStartedAt: CFAbsoluteTime? = nil
 
     var hasConfiguredHost: Bool {
         !hostURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -190,6 +201,7 @@ final class RemoteClient: ObservableObject {
 
         applyLocalPreferencesToSession()
         bindDesktopSession()
+        ClientDiagnosticsLogger.shared.attach(client: self)
     }
 
     private func applyLocalPreferencesToSession() {
@@ -218,6 +230,22 @@ final class RemoteClient: ObservableObject {
                         self.connectionError = nil
                     }
                     if !wasConnected {
+                        if !self.firstFrameRecordedForSession, let started = self.connectStartedAt {
+                            self.firstFrameRecordedForSession = true
+                            let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - started) * 1000))
+                            let level = ms >= 1500 ? "warn" : "info"
+                            ClientDiagnosticsLogger.shared.log(
+                                level,
+                                category: "desktop",
+                                "video_first_frame (\(ms)ms)",
+                                fields: [
+                                    "firstFrameMs": "\(ms)",
+                                    "codec": self.desktopSession.codecLabel,
+                                    "target": self.activeDesktopTarget ?? "local"
+                                ]
+                            )
+                        }
+                        self.lastNonZeroFrameAt = CFAbsoluteTimeGetCurrent()
                         if self.remoteSettings.audioEnabled && !self.desktopSession.audioEnabled {
                             self.setRemoteAudioEnabled(true)
                         }
@@ -241,6 +269,73 @@ final class RemoteClient: ObservableObject {
             }
             .store(in: &cancellables)
 
+        desktopSession.$fps
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] fps in
+                guard let self else { return }
+                let now = CFAbsoluteTimeGetCurrent()
+                if fps > 0 {
+                    if let prev = self.lastNonZeroFrameAt {
+                        let gapMs = Int((now - prev) * 1000)
+                        if self.isConnected && gapMs >= 250 && (now - self.lastDecodeStallLogAt) >= 5.0 {
+                            self.lastDecodeStallLogAt = now
+                            ClientDiagnosticsLogger.shared.log(
+                                "warn",
+                                category: "desktop",
+                                "desktop_decode_stall (gap=\(gapMs)ms)",
+                                fields: [
+                                    "gapMs": "\(gapMs)",
+                                    "fps": String(format: "%.1f", fps),
+                                    "codec": self.desktopSession.codecLabel
+                                ]
+                            )
+                        }
+                    }
+                    self.lastNonZeroFrameAt = now
+                } else if self.isConnected, let prev = self.lastNonZeroFrameAt {
+                    let gapMs = Int((now - prev) * 1000)
+                    if gapMs >= 250 && (now - self.lastDecodeStallLogAt) >= 5.0 {
+                        self.lastDecodeStallLogAt = now
+                        ClientDiagnosticsLogger.shared.log(
+                            "warn",
+                            category: "desktop",
+                            "desktop_decode_stall (gap=\(gapMs)ms)",
+                            fields: [
+                                "gapMs": "\(gapMs)",
+                                "fps": "0.0",
+                                "codec": self.desktopSession.codecLabel
+                            ]
+                        )
+                    }
+                }
+            }
+            .store(in: &cancellables)
+
+        desktopSession.$rttMs
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] rtt in
+                guard let self, let rtt, rtt >= 0, self.isConnected else { return }
+                let now = CFAbsoluteTimeGetCurrent()
+                let isHigh = rtt >= 150
+                if (isHigh && (now - self.lastInputRttLogAt) >= 5.0) || (now - self.lastInputRttLogAt) >= 15.0 {
+                    self.lastInputRttLogAt = now
+                    let ackMs = self.desktopSession.controlClient.lastAckRoundTripMs
+                    var fields: [String: String] = [
+                        "rttMs": "\(rtt)",
+                        "target": self.activeDesktopTarget ?? "local"
+                    ]
+                    if let ackMs {
+                        fields["inputAckMs"] = "\(ackMs)"
+                    }
+                    ClientDiagnosticsLogger.shared.log(
+                        isHigh ? "warn" : "info",
+                        category: "desktop",
+                        "desktop_input_rtt (\(rtt)ms)",
+                        fields: fields
+                    )
+                }
+            }
+            .store(in: &cancellables)
         desktopSession.$errorMessage
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
@@ -484,6 +579,21 @@ final class RemoteClient: ObservableObject {
             audioPath: "/ws/desktop/audio",
             stillSnapshotPath: "/api/desktop/frame"
         )
+        let now = CFAbsoluteTimeGetCurrent()
+        connectStartedAt = now
+        sessionOpenedAt = now
+        firstFrameRecordedForSession = false
+        lastNonZeroFrameAt = nil
+        ClientDiagnosticsLogger.shared.log(
+            "info",
+            category: "desktop",
+            "desktop_session_open",
+            fields: [
+                "target": effectiveTarget ?? "local",
+                "preset": remoteSettings.defaultPreset,
+                "host": baseURL.host ?? normalized
+            ]
+        )
         desktopSession.connect(config: config)
 
         // Run REST metadata syncs concurrently so they never delay the first video frame.
@@ -494,6 +604,22 @@ final class RemoteClient: ObservableObject {
     }
 
     func disconnect() {
+        if let openedAt = sessionOpenedAt {
+            let durationMs = max(0, Int((CFAbsoluteTimeGetCurrent() - openedAt) * 1000))
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "desktop",
+                "desktop_session_close (\(durationMs)ms)",
+                fields: [
+                    "durationMs": "\(durationMs)",
+                    "target": activeDesktopTarget ?? "local"
+                ]
+            )
+            sessionOpenedAt = nil
+        }
+        connectStartedAt = nil
+        firstFrameRecordedForSession = false
+        lastNonZeroFrameAt = nil
         shouldStayConnected = false
         if isConnected {
             isConnected = false
@@ -509,10 +635,38 @@ final class RemoteClient: ObservableObject {
 
     /// Configures audio playback before toggling remote desktop audio on touch platforms.
     func setRemoteAudioEnabled(_ enabled: Bool) {
+        let now = CFAbsoluteTimeGetCurrent()
         if enabled {
+            audioEnableStartedAt = now
             platformConfigureAudioSessionForPlayback()
         }
         desktopSession.setAudioEnabled(enabled)
+        if enabled {
+            let setupMs = max(0, Int((CFAbsoluteTimeGetCurrent() - now) * 1000))
+            ClientDiagnosticsLogger.shared.log(
+                setupMs >= 500 ? "warn" : "info",
+                category: "desktop",
+                "desktop_audio_perf (enabled, setup=\(setupMs)ms)",
+                fields: [
+                    "state": "enabled",
+                    "setupMs": "\(setupMs)",
+                    "target": activeDesktopTarget ?? "local"
+                ]
+            )
+        } else if let started = audioEnableStartedAt {
+            let activeMs = max(0, Int((now - started) * 1000))
+            audioEnableStartedAt = nil
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "desktop",
+                "desktop_audio_perf (muted, active=\(activeMs)ms)",
+                fields: [
+                    "state": "muted",
+                    "activeMs": "\(activeMs)",
+                    "target": activeDesktopTarget ?? "local"
+                ]
+            )
+        }
     }
 
     // MARK: - Settings & Diagnostics API (with Graceful 404 Degradation)
@@ -611,6 +765,7 @@ final class RemoteClient: ObservableObject {
 
     func refreshInfo() async {
         guard hasConfiguredHost else { return }
+        let start = CFAbsoluteTimeGetCurrent()
         do {
             let info: HostInfo
             do {
@@ -622,6 +777,17 @@ final class RemoteClient: ObservableObject {
                     throw RemoteClientError.serverError(statusCode: code, message: "")
                 }
             }
+            let elapsedMs = max(0, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
+            ClientDiagnosticsLogger.shared.log(
+                elapsedMs >= 1500 ? "warn" : "info",
+                category: "perf",
+                "host_connect_perf (\(elapsedMs)ms)",
+                fields: [
+                    "connectMs": "\(elapsedMs)",
+                    "host": info.hostname.isEmpty ? hostURLString : info.hostname,
+                    "status": "ok"
+                ]
+            )
             hostInfo = info
             displays = info.displays
             if !info.hostname.isEmpty {
@@ -644,6 +810,18 @@ final class RemoteClient: ObservableObject {
                 await self?.refreshMeshThumbnails()
             }
         } catch {
+            let elapsedMs = max(0, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
+            ClientDiagnosticsLogger.shared.log(
+                "warn",
+                category: "perf",
+                "host_connect_perf failed (\(elapsedMs)ms)",
+                fields: [
+                    "connectMs": "\(elapsedMs)",
+                    "host": hostURLString,
+                    "status": "error",
+                    "err": String(error.localizedDescription.prefix(160))
+                ]
+            )
             if !isConnected {
                 connectionError = error.localizedDescription
             }
@@ -910,6 +1088,212 @@ final class RemoteClient: ObservableObject {
             _ = await (vault, peers, settings)
         }
         return bootstrap
+    }
+
+    /// Initiates a real Pebble Mesh LAN pairing flow (6-digit SAS code + mandatory Host confirmation & OS auth)
+    /// against a LAN-discovered peer. Never enters the main app until the host explicitly approves.
+    func joinDiscoveredLANPeer(_ peer: FastLANDiscoveredPeer) async throws -> MeshJoinBootstrap {
+        let primaryURL = Self.normalizeBaseURL(peer.urlString)
+        guard !primaryURL.isEmpty else {
+            throw RemoteClientError.invalidURL(peer.urlString)
+        }
+
+        var candidates: [String] = []
+        if peer.port == 3789 && !peer.host.isEmpty {
+            candidates.append(Self.normalizeBaseURL("http://\(peer.host):7890"))
+        }
+        for alt in peer.alternateURLs {
+            let norm = Self.normalizeBaseURL(alt)
+            if !norm.isEmpty && !candidates.contains(where: { $0.lowercased() == norm.lowercased() }) {
+                candidates.append(norm)
+            }
+        }
+        if !candidates.contains(where: { $0.lowercased() == primaryURL.lowercased() }) {
+            candidates.append(primaryURL)
+        }
+
+        let targetBase: String
+        if candidates.count > 1,
+           let healthy = await raceHealthyDesktopEndpoint(candidates: candidates, timeout: 1.5) {
+            targetBase = healthy
+        } else {
+            targetBase = candidates.first ?? primaryURL
+        }
+
+        return try await joinLANHostURL(targetBase, displayName: peer.displayName)
+    }
+
+    /// Initiates a LAN Mesh join (`POST /api/mesh/lan-join`) requiring 6-digit SAS verification
+    /// and mandatory Host-side approval + OS authentication.
+    func joinLANHostURL(_ rawURL: String, displayName: String? = nil) async throws -> MeshJoinBootstrap {
+        let targetBase = Self.normalizeBaseURL(rawURL)
+        guard !targetBase.isEmpty, let joinURL = URL(string: targetBase + "/api/mesh/lan-join") else {
+            throw RemoteClientError.invalidURL(rawURL)
+        }
+
+        struct LANJoinRequest: Encodable {
+            var deviceName: String
+            var os: String
+            var arch: String
+            var peerId: String
+        }
+        struct LANJoinResponse: Decodable {
+            var status: String?
+            var requestId: String?
+            var sasCode: String?
+            var pollNonce: String?
+            var inviterName: String?
+            var bootstrap: MeshJoinBootstrap?
+        }
+
+        let payload = LANJoinRequest(
+            deviceName: Self.localDeviceName(),
+            os: Self.localOSName(),
+            arch: Self.localArchName(),
+            peerId: Self.localPeerID()
+        )
+
+        var req = URLRequest(url: joinURL)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONEncoder().encode(payload)
+
+        pendingPairingSASCode = nil
+        pendingPairingHostName = displayName
+        defer {
+            pendingPairingSASCode = nil
+            pendingPairingHostName = nil
+        }
+
+        let initial: LANJoinResponse = try await executeRequest(req)
+        let bootstrap: MeshJoinBootstrap
+        if initial.status?.lowercased() == "pending",
+           let requestId = initial.requestId, !requestId.isEmpty {
+            guard let pollNonce = initial.pollNonce, !pollNonce.isEmpty else {
+                throw RemoteClientError.invalidResponse
+            }
+            if let hostName = initial.inviterName, !hostName.isEmpty {
+                pendingPairingHostName = hostName
+            }
+            if let sas = initial.sasCode, !sas.isEmpty {
+                pendingPairingSASCode = sas
+                pairingStatusMessage = "Confirm on computer (code: \(sas))"
+            } else {
+                pairingStatusMessage = "Waiting for approval..."
+            }
+            bootstrap = try await pollJoinRequestApproval(
+                hostBaseURL: targetBase,
+                requestId: requestId,
+                pollNonce: pollNonce
+            )
+        } else if let direct = initial.bootstrap {
+            bootstrap = direct
+        } else {
+            throw RemoteClientError.invalidResponse
+        }
+
+        let inviterLabel = !bootstrap.inviterName.isEmpty
+            ? bootstrap.inviterName
+            : ((displayName?.isEmpty == false) ? displayName! : targetBase)
+
+        hostURLString = targetBase
+        activeDesktopTarget = nil
+        activeComputerName = nil
+        isUnauthorized = false
+        UserDefaults.standard.set(targetBase, forKey: Self.hostURLDefaultsKey)
+        upsertSavedHost(url: targetBase, name: inviterLabel)
+
+        if !bootstrap.sessionToken.isEmpty {
+            keychain.saveSessionToken(bootstrap.sessionToken, for: targetBase)
+        }
+        if !bootstrap.peers.isEmpty {
+            applyPairedPeers(bootstrap.peers)
+        }
+
+        pairingStatusMessage = "Paired with \(inviterLabel)"
+
+        connect()
+        Task { [weak self] in
+            await self?.refreshVault()
+            await self?.refreshMeshPeers()
+            await self?.refreshSettings()
+        }
+        return bootstrap
+    }
+
+    /// Starts/verifies the bundled local macOS host daemon and connects to it as this computer's Mesh Host.
+    func connectToLocalHostDaemon() async throws {
+        let result = await platformEnsureLocalDaemonRunning()
+        guard let url = result.url, !url.isEmpty else {
+            throw RemoteClientError.serverError(
+                statusCode: 503,
+                message: result.error ?? "Local Pebble Remote Desktop host daemon failed to start."
+            )
+        }
+        let normalized = Self.normalizeBaseURL(url)
+        setHostURL(normalized, displayName: Self.localDeviceName())
+        await refreshInfo()
+        await refreshMeshPeers()
+        await refreshVault()
+        await refreshSettings()
+        connect()
+    }
+
+    /// Verifies a manually provided host URL + session token before saving and entering the main UI.
+    func verifyAndConnectWithToken(url rawURL: String, displayName: String? = nil, token: String) async throws {
+        let targetBase = Self.normalizeBaseURL(rawURL)
+        guard !targetBase.isEmpty, let infoURL = URL(string: targetBase + "/api/info") else {
+            throw RemoteClientError.invalidURL(rawURL)
+        }
+        var req = URLRequest(url: infoURL)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let info: HostInfo = try await executeRequest(req)
+        let resolvedName = (displayName?.isEmpty == false) ? displayName! : info.hostname
+        setHostURL(targetBase, displayName: resolvedName, token: token)
+        hostInfo = info
+        connect()
+        Task { [weak self] in
+            await self?.refreshVault()
+            await self?.refreshMeshPeers()
+            await self?.refreshSettings()
+        }
+    }
+
+    var isLocalHostLoopback: Bool {
+        guard let host = URL(string: hostURLString)?.host?.lowercased() else { return false }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    func refreshPendingHostJoinRequests() async {
+        guard hasConfiguredHost, isLocalHostLoopback else {
+            pendingHostJoinRequests = []
+            return
+        }
+        struct ListResp: Decodable {
+            var requests: [PendingHostJoinRequest]?
+        }
+        do {
+            let resp: ListResp = try await requestJSON(method: "GET", path: "/api/mesh/join-requests")
+            pendingHostJoinRequests = (resp.requests ?? []).filter { $0.status == "pending" }
+        } catch {
+            // Ignore when non-host or daemon restarting.
+        }
+    }
+
+    func approveHostJoinRequest(_ requestID: String) async throws {
+        let escaped = requestID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestID
+        let _: [String: String] = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/approve")
+        pendingHostJoinRequests.removeAll { $0.id == requestID }
+        await refreshMeshPeers()
+    }
+
+    func rejectHostJoinRequest(_ requestID: String) async throws {
+        let escaped = requestID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestID
+        let _: [String: String] = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/reject")
+        pendingHostJoinRequests.removeAll { $0.id == requestID }
     }
 
     private func pollJoinRequestApproval(
@@ -1459,6 +1843,29 @@ final class RemoteClient: ObservableObject {
     }
 
     // MARK: - HTTP Helpers
+
+    func makeAuthenticatedRequest(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        timeout: TimeInterval = 12
+    ) -> URLRequest? {
+        guard let url = makeHTTPURL(path: path, queryItems: queryItems) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = timeout
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthHeader(to: &req)
+        return req
+    }
+
+    func executeAuthenticatedJSONRequest<Response: Decodable>(_ req: URLRequest) async throws -> Response {
+        try await executeRequest(req)
+    }
+
+    func performRawRequest(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        try await session.data(for: req)
+    }
 
     private func requestJSON<Response: Decodable>(
         method: String,

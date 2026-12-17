@@ -16,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.jarvislu.pebbleremotedesktop.data.ClientDiagnosticsLogger
 import com.jarvislu.pebbleremotedesktop.data.PebbleAppViewModel
 import com.jarvislu.pebbleremotedesktop.ui.screens.MainScreen
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleTheme
@@ -26,10 +27,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ClientDiagnosticsLogger.init(applicationContext)
         extractPairingUri(intent)?.let { incomingPairingUri = it }
 
         val viewModel = ViewModelProvider(this)[PebbleAppViewModel::class.java]
         val appState = viewModel.appState
+        ClientDiagnosticsLogger.recordColdStartIfNeeded("main_activity_create")
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),

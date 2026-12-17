@@ -1079,6 +1079,131 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleMeshLANJoin(w http.ResponseWriter, r *http.Request) {
+	if !isPrivateOrLoopbackRemoteAddr(r.RemoteAddr) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "LAN pairing is only available on a private local network",
+			"code":  "lan_only",
+		})
+		return
+	}
+
+	now := s.meshPairing.now()
+	clientIP := remoteIPString(r.RemoteAddr)
+
+	if !s.meshPairing.checkJoinRateLimit(clientIP, now) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": "too many pairing requests",
+			"code":  "rate_limited",
+		})
+		return
+	}
+
+	var body struct {
+		DeviceName string `json:"deviceName"`
+		Name       string `json:"name"`
+		OS         string `json:"os"`
+		Arch       string `json:"arch"`
+		PeerID     string `json:"peerId"`
+	}
+	if err := decodeJSON(r, &body, false); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+
+	deviceName := strings.TrimSpace(body.DeviceName)
+	if deviceName == "" {
+		deviceName = strings.TrimSpace(body.Name)
+	}
+	if deviceName == "" {
+		deviceName = "Paired Device"
+	}
+	if len(deviceName) > 128 {
+		deviceName = deviceName[:128]
+	}
+
+	reqPeerID := strings.TrimSpace(body.PeerID)
+	reqOS := strings.TrimSpace(body.OS)
+	reqArch := strings.TrimSpace(body.Arch)
+
+	reqIDHex, err := mesh.RandomHexToken(8)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate join request id")
+		return
+	}
+	pollNonce, err := mesh.RandomHexToken(32)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate poll nonce")
+		return
+	}
+	sasCode, err := generateSASCode()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate verification code")
+		return
+	}
+
+	hostURL := s.bestReachableHostURL(r)
+
+	s.meshPairing.mu.Lock()
+	s.meshPairing.prunePendingJoinsLocked(now)
+
+	if reqPeerID != "" && s.meshPairing.hasPairedPeerIDLocked(reqPeerID) {
+		s.meshPairing.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "peer id is already paired",
+			"code":  "peer_already_paired",
+		})
+		return
+	}
+
+	expiresAt := now.Add(pendingJoinRequestTTL)
+	pending := &PendingJoinRequest{
+		ID:            "req_" + reqIDHex,
+		InviteID:      "lan",
+		DeviceName:    deviceName,
+		OS:            reqOS,
+		Arch:          reqArch,
+		PeerID:        reqPeerID,
+		RemoteAddr:    clientIP,
+		HostURL:       hostURL,
+		SASCode:       sasCode,
+		Status:        "pending",
+		CreatedAt:     now.Format(time.RFC3339),
+		ExpiresAt:     expiresAt.Format(time.RFC3339),
+		pollNonce:     pollNonce,
+		createdAtTime: now,
+		expiresAtTime: expiresAt,
+		notifyCh:      make(chan struct{}),
+	}
+	s.meshPairing.pendingJoins[pending.ID] = pending
+	inviterName := s.hostname
+	eventPayload := map[string]any{
+		"requestId":  pending.ID,
+		"inviteId":   pending.InviteID,
+		"deviceName": pending.DeviceName,
+		"os":         pending.OS,
+		"arch":       pending.Arch,
+		"peerId":     pending.PeerID,
+		"remoteAddr": pending.RemoteAddr,
+		"sasCode":    pending.SASCode,
+		"status":     pending.Status,
+		"createdAt":  pending.CreatedAt,
+		"expiresAt":  pending.ExpiresAt,
+	}
+	s.meshPairing.mu.Unlock()
+
+	s.broadcastEvent("pairing_request", eventPayload)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":      "pending",
+		"requestId":   pending.ID,
+		"sasCode":     pending.SASCode,
+		"pollNonce":   pollNonce,
+		"inviterName": inviterName,
+		"expiresAt":   pending.ExpiresAt,
+	})
+}
+
 func (s *Server) handleMeshJoinRequestsList(w http.ResponseWriter, r *http.Request) {
 	if !isHostRequest(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{

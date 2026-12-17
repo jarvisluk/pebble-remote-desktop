@@ -12,6 +12,65 @@ struct PebblePressButtonStyle: ButtonStyle {
     }
 }
 
+/// Pebble monochrome sidebar/list row button style (ported directly from Pebble's `HubListRowButtonStyle`).
+struct PebbleListRowButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+    var selected: Bool = false
+    var cornerRadius: CGFloat = 12
+    var fullWidth: Bool = true
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isDark = colorScheme == .dark
+        let fill: Color = if selected {
+            Color.primary.opacity(isDark ? 0.14 : 0.08)
+        } else if configuration.isPressed {
+            Color.primary.opacity(isDark ? 0.12 : 0.07)
+        } else if hovering {
+            Color.primary.opacity(isDark ? 0.06 : 0.04)
+        } else {
+            Color.clear
+        }
+        configuration.label
+            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fill)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+            .onHover { hovering = $0 }
+    }
+}
+
+/// Ensures `.borderedProminent` button labels remain high-contrast in both active and inactive macOS windows.
+private struct PebbleProminentForegroundModifier: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var controlActiveState
+    #endif
+    var disabled: Bool = false
+
+    func body(content: Content) -> some View {
+        let off = disabled || !isEnabled
+        #if os(macOS)
+        let fg: Color = off
+            ? PebbleTheme.textMuted
+            : (controlActiveState == .inactive ? PebbleTheme.textPrimary : PebbleTheme.onAccent)
+        #else
+        let fg: Color = off ? PebbleTheme.textMuted : PebbleTheme.onAccent
+        #endif
+        content.foregroundStyle(fg)
+    }
+}
+
+extension View {
+    func pebbleProminentForeground(disabled: Bool = false) -> some View {
+        modifier(PebbleProminentForegroundModifier(disabled: disabled))
+    }
+}
+
 /// Compact Pebble-styled pill badge for connection status, FPS, permissions, and tags.
 struct PebbleStatusPill: View {
     let text: String

@@ -94,6 +94,16 @@ class RemoteAppState(
         private set
     var diagnosticsUnsupported by mutableStateOf(false)
         private set
+    var speedtestResult by mutableStateOf<SpeedtestResult?>(null)
+        private set
+    var isRunningSpeedtest by mutableStateOf(false)
+        private set
+    var diagLogs by mutableStateOf<List<DiagLogEntry>>(emptyList())
+        private set
+    var selectedLogCategory by mutableStateOf("")
+        private set
+    var isLoadingLogs by mutableStateOf(false)
+        private set
 
     // Host Info & Displays
     var hostInfo by mutableStateOf<HostInfoResponse?>(null)
@@ -152,6 +162,9 @@ class RemoteAppState(
     private var fpsJob: Job? = null
     private var pingJob: Job? = null
     private var steppedDownToJpeg = false
+    private var sessionOpenedAtMs: Long = 0L
+    private var streamConnectStartedMs: Long = 0L
+    private var firstFrameRecordedForSession = false
 
     // Smart Autofill Sheet
     var showAutofillSheet by mutableStateOf(false)
@@ -259,6 +272,7 @@ class RemoteAppState(
      * Streaming is strictly on-demand when entering [RemoteDesktopScreen].
      */
     fun start() {
+        ClientDiagnosticsLogger.attach(client) { hostUrl }
         wireVideoControllerCallbacks()
         startTotpTicker()
         if (hostUrl.isNotBlank()) {
@@ -299,10 +313,21 @@ class RemoteAppState(
     fun enterDesktopSession() {
         if (isInDesktopSession && streamStatus == StreamStatus.Connected) return
         isInDesktopSession = true
+        sessionOpenedAtMs = System.currentTimeMillis()
         sessionAudioEnabled = localSettings.audioEnabled
         sessionCurtainEnabled = localSettings.curtainEnabled
         touchMode = TouchInputMode.fromWire(localSettings.defaultTouchMode)
         targetFps = localSettings.defaultFps
+        ClientDiagnosticsLogger.log(
+            level = "info",
+            category = "desktop",
+            message = "desktop_session_open",
+            fields = mapOf(
+                "target" to (activeDesktopTarget ?: "local"),
+                "preset" to qualityPreset.wireValue,
+                "fps" to targetFps.toString(),
+            ),
+        )
         startFpsMonitor()
         startPingLoop()
         if (hostUrl.isNotBlank()) {
@@ -317,7 +342,21 @@ class RemoteAppState(
         if (!isInDesktopSession && streamStatus == StreamStatus.Disconnected && !hasRenderedFrame) {
             return
         }
+        val wasInSession = isInDesktopSession
         isInDesktopSession = false
+        if (wasInSession && sessionOpenedAtMs > 0L) {
+            val durationMs = (System.currentTimeMillis() - sessionOpenedAtMs).coerceAtLeast(0L)
+            sessionOpenedAtMs = 0L
+            ClientDiagnosticsLogger.log(
+                level = "info",
+                category = "desktop",
+                message = "desktop_session_close (${durationMs}ms)",
+                fields = mapOf(
+                    "durationMs" to durationMs.toString(),
+                    "target" to (activeDesktopTarget ?: "local"),
+                ),
+            )
+        }
         disconnectStreamsKeepSessionFlag()
     }
 
@@ -343,6 +382,20 @@ class RemoteAppState(
                 if (!isIdleHeartbeat) {
                     frameCounter.incrementAndGet()
                 }
+                if (!firstFrameRecordedForSession && streamConnectStartedMs > 0L) {
+                    firstFrameRecordedForSession = true
+                    val firstFrameMs = (System.currentTimeMillis() - streamConnectStartedMs).coerceAtLeast(0L)
+                    ClientDiagnosticsLogger.log(
+                        level = if (firstFrameMs >= 1500L) "warn" else "info",
+                        category = "desktop",
+                        message = "video_first_frame (${firstFrameMs}ms)",
+                        fields = mapOf(
+                            "firstFrameMs" to firstFrameMs.toString(),
+                            "codec" to codecLabel.ifBlank { activeCodec },
+                            "target" to (activeDesktopTarget ?: "local"),
+                        ),
+                    )
+                }
                 val needsUiUpdate = !hasRenderedFrame ||
                     (w > 0 && frameWidth != w) ||
                     (h > 0 && frameHeight != h) ||
@@ -363,6 +416,18 @@ class RemoteAppState(
                     }
                 }
             }
+        }
+        videoController.onDecodeStall = { gapMs, codecLabel ->
+            ClientDiagnosticsLogger.log(
+                level = "warn",
+                category = "desktop",
+                message = "desktop_decode_stall (gap=${gapMs}ms)",
+                fields = mapOf(
+                    "gapMs" to gapMs.toString(),
+                    "codec" to codecLabel.ifBlank { activeCodec },
+                    "target" to (activeDesktopTarget ?: "local"),
+                ),
+            )
         }
         videoController.onHardwareDecodeFailed = { reason ->
             scope.launch(Dispatchers.Main.immediate) {
@@ -664,6 +729,54 @@ class RemoteAppState(
         }
     }
 
+    fun runSpeedtest() {
+        if (isRunningSpeedtest || hostUrl.isBlank()) return
+        scope.launch {
+            isRunningSpeedtest = true
+            val res = ClientDiagnosticsLogger.runSpeedtest(
+                client = client,
+                baseUrl = hostUrl,
+                target = activeDesktopTarget,
+            )
+            speedtestResult = res
+            isRunningSpeedtest = false
+            loadDebugLogs(selectedLogCategory)
+        }
+    }
+
+    fun selectLogCategory(category: String) {
+        selectedLogCategory = category
+        loadDebugLogs(category)
+    }
+
+    fun loadDebugLogs(category: String = selectedLogCategory) {
+        scope.launch {
+            isLoadingLogs = true
+            val entries = if (hostUrl.isNotBlank()) {
+                runCatching { ClientDiagnosticsLogger.flushNow() }
+                runCatching {
+                    client.fetchDebugLogs(baseUrl = hostUrl, category = category, limit = 200).entries
+                }.getOrElse {
+                    ClientDiagnosticsLogger.localEntries(category = category, limit = 200)
+                }
+            } else {
+                ClientDiagnosticsLogger.localEntries(category = category, limit = 200)
+            }
+            diagLogs = entries
+            isLoadingLogs = false
+        }
+    }
+
+    fun clearDebugLogs() {
+        scope.launch {
+            ClientDiagnosticsLogger.clearLocal()
+            if (hostUrl.isNotBlank()) {
+                runCatching { client.clearDebugLogs(hostUrl) }
+            }
+            diagLogs = emptyList()
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Stream Controls (Audio, Curtain, Read-Only, Codec, Display)
     // -------------------------------------------------------------------------
@@ -768,6 +881,8 @@ class RemoteAppState(
         streamError = null
         hasRenderedFrame = false
         rttMs = -1
+        streamConnectStartedMs = System.currentTimeMillis()
+        firstFrameRecordedForSession = false
         videoController.reset(clearFrame = false)
 
         client.connectDesktopV2(

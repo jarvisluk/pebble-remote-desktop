@@ -1,13 +1,17 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -19,6 +23,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/autofill"
 	"github.com/jarvisluk/pebble-kit/desktop"
 	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-kit/diaglog"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
@@ -30,9 +35,10 @@ const (
 	localPermsCacheTTL = 3 * time.Second
 	displaysCacheTTL   = 3 * time.Second
 	infoCacheTTL       = 2 * time.Second
-	frameFreshTTL      = 100 * time.Millisecond
-	frameStaleTTL      = 500 * time.Millisecond
-	maxFrameCacheItems = 64
+	frameFreshTTL             = 100 * time.Millisecond
+	frameStaleTTL             = 500 * time.Millisecond
+	maxFrameCacheItems        = 64
+	defaultSlowHTTPAPIThreshold = 500 * time.Millisecond
 )
 
 type flightCall[V any] struct {
@@ -202,6 +208,10 @@ type Server struct {
 	meshPairing          *meshPairingStore
 	settings             *settingsStore
 	events               *eventBroker
+	diagLogs             *diaglog.Store
+	diagLogsOnce         sync.Once
+	fallbackDiagLogs     *diaglog.Store
+	slowAPIThreshold     time.Duration
 	sseHeartbeatInterval time.Duration
 	permissionsFn        func(ctx context.Context) PermissionsSummary
 	listPermissionsFn    func(ctx context.Context) (*desktop.PermissionsResponse, error)
@@ -249,6 +259,11 @@ func New(cfg Config) *Server {
 		nodeID = hostname
 	}
 
+	var diagPath string
+	if dir := strings.TrimSpace(cfg.DataDir); dir != "" {
+		diagPath = filepath.Join(dir, "debug-logs.jsonl")
+	}
+
 	s := &Server{
 		version:              version,
 		nodeID:               nodeID,
@@ -269,6 +284,8 @@ func New(cfg Config) *Server {
 		meshPairing:          newMeshPairingStore(cfg.DataDir),
 		settings:             newSettingsStore(cfg.DataDir),
 		events:               newEventBroker(),
+		diagLogs:             diaglog.NewStore(diagPath, diaglog.DefaultCapacity),
+		slowAPIThreshold:     defaultSlowHTTPAPIThreshold,
 		sseHeartbeatInterval: defaultSSEHeartbeatInterval,
 		permissionsFn:        cfg.PermissionsFn,
 		displaysFn:           cfg.DisplaysFn,
@@ -326,6 +343,7 @@ func New(cfg Config) *Server {
 			}
 		}
 	}
+	v2Opts.OnTelemetry = s.logDiag
 	s.desktopV2 = v2.NewHandler(v2Opts)
 	s.registerRoutes()
 	return s
@@ -336,9 +354,9 @@ func (s *Server) LocalSessionToken() string {
 	return s.localSessionToken
 }
 
-// Handler returns the root http.Handler wrapped with strict same-origin CORS and session token auth.
+// Handler returns the root http.Handler wrapped with strict same-origin CORS, session token auth, and slow API telemetry.
 func (s *Server) Handler() http.Handler {
-	return lanCORSMiddleware(s.authMiddleware(s.mux))
+	return lanCORSMiddleware(s.authMiddleware(s.slowAPIMiddleware(s.mux)))
 }
 
 func (s *Server) registerRoutes() {
@@ -347,6 +365,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
 	s.mux.HandleFunc("GET /api/diagnostics", s.handleDiagnostics)
+	s.mux.HandleFunc("GET /api/debug/logs", s.handleDebugLogsGet)
+	s.mux.HandleFunc("POST /api/debug/logs", s.handleDebugLogsPost)
+	s.mux.HandleFunc("DELETE /api/debug/logs", s.handleDebugLogsClear)
+	s.mux.HandleFunc("GET /api/debug/speedtest", s.handleSpeedtestGet)
+	s.mux.HandleFunc("POST /api/debug/speedtest", s.handleSpeedtestPost)
 	s.mux.HandleFunc("GET /api/events", s.handleEventsSSE)
 	s.mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	s.mux.HandleFunc("PATCH /api/settings", s.handleSettingsPatch)
@@ -391,6 +414,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/mesh/invites", s.handleMeshInvitesList)
 	s.mux.HandleFunc("DELETE /api/mesh/invites/{id}", s.handleMeshInviteDelete)
 	s.mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
+	s.mux.HandleFunc("POST /api/mesh/lan-join", s.handleMeshLANJoin)
 	s.mux.HandleFunc("GET /api/mesh/join-requests", s.handleMeshJoinRequestsList)
 	s.mux.HandleFunc("GET /api/mesh/join-requests/{id}", s.handleMeshJoinRequestPoll)
 	s.mux.HandleFunc("POST /api/mesh/join-requests/{id}/approve", s.handleMeshJoinRequestApprove)
@@ -599,6 +623,76 @@ func permissionsSummaryFromResponse(resp *desktop.PermissionsResponse) Permissio
 	return out
 }
 
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Flush() {
+	if fl, ok := r.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hj, ok := r.ResponseWriter.(http.Hijacker); ok {
+		return hj.Hijack()
+	}
+	return nil, nil, fmt.Errorf("response writer does not support hijacking")
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
+func isStreamingAPIPath(r *http.Request) bool {
+	if r == nil {
+		return true
+	}
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+		return true
+	}
+	p := r.URL.Path
+	if !strings.HasPrefix(p, "/api/") {
+		return true
+	}
+	for _, sub := range []string{"/events", "/stream", "/video", "/audio", "/ws", "/desktop/v2/video", "/desktop/v2/control", "/desktop/v2/audio"} {
+		if strings.Contains(p, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) slowAPIMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isStreamingAPIPath(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		threshold := s.slowAPIThreshold
+		if threshold <= 0 {
+			threshold = defaultSlowHTTPAPIThreshold
+		}
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		if dur := time.Since(start); dur >= threshold {
+			s.logDiag("warn", "perf", fmt.Sprintf("slow_http_api %s %s (%dms)", r.Method, r.URL.Path, dur.Milliseconds()), map[string]string{
+				"method": r.Method,
+				"path":   r.URL.Path,
+				"status": strconv.Itoa(rec.status),
+				"durMs":  strconv.FormatInt(dur.Milliseconds(), 10),
+			})
+		}
+	})
+}
+
 func lanCORSMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
@@ -607,7 +701,7 @@ func lanCORSMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN, X-Pebble-Client, X-Pebble-Client-Id, X-Pebble-Protocol")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

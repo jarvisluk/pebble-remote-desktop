@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,16 +16,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,15 +37,21 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jarvislu.pebbleremotedesktop.BuildConfig
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
+import com.jarvislu.pebbleremotedesktop.data.diagLocalized
 import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private data class HardwareDecoderInfo(
     val name: String,
@@ -87,6 +97,7 @@ fun DiagnosticsScreen(
 
     LaunchedEffect(state.hostUrl) {
         state.loadDiagnostics()
+        state.loadDebugLogs()
     }
 
     fun buildReportText(): String = buildString {
@@ -122,6 +133,22 @@ fun DiagnosticsScreen(
             appendLine("Endpoint /api/diagnostics not supported by this host (404).")
         } else {
             appendLine("Unavailable: ${state.diagnosticsError ?: "Not loaded"}")
+        }
+        state.speedtestResult?.let { res ->
+            appendLine()
+            appendLine("[Network Speedtest]")
+            appendLine("RTT (min/avg/p95): %.1f / %.1f / %.1f ms".format(Locale.US, res.rttMinMs, res.rttAvgMs, res.rttP95Ms))
+            appendLine("Jitter: %.1f ms".format(Locale.US, res.jitterMs))
+            appendLine("Downlink: %.1f Mbps".format(Locale.US, res.downlinkMbps))
+            appendLine("Uplink: %.1f Mbps".format(Locale.US, res.uplinkMbps))
+            appendLine("Status: ${res.status}")
+        }
+        if (state.diagLogs.isNotEmpty()) {
+            appendLine()
+            appendLine("[Recent Telemetry Logs (${state.diagLogs.size})]")
+            state.diagLogs.takeLast(30).forEach { entry ->
+                appendLine("${formatLogTime(entry.ts)} [${entry.level.uppercase()}][${entry.category}] ${entry.message}")
+            }
         }
     }
 
@@ -288,7 +315,182 @@ fun DiagnosticsScreen(
                 }
             }
 
-            // Section 4: Export / Share Diagnostics
+            // Section 4: Network Speedtest Debug
+            item(key = "diag-speedtest") {
+                DiagSectionHeader(diagLocalized("diagSpeedtestTitle", "Network Speedtest"))
+                DiagCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { state.runSpeedtest() },
+                            enabled = !state.isRunningSpeedtest && state.hostUrl.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (state.isRunningSpeedtest) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(diagLocalized("diagSpeedtestRunning", "Running Speedtest…"))
+                            } else {
+                                Text(diagLocalized("diagSpeedtestRun", "Run Speedtest"))
+                            }
+                        }
+                    }
+                    val res = state.speedtestResult
+                    if (res != null) {
+                        HorizontalDivider(color = cs.outlineVariant)
+                        DiagRow(
+                            diagLocalized("diagSpeedtestRtt", "RTT (Min / Avg / P95)"),
+                            "%.1f / %.1f / %.1f ms".format(Locale.US, res.rttMinMs, res.rttAvgMs, res.rttP95Ms),
+                        )
+                        HorizontalDivider(color = cs.outlineVariant)
+                        DiagRow(
+                            diagLocalized("diagSpeedtestJitter", "Jitter"),
+                            "%.1f ms".format(Locale.US, res.jitterMs),
+                        )
+                        HorizontalDivider(color = cs.outlineVariant)
+                        DiagRow(
+                            diagLocalized("diagSpeedtestDownlink", "Downlink"),
+                            "%.1f Mbps".format(Locale.US, res.downlinkMbps),
+                        )
+                        HorizontalDivider(color = cs.outlineVariant)
+                        DiagRow(
+                            diagLocalized("diagSpeedtestUplink", "Uplink"),
+                            "%.1f Mbps".format(Locale.US, res.uplinkMbps),
+                        )
+                        res.err?.takeIf { it.isNotBlank() }?.let { err ->
+                            HorizontalDivider(color = cs.outlineVariant)
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        text = err,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.error,
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section 5: Debug & Perf Telemetry Logs
+            item(key = "diag-logs") {
+                DiagSectionHeader(diagLocalized("diagLogsTitle", "Telemetry Logs"))
+                DiagCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FilterChip(
+                                selected = state.selectedLogCategory.isEmpty(),
+                                onClick = { state.selectLogCategory("") },
+                                label = { Text(diagLocalized("diagLogsFilterAll", "All")) },
+                            )
+                            FilterChip(
+                                selected = state.selectedLogCategory == "perf",
+                                onClick = { state.selectLogCategory("perf") },
+                                label = { Text(diagLocalized("diagLogsFilterPerf", "Perf")) },
+                            )
+                            FilterChip(
+                                selected = state.selectedLogCategory == "desktop",
+                                onClick = { state.selectLogCategory("desktop") },
+                                label = { Text(diagLocalized("diagLogsFilterDesktop", "Desktop")) },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { state.loadDebugLogs() },
+                                enabled = !state.isLoadingLogs,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(diagLocalized("diagLogsRefresh", "Refresh"))
+                            }
+                            OutlinedButton(
+                                onClick = { state.clearDebugLogs() },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(diagLocalized("diagLogsClear", "Clear"))
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant)
+
+                    if (state.diagLogs.isEmpty()) {
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    text = diagLocalized("diagLogsEmpty", "No telemetry logs yet."),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                        )
+                    } else {
+                        val recent = state.diagLogs.takeLast(50).asReversed()
+                        recent.forEachIndexed { idx, entry ->
+                            if (idx > 0) HorizontalDivider(color = cs.outlineVariant)
+                            val lvlColor = when (entry.level.lowercase()) {
+                                "error" -> cs.error
+                                "warn" -> cs.tertiary
+                                else -> cs.primary
+                            }
+                            ListItem(
+                                overlineContent = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "${entry.level.uppercase()} [${entry.category}]",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = MonoFont,
+                                            color = lvlColor,
+                                        )
+                                        Text(
+                                            text = formatLogTime(entry.ts),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = MonoFont,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                },
+                                headlineContent = {
+                                    Text(
+                                        text = entry.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = MonoFont,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section 6: Export / Share Diagnostics
             item(key = "diag-export") {
                 FilledTonalButton(
                     onClick = {
@@ -362,4 +564,11 @@ private fun formatUptime(seconds: Long): String {
         if (hours > 0) add("${hours}h")
         add("${mins}m")
     }.joinToString(" ")
+}
+
+private fun formatLogTime(tsMs: Long): String {
+    if (tsMs <= 0L) return "--:--:--"
+    return runCatching {
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(tsMs))
+    }.getOrDefault("--:--:--")
 }

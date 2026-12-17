@@ -171,6 +171,7 @@ export async function probeBestWebCodec(hostSupportsHevc: boolean): Promise<Pref
 export interface WebCodecsCallbacks {
   onFrame: (frame: VideoFrame) => void;
   onError: (reason: string) => void;
+  onDecodeStall?: (gapMs: number, queueSize: number) => void;
 }
 
 /**
@@ -184,6 +185,8 @@ export class V2WebCodecsDecoder {
   private waitingForKey = true;
   private lastEpoch = -1;
   private closed = false;
+  private lastOutputMs = 0;
+  private lastStallReportMs = 0;
   private callbacks: WebCodecsCallbacks;
 
   constructor(callbacks: WebCodecsCallbacks) {
@@ -202,6 +205,15 @@ export class V2WebCodecsDecoder {
             frame.close();
             return;
           }
+          const now = performance.now();
+          if (this.lastOutputMs > 0) {
+            const gapMs = now - this.lastOutputMs;
+            if (gapMs >= 250 && now - this.lastStallReportMs >= 3000) {
+              this.lastStallReportMs = now;
+              this.callbacks.onDecodeStall?.(Math.round(gapMs), this.decoder?.decodeQueueSize ?? 0);
+            }
+          }
+          this.lastOutputMs = now;
           this.callbacks.onFrame(frame);
         },
         error: (err: DOMException) => {
@@ -301,6 +313,10 @@ export class V2WebCodecsDecoder {
     } catch (err) {
       this.callbacks.onError(err instanceof Error ? err.message : 'VideoDecoder decode failed');
     }
+  }
+
+  getQueueSize(): number {
+    return this.decoder?.decodeQueueSize ?? 0;
   }
 
   close(): void {

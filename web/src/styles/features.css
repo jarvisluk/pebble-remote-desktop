@@ -738,6 +738,88 @@ html.win-app .autofill-drawer {
   color: var(--text);
 }
 
+.diag-tile-sub {
+  font-size: var(--fs-xs);
+  color: var(--mute);
+}
+
+.diag-logs-header {
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.diag-logs-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.diag-logs-empty {
+  padding: var(--sp-4);
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--mute);
+  background: var(--page);
+  border: 1px solid var(--s2);
+  border-radius: var(--r-sm);
+}
+
+.diag-logs-list {
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--page);
+  border: 1px solid var(--s2);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+
+.diag-log-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  word-break: break-word;
+  color: var(--text-2);
+}
+
+.diag-log-ts {
+  color: var(--mute);
+  flex-shrink: 0;
+}
+
+.diag-log-tag {
+  text-transform: uppercase;
+  font-weight: 600;
+  flex-shrink: 0;
+  min-width: 36px;
+}
+
+.diag-log-warn .diag-log-tag {
+  color: var(--warn-ink);
+}
+
+.diag-log-error .diag-log-tag {
+  color: var(--danger-ink);
+}
+
+.diag-log-cat {
+  color: var(--mute);
+  flex-shrink: 0;
+}
+
+.diag-log-msg {
+  color: var(--text);
+}
+
+.diag-log-fields {
+  color: var(--mute);
+}
+
 
 /* ---- Host Pairing Approval Modal ---- */
 .pairing-approval-panel {

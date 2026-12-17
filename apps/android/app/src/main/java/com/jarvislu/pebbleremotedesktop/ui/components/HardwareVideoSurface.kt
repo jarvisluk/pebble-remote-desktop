@@ -36,6 +36,7 @@ class DesktopVideoDecoderController {
 
     var onFrameRendered: ((width: Int, height: Int, codec: String, isIdleHeartbeat: Boolean) -> Unit)? = null
     var onHardwareDecodeFailed: ((reason: String) -> Unit)? = null
+    var onDecodeStall: ((gapMs: Long, codec: String) -> Unit)? = null
 
     internal fun attach(view: HardwareDesktopNativeView) {
         attachedView = view
@@ -164,6 +165,20 @@ internal class HardwareDesktopNativeView(
 
     private var videoW: Int = 0
     private var videoH: Int = 0
+    private var lastRenderedFrameMs: Long = 0L
+    private var lastStallReportedMs: Long = 0L
+
+    private fun checkFrameStall(codecLabel: String, isIdleHeartbeat: Boolean) {
+        val nowMs = System.currentTimeMillis()
+        if (!isIdleHeartbeat && lastRenderedFrameMs > 0L) {
+            val gapMs = nowMs - lastRenderedFrameMs
+            if (gapMs >= 250L && (nowMs - lastStallReportedMs) >= 5_000L) {
+                lastStallReportedMs = nowMs
+                controller.onDecodeStall?.invoke(gapMs, codecLabel)
+            }
+        }
+        lastRenderedFrameMs = nowMs
+    }
 
     @Volatile
     private var isDetached: Boolean = false
@@ -280,6 +295,8 @@ internal class HardwareDesktopNativeView(
             csd1 = null
             needKeyframe = true
             syntheticPtsUs = 0L
+            lastRenderedFrameMs = 0L
+            lastStallReportedMs = 0L
         }
         if (clearFrame && !isDetached) {
             mainHandler.post {
@@ -371,6 +388,7 @@ internal class HardwareDesktopNativeView(
                     textureView.visibility = View.INVISIBLE
                 }
                 jpegImageView.setImageBitmap(bmp)
+                checkFrameStall("JPEG", next.header.isIdleHeartbeat)
                 controller.onFrameRendered?.invoke(w, h, "JPEG", next.header.isIdleHeartbeat)
             }
         }
@@ -511,6 +529,7 @@ internal class HardwareDesktopNativeView(
                         textureView.visibility = View.VISIBLE
                         jpegImageView.visibility = View.GONE
                     }
+                    checkFrameStall(codecLabel, isHeartbeat)
                     controller.onFrameRendered?.invoke(w, h, codecLabel, isHeartbeat)
                 }
             }

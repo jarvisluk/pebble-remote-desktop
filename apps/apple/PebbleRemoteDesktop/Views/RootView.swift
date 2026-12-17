@@ -19,7 +19,7 @@ private enum RootDestination: String, CaseIterable, Hashable, Identifiable {
     var systemImage: String {
         switch self {
         case .computers: return "display"
-        case .vault: return "lock.shield"
+        case .vault: return "key.horizontal"
         case .settings: return "gearshape"
         }
     }
@@ -35,6 +35,8 @@ struct RootView: View {
     @State private var showAutofillSheet = false
     @State private var showAddDeviceSheet = false
     @State private var addDeviceStartScan = false
+    @State private var resolvingJoinRequestID: String? = nil
+    @State private var joinApprovalError: String? = nil
 
     private var hasExplicitTabLaunchArg: Bool {
         let args = ProcessInfo.processInfo.arguments
@@ -54,7 +56,7 @@ struct RootView: View {
         return .computers
     }()
 
-    @State private var sidebarSelection: RootDestination? = {
+    @State private var sidebarSelection: RootDestination = {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--tab-vault") { return .vault }
         if args.contains("--tab-settings") { return .settings }
@@ -63,6 +65,17 @@ struct RootView: View {
 
     private var useWideSplitLayout: Bool {
         platformDefaultWideLayout || horizontalSizeClass == .regular
+    }
+
+    private var activeHostDisplayName: String {
+        if let host = client.hostInfo?.hostname, !host.isEmpty {
+            let cleaned = PebbleHostNameCleaner.clean(host)
+            return cleaned.isEmpty ? host : cleaned
+        }
+        if let saved = client.savedHosts.first(where: { $0.url.lowercased() == client.hostURLString.lowercased() }) {
+            return saved.displayName
+        }
+        return "Not Connected"
     }
 
     var body: some View {
@@ -88,6 +101,15 @@ struct RootView: View {
             )
             .environmentObject(client)
             .pebblePresentationDragIndicatorVisible()
+        }
+        .sheet(
+            item: Binding(
+                get: { client.pendingHostJoinRequests.first },
+                set: { _ in }
+            )
+        ) { request in
+            hostPairingApprovalSheet(request)
+                .interactiveDismissDisabled(resolvingJoinRequestID == request.id)
         }
         .pebbleSessionPresentation(
             isPresented: $isSessionPresented,
@@ -135,6 +157,13 @@ struct RootView: View {
                 _ = await (info, vault, audit, settings)
             }
         }
+        .task(id: client.hostURLString) {
+            guard client.hasConfiguredHost, client.isLocalHostLoopback else { return }
+            while !Task.isCancelled {
+                await client.refreshPendingHostJoinRequests()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
     }
 
     private func openRemoteSession() {
@@ -152,6 +181,93 @@ struct RootView: View {
             guard sessionGeneration == exitGen, !isSessionPresented else { return }
             client.disconnect()
         }
+    }
+
+    // MARK: - Native Host Pairing Approval Sheet (Mandatory Host Confirmation + OS Auth)
+
+    private func hostPairingApprovalSheet(_ req: PendingHostJoinRequest) -> some View {
+        VStack(spacing: 16) {
+            PebbleMascotView(size: 56, mood: .idle)
+                .frame(width: 56, height: 56)
+
+            VStack(spacing: 4) {
+                Text("Pairing Request")
+                    .font(AppFont.font(.title, weight: .bold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Text("\"\(req.deviceName)\" wants to join your Pebble Mesh.")
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(PebbleTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            VStack(spacing: 4) {
+                Text("Verification Code")
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(PebbleTheme.textMuted)
+                Text(formatSASCode(req.sasCode))
+                    .font(.title.weight(.bold).monospaced())
+                    .tracking(4)
+                    .foregroundStyle(PebbleTheme.textPrimary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            if let joinApprovalError, !joinApprovalError.isEmpty {
+                Text(joinApprovalError)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(PebbleTheme.danger)
+                    .multilineTextAlignment(.center)
+            }
+
+            HStack(spacing: 10) {
+                Button("Reject") {
+                    resolvingJoinRequestID = req.id
+                    joinApprovalError = nil
+                    Task {
+                        do {
+                            try await client.rejectHostJoinRequest(req.id)
+                        } catch {
+                            joinApprovalError = error.localizedDescription
+                        }
+                        resolvingJoinRequestID = nil
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(resolvingJoinRequestID != nil)
+
+                Button {
+                    resolvingJoinRequestID = req.id
+                    joinApprovalError = nil
+                    Task {
+                        do {
+                            try await client.approveHostJoinRequest(req.id)
+                        } catch {
+                            joinApprovalError = error.localizedDescription
+                        }
+                        resolvingJoinRequestID = nil
+                    }
+                } label: {
+                    Text(resolvingJoinRequestID == req.id ? "Approving…" : "Approve")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(PebbleTheme.accent)
+                .pebbleProminentForeground(disabled: resolvingJoinRequestID != nil)
+                .controlSize(platformControlSize)
+                .disabled(resolvingJoinRequestID != nil)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 340, maxWidth: 400)
+        .background(PebbleTheme.bgPrimary)
+    }
+
+    private func formatSASCode(_ raw: String) -> String {
+        let digits = raw.filter { !$0.isWhitespace }
+        guard digits.count == 6 else { return digits }
+        let idx = digits.index(digits.startIndex, offsetBy: 3)
+        return "\(digits[..<idx]) \(digits[idx...])"
     }
 
     // MARK: - Compact TabView (iPhone / Compact Width)
@@ -188,43 +304,34 @@ struct RootView: View {
         }
     }
 
-    // MARK: - Wide NavigationSplitView (iPadOS Regular & macOS)
+    // MARK: - Wide NavigationSplitView (Pebble Monochrome Sidebar for macOS & iPadOS)
 
     private var wideSplitLayout: some View {
         NavigationSplitView {
-            List(selection: $sidebarSelection) {
-                Section {
-                    HStack(spacing: 10) {
-                        PebbleMascotView(
-                            size: 32,
-                            mood: client.isConnected ? .connected : (client.connectionError != nil ? .error : .idle)
-                        )
-                        .frame(width: 32, height: 32)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Pebble")
-                                .font(AppFont.font(.cardTitle, weight: .bold, design: .rounded))
-                            Text("Remote Desktop")
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(.secondary)
-                        }
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        sidebarNavButton(.computers, badgeCount: max(0, client.meshPeers.filter(\.isComputerHost).count))
+                        sidebarNavButton(.vault, badgeCount: client.vaultItems.count)
                     }
-                    .padding(.vertical, 4)
-                    .listRowBackground(Color.clear)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
                 }
 
-                Section {
-                    ForEach(RootDestination.allCases) { item in
-                        NavigationLink(value: item) {
-                            Label(item.title, systemImage: item.systemImage)
-                        }
-                    }
-                }
+                Rectangle()
+                    .fill(PebbleTheme.borderSubtle)
+                    .frame(height: 0.5)
+                    .padding(.horizontal, 12)
+
+                sidebarFooterBar
             }
-            .navigationTitle("Pebble")
+            .background(PebbleTheme.bgSecondary.ignoresSafeArea())
+            .navigationTitle("")
             .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
         } detail: {
             NavigationStack {
-                switch sidebarSelection ?? .computers {
+                switch sidebarSelection {
                 case .computers:
                     computersContent
                 case .vault:
@@ -238,6 +345,76 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    private func sidebarNavButton(_ destination: RootDestination, badgeCount: Int = 0) -> some View {
+        let active = sidebarSelection == destination
+        return Button {
+            sidebarSelection = destination
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: destination.systemImage)
+                    .font(AppFont.font(.body, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? PebbleTheme.textPrimary : PebbleTheme.textSecondary)
+                    .frame(width: 18, alignment: .center)
+
+                Text(destination.title)
+                    .font(AppFont.font(.body, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? PebbleTheme.textPrimary : PebbleTheme.textSecondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(PebbleTheme.textMuted)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(PebbleListRowButtonStyle(selected: active, cornerRadius: 12))
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var sidebarFooterBar: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(client.hostInfo != nil || client.isConnected ? PebbleTheme.success : PebbleTheme.textMuted)
+                    .frame(width: 7, height: 7)
+                Text(activeHostDisplayName)
+                    .font(AppFont.font(.secondary, weight: .medium))
+                    .foregroundStyle(PebbleTheme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 6)
+
+            Spacer(minLength: 4)
+
+            let settingsActive = sidebarSelection == .settings
+            Button {
+                sidebarSelection = .settings
+            } label: {
+                Label("Settings", systemImage: "gearshape")
+                    .font(AppFont.font(.secondary, weight: settingsActive ? .semibold : .medium))
+                    .foregroundStyle(settingsActive ? PebbleTheme.textPrimary : PebbleTheme.textSecondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: platformMinHitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PebbleListRowButtonStyle(selected: settingsActive, cornerRadius: 10, fullWidth: false))
+            .accessibilityLabel("Settings")
+            .help("Settings")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 
     private var computersContent: some View {

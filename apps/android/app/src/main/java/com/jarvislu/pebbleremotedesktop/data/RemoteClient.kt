@@ -65,6 +65,7 @@ class RemoteClient(
     companion object {
         private const val MOVE_COALESCE_INTERVAL_MS = 16L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val OCTET_MEDIA = "application/octet-stream".toMediaType()
     }
 
     val json = Json {
@@ -106,6 +107,7 @@ class RemoteClient(
     private val connectionGen = AtomicLong(0L)
     private val audioConnectionGen = AtomicLong(0L)
     private val lastMoveSentMs = AtomicLong(0L)
+    private val lastInputRttLogMs = AtomicLong(0L)
 
     fun getSavedHostUrl(): String = storage.getActiveHostUrl()
 
@@ -302,13 +304,111 @@ class RemoteClient(
         }.getOrDefault(false)
     }
 
+    internal suspend fun performAuthenticatedRequest(
+        baseUrl: String,
+        method: String,
+        path: String,
+        bodyJson: String? = null,
+    ): String = withContext(Dispatchers.IO) {
+        val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isBlank()) throw RemoteApiException("No host configured", 0)
+        val reqBuilder = Request.Builder()
+            .url("$normalized$path")
+            .withBearerAuth(normalized)
+            .header("Accept", "application/json")
+        when (method) {
+            "GET" -> reqBuilder.get()
+            "DELETE" -> reqBuilder.delete()
+            "POST" -> reqBuilder.post((bodyJson ?: "{}").toRequestBody(JSON_MEDIA))
+            "PUT" -> reqBuilder.put((bodyJson ?: "{}").toRequestBody(JSON_MEDIA))
+            "PATCH" -> reqBuilder.patch((bodyJson ?: "{}").toRequestBody(JSON_MEDIA))
+            else -> reqBuilder.method(method, bodyJson?.toRequestBody(JSON_MEDIA))
+        }
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw RemoteApiException("HTTP ${resp.code}", resp.code)
+            }
+            raw
+        }
+    }
+
+    internal suspend fun performAuthenticatedRawGet(
+        baseUrl: String,
+        path: String,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isBlank()) throw RemoteApiException("No host configured", 0)
+        val req = Request.Builder()
+            .url("$normalized$path")
+            .withBearerAuth(normalized)
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw RemoteApiException("HTTP ${resp.code}", resp.code)
+            }
+            resp.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    internal suspend fun performAuthenticatedBinaryPost(
+        baseUrl: String,
+        path: String,
+        payload: ByteArray,
+    ): String = withContext(Dispatchers.IO) {
+        val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isBlank()) throw RemoteApiException("No host configured", 0)
+        val req = Request.Builder()
+            .url("$normalized$path")
+            .withBearerAuth(normalized)
+            .post(payload.toRequestBody(OCTET_MEDIA))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw RemoteApiException("HTTP ${resp.code}", resp.code)
+            }
+            raw
+        }
+    }
+
     suspend fun getInfo(baseUrl: String): HostInfoResponse {
+        val startNs = System.nanoTime()
         return try {
-            requestJson(baseUrl, "GET", "/api/info")
-        } catch (err: RemoteApiException) {
-            if (err.statusCode != 404) throw err
-            // Fallback for Pebble Bot host-daemon (:3789) which exposes /api/bootstrap and /api/health
-            fetchPebbleBotHostInfo(baseUrl) ?: throw err
+            val info = try {
+                requestJson<HostInfoResponse>(baseUrl, "GET", "/api/info")
+            } catch (err: RemoteApiException) {
+                if (err.statusCode != 404) throw err
+                // Fallback for Pebble Bot host-daemon (:3789) which exposes /api/bootstrap and /api/health
+                fetchPebbleBotHostInfo(baseUrl) ?: throw err
+            }
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+            ClientDiagnosticsLogger.log(
+                level = if (elapsedMs >= 1500L) "warn" else "info",
+                category = "perf",
+                message = "host_connect_perf (${elapsedMs}ms)",
+                fields = mapOf(
+                    "connectMs" to elapsedMs.toString(),
+                    "host" to info.hostname.ifBlank { baseUrl },
+                    "status" to "ok",
+                ),
+            )
+            info
+        } catch (err: Throwable) {
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+            ClientDiagnosticsLogger.log(
+                level = "warn",
+                category = "perf",
+                message = "host_connect_perf failed (${elapsedMs}ms)",
+                fields = mapOf(
+                    "connectMs" to elapsedMs.toString(),
+                    "host" to baseUrl,
+                    "status" to "error",
+                    "err" to (err.message ?: err.javaClass.simpleName).take(160),
+                ),
+            )
+            throw err
         }
     }
 
@@ -973,8 +1073,20 @@ class RemoteClient(
                 "pong" -> {
                     val ts = obj["ts"]?.jsonPrimitive?.longOrNull ?: 0L
                     if (ts > 0L) {
-                        val rtt = (System.currentTimeMillis() - ts).coerceIn(0L, 10_000L).toInt()
+                        val nowMs = System.currentTimeMillis()
+                        val rtt = (nowMs - ts).coerceIn(0L, 10_000L).toInt()
                         callbacks.onRttMs(rtt)
+                        val isHigh = rtt >= 150
+                        val minInterval = if (isHigh) 5_000L else 15_000L
+                        val prev = lastInputRttLogMs.get()
+                        if (nowMs - prev >= minInterval && lastInputRttLogMs.compareAndSet(prev, nowMs)) {
+                            ClientDiagnosticsLogger.log(
+                                level = if (isHigh) "warn" else "info",
+                                category = "desktop",
+                                message = "desktop_input_rtt (${rtt}ms)",
+                                fields = mapOf("rttMs" to rtt.toString()),
+                            )
+                        }
                     }
                 }
             }
