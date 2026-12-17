@@ -8,24 +8,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jarvisluk/pebble-kit/checkkit"
 )
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.Getwd()
+	root, err := checkkit.FindRepoRoot(".")
 	if err != nil {
-		t.Fatalf("getwd: %v", err)
+		t.Fatalf("repoRoot: %v", err)
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not locate repo root containing go.mod")
-		}
-		dir = parent
-	}
+	return root
 }
 
 func TestAppleProjectBundleIDClean(t *testing.T) {

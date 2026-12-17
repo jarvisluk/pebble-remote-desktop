@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/jarvisluk/pebble-kit/checkkit"
 )
 
 const expectedBundleID = "com.jarvislu.pebble-remote-desktop"
@@ -15,20 +17,11 @@ const forbiddenBundleIDTypo = "com.jarvisluk.pebble-remote-desktop"
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.Getwd()
+	root, err := checkkit.FindRepoRoot(".")
 	if err != nil {
-		t.Fatalf("getwd: %v", err)
+		t.Fatalf("repoRoot: %v", err)
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not locate repo root containing go.mod")
-		}
-		dir = parent
-	}
+	return root
 }
 
 func TestRequiredDocsAndVersionExist(t *testing.T) {
