@@ -2061,14 +2061,20 @@ func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, loca
 		return localPeers
 	}
 
-	localByID := make(map[string]MeshPeer, len(localPeers))
-	localByPeerID := make(map[string]MeshPeer, len(localPeers))
-	for _, lp := range localPeers {
-		if lp.ID != "" {
-			localByID[lp.ID] = lp
-		}
-		if lp.PeerID != "" {
-			localByPeerID[lp.PeerID] = lp
+	var (
+		localByID     map[string]MeshPeer
+		localByPeerID map[string]MeshPeer
+	)
+	if len(localPeers) > 0 {
+		localByID = make(map[string]MeshPeer, len(localPeers))
+		localByPeerID = make(map[string]MeshPeer, len(localPeers))
+		for _, lp := range localPeers {
+			if lp.ID != "" {
+				localByID[lp.ID] = lp
+			}
+			if lp.PeerID != "" {
+				localByPeerID[lp.PeerID] = lp
+			}
 		}
 	}
 

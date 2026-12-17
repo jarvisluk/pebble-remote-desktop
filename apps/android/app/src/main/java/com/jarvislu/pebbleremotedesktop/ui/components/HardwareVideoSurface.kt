@@ -317,6 +317,7 @@ internal class HardwareDesktopNativeView(
             synchronized(videoQueueLock) {
                 pendingFrames.clear()
                 videoDrainScheduled = false
+                shedUntilKeyframe = false
             }
             pendingKeyFrame = null
             lastConfigHeader = null
@@ -370,15 +371,26 @@ internal class HardwareDesktopNativeView(
         enqueuePendingVideoFrame(PendingVideoFrame(header, raw = null, buffer = buffer, offset = offset, length = length))
     }
 
+    @Volatile private var shedUntilKeyframe = false
+
     private fun enqueuePendingVideoFrame(frame: PendingVideoFrame) {
         if (isDetached) return
         val shouldSchedule: Boolean
         synchronized(videoQueueLock) {
-            if (pendingFrames.size >= 8) {
-                // Drop oldest non-key frames to keep glass-to-glass latency low
-                while (pendingFrames.size >= 4 && !pendingFrames.first().header.isKey) {
-                    pendingFrames.removeFirst()
+            if (frame.header.isKey) {
+                // Fresh IDR arrived: clear any stale backlog and resume cleanly.
+                shedUntilKeyframe = false
+                if (pendingFrames.isNotEmpty()) {
+                    pendingFrames.clear()
                 }
+            } else if (shedUntilKeyframe) {
+                // Shed orphan P-frames until the next IDR to avoid corrupting MediaCodec.
+                return
+            } else if (pendingFrames.size >= 8) {
+                // Severe decode backlog: drop queued stale frames and await next IDR.
+                pendingFrames.clear()
+                shedUntilKeyframe = true
+                return
             }
             pendingFrames.addLast(frame)
             shouldSchedule = !videoDrainScheduled
@@ -513,6 +525,9 @@ internal class HardwareDesktopNativeView(
         }
         val activeCodec = codec ?: return
 
+        if (frame.header.isDiscontinuity) {
+            needKeyframe = true
+        }
         if (needKeyframe) {
             if (!frame.header.isKey) return
             needKeyframe = false

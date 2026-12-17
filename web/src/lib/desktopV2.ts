@@ -178,6 +178,47 @@ export function encodeMouseWheelControl(
   return `{"id":${id},"type":"mouse_wheel","deltaX":${deltaX},"deltaY":${deltaY},"scrollUnit":"pixel"}`;
 }
 
+/**
+ * Fast-path JSON encoder for mouse_down / mouse_up control messages without
+ * intermediate object spread or JSON.stringify reflection.
+ */
+export function encodeMouseButtonControl(
+  id: number,
+  type: 'mouse_down' | 'mouse_up',
+  nx: number,
+  ny: number,
+  button: 'left' | 'middle' | 'right'
+): string {
+  return `{"id":${id},"type":"${type}","nx":${nx},"ny":${ny},"button":"${button}"}`;
+}
+
+function escapeJsonStringFast(s: string): string {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 34 || c === 92 || c < 32) {
+      return JSON.stringify(s);
+    }
+  }
+  return `"${s}"`;
+}
+
+/**
+ * Fast-path JSON encoder for key_down / key_up control messages without
+ * intermediate object spread or JSON.stringify reflection on common keys.
+ */
+export function encodeKeyControl(
+  id: number,
+  type: 'key_down' | 'key_up',
+  key: string,
+  code: string,
+  shift: boolean,
+  ctrl: boolean,
+  alt: boolean,
+  meta: boolean
+): string {
+  return `{"id":${id},"type":"${type}","key":${escapeJsonStringFast(key)},"code":${escapeJsonStringFast(code)},"shift":${shift},"ctrl":${ctrl},"alt":${alt},"meta":${meta}}`;
+}
+
 export function parseV2CodecConfig(payload: Uint8Array): V2CodecConfig | null {
   if (payload.byteLength < 4) return null;
   let off = 0;
@@ -268,6 +309,7 @@ export interface WebCodecsCallbacks {
   onFrame: (frame: VideoFrame) => void;
   onError: (reason: string) => void;
   onDecodeStall?: (gapMs: number, queueSize: number) => void;
+  onKeyframeNeeded?: () => void;
 }
 
 /**
@@ -419,8 +461,12 @@ export class V2WebCodecsDecoder {
       this.waitingForKey = false;
     }
 
-    // Drop delta frames if decode queue backs up to keep interactive latency minimal
+    // Drop delta frames if decode queue backs up to keep interactive latency minimal.
+    // Once a delta frame is dropped, mark waitingForKey so subsequent orphan P-frames
+    // don't corrupt decode or stall until the next IDR, and signal for a keyframe.
     if (!isKey && this.decoder.decodeQueueSize > 3) {
+      this.waitingForKey = true;
+      this.callbacks.onKeyframeNeeded?.();
       return;
     }
 

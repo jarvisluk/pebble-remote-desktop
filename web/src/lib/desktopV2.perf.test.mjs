@@ -9,6 +9,8 @@ import {
   V2_WIRE_VERSION,
   createJpegBlob,
   createV2FrameHeader,
+  encodeKeyControl,
+  encodeMouseButtonControl,
   encodeMouseMoveControl,
   encodeMouseWheelControl,
   normalizeCanvasCoords,
@@ -281,4 +283,53 @@ test('R7: normalizeCanvasCoordsInto and fast-path control encoders match JSON.st
     `[WEB BENCH R7] encodeMouseMoveControl (${N}): before=${legacyMs.toFixed(2)}ms after=${fastMs.toFixed(2)}ms speedup=${(legacyMs / fastMs).toFixed(2)}x`
   );
   assert.ok(fastMs < legacyMs, 'fast template control encoder should beat object spread + JSON.stringify');
+});
+
+test('R8: encodeMouseButtonControl and encodeKeyControl match JSON.stringify and outperform spread+stringify', () => {
+  assert.deepEqual(
+    JSON.parse(encodeMouseButtonControl(10, 'mouse_down', 0.25, 0.75, 'left')),
+    { id: 10, type: 'mouse_down', nx: 0.25, ny: 0.75, button: 'left' }
+  );
+  assert.deepEqual(
+    JSON.parse(encodeMouseButtonControl(11, 'mouse_up', 0.5, 0.5, 'right')),
+    { id: 11, type: 'mouse_up', nx: 0.5, ny: 0.5, button: 'right' }
+  );
+  assert.deepEqual(
+    JSON.parse(encodeKeyControl(12, 'key_down', 'a', 'KeyA', false, true, false, false)),
+    { id: 12, type: 'key_down', key: 'a', code: 'KeyA', shift: false, ctrl: true, alt: false, meta: false }
+  );
+  // Special characters that require JSON escaping
+  assert.deepEqual(
+    JSON.parse(encodeKeyControl(13, 'key_down', '"', 'Quote', true, false, false, false)),
+    { id: 13, type: 'key_down', key: '"', code: 'Quote', shift: true, ctrl: false, alt: false, meta: false }
+  );
+  assert.deepEqual(
+    JSON.parse(encodeKeyControl(14, 'key_up', '\\', 'Backslash', false, false, false, false)),
+    { id: 14, type: 'key_up', key: '\\', code: 'Backslash', shift: false, ctrl: false, alt: false, meta: false }
+  );
+
+  const N = 200_000;
+  let sink = 0;
+  for (let i = 0; i < 10_000; i++) {
+    sink += JSON.stringify({ id: i, ...{ type: 'key_down', key: 'a', code: 'KeyA', shift: false, ctrl: false, alt: false, meta: false } }).length;
+    sink += encodeKeyControl(i, 'key_down', 'a', 'KeyA', false, false, false, false).length;
+  }
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const msg = { type: 'key_down', key: 'a', code: 'KeyA', shift: false, ctrl: false, alt: false, meta: false };
+    sink += JSON.stringify({ id: i, ...msg }).length;
+  }
+  const legacyMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  for (let i = 0; i < N; i++) {
+    sink += encodeKeyControl(i, 'key_down', 'a', 'KeyA', false, false, false, false).length;
+  }
+  const fastMs = performance.now() - t1;
+
+  assert.ok(sink > 0);
+  console.log(
+    `[WEB BENCH R8] encodeKeyControl (${N}): before=${legacyMs.toFixed(2)}ms after=${fastMs.toFixed(2)}ms speedup=${(legacyMs / fastMs).toFixed(2)}x`
+  );
+  assert.ok(fastMs < legacyMs, 'fast key control encoder should beat object spread + JSON.stringify');
 });

@@ -151,7 +151,9 @@ final class SmoothDesktopPreviewCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var memoryCache: [String: PebblePlatformImage] = [:]
+    private var lastDiskWriteUptime: [String: TimeInterval] = [:]
     private let maxMemoryItems = 12
+    private let diskWriteMinInterval: TimeInterval = 5.0
     private let ioQueue = DispatchQueue(label: "com.pebble.rdp.preview.cache", qos: .utility)
 
     private lazy var cacheDirectory: URL? = {
@@ -196,6 +198,29 @@ final class SmoothDesktopPreviewCache: @unchecked Sendable {
         if let img = pebbleDecodePlatformImageSync(from: imageData) {
             storeInMemory(img, forKey: key)
         }
+        scheduleDiskWrite(imageData: imageData, forKey: key)
+    }
+
+    /// Stores an already-decoded platform image in memory without re-decoding the JPEG bytes,
+    /// and throttles atomic disk writes to avoid hammering flash storage during JPEG streaming.
+    func store(image: PebblePlatformImage, imageData: Data, forKey key: String) {
+        guard !key.isEmpty else { return }
+        storeInMemory(image, forKey: key)
+        guard !imageData.isEmpty else { return }
+        scheduleDiskWrite(imageData: imageData, forKey: key)
+    }
+
+    private func scheduleDiskWrite(imageData: Data, forKey key: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        let prev = lastDiskWriteUptime[key] ?? -diskWriteMinInterval
+        if now - prev < diskWriteMinInterval {
+            lock.unlock()
+            return
+        }
+        lastDiskWriteUptime[key] = now
+        lock.unlock()
+
         ioQueue.async { [weak self] in
             guard let self, let dir = self.cacheDirectory else { return }
             let fileURL = dir.appendingPathComponent(self.sanitizedFileName(for: key))
@@ -827,14 +852,24 @@ final class SmoothDesktopControlClient {
         ws.resume()
 
         receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws] in
+            var lastInputAckHopUptime: TimeInterval = 0
             while !Task.isCancelled {
                 do {
                     let message = try await ws.receive()
                     if Task.isCancelled { break }
                     let rawData: Data?
+                    var isFastInputAck = false
                     switch message {
                     case .string(let text):
-                        rawData = text.data(using: .utf8)
+                        if text.contains("\"input_ack\"") {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            if now - lastInputAckHopUptime < 1.0 {
+                                isFastInputAck = true
+                            } else {
+                                lastInputAckHopUptime = now
+                            }
+                        }
+                        rawData = isFastInputAck ? nil : text.data(using: .utf8)
                     case .data(let data):
                         rawData = data
                     @unknown default:
@@ -965,11 +1000,8 @@ final class SmoothDesktopControlClient {
                 let seq = self.pingSeq
                 let now = ProcessInfo.processInfo.systemUptime
                 self.pingTracker.recordSent(seq: seq, now: now)
-                self.sendControl([
-                    "type": "ping",
-                    "seq": seq,
-                    "clientTs": Int64(Date().timeIntervalSince1970 * 1000.0)
-                ])
+                let clientTs = Int64(Date().timeIntervalSince1970 * 1000.0)
+                self.task?.send(.string("{\"type\":\"ping\",\"seq\":\(seq),\"clientTs\":\(clientTs)}")) { _ in }
             }
         }
     }
@@ -1256,7 +1288,7 @@ final class SmoothDesktopSession: ObservableObject {
         guard preset != next else { return }
         preset = next
         sendVideoJSON(["type": "preset", "preset": next.rawValue])
-        sendVideoJSON(["type": "keyframe"])
+        sendVideoRawString(Self.keyframeRequestJSON)
     }
 
     func setViewOnly(_ enabled: Bool) {
@@ -1285,11 +1317,11 @@ final class SmoothDesktopSession: ObservableObject {
     func switchDisplay(_ displayId: Int) {
         activeDisplayId = displayId
         controlClient.sendSwitchDisplay(displayId)
-        sendVideoJSON(["type": "keyframe"])
+        sendVideoRawString(Self.keyframeRequestJSON)
     }
 
     func refreshStream() {
-        sendVideoJSON(["type": "keyframe"])
+        sendVideoRawString(Self.keyframeRequestJSON)
     }
 
     func resetZoom() {
@@ -1483,6 +1515,7 @@ final class SmoothDesktopSession: ObservableObject {
         // Detached receive loop: decodes binary video packets strictly off the main thread!
         let worker = decoderWorker
         let isJPEGTier = (nextTier == .v2JPEG)
+        let capturedCacheKey = activeCacheKey
         videoReceiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws] in
             while !Task.isCancelled {
                 do {
@@ -1502,9 +1535,8 @@ final class SmoothDesktopSession: ObservableObject {
                                 if hdr.codec == .jpeg || isJPEGTier {
                                     if let img = pebbleDecodePlatformImageSync(from: payload) {
                                         let bytes = Int64(payload.count)
-                                        let cacheKey = await MainActor.run { self?.activeCacheKey ?? "" }
-                                        if !cacheKey.isEmpty {
-                                            SmoothDesktopPreviewCache.shared.store(imageData: payload, forKey: cacheKey)
+                                        if !capturedCacheKey.isEmpty {
+                                            SmoothDesktopPreviewCache.shared.store(image: img, imageData: payload, forKey: capturedCacheKey)
                                         }
                                         await MainActor.run { [weak self] in
                                             guard let self, self.generation == gen else { return }
@@ -1641,7 +1673,7 @@ final class SmoothDesktopSession: ObservableObject {
                        let http = resp as? HTTPURLResponse,
                        (200...299).contains(http.statusCode),
                        let img = pebbleDecodePlatformImageSync(from: data) {
-                        SmoothDesktopPreviewCache.shared.store(imageData: data, forKey: self.activeCacheKey)
+                        SmoothDesktopPreviewCache.shared.store(image: img, imageData: data, forKey: self.activeCacheKey)
                         self.stillImage = img
                         self.jpegWindowFrames += 1
                         self.jpegWindowBytes += Int64(data.count)
@@ -1734,7 +1766,7 @@ final class SmoothDesktopSession: ObservableObject {
 
         decoderWorker.onRequestKeyframe = { [weak self] in
             Task { @MainActor [weak self] in
-                self?.sendVideoJSON(["type": "keyframe"])
+                self?.sendVideoRawString(Self.keyframeRequestJSON)
             }
         }
 
@@ -1816,6 +1848,12 @@ final class SmoothDesktopSession: ObservableObject {
     }
 
     // MARK: - Helpers
+
+    private static let keyframeRequestJSON = "{\"type\":\"keyframe\"}"
+
+    private func sendVideoRawString(_ text: String) {
+        videoTask?.send(.string(text)) { _ in }
+    }
 
     private func sendVideoJSON(_ obj: [String: Any]) {
         guard let ws = videoTask,

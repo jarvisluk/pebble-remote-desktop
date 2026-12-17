@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-kit/paths"
@@ -270,8 +271,13 @@ type PebbleDaemonClient struct {
 	baseURL           string
 	parsedBaseURL     *url.URL
 	token             string
+	authHeaderVal     string
+	authHeaderSlice   []string
+	hopHeaderSlice    []string
+	originHeaderSlice []string
 	httpClient        *http.Client
 	wsHTTPClient      *http.Client
+	proxyBufPool      *proxyBufferPool
 	desktopProxy      *httputil.ReverseProxy
 	remoteDesktopPort string
 
@@ -279,8 +285,7 @@ type PebbleDaemonClient struct {
 	permsCache  map[string]cachedPermsEntry
 	permsFlight flightGroup[*desktop.PermissionsResponse]
 
-	peersMu         sync.RWMutex
-	peersCache      *cachedPeersEntry
+	peersCache      atomic.Pointer[cachedPeersEntry]
 	peersFlight     flightGroup[[]PebbleMeshPeer]
 	peersRefreshing atomic.Bool
 
@@ -335,11 +340,24 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 		port = DefaultRemoteDesktopPort
 	}
 
+	bufPool := newProxyBufferPool()
+	var authHeaderVal string
+	var authHeaderSlice []string
+	if token != "" {
+		authHeaderVal = "Bearer " + token
+		authHeaderSlice = []string{authHeaderVal}
+	}
+
 	c := &PebbleDaemonClient{
 		baseURL:           base,
 		token:             token,
+		authHeaderVal:     authHeaderVal,
+		authHeaderSlice:   authHeaderSlice,
+		hopHeaderSlice:    []string{"1"},
+		originHeaderSlice: []string{base},
 		httpClient:        httpClient,
 		wsHTTPClient:      &http.Client{Transport: transport},
+		proxyBufPool:      bufPool,
 		remoteDesktopPort: port,
 	}
 
@@ -358,17 +376,17 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 				pr.Out.URL.RawPath = ""
 				pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 
-				if c.token != "" {
-					pr.Out.Header.Set("Authorization", "Bearer "+c.token)
+				if len(c.authHeaderSlice) > 0 {
+					pr.Out.Header["Authorization"] = c.authHeaderSlice
 				}
 				// Mark proxied hop to prevent bidirectional fallback loops.
-				pr.Out.Header.Set(DesktopProxyHopHeader, "1")
+				pr.Out.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
 				// Rewrite Origin to the local Pebble daemon base URL so bot-hub's
 				// WebSocket origin check accepts LAN/mobile/web clients.
-				pr.Out.Header.Set("Origin", c.baseURL)
+				pr.Out.Header["Origin"] = c.originHeaderSlice
 			},
 			Transport:     transport,
-			BufferPool:    newProxyBufferPool(),
+			BufferPool:    bufPool,
 			FlushInterval: -1,
 			ModifyResponse: func(resp *http.Response) error {
 				if resp.Request != nil {
@@ -611,9 +629,13 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 	if accept := strings.TrimSpace(r.Header.Get("Accept")); accept != "" {
 		upReq.Header.Set("Accept", accept)
 	}
-	upReq.Header.Set(DesktopProxyHopHeader, "1")
-	if c.token != "" {
-		upReq.Header.Set("Authorization", "Bearer "+c.token)
+	if len(c.hopHeaderSlice) > 0 {
+		upReq.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
+	} else {
+		upReq.Header.Set(DesktopProxyHopHeader, "1")
+	}
+	if len(c.authHeaderSlice) > 0 {
+		upReq.Header["Authorization"] = c.authHeaderSlice
 	}
 
 	resp, err := c.httpClient.Do(upReq)
@@ -634,7 +656,13 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	if c.proxyBufPool != nil {
+		copyBuf := c.proxyBufPool.Get()
+		_, _ = io.CopyBuffer(w, resp.Body, copyBuf)
+		c.proxyBufPool.Put(copyBuf)
+	} else {
+		_, _ = io.Copy(w, resp.Body)
+	}
 	return nil
 }
 
@@ -782,9 +810,7 @@ func (c *PebbleDaemonClient) InvalidateMeshPeersCache() {
 	if c == nil {
 		return
 	}
-	c.peersMu.Lock()
-	c.peersCache = nil
-	c.peersMu.Unlock()
+	c.peersCache.Store(nil)
 }
 
 // CachedMeshPeerCount returns the number of cached Pebble Mesh peers without blocking.
@@ -792,12 +818,11 @@ func (c *PebbleDaemonClient) CachedMeshPeerCount() int {
 	if c == nil {
 		return 0
 	}
-	c.peersMu.RLock()
-	defer c.peersMu.RUnlock()
-	if c.peersCache == nil {
+	snap := c.peersCache.Load()
+	if snap == nil {
 		return 0
 	}
-	return len(c.peersCache.peers)
+	return len(snap.peers)
 }
 
 // WarmMeshPeersCache asynchronously populates the mesh peers cache so the first
@@ -813,7 +838,7 @@ func (c *PebbleDaemonClient) WarmMeshPeersCache(ctx context.Context) {
 
 // FetchMeshPeers retrieves live Pebble Mesh host peers from GET /api/cluster/status
 // and enriches remote peer LAN IPs from GET /api/bootstrap meshEntryLinks when available.
-// Uses stale-while-revalidate caching (2s fresh, 30s stale) with singleflight coalescing
+// Uses lock-free stale-while-revalidate caching (2s fresh, 30s stale) with singleflight coalescing
 // so request paths stay sub-millisecond without blocking on daemon HTTP round-trips.
 func (c *PebbleDaemonClient) FetchMeshPeers(ctx context.Context) ([]PebbleMeshPeer, error) {
 	if c == nil || c.baseURL == "" {
@@ -821,27 +846,21 @@ func (c *PebbleDaemonClient) FetchMeshPeers(ctx context.Context) ([]PebbleMeshPe
 	}
 
 	now := time.Now().UnixNano()
-	c.peersMu.RLock()
-	if c.peersCache != nil {
-		if now < c.peersCache.expiresAt {
-			out := append([]PebbleMeshPeer(nil), c.peersCache.peers...)
-			c.peersMu.RUnlock()
-			return out, nil
+	if snap := c.peersCache.Load(); snap != nil {
+		if now < snap.expiresAt {
+			return append([]PebbleMeshPeer(nil), snap.peers...), nil
 		}
-		if now < c.peersCache.staleUntil {
-			entry := c.peersCache
-			out := append([]PebbleMeshPeer(nil), entry.peers...)
-			c.peersMu.RUnlock()
-			if entry.refreshing.CompareAndSwap(false, true) {
+		if now < snap.staleUntil {
+			out := append([]PebbleMeshPeer(nil), snap.peers...)
+			if snap.refreshing.CompareAndSwap(false, true) {
 				go func(e *cachedPeersEntry) {
 					defer e.refreshing.Store(false)
 					_, _ = c.refreshMeshPeers(context.Background())
-				}(entry)
+				}(snap)
 			}
 			return out, nil
 		}
 	}
-	c.peersMu.RUnlock()
 
 	return c.refreshMeshPeers(ctx)
 }
@@ -895,13 +914,11 @@ func (c *PebbleDaemonClient) refreshMeshPeers(ctx context.Context) ([]PebbleMesh
 
 		out := c.normalizeMeshPeers(&status, peerIPs)
 		nowTime := time.Now()
-		c.peersMu.Lock()
-		c.peersCache = &cachedPeersEntry{
+		c.peersCache.Store(&cachedPeersEntry{
 			peers:      out,
 			expiresAt:  nowTime.Add(meshPeersCacheTTL).UnixNano(),
 			staleUntil: nowTime.Add(meshPeersCacheStaleTTL).UnixNano(),
-		}
-		c.peersMu.Unlock()
+		})
 		return out, nil
 	})
 	if err != nil {
@@ -1235,7 +1252,13 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	if c.proxyBufPool != nil {
+		copyBuf := c.proxyBufPool.Get()
+		_, _ = io.CopyBuffer(w, resp.Body, copyBuf)
+		c.proxyBufPool.Put(copyBuf)
+	} else {
+		_, _ = io.Copy(w, resp.Body)
+	}
 	return nil
 }
 
@@ -1370,27 +1393,33 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 }
 
 func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, target string, maxWidth, quality int) ([]byte, error) {
-	q := url.Values{}
-	q.Set("target", target)
-	q.Set("raw", "1")
+	var urlBuf [192]byte
+	ub := append(urlBuf[:0], c.baseURL...)
+	ub = append(ub, "/api/desktop/frame?raw=1&target="...)
+	ub = append(ub, url.QueryEscape(target)...)
 	if maxWidth > 0 {
-		mw := strconv.Itoa(maxWidth)
-		q.Set("maxWidth", mw)
-		q.Set("maxDim", mw)
+		ub = append(ub, "&maxWidth="...)
+		ub = strconv.AppendInt(ub, int64(maxWidth), 10)
+		ub = append(ub, "&maxDim="...)
+		ub = strconv.AppendInt(ub, int64(maxWidth), 10)
 	}
 	if quality > 0 {
-		q.Set("quality", strconv.Itoa(quality))
+		ub = append(ub, "&quality="...)
+		ub = strconv.AppendInt(ub, int64(quality), 10)
 	}
 
-	reqURL := c.baseURL + "/api/desktop/frame?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, string(ub), nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
-	req.Header.Set("Accept", "image/jpeg")
-	req.Header.Set(DesktopProxyHopHeader, "1")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header["Accept"] = []string{"image/jpeg"}
+	if len(c.hopHeaderSlice) > 0 {
+		req.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
+	} else {
+		req.Header.Set(DesktopProxyHopHeader, "1")
+	}
+	if len(c.authHeaderSlice) > 0 {
+		req.Header["Authorization"] = c.authHeaderSlice
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -1439,10 +1468,11 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 	if rawB64 == "" {
 		return nil, errors.New("bridge: pebble daemon returned empty jpegBase64")
 	}
-	dst := make([]byte, base64.StdEncoding.DecodedLen(len(rawB64)))
-	n, err := base64.StdEncoding.Decode(dst, []byte(rawB64))
+	src := unsafe.Slice(unsafe.StringData(rawB64), len(rawB64))
+	dst := make([]byte, base64.StdEncoding.DecodedLen(len(src)))
+	n, err := base64.StdEncoding.Decode(dst, src)
 	if err != nil {
-		n, err = base64.RawStdEncoding.Decode(dst, []byte(rawB64))
+		n, err = base64.RawStdEncoding.Decode(dst, src)
 		if err != nil {
 			return nil, fmt.Errorf("bridge: decode desktop frame base64: %w", err)
 		}

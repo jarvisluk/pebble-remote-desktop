@@ -6,6 +6,8 @@ import {
   CODEC_JPEG,
   createJpegBlob,
   createV2FrameHeader,
+  encodeKeyControl,
+  encodeMouseButtonControl,
   encodeMouseMoveControl,
   encodeMouseWheelControl,
   getCachedWebCodec,
@@ -179,7 +181,10 @@ export function DesktopView({
     }
     let ctx = canvasCtxRef.current;
     if (!ctx) {
-      ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+      ctx =
+        canvas.getContext('2d', { alpha: false, desynchronized: true }) ||
+        canvas.getContext('2d', { alpha: false }) ||
+        canvas.getContext('2d');
       canvasCtxRef.current = ctx;
     }
     if (!ctx) return;
@@ -490,6 +495,15 @@ export function DesktopView({
         controlWsRef.current = cws;
         cws.onmessage = (ev) => {
           if (cancelled || disconnectedRef.current || typeof ev.data !== 'string') return;
+          // Fast-path: skip JSON.parse on high-frequency input_ack frames when
+          // no pending RTT sample is being tracked and payload isn't clipboard data.
+          if (
+            pendingInputSentRef.current.size === 0 &&
+            ev.data.includes('"input_ack"') &&
+            !ev.data.includes('"clipboard_data"')
+          ) {
+            return;
+          }
           try {
             const msg = JSON.parse(ev.data) as {
               type?: string;
@@ -558,6 +572,20 @@ export function DesktopView({
                 gapMs: String(gapMs),
                 queueSize: String(queueSize),
               });
+            }
+          },
+          onKeyframeNeeded: () => {
+            const now = performance.now();
+            if (now - lastStallLogRef.current >= 1500) {
+              lastStallLogRef.current = now;
+              const curWs = wsRef.current;
+              if (curWs && curWs.readyState === WebSocket.OPEN) {
+                try {
+                  curWs.send('{"type":"keyframe"}');
+                } catch {
+                  // ignore
+                }
+              }
             }
           },
         });
@@ -744,14 +772,23 @@ export function DesktopView({
   const sendControlRaw = useCallback((msgType: string, payload: string, seqId: number) => {
     const ws = controlWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    if (pendingInputSentRef.current.size > 64) {
-      pendingInputSentRef.current.clear();
+    // Skip per-frame RTT map churn on high-frequency mouse_move when inside the
+    // 2.5s RTT logging cooldown window.
+    const trackRtt =
+      msgType !== 'mouse_move' ||
+      pendingInputSentRef.current.size === 0 && performance.now() - lastInputRttLogRef.current >= 2000;
+    if (trackRtt) {
+      if (pendingInputSentRef.current.size > 64) {
+        pendingInputSentRef.current.clear();
+      }
+      pendingInputSentRef.current.set(seqId, { ts: performance.now(), type: msgType });
     }
-    pendingInputSentRef.current.set(seqId, { ts: performance.now(), type: msgType });
     try {
       ws.send(payload);
     } catch {
-      pendingInputSentRef.current.delete(seqId);
+      if (trackRtt) {
+        pendingInputSentRef.current.delete(seqId);
+      }
     }
   }, []);
 
@@ -764,7 +801,7 @@ export function DesktopView({
     sendControlRaw(msgType, JSON.stringify({ id: seqId, ...msg }), seqId);
   }, [sendControlRaw]);
 
-  const fillNormCoords = (clientX: number, clientY: number): { x: number; y: number } | null => {
+  const fillNormCoords = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     let rect = canvasRectRef.current;
@@ -774,9 +811,30 @@ export function DesktopView({
     }
     const out = normCoordScratchRef.current;
     return normalizeCanvasCoordsInto(clientX, clientY, rect, out) ? out : null;
-  };
+  }, []);
 
-  const mapButton = (b: number) => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left');
+  const mapButton = (b: number): 'left' | 'middle' | 'right' => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left');
+
+  const flushPendingMouseMove = useCallback(() => {
+    mouseRafRef.current = 0;
+    const p = pendingMoveRef.current;
+    if (!p.active) return;
+    p.active = false;
+    const coords = fillNormCoords(p.clientX, p.clientY);
+    if (!coords) return;
+    const prev = lastSentMoveRef.current;
+    if (!prev.valid || prev.nx !== coords.x || prev.ny !== coords.y) {
+      prev.valid = true;
+      prev.nx = coords.x;
+      prev.ny = coords.y;
+      const ws = controlWsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        inputSeqRef.current += 1;
+        const seqId = inputSeqRef.current;
+        sendControlRaw('mouse_move', encodeMouseMoveControl(seqId, coords.x, coords.y), seqId);
+      }
+    }
+  }, [fillNormCoords, sendControlRaw]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const pm = pendingMoveRef.current;
@@ -784,28 +842,7 @@ export function DesktopView({
     pm.clientX = e.clientX;
     pm.clientY = e.clientY;
     if (!mouseRafRef.current) {
-      mouseRafRef.current = requestAnimationFrame(() => {
-        mouseRafRef.current = 0;
-        const p = pendingMoveRef.current;
-        if (p.active) {
-          p.active = false;
-          const coords = fillNormCoords(p.clientX, p.clientY);
-          if (coords) {
-            const prev = lastSentMoveRef.current;
-            if (!prev.valid || prev.nx !== coords.x || prev.ny !== coords.y) {
-              prev.valid = true;
-              prev.nx = coords.x;
-              prev.ny = coords.y;
-              const ws = controlWsRef.current;
-              if (ws && ws.readyState === WebSocket.OPEN) {
-                inputSeqRef.current += 1;
-                const seqId = inputSeqRef.current;
-                sendControlRaw('mouse_move', encodeMouseMoveControl(seqId, coords.x, coords.y), seqId);
-              }
-            }
-          }
-        }
-      });
+      mouseRafRef.current = requestAnimationFrame(flushPendingMouseMove);
     }
   };
 
@@ -814,14 +851,51 @@ export function DesktopView({
     canvasRef.current?.focus();
     const coords = fillNormCoords(e.clientX, e.clientY);
     if (!coords) return;
-    sendControl({ type: 'mouse_down', nx: coords.x, ny: coords.y, button: mapButton(e.button) });
+    const ws = controlWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    inputSeqRef.current += 1;
+    const seqId = inputSeqRef.current;
+    sendControlRaw(
+      'mouse_down',
+      encodeMouseButtonControl(seqId, 'mouse_down', coords.x, coords.y, mapButton(e.button)),
+      seqId
+    );
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const coords = fillNormCoords(e.clientX, e.clientY);
     if (!coords) return;
-    sendControl({ type: 'mouse_up', nx: coords.x, ny: coords.y, button: mapButton(e.button) });
+    const ws = controlWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    inputSeqRef.current += 1;
+    const seqId = inputSeqRef.current;
+    sendControlRaw(
+      'mouse_up',
+      encodeMouseButtonControl(seqId, 'mouse_up', coords.x, coords.y, mapButton(e.button)),
+      seqId
+    );
   };
+
+  const flushPendingWheel = useCallback(() => {
+    wheelRafRef.current = 0;
+    const w = pendingWheelRef.current;
+    if (!w.active) return;
+    w.active = false;
+    const dx = Math.round(w.deltaX);
+    const dy = Math.round(w.deltaY);
+    if (dx === 0 && dy === 0) return;
+    const coords = fillNormCoords(w.clientX, w.clientY);
+    const ws = controlWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      inputSeqRef.current += 1;
+      const seqId = inputSeqRef.current;
+      sendControlRaw(
+        'mouse_wheel',
+        encodeMouseWheelControl(seqId, coords?.x, coords?.y, dx, dy),
+        seqId
+      );
+    }
+  }, [fillNormCoords, sendControlRaw]);
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
@@ -839,53 +913,34 @@ export function DesktopView({
       cur.deltaY = e.deltaY;
     }
     if (!wheelRafRef.current) {
-      wheelRafRef.current = requestAnimationFrame(() => {
-        wheelRafRef.current = 0;
-        const w = pendingWheelRef.current;
-        if (!w.active) return;
-        w.active = false;
-        const dx = Math.round(w.deltaX);
-        const dy = Math.round(w.deltaY);
-        if (dx === 0 && dy === 0) return;
-        const coords = fillNormCoords(w.clientX, w.clientY);
-        const ws = controlWsRef.current;
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          inputSeqRef.current += 1;
-          const seqId = inputSeqRef.current;
-          sendControlRaw(
-            'mouse_wheel',
-            encodeMouseWheelControl(seqId, coords?.x, coords?.y, dx, dy),
-            seqId
-          );
-        }
-      });
+      wheelRafRef.current = requestAnimationFrame(flushPendingWheel);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    sendControl({
-      type: 'key_down',
-      key: e.key,
-      code: e.code,
-      shift: e.shiftKey,
-      ctrl: e.ctrlKey,
-      alt: e.altKey,
-      meta: e.metaKey,
-    });
+    const ws = controlWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    inputSeqRef.current += 1;
+    const seqId = inputSeqRef.current;
+    sendControlRaw(
+      'key_down',
+      encodeKeyControl(seqId, 'key_down', e.key, e.code, e.shiftKey, e.ctrlKey, e.altKey, e.metaKey),
+      seqId
+    );
   };
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    sendControl({
-      type: 'key_up',
-      key: e.key,
-      code: e.code,
-      shift: e.shiftKey,
-      ctrl: e.ctrlKey,
-      alt: e.altKey,
-      meta: e.metaKey,
-    });
+    const ws = controlWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    inputSeqRef.current += 1;
+    const seqId = inputSeqRef.current;
+    sendControlRaw(
+      'key_up',
+      encodeKeyControl(seqId, 'key_up', e.key, e.code, e.shiftKey, e.ctrlKey, e.altKey, e.metaKey),
+      seqId
+    );
   };
 
   const sendShortcut = (key: string, mods: { meta?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } = {}) => {

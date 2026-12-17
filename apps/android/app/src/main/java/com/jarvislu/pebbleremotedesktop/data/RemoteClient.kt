@@ -1159,19 +1159,38 @@ class RemoteClient(
         return ws.send("""{"type":"mouse_move","x":$nx,"y":$ny,"nx":$nx,"ny":$ny}""")
     }
 
-    fun sendMouseDown(nx: Double, ny: Double, button: String = "left"): Boolean = sendHidEvent(
-        HidEventPayload(type = "mouse_down", x = nx, y = ny, nx = nx, ny = ny, button = button),
-    )
+    fun sendMouseDown(nx: Double, ny: Double, button: String = "left"): Boolean {
+        val ws = controlWebSocket.get() ?: return false
+        if (!nx.isFinite() || !ny.isFinite()) return false
+        if (button == "left" || button == "right" || button == "middle") {
+            return ws.send("""{"type":"mouse_down","x":$nx,"y":$ny,"nx":$nx,"ny":$ny,"button":"$button"}""")
+        }
+        return sendHidEvent(
+            HidEventPayload(type = "mouse_down", x = nx, y = ny, nx = nx, ny = ny, button = button),
+        )
+    }
 
-    fun sendMouseUp(nx: Double, ny: Double, button: String = "left"): Boolean = sendHidEvent(
-        HidEventPayload(type = "mouse_up", x = nx, y = ny, nx = nx, ny = ny, button = button),
-    )
+    fun sendMouseUp(nx: Double, ny: Double, button: String = "left"): Boolean {
+        val ws = controlWebSocket.get() ?: return false
+        if (!nx.isFinite() || !ny.isFinite()) return false
+        if (button == "left" || button == "right" || button == "middle") {
+            return ws.send("""{"type":"mouse_up","x":$nx,"y":$ny,"nx":$nx,"ny":$ny,"button":"$button"}""")
+        }
+        return sendHidEvent(
+            HidEventPayload(type = "mouse_up", x = nx, y = ny, nx = nx, ny = ny, button = button),
+        )
+    }
 
     fun sendClick(nx: Double, ny: Double, button: String = "left", clickCount: Int = 1): Boolean {
         val type = when {
             button == "right" -> "right_click"
             clickCount >= 2 -> "double_click"
             else -> "click"
+        }
+        val ws = controlWebSocket.get() ?: return false
+        if (!nx.isFinite() || !ny.isFinite()) return false
+        if (button == "left" || button == "right" || button == "middle") {
+            return ws.send("""{"type":"$type","x":$nx,"y":$ny,"nx":$nx,"ny":$ny,"button":"$button","clickCount":$clickCount}""")
         }
         return sendHidEvent(
             HidEventPayload(

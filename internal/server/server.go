@@ -763,6 +763,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		if marshalErr != nil {
 			return nil, marshalErr
 		}
+		encoded = append(encoded, '\n')
 		s.infoCache.Store(&cachedInfoPayload{
 			jsonBytes:      encoded,
 			expiresAt:      time.Now().Add(infoCacheTTL).UnixNano(),
@@ -776,10 +777,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(raw)
+	writePreEncodedJSON(w, http.StatusOK, raw)
 }
 
 func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
@@ -916,10 +914,10 @@ func isStreamingAPIPath(r *http.Request) bool {
 	if r == nil {
 		return true
 	}
-	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+	if upg := headerFirstFast(r.Header, "Upgrade"); upg != "" && strings.EqualFold(upg, "websocket") {
 		return true
 	}
-	if accept := r.Header.Get("Accept"); accept != "" && asciiContainsFold(accept, "text/event-stream") {
+	if accept := headerFirstFast(r.Header, "Accept"); accept != "" && asciiContainsFold(accept, "text/event-stream") {
 		return true
 	}
 	p := r.URL.Path
@@ -978,7 +976,7 @@ var (
 
 func lanCORSMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		origin := trimASCIIWhitespace(headerFirstFast(r.Header, "Origin"))
 		if origin != "" && isSameOrigin(origin, r) {
 			h := w.Header()
 			h["Access-Control-Allow-Origin"] = []string{origin}

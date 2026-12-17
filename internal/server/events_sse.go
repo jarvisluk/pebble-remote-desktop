@@ -165,10 +165,14 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	unreg := s.peerSessions.register(requestPeerID(r), cancel)
-	defer unreg()
+	ctx := r.Context()
+	if peerID := requestPeerID(r); peerID != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		unreg := s.peerSessions.register(peerID, cancel)
+		defer unreg()
+	}
 
 	for {
 		select {

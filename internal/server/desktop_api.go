@@ -229,7 +229,7 @@ func isRemoteMeshTarget(target string) bool {
 }
 
 func hasDesktopProxyHop(r *http.Request) bool {
-	return r != nil && strings.TrimSpace(r.Header.Get(bridge.DesktopProxyHopHeader)) != ""
+	return r != nil && trimASCIIWhitespace(headerFirstFast(r.Header, bridge.DesktopProxyHopHeader)) != ""
 }
 
 func (s *Server) shouldProxyDesktopToPebble(r *http.Request, target string, requireAccessibility bool) bool {
@@ -361,14 +361,19 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 	localHandler(w, r)
 }
 
-var desktopOKJSON = []byte("{\"ok\":true}\n")
+var (
+	desktopOKJSON              = []byte("{\"ok\":true}\n")
+	frameThrottledActiveHeader = []string{"active-stream"}
+	frameThrottledOtherHeader  = []string{"other-active-stream"}
+)
 
 func readSmallRequestBody(body io.ReadCloser, maxBytes int64, stackBuf []byte) ([]byte, error) {
 	if body == nil || body == http.NoBody {
 		return nil, nil
 	}
 	defer body.Close()
-	n, err := io.ReadFull(io.LimitReader(body, maxBytes), stackBuf)
+	lr := io.LimitedReader{R: body, N: maxBytes}
+	n, err := io.ReadFull(&lr, stackBuf)
 	if err == io.EOF {
 		return nil, nil
 	}
@@ -378,7 +383,7 @@ func readSmallRequestBody(body io.ReadCloser, maxBytes int64, stackBuf []byte) (
 	if err != nil {
 		return nil, err
 	}
-	rest, readErr := io.ReadAll(io.LimitReader(body, maxBytes-int64(n)))
+	rest, readErr := io.ReadAll(&lr)
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -392,6 +397,34 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerControlPolicy(w, r) {
 		return
 	}
+
+	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
+	start := time.Now()
+
+	// Fast path: when target is already specified in query params (or local desktop engine is absent)
+	// and we should proxy to Pebble daemon, forward r.Body directly without wasting JSON unmarshaling.
+	if (target != "" || (s.desktop == nil && s.sendInputFn == nil)) && s.shouldProxyDesktopToPebble(r, target, true) {
+		normTarget := target
+		if normTarget == "" {
+			normTarget = "local"
+		}
+		err := s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/input")
+		if dur := time.Since(start); dur >= slowDesktopInputThreshold {
+			fields := map[string]string{
+				"target":    normTarget,
+				"transport": "proxy",
+				"durMs":     strconv.FormatInt(dur.Milliseconds(), 10),
+				"status":    "ok",
+			}
+			if err != nil {
+				fields["status"] = "error"
+				fields["err"] = err.Error()
+			}
+			s.logDiag("warn", "desktop", fmt.Sprintf("desktop_input_rtt slow proxied input (%dms)", dur.Milliseconds()), fields)
+		}
+		return
+	}
+
 	var stackBuf [512]byte
 	bodyBytes, err := readSmallRequestBody(r.Body, 2<<20, stackBuf[:])
 	if err != nil {
@@ -410,12 +443,10 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 		unmarshalErr = io.EOF
 	}
 
-	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	if target == "" && unmarshalErr == nil {
 		target = strings.TrimSpace(inputReq.Target)
 	}
 
-	start := time.Now()
 	normTarget := target
 	if normTarget == "" {
 		normTarget = "local"
@@ -731,7 +762,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	// Pause background /api/desktop/frame polling for any target with an active live V2 video
 	// stream so thumbnail captures never contend with the live hardware encoder or QUIC stream.
 	if activeForTarget && entry != nil && now-entry.storedAt <= activeStreamFrameMaxAge.Nanoseconds() {
-		w.Header().Set("X-Pebble-Frame-Throttled", "active-stream")
+		w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledActiveHeader
 		writeJPEGFrame(w, entry.jpeg)
 		return
 	}
@@ -741,12 +772,12 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	if !activeForTarget && anyActiveVideo && isRemoteDesktopTarget(target) && entry != nil {
 		age := now - entry.storedAt
 		if age <= otherTargetActiveStreamFreshTTL.Nanoseconds() {
-			w.Header().Set("X-Pebble-Frame-Throttled", "other-active-stream")
+			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader
 			writeJPEGFrame(w, entry.jpeg)
 			return
 		}
 		if age <= otherTargetActiveStreamStaleTTL.Nanoseconds() {
-			w.Header().Set("X-Pebble-Frame-Throttled", "other-active-stream")
+			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader
 			writeJPEGFrame(w, entry.jpeg)
 			if entry.refreshing.CompareAndSwap(false, true) {
 				if s.trackBG() {

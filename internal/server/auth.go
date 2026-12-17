@@ -31,7 +31,22 @@ type authPrincipal struct {
 
 type authPrincipalContextKey struct{}
 
+var hostAuthPrincipalAny any = authPrincipal{IsHost: true}
+
+func headerFirstFast(h http.Header, canonicalKey string) string {
+	if len(h) == 0 {
+		return ""
+	}
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
+}
+
 func withAuthPrincipal(ctx context.Context, p authPrincipal) context.Context {
+	if p.IsHost && p.PeerID == "" {
+		return context.WithValue(ctx, authPrincipalContextKey{}, hostAuthPrincipalAny)
+	}
 	return context.WithValue(ctx, authPrincipalContextKey{}, p)
 }
 
@@ -349,7 +364,7 @@ func isSameOriginRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	origin := trimASCIIWhitespace(r.Header.Get("Origin"))
+	origin := trimASCIIWhitespace(headerFirstFast(r.Header, "Origin"))
 	if origin == "" {
 		return true
 	}
@@ -402,7 +417,7 @@ func allowsQueryToken(r *http.Request) bool {
 }
 
 func extractRequestToken(r *http.Request) string {
-	auth := trimASCIIWhitespace(r.Header.Get("Authorization"))
+	auth := trimASCIIWhitespace(headerFirstFast(r.Header, "Authorization"))
 	if len(auth) > len("bearer ") && strings.EqualFold(auth[:len("bearer ")], "bearer ") {
 		if tok := trimASCIIWhitespace(auth[len("bearer "):]); tok != "" {
 			return tok
@@ -465,20 +480,26 @@ func cookieValueFast(h http.Header, name string) (string, bool) {
 	return "", false
 }
 
-func (s *Server) authenticateLocalSession(r *http.Request) bool {
+func (s *Server) authenticateLocalSessionWithToken(r *http.Request) (ok bool, extractedToken string, hasExtracted bool) {
 	if !isLoopbackRemoteAddr(r.RemoteAddr) {
-		return false
+		return false, "", false
 	}
-	if val, ok := cookieValueFast(r.Header, localSessionCookieName); ok && s.matchesLocalSessionToken(val) {
-		return true
+	if val, found := cookieValueFast(r.Header, localSessionCookieName); found && s.matchesLocalSessionToken(val) {
+		return true, "", false
 	}
-	if s.matchesLocalSessionToken(r.Header.Get(localTokenHeaderName)) {
-		return true
+	if tok := headerFirstFast(r.Header, localTokenHeaderName); tok != "" && s.matchesLocalSessionToken(tok) {
+		return true, "", false
 	}
-	if s.matchesLocalSessionToken(extractRequestToken(r)) {
-		return true
+	extractedToken = extractRequestToken(r)
+	if extractedToken != "" && s.matchesLocalSessionToken(extractedToken) {
+		return true, extractedToken, true
 	}
-	return false
+	return false, extractedToken, true
+}
+
+func (s *Server) authenticateLocalSession(r *http.Request) bool {
+	ok, _, _ := s.authenticateLocalSessionWithToken(r)
+	return ok
 }
 
 func (s *Server) maybeSetLocalSessionCookie(w http.ResponseWriter, r *http.Request) {
@@ -513,11 +534,14 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.authenticateLocalSession(r) {
-			next.ServeHTTP(w, r.WithContext(withAuthPrincipal(r.Context(), authPrincipal{IsHost: true})))
+		localOK, token, hasToken := s.authenticateLocalSessionWithToken(r)
+		if localOK {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authPrincipalContextKey{}, hostAuthPrincipalAny)))
 			return
 		}
-		token := extractRequestToken(r)
+		if !hasToken {
+			token = extractRequestToken(r)
+		}
 		if peerID, ok := s.meshPairing.validateSessionTokenPeer(token); ok {
 			ctx := withAuthPrincipal(r.Context(), authPrincipal{IsHost: false, PeerID: peerID})
 			if isStrictAuthRequest(r) {
