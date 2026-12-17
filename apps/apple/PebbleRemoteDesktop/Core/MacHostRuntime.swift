@@ -5,6 +5,14 @@ import Foundation
 import PebbleDesktopKit
 import SwiftUI
 
+/// App-scoped launch-at-login coordinator preserving Pebble Remote Desktop's existing UserDefaults key.
+@MainActor
+enum PebbleRemoteDesktopLaunchAtLogin {
+    static let shared = PebbleMacLaunchAtLoginManager(
+        startWithoutWindowKey: "pebble.remoteDesktop.mac.startWithoutWindow"
+    )
+}
+
 /// Manages the local Go `pebble-remote-desktop` sidecar daemon lifecycle on macOS.
 @MainActor
 final class MacDaemonManager: ObservableObject {
@@ -469,7 +477,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
     }
 
     func updateStatusItem() {
-        let shouldShow = showMenuBarIcon || PebbleMacLaunchAtLoginManager.shared.isWindowlessSession
+        let shouldShow = showMenuBarIcon || PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession
         guard shouldShow else {
             if let item = statusItem {
                 NSStatusBar.system.removeStatusItem(item)
@@ -526,7 +534,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func bringMainWindowFront() {
-        PebbleMacLaunchAtLoginManager.shared.revealMainWindow(openWindow: openMainWindow)
+        PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: openMainWindow)
         updateStatusItem()
     }
 
@@ -613,21 +621,21 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     var onReopenWindow: (() -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        if PebbleMacLaunchAtLoginManager.shared.evaluateInitialLaunch() {
+        if PebbleRemoteDesktopLaunchAtLogin.shared.evaluateInitialLaunch() {
             MacStatusBarController.shared.updateStatusItem()
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if PebbleMacLaunchAtLoginManager.shared.evaluateInitialLaunch() {
+        if PebbleRemoteDesktopLaunchAtLogin.shared.evaluateInitialLaunch() {
             MacStatusBarController.shared.updateStatusItem()
         }
-        PebbleMacLaunchAtLoginManager.shared.refreshStatus()
+        PebbleRemoteDesktopLaunchAtLogin.shared.refreshStatus()
         MacDaemonManager.shared.startIfNeeded()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        PebbleMacLaunchAtLoginManager.shared.refreshStatus()
+        PebbleRemoteDesktopLaunchAtLogin.shared.refreshStatus()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -635,8 +643,8 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if PebbleMacLaunchAtLoginManager.shared.isWindowlessSession || !flag {
-            PebbleMacLaunchAtLoginManager.shared.revealMainWindow(openWindow: onReopenWindow)
+        if PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession || !flag {
+            PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: onReopenWindow)
             MacStatusBarController.shared.updateStatusItem()
             return false
         }
@@ -652,7 +660,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
 /// Native macOS Settings section for Menu Bar icon, Launch at Login, and Local Go Daemon lifecycle.
 struct MacHostSettingsSectionView: View {
     @ObservedObject private var daemon = MacDaemonManager.shared
-    private var launchManager = PebbleMacLaunchAtLoginManager.shared
+    private var launchManager = PebbleRemoteDesktopLaunchAtLogin.shared
     @State private var showMenuBarIcon: Bool = MacStatusBarController.shared.showMenuBarIcon
 
     var body: some View {

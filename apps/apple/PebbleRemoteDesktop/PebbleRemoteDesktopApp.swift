@@ -109,10 +109,10 @@ private struct MacWindowHostView: View {
 
     var body: some View {
         RootView()
-            .background(PebbleMacBackgroundLaunchWindowSuppressor())
+            .background(PebbleMacBackgroundLaunchWindowSuppressor(manager: PebbleRemoteDesktopLaunchAtLogin.shared))
             .onAppear {
                 appDelegate.onReopenWindow = {
-                    PebbleMacLaunchAtLoginManager.shared.revealMainWindow(openWindow: {
+                    PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: {
                         openWindow(id: "main")
                     })
                     MacStatusBarController.shared.updateStatusItem()
