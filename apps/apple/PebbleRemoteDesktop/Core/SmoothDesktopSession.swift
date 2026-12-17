@@ -238,6 +238,9 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
 
     // Telemetry counters (read at 1 Hz by SmoothDesktopSession)
     private var decodedFramesTotal: UInt64 = 0
+    private var droppedFramesTotal: UInt64 = 0
+    private var pliRequestsTotal: UInt64 = 0
+    private var catchupFlushesTotal: UInt64 = 0
     private var windowFrames: Int = 0
     private var windowBytes: Int64 = 0
     private var windowStartAt: TimeInterval = ProcessInfo.processInfo.systemUptime
@@ -297,6 +300,7 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             let now = ProcessInfo.processInfo.systemUptime
             self.consecutiveDecodeFailures += 1
             let shouldPLI = self.lagGuard.markDecoderError(now: now)
+            self.syncLagGuardStatsLocked()
             if shouldPLI {
                 self.onRequestKeyframe?()
             }
@@ -325,6 +329,9 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
 
             self.statsLock.lock()
             self.decodedFramesTotal = 0
+            self.droppedFramesTotal = 0
+            self.pliRequestsTotal = 0
+            self.catchupFlushesTotal = 0
             self.windowFrames = 0
             self.windowBytes = 0
             self.windowStartAt = ProcessInfo.processInfo.systemUptime
@@ -392,9 +399,9 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             width: videoWidth,
             height: videoHeight,
             decodedFrames: decodedFramesTotal,
-            droppedFrames: lagGuard.droppedFrames,
-            pliRequests: lagGuard.pliRequests,
-            catchupFlushes: lagGuard.catchupFlushes,
+            droppedFrames: droppedFramesTotal,
+            pliRequests: pliRequestsTotal,
+            catchupFlushes: catchupFlushesTotal,
             lastDecodedAt: lastDecodedAt,
             lastFreezeMs: lastFreezeMs
         )
@@ -422,6 +429,7 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             pendingQueueDepth: depthAtArrival,
             now: now
         )
+        syncLagGuardStatsLocked()
 
         switch decision {
         case .dropSilently:
@@ -447,6 +455,7 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             renderer.flush()
             if !isKeyframe {
                 let shouldPLI = lagGuard.markDecoderError(now: now)
+                syncLagGuardStatsLocked()
                 if shouldPLI {
                     onRequestKeyframe?()
                 }
@@ -460,6 +469,7 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             isKeyframe: isKeyframe
         ) else {
             let shouldPLI = lagGuard.markDecoderError(now: now)
+            syncLagGuardStatsLocked()
             if shouldPLI {
                 onRequestKeyframe?()
             }
@@ -473,6 +483,7 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             renderer.flush()
             consecutiveDecodeFailures += 1
             let shouldPLI = lagGuard.markDecoderError(now: now)
+            syncLagGuardStatsLocked()
             if shouldPLI {
                 onRequestKeyframe?()
             }
@@ -529,6 +540,17 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
         if changed {
             onDimensionsChanged?(width, height)
         }
+    }
+
+    private func syncLagGuardStatsLocked() {
+        let dropped = lagGuard.droppedFrames
+        let plis = lagGuard.pliRequests
+        let flushes = lagGuard.catchupFlushes
+        statsLock.lock()
+        droppedFramesTotal = dropped
+        pliRequestsTotal = plis
+        catchupFlushesTotal = flushes
+        statsLock.unlock()
     }
 
     private func flushLayerLocked(removeImage: Bool) {
