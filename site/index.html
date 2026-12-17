@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pebble Remote Desktop — 120Hz Hardware-Accelerated Remote Desktop &amp; Post-Quantum Vault</title>
+<meta name="description" content="Ultra-low-latency 120Hz hardware-accelerated remote desktop over LAN direct &amp; QUIC P2P mesh, with zero-trust Touch ID / Face ID pairing, post-quantum Vault, and zero-clipboard TOTP autofill across macOS, iOS, Android, and Web.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jarvisluk.github.io/pebble-remote-desktop/">
+<link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/pebble-remote-desktop/">
+<link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/pebble-remote-desktop/zh/">
+<link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/pebble-remote-desktop/">
+<link rel="alternate" type="text/plain" href="llms.txt" title="LLMs summary">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Pebble Remote Desktop">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:title" content="Pebble Remote Desktop — 120Hz Hardware-Accelerated Remote Desktop">
+<meta property="og:description" content="120Hz hardware-accelerated remote desktop over LAN direct &amp; QUIC P2P mesh, zero-trust Touch ID / Face ID pairing, and post-quantum Vault with zero-clipboard autofill.">
+<meta property="og:url" content="https://jarvisluk.github.io/pebble-remote-desktop/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Pebble Remote Desktop — 120Hz Hardware-Accelerated Remote Desktop">
+<meta name="twitter:description" content="120Hz hardware-accelerated remote desktop over LAN direct &amp; QUIC P2P mesh, zero-trust biometric pairing, and post-quantum Vault autofill.">
+<link rel="manifest" href="site.webmanifest">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+      "@id": "https://jarvisluk.github.io/pebble-remote-desktop/#software",
+      "name": "Pebble Remote Desktop",
+      "applicationCategory": "UtilitiesApplication",
+      "softwareVersion": "1.1.10",
+      "operatingSystem": "macOS, iOS, iPadOS, Android, Linux, Windows, Web",
+      "programmingLanguage": ["Go", "Swift", "Kotlin", "TypeScript"],
+      "inLanguage": ["en", "zh-Hans"],
+      "description": "Ultra-low-latency 120Hz hardware-accelerated remote desktop over LAN direct and QUIC P2P mesh, with zero-trust Touch ID / Face ID pairing, post-quantum encrypted Vault, and zero-clipboard TOTP autofill.",
+      "url": "https://jarvisluk.github.io/pebble-remote-desktop/",
+      "downloadUrl": "https://github.com/jarvisluk/pebble-remote-desktop/releases",
+      "codeRepository": "https://github.com/jarvisluk/pebble-remote-desktop",
+      "author": {
+        "@type": "Person",
+        "name": "Jarvis Luk",
+        "url": "https://github.com/jarvisluk"
+      },
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://jarvisluk.github.io/pebble-remote-desktop/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "How does Pebble Remote Desktop achieve 120Hz ultra-low-latency streaming?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Pebble Remote Desktop pairs hardware capture and encoding (ScreenCaptureKit on macOS, NVENC on GPU hosts) with QUIC RFC 9221 Datagrams and hardware decoders (VideoToolbox, MediaCodec, WebCodecs) to eliminate head-of-line blocking."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does it require a third-party VPN or port forwarding?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Pebble Remote Desktop embeds a pure-Go userland QUIC P2P mesh with LAN mDNS auto-discovery and NAT traversal—no OS TUN driver, no external VPN daemon, and no open firewall ports."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How does zero-clipboard Vault & TOTP autofill work?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Credentials and RFC 6238 TOTP seeds are encrypted with post-quantum ML-KEM-1024 + XChaCha20-Poly1305. Autofill probes foreground Accessibility focus, binds a single-use challenge, and injects keystrokes directly over native HID without ever touching the OS clipboard."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How does Pebble Remote Desktop relate to Pebble (Pebble-Bot)?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Both are sibling apps built on the shared pebble-kit protocol, motion system, and post-quantum vault. You can run Pebble Remote Desktop standalone or pass --link-pebble to bridge seamlessly with your Pebble multi-agent host."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<script>
+(function () {
+  var r = document.documentElement;
+  try {
+    var saved = localStorage.getItem('pebble-site-theme');
+    if (saved === 'dark' || saved === 'light') {
+      r.setAttribute('data-theme', saved);
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      r.setAttribute('data-theme', 'dark');
+    }
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="pebble-motion.css">
+<link rel="stylesheet" href="styles.css">
+<link rel="modulepreload" href="app.js">
+</head>
+<body>
+<a class="skip-link" href="#top">Skip to main content</a>
+<header class="nav-wrap">
+  <div class="wrap nav">
+    <a class="brand" href="#top">
+      <img class="brand-icon" src="favicon.svg" width="28" height="28" alt="">
+      <span>Pebble Remote Desktop</span>
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="#stage">Stage Preview</a>
+      <a href="#features">Capabilities</a>
+      <a href="#security">Security</a>
+      <a href="#clients">Clients</a>
+      <a href="#faq">FAQ</a>
+      <a class="nav-sibling-link" href="https://jarvisluk.github.io/Pebble-Bot/" target="_blank" rel="noopener noreferrer">
+        <span class="nav-sibling-dot" aria-hidden="true"></span>
+        <span>Pebble Bot ↗</span>
+      </a>
+    </nav>
+    <div class="nav-actions">
+      <a id="lang-toggle" class="icon-btn" href="zh/" hreflang="zh-Hans" aria-label="切换到简体中文">中文</a>
+      <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme">Dark</button>
+      <a class="btn btn-primary btn-sm" href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+      <button id="mobile-menu-toggle" class="icon-btn mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="Menu">
+        <svg class="mobile-menu-icon-open" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+          <path d="M2.75 4.75h12.5M2.75 9h12.5M2.75 13.25h12.5"/>
+        </svg>
+        <svg class="mobile-menu-icon-close" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" style="display:none">
+          <path d="M4 4l10 10M14 4L4 14"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+  <div id="mobile-nav-drawer" class="mobile-nav-drawer" hidden>
+    <nav class="mobile-nav-links" aria-label="Mobile navigation">
+      <a href="#stage">Stage Preview</a>
+      <a href="#features">Capabilities</a>
+      <a href="#security">Security</a>
+      <a href="#clients">Clients</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://jarvisluk.github.io/Pebble-Bot/" target="_blank" rel="noopener noreferrer">Pebble Bot (Multi-Agent AI) ↗</a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero wrap">
+    <div class="hero-mascot-wrap">
+      <div class="hero-mascot" data-pebble-seed="brand" data-pebble-color="var(--brand)" data-pebble-size="84" data-pebble-gaze="460" title="Pebble Remote Desktop"></div>
+    </div>
+    <div>
+      <div class="hero-eyebrow">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>120Hz Hardware Video · LAN Direct &amp; QUIC P2P Mesh · Post-Quantum Vault</span>
+      </div>
+    </div>
+    <h1>Ultra-low-latency 120Hz remote desktop, built for zero trust.</h1>
+    <p class="hero-sub">
+      Stream hardware-accelerated desktops across macOS, iOS, Android, and Web over LAN direct or pure-Go QUIC P2P mesh—paired with Touch ID / Face ID and zero-clipboard post-quantum Vault autofill.
+    </p>
+    <div class="hero-cta">
+      <a id="hero-download-btn" class="btn btn-primary" href="https://github.com/jarvisluk/pebble-remote-desktop/releases">Download Latest Release</a>
+      <a class="btn btn-secondary" href="#stage">Explore Live Stage</a>
+    </div>
+    <div id="hero-download-meta" class="hero-dl-meta"></div>
+    <div>
+      <div class="install-bar">
+        <code id="hero-cmd">./pebble-remote-desktop --addr 127.0.0.1:7890 --open</code>
+        <button class="copy-btn" type="button" data-copy-target="hero-cmd">Copy</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="stage" class="stage-section wrap" aria-label="Interactive Remote Desktop Stage Preview">
+    <div class="stage-shell">
+      <div class="stage-toolbar">
+        <div class="host-tabs" role="tablist" aria-label="Demo Hosts">
+          <button type="button" class="host-tab is-active" role="tab" aria-selected="true" data-host-id="studio">
+            <span class="host-tab-dot" aria-hidden="true"></span>
+            <span>Mac Studio</span>
+            <span class="host-tab-meta">1.2 ms</span>
+          </button>
+          <button type="button" class="host-tab" role="tab" aria-selected="false" data-host-id="gpu">
+            <span class="host-tab-dot is-mesh" aria-hidden="true"></span>
+            <span>Linux GPU</span>
+            <span class="host-tab-meta">11.4 ms</span>
+          </button>
+          <button type="button" class="host-tab" role="tab" aria-selected="false" data-host-id="book">
+            <span class="host-tab-dot" aria-hidden="true"></span>
+            <span>MacBook Pro</span>
+            <span class="host-tab-meta">2.1 ms</span>
+          </button>
+        </div>
+        <div class="stage-toolbar-actions">
+          <button id="stage-replay-btn" class="icon-btn" type="button">Replay Connect</button>
+        </div>
+      </div>
+
+      <div id="rd-stage" class="rd-stage" data-state="connecting" data-step="handshake">
+        <div class="connect-overlay" aria-live="polite">
+          <div class="connect-card">
+            <div data-pebble-seed="brand" data-pebble-color="var(--stage-connect)" data-pebble-size="56" data-pebble-busy="true"></div>
+            <p id="connect-title" class="connect-title">Mac Studio · M4 Max</p>
+            <p id="connect-sub" class="connect-sub">Mutual TLS 1.3 + Ed25519 Handshake (34%)</p>
+            <div class="connect-rail-wrap">
+              <div class="connect-rail" role="progressbar" aria-label="Remote desktop connection progress">
+                <div id="connect-fill" class="connect-fill"></div>
+              </div>
+              <div class="connect-nodes">
+                <span class="connect-node is-active" data-connect-node="handshake">
+                  <span class="connect-node-dot" aria-hidden="true"></span>
+                  <span>Handshake</span>
+                </span>
+                <span class="connect-node" data-connect-node="decoding">
+                  <span class="connect-node-dot" aria-hidden="true"></span>
+                  <span>Decoding</span>
+                </span>
+                <span class="connect-node" data-connect-node="ready">
+                  <span class="connect-node-dot" aria-hidden="true"></span>
+                  <span>Ready</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="rd-frame">
+          <div class="rd-menubar">
+            <div class="rd-menubar-left">
+              <span class="rd-lock-badge">● mTLS 1.3 Verified</span>
+              <strong id="stage-host-name">Mac Studio · M4 Max</strong>
+            </div>
+            <div class="rd-menubar-right">
+              <span id="stage-transport">LAN Direct · QUIC</span>
+            </div>
+          </div>
+
+          <div class="rd-desktop-grid">
+            <div class="rd-win">
+              <div class="rd-win-head">
+                <span class="rd-traffic" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span id="stage-win-title">pebble-remote-desktop — zsh — 144×38</span>
+              </div>
+              <pre class="rd-code"><span class="c-dim">$</span> pebble-remote-desktop status
+<span class="c-green">●</span> transport   <span class="c-blue">QUIC RFC 9221 Datagrams (LAN Direct)</span>
+<span class="c-green">●</span> video       <span class="c-blue">HEVC 4K · 120Hz · Zero-Copy Hardware</span>
+<span class="c-green">●</span> pairing     Ed25519 + Touch ID / Face ID Attested
+<span class="c-green">●</span> vault       ML-KEM-1024 + XChaCha20-Poly1305
+<span class="c-amber">→</span> autofill    Focus-verified, zero-clipboard HID ready</pre>
+            </div>
+            <div class="rd-win">
+              <div class="rd-win-head">
+                <span>Live Telemetry</span>
+                <span>V2 Stream</span>
+              </div>
+              <div class="rd-telemetry-list">
+                <div class="rd-telemetry-row">
+                  <span>Frame Rate</span>
+                  <strong id="stage-fps">120 fps</strong>
+                </div>
+                <div class="rd-telemetry-row">
+                  <span>Round-Trip Latency</span>
+                  <strong id="stage-rtt">1.2 ms</strong>
+                </div>
+                <div class="rd-telemetry-row">
+                  <span>Pipeline</span>
+                  <strong id="stage-codec">HEVC 4K · ScreenCaptureKit</strong>
+                </div>
+                <div class="rd-telemetry-row">
+                  <span>Clipboard Exposure</span>
+                  <strong style="color:#30d158">0 bytes (Direct HID)</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="stage-autofill-card" class="stage-autofill-card" hidden role="dialog" aria-label="Zero-Clipboard Vault Autofill">
+          <div class="stage-autofill-head">
+            <span>Vault · Zero-Clipboard Autofill</span>
+            <button id="stage-autofill-close" class="stage-mini-btn" type="button" aria-label="Close autofill panel">✕</button>
+          </div>
+          <div class="stage-autofill-row">
+            <div>
+              <div style="font-weight:600">macOS Admin Unlock</div>
+              <div style="font-size:11px;color:var(--stage-mute)">AX Focus Hash Verified</div>
+            </div>
+            <button id="stage-autofill-exec" class="stage-mini-btn" type="button">Autofill</button>
+          </div>
+          <div class="stage-autofill-row" style="margin-bottom:0">
+            <div>
+              <div id="stage-totp-code" class="stage-totp-code">482 917</div>
+              <div style="font-size:11px;color:var(--stage-mute)">RFC 6238 TOTP · <span id="stage-totp-timer">24s</span></div>
+            </div>
+            <button id="stage-totp-copy" class="stage-mini-btn" type="button">Copy</button>
+          </div>
+        </div>
+
+        <div class="stage-hud-wrap">
+          <div id="stage-hud" class="stage-hud" role="toolbar" aria-label="Stage Controls">
+            <button id="hud-collapse-btn" class="hud-btn" type="button" aria-expanded="true" aria-controls="stage-hud-items">Hide HUD</button>
+            <div id="stage-hud-items" class="stage-hud-items">
+              <span class="hud-sep" aria-hidden="true"></span>
+              <button id="hud-mode-btn" class="hud-btn" type="button" aria-pressed="false">Trackpad</button>
+              <button id="hud-autofill-btn" class="hud-btn" type="button" aria-expanded="false" aria-controls="stage-autofill-card">Vault &amp; TOTP</button>
+              <span class="hud-sep" aria-hidden="true"></span>
+              <span id="hud-telemetry" class="hud-stat">120 fps · 1.2 ms</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="section wrap">
+    <div class="section-head">
+      <div class="section-kicker">Capabilities</div>
+      <h2>Native speed, private mesh, and cryptographic hygiene.</h2>
+      <p>Built on the shared <code>pebble-kit</code> Go core so every platform shares the exact same streaming, mesh, and vault guarantees.</p>
+    </div>
+    <div class="bento-3">
+      <article class="card">
+        <span class="card-bar" style="--card-accent:#5A8EC8"></span>
+        <h3>120Hz Hardware Streaming</h3>
+        <p>Zero-copy capture with ScreenCaptureKit and NVENC, delivered over QUIC RFC 9221 Datagrams and decoded natively via VideoToolbox, MediaCodec, or WebCodecs.</p>
+        <div class="card-meta-row">
+          <span class="chip">4K · 120Hz</span>
+          <span class="chip">WebCodecs</span>
+        </div>
+      </article>
+      <article class="card">
+        <span class="card-bar" style="--card-accent:#16a34a"></span>
+        <h3>LAN Direct &amp; QUIC P2P Mesh</h3>
+        <p>Auto-discovers nearby machines over mDNS for sub-2ms LAN streaming and punches through NAT over a built-in pure-Go QUIC mesh—no OS TUN driver or third-party VPN.</p>
+        <div class="card-meta-row">
+          <span class="chip">LAN mDNS</span>
+          <span class="chip">Pure-Go QUIC</span>
+        </div>
+      </article>
+      <article class="card">
+        <span class="card-bar" style="--card-accent:#6a55c9"></span>
+        <h3>Touch ID / Face ID Pairing</h3>
+        <p>Every new peer pairs with a short-lived QR code and 6-digit SAS verification, attested by OS biometrics and pinned via Ed25519 + post-quantum mTLS 1.3.</p>
+        <div class="card-meta-row">
+          <span class="chip">6-Digit SAS</span>
+          <span class="chip">Biometric Unlock</span>
+        </div>
+      </article>
+      <article class="card">
+        <span class="card-bar" style="--card-accent:#d9774b"></span>
+        <h3>Post-Quantum Vault &amp; TOTP</h3>
+        <p>Store logins, OS passwords, SSH keys, and RFC 6238 TOTP secrets encrypted with per-item HKDF-SHA512 + XChaCha20-Poly1305 and synced via X25519 + ML-KEM-1024.</p>
+        <div class="card-meta-row">
+          <span class="chip"><code>ML-KEM-1024</code></span>
+          <span class="chip">RFC 6238 TOTP</span>
+        </div>
+      </article>
+      <article class="card">
+        <span class="card-bar" style="--card-accent:#5A8EC8"></span>
+        <h3>Zero-Clipboard Autofill</h3>
+        <p>Probes foreground Accessibility focus, binds a single-use TTL challenge, and injects credentials directly via native HID—never exposing secrets to the system clipboard.</p>
+        <div class="card-meta-row">
+          <span class="chip">Fail-Closed</span>
+          <span class="chip">Direct HID</span>
+        </div>
+      </article>
+      <article class="card">
+        <span class="card-bar" style="--card-accent:#7aaa98"></span>
+        <h3>Standalone or Linked to Pebble</h3>
+        <p>Run Pebble Remote Desktop on its own for ultra-fast personal remote control, or pass <code>--link-pebble</code> to bridge directly with your Pebble multi-agent host daemon.</p>
+        <div class="card-meta-row">
+          <span class="chip"><code>--link-pebble</code></span>
+          <span class="chip"><code>pebble-kit</code></span>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section id="security" class="section wrap">
+    <div class="section-head">
+      <div class="section-kicker" style="--kicker-accent:#6a55c9">Zero-Trust Pairing</div>
+      <h2>Verify once with 6-digit SAS and biometrics.</h2>
+      <p>No cloud relay accounts, no static passwords, and no exposed SSH port 22. Revoke any paired device in one confirmation step.</p>
+    </div>
+
+    <div class="sas-panel">
+      <div class="sas-copy">
+        <h3>Staggered SAS Pairing Code</h3>
+        <p>Compare the 6-digit Short Authentication String on both devices before approving with Touch ID or Face ID.</p>
+      </div>
+      <div class="sas-demo">
+        <div id="sas-digits" class="sas-digits" aria-label="6-digit SAS verification code">
+          <span class="sas-digit pebble-sas-digit" style="--sas-i:0">7</span>
+          <span class="sas-digit pebble-sas-digit" style="--sas-i:1">4</span>
+          <span class="sas-digit pebble-sas-digit" style="--sas-i:2">9</span>
+          <span class="sas-digit pebble-sas-digit" style="--sas-i:3">2</span>
+          <span class="sas-digit pebble-sas-digit" style="--sas-i:4">1</span>
+          <span class="sas-digit pebble-sas-digit" style="--sas-i:5">8</span>
+        </div>
+        <button id="sas-regen-btn" class="btn btn-secondary btn-sm" type="button">Regenerate SAS</button>
+      </div>
+    </div>
+
+    <div class="bento-3">
+      <article class="card">
+        <h3>Ed25519 + PQ mTLS 1.3</h3>
+        <p>Every session authenticates both endpoints with hardware-backed identities and forward-secret post-quantum key exchange.</p>
+      </article>
+      <article class="card">
+        <h3>OS Keychain &amp; Keystore</h3>
+        <p>Vault master keys unlock passwordlessly through macOS Keychain, iOS Secure Enclave, or Android Keystore—never written in plaintext.</p>
+      </article>
+      <article class="card">
+        <h3>Ring Audit Trail</h3>
+        <p>Every autofill probe, challenge, and execution is recorded in a local audit trail with strict origin checks and fail-closed focus verification.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="clients" class="section wrap">
+    <div class="section-head">
+      <div class="section-kicker" style="--kicker-accent:#16a34a">Native Clients &amp; Releases</div>
+      <h2>One isomorphic design across macOS, iOS, Android, and Web.</h2>
+      <p>Four unified workspaces—Hosts, Vault, Pairing, and Settings—built natively with SwiftUI, Jetpack Compose Material 3, and Wails v3 + React.</p>
+    </div>
+
+    <div class="platform-grid">
+      <article class="platform-card" data-platform-card="macos">
+        <div class="platform-head">
+          <h3>macOS</h3>
+          <span class="platform-badge" hidden>Current device</span>
+        </div>
+        <p>Native SwiftUI app with embedded Go sidecar, ScreenCaptureKit 120Hz capture, Touch ID vault unlock, and Liquid Glass toolbars.</p>
+        <div class="platform-foot">
+          <code>.app.zip · arm64</code>
+          <a class="platform-dl-link" data-download-platform="macos" href="https://github.com/jarvisluk/pebble-remote-desktop/releases">Download</a>
+        </div>
+      </article>
+
+      <article class="platform-card" data-platform-card="ios">
+        <div class="platform-head">
+          <h3>iOS &amp; iPadOS</h3>
+          <span class="platform-badge" hidden>Current device</span>
+        </div>
+        <p>Single-source SwiftUI client with Face ID pairing, precision trackpad &amp; direct touch gestures, and hardware VideoToolbox decoding.</p>
+        <div class="platform-foot">
+          <code>SwiftUI · Universal</code>
+          <a class="platform-dl-link" href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        </div>
+      </article>
+
+      <article class="platform-card" data-platform-card="android">
+        <div class="platform-head">
+          <h3>Android</h3>
+          <span class="platform-badge" hidden>Current device</span>
+        </div>
+        <p>Native Kotlin &amp; Jetpack Compose Material 3 client with MediaCodec low-latency hardware decoding and Android Keystore vault protection.</p>
+        <div class="platform-foot">
+          <code>.apk · Material 3</code>
+          <a class="platform-dl-link" data-download-platform="android" href="https://github.com/jarvisluk/pebble-remote-desktop/releases">Download</a>
+        </div>
+      </article>
+
+      <article class="platform-card" data-platform-card="desktop-web">
+        <div class="platform-head">
+          <h3>Linux · Windows · Web</h3>
+          <span class="platform-badge" hidden>Current device</span>
+        </div>
+        <p>Wails v3 lightweight desktop shell and standalone Go binary with embedded React 19 + WebCodecs hardware-decoded web client.</p>
+        <div class="platform-foot">
+          <code id="desktop-platform-ext">tar.gz / zip</code>
+          <a class="platform-dl-link" data-download-platform="desktop" href="https://github.com/jarvisluk/pebble-remote-desktop/releases">Download</a>
+        </div>
+      </article>
+    </div>
+
+    <div class="code-card">
+      <pre id="cli-cmd">make build                                         # Build standalone Go binary
+./dist/pebble-remote-desktop --addr 127.0.0.1:7890 --open
+./dist/pebble-remote-desktop --link-pebble          # Bridge with local Pebble daemon</pre>
+      <button class="copy-btn" type="button" data-copy-target="cli-cmd">Copy</button>
+    </div>
+  </section>
+
+  <section id="ecosystem" class="section wrap">
+    <div class="ecosystem-card">
+      <div class="ecosystem-left">
+        <div data-pebble-seed="pebble-4" data-pebble-color="#7aaa98" data-pebble-size="60" data-pebble-gaze="380" aria-hidden="true"></div>
+        <div>
+          <div class="ecosystem-kicker">Part of the Pebble Ecosystem</div>
+          <h2>Looking for multi-agent AI orchestration?</h2>
+          <p>Meet <strong>Pebble (Pebble-Bot)</strong>—orchestrate Claude Code, Codex, OpenCode, and 10 coding agents over the same private QUIC mesh, Git worktree Ripples, and post-quantum Vault.</p>
+        </div>
+      </div>
+      <div class="ecosystem-actions">
+        <a class="btn btn-primary" href="https://jarvisluk.github.io/Pebble-Bot/" target="_blank" rel="noopener noreferrer">Explore Pebble Bot ↗</a>
+        <a class="btn btn-secondary" href="https://github.com/jarvisluk/pebble-remote-desktop" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" class="section wrap">
+    <div class="section-head">
+      <div class="section-kicker">FAQ</div>
+      <h2>Frequently asked questions</h2>
+    </div>
+    <div class="faq-list">
+      <details class="faq-item">
+        <summary class="faq-q">How does Pebble Remote Desktop achieve 120Hz ultra-low-latency streaming?</summary>
+        <div class="faq-a"><p>It pairs hardware capture and encoding (ScreenCaptureKit on macOS, NVENC on GPU hosts) with QUIC RFC 9221 Datagrams and native hardware decoders (VideoToolbox, MediaCodec, WebCodecs) so dropped packets never stall subsequent frames.</p></div>
+      </details>
+      <details class="faq-item">
+        <summary class="faq-q">Does it require Tailscale, a VPN, or router port forwarding?</summary>
+        <div class="faq-a"><p>No. Pebble Remote Desktop embeds a pure-Go userland QUIC P2P mesh with LAN mDNS auto-discovery and NAT traversal—zero OS TUN drivers, zero external VPN daemons, and zero open firewall ports.</p></div>
+      </details>
+      <details class="faq-item">
+        <summary class="faq-q">How does zero-clipboard Vault &amp; TOTP autofill protect my passwords?</summary>
+        <div class="faq-a"><p>Credentials and RFC 6238 TOTP seeds are encrypted with ML-KEM-1024 + XChaCha20-Poly1305. When you trigger autofill, the host verifies foreground Accessibility focus, issues a single-use challenge, and injects keystrokes via native HID without touching the OS clipboard.</p></div>
+      </details>
+      <details class="faq-item">
+        <summary class="faq-q">Can I use Pebble Remote Desktop alongside Pebble (Pebble-Bot)?</summary>
+        <div class="faq-a"><p>Yes. Both apps share <code>pebble-kit</code>. You can run Pebble Remote Desktop standalone or pass <code>--link-pebble</code> to share your paired mesh identity and vault with your local Pebble host daemon.</p></div>
+      </details>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap footer">
+  <div class="footer-brand">
+    <span data-pebble-seed="brand" data-pebble-color="var(--brand)" data-pebble-size="22"></span>
+    <span>Pebble Remote Desktop · Built with Go, SwiftUI, Jetpack Compose, and React.</span>
+  </div>
+  <div class="footer-links">
+    <a href="https://jarvisluk.github.io/Pebble-Bot/" target="_blank" rel="noopener noreferrer">Pebble Bot</a>
+    <a href="https://github.com/jarvisluk/pebble-remote-desktop" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+    <a href="zh/" hreflang="zh-Hans">简体中文</a>
+    <a href="llms.txt">llms.txt</a>
+  </div>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

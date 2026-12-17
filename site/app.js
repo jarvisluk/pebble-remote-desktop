@@ -1,0 +1,394 @@
+import { mountAllPebbles } from './pebble-avatar.js';
+import { createReleaseManager } from './modules/releases.js';
+
+const THEME_KEY = 'pebble-site-theme';
+const lang = document.documentElement.lang.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+
+const COPY = {
+  en: {
+    dark: 'Dark',
+    light: 'Light',
+    copied: 'Copied',
+    copy: 'Copy',
+    hudCollapse: 'Hide HUD',
+    hudExpand: 'Controls',
+    trackpad: 'Trackpad',
+    touch: 'Direct Touch',
+    filled: 'Filled ✓',
+    fillNow: 'Autofill',
+    steps: {
+      handshake: 'Mutual TLS 1.3 + Ed25519 Handshake (34%)',
+      decoding: 'WebCodecs Hardware Decoder Ready (78%)',
+      ready: '120Hz Stream Locked · Zero-Clipboard Ready (100%)',
+    },
+  },
+  zh: {
+    dark: '深色',
+    light: '浅色',
+    copied: '已复制',
+    copy: '复制',
+    hudCollapse: '收起控制条',
+    hudExpand: '控制条',
+    trackpad: '触控板模式',
+    touch: '直触模式',
+    filled: '已注入 ✓',
+    fillNow: '安全填充',
+    steps: {
+      handshake: 'Ed25519 + 后量子 mTLS 1.3 握手（34%）',
+      decoding: 'WebCodecs 硬件解码就绪（78%）',
+      ready: '120Hz 画面已锁定 · 零剪贴板就绪（100%）',
+    },
+  },
+};
+
+const T = COPY[lang];
+
+const HOSTS = {
+  studio: {
+    name: 'Mac Studio · M4 Max',
+    transport: lang === 'zh' ? '局域网直连 · QUIC' : 'LAN Direct · QUIC',
+    rtt: '1.2 ms',
+    fps: '120 fps',
+    codec: 'HEVC 4K · ScreenCaptureKit',
+    windowTitle: 'pebble-remote-desktop — zsh — 144×38',
+    promptHost: 'mac-studio',
+  },
+  gpu: {
+    name: 'Linux GPU · RTX 5090',
+    transport: lang === 'zh' ? 'P2P QUIC 网格' : 'QUIC P2P Mesh',
+    rtt: '11.4 ms',
+    fps: '120 fps',
+    codec: 'AV1 / NVENC · Datagrams',
+    windowTitle: 'nvidia-smi · stream-v2 — ssh',
+    promptHost: 'rtx-5090-node',
+  },
+  book: {
+    name: 'MacBook Pro · Studio Display',
+    transport: lang === 'zh' ? '局域网 mDNS 自动发现' : 'LAN mDNS Auto-Discovery',
+    rtt: '2.1 ms',
+    fps: '60 fps',
+    codec: 'HEVC Retina · Low Power',
+    windowTitle: 'PebbleRemoteDesktop.app — SwiftUI',
+    promptHost: 'macbook-pro',
+  },
+};
+
+function initTheme() {
+  const btn = document.getElementById('theme-toggle');
+  if (!btn) return;
+
+  function syncLabel() {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    btn.textContent = isDark ? T.light : T.dark;
+    btn.setAttribute('aria-pressed', String(isDark));
+  }
+
+  syncLabel();
+  btn.addEventListener('click', () => {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const next = isDark ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // Ignore storage error
+    }
+    syncLabel();
+  });
+}
+
+function initMobileMenu() {
+  const btn = document.getElementById('mobile-menu-toggle');
+  const drawer = document.getElementById('mobile-nav-drawer');
+  if (!btn || !drawer) return;
+
+  const iconOpen = btn.querySelector('.mobile-menu-icon-open');
+  const iconClose = btn.querySelector('.mobile-menu-icon-close');
+
+  function setOpen(open) {
+    btn.setAttribute('aria-expanded', String(open));
+    drawer.hidden = !open;
+    drawer.classList.toggle('is-open', open);
+    if (iconOpen) iconOpen.style.display = open ? 'none' : 'block';
+    if (iconClose) iconClose.style.display = open ? 'block' : 'none';
+  }
+
+  btn.addEventListener('click', () => {
+    setOpen(drawer.hidden);
+  });
+
+  drawer.querySelectorAll('a').forEach((link) => {
+    link.addEventListener('click', () => setOpen(false));
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !drawer.hidden) setOpen(false);
+  });
+}
+
+function initNavScroll() {
+  const nav = document.querySelector('.nav-wrap');
+  if (!nav) return;
+  const onScroll = () => {
+    nav.classList.toggle('is-scrolled', window.scrollY > 10);
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+}
+
+function initCopyButtons() {
+  document.querySelectorAll('[data-copy-target]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const targetId = btn.getAttribute('data-copy-target');
+      const target = targetId ? document.getElementById(targetId) : null;
+      if (!target) return;
+      const text = target.textContent.trim();
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        }
+      } catch {
+        // Fallback silently
+      }
+      const prev = btn.textContent;
+      btn.textContent = T.copied;
+      btn.classList.add('is-copied', 'pebble-copy-pop');
+      window.setTimeout(() => {
+        btn.textContent = prev || T.copy;
+        btn.classList.remove('is-copied', 'pebble-copy-pop');
+      }, 1500);
+    });
+  });
+}
+
+function initRemoteStage() {
+  const stage = document.getElementById('rd-stage');
+  if (!stage) return;
+
+  const fill = document.getElementById('connect-fill');
+  const statusSub = document.getElementById('connect-sub');
+  const connectTitle = document.getElementById('connect-title');
+  const nodes = stage.querySelectorAll('[data-connect-node]');
+  const hud = document.getElementById('stage-hud');
+  const hudToggle = document.getElementById('hud-collapse-btn');
+  const modeBtn = document.getElementById('hud-mode-btn');
+  const autofillBtn = document.getElementById('hud-autofill-btn');
+  const autofillCard = document.getElementById('stage-autofill-card');
+  const autofillClose = document.getElementById('stage-autofill-close');
+  const autofillExec = document.getElementById('stage-autofill-exec');
+  const totpCopyBtn = document.getElementById('stage-totp-copy');
+  const totpCodeEl = document.getElementById('stage-totp-code');
+  const totpTimerEl = document.getElementById('stage-totp-timer');
+  const replayBtn = document.getElementById('stage-replay-btn');
+  const hostTabs = document.querySelectorAll('[data-host-id]');
+
+  const hostLabel = document.getElementById('stage-host-name');
+  const transportLabel = document.getElementById('stage-transport');
+  const rttLabel = document.getElementById('stage-rtt');
+  const fpsLabel = document.getElementById('stage-fps');
+  const codecLabel = document.getElementById('stage-codec');
+  const winTitleLabel = document.getElementById('stage-win-title');
+  const hudTelemetry = document.getElementById('hud-telemetry');
+
+  let currentHost = 'studio';
+  let timers = [];
+  let isTrackpad = true;
+
+  function clearTimers() {
+    timers.forEach((id) => window.clearTimeout(id));
+    timers = [];
+  }
+
+  function applyHostMeta(hostKey) {
+    const h = HOSTS[hostKey] || HOSTS.studio;
+    currentHost = hostKey;
+    if (hostLabel) hostLabel.textContent = h.name;
+    if (connectTitle) connectTitle.textContent = h.name;
+    if (transportLabel) transportLabel.textContent = h.transport;
+    if (rttLabel) rttLabel.textContent = h.rtt;
+    if (fpsLabel) fpsLabel.textContent = h.fps;
+    if (codecLabel) codecLabel.textContent = h.codec;
+    if (winTitleLabel) winTitleLabel.textContent = h.windowTitle;
+    if (hudTelemetry) hudTelemetry.textContent = `${h.fps} · ${h.rtt}`;
+
+    hostTabs.forEach((tab) => {
+      const active = tab.getAttribute('data-host-id') === hostKey;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', String(active));
+    });
+  }
+
+  function setProgressStep(step) {
+    stage.setAttribute('data-step', step);
+    const pct = step === 'handshake' ? '34%' : step === 'decoding' ? '78%' : '100%';
+    if (fill) fill.style.width = pct;
+    if (statusSub) statusSub.textContent = T.steps[step] || '';
+
+    const order = ['handshake', 'decoding', 'ready'];
+    const idx = order.indexOf(step);
+    nodes.forEach((node) => {
+      const key = node.getAttribute('data-connect-node');
+      const nIdx = order.indexOf(key);
+      node.classList.toggle('is-active', nIdx === idx);
+      node.classList.toggle('is-done', nIdx < idx || (step === 'ready' && nIdx === 2));
+    });
+  }
+
+  function runConnectSequence(hostKey) {
+    clearTimers();
+    applyHostMeta(hostKey);
+    if (autofillCard) autofillCard.hidden = true;
+    if (autofillBtn) autofillBtn.classList.remove('is-active');
+
+    const reduced =
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setProgressStep('ready');
+      stage.setAttribute('data-state', 'ready');
+      return;
+    }
+
+    stage.setAttribute('data-state', 'connecting');
+    setProgressStep('handshake');
+
+    timers.push(
+      window.setTimeout(() => {
+        setProgressStep('decoding');
+      }, 620),
+    );
+    timers.push(
+      window.setTimeout(() => {
+        setProgressStep('ready');
+      }, 1220),
+    );
+    timers.push(
+      window.setTimeout(() => {
+        stage.setAttribute('data-state', 'ready');
+      }, 1520),
+    );
+  }
+
+  hostTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const id = tab.getAttribute('data-host-id');
+      if (id) runConnectSequence(id);
+    });
+  });
+
+  if (replayBtn) {
+    replayBtn.addEventListener('click', () => runConnectSequence(currentHost));
+  }
+
+  if (hudToggle && hud) {
+    hudToggle.addEventListener('click', () => {
+      const collapsed = hud.classList.toggle('is-collapsed');
+      hudToggle.setAttribute('aria-expanded', String(!collapsed));
+      hudToggle.textContent = collapsed ? T.hudExpand : T.hudCollapse;
+    });
+  }
+
+  if (modeBtn) {
+    modeBtn.addEventListener('click', () => {
+      isTrackpad = !isTrackpad;
+      modeBtn.textContent = isTrackpad ? T.trackpad : T.touch;
+      modeBtn.setAttribute('aria-pressed', String(!isTrackpad));
+    });
+  }
+
+  if (autofillBtn && autofillCard) {
+    autofillBtn.addEventListener('click', () => {
+      const willOpen = autofillCard.hidden;
+      autofillCard.hidden = !willOpen;
+      autofillBtn.classList.toggle('is-active', willOpen);
+      autofillBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+  }
+
+  if (autofillClose && autofillCard && autofillBtn) {
+    autofillClose.addEventListener('click', () => {
+      autofillCard.hidden = true;
+      autofillBtn.classList.remove('is-active');
+      autofillBtn.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  if (autofillExec) {
+    autofillExec.addEventListener('click', () => {
+      autofillExec.textContent = T.filled;
+      autofillExec.classList.add('is-ok', 'pebble-copy-pop');
+      window.setTimeout(() => {
+        autofillExec.textContent = T.fillNow;
+        autofillExec.classList.remove('is-ok', 'pebble-copy-pop');
+      }, 1600);
+    });
+  }
+
+  if (totpCopyBtn && totpCodeEl) {
+    totpCopyBtn.addEventListener('click', async () => {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(totpCodeEl.textContent.replace(/\s+/g, ''));
+        }
+      } catch {
+        // Ignore clipboard errors
+      }
+      totpCopyBtn.textContent = T.copied;
+      totpCopyBtn.classList.add('is-ok', 'pebble-copy-pop');
+      window.setTimeout(() => {
+        totpCopyBtn.textContent = T.copy;
+        totpCopyBtn.classList.remove('is-ok', 'pebble-copy-pop');
+      }, 1400);
+    });
+  }
+
+  // Subtle live TOTP countdown (pauses when tab is hidden)
+  function updateTotpTick() {
+    if (document.hidden || !totpTimerEl) return;
+    const sec = 30 - (Math.floor(Date.now() / 1000) % 30);
+    totpTimerEl.textContent = `${sec}s`;
+  }
+  updateTotpTick();
+  window.setInterval(updateTotpTick, 1000);
+
+  // Start initial connect animation cleanly
+  runConnectSequence('studio');
+}
+
+function initSasDemo() {
+  const container = document.getElementById('sas-digits');
+  const btn = document.getElementById('sas-regen-btn');
+  if (!container || !btn) return;
+
+  function renderCode(digits) {
+    container.innerHTML = '';
+    digits.split('').forEach((d, idx) => {
+      const span = document.createElement('span');
+      span.className = 'sas-digit pebble-sas-digit';
+      span.style.setProperty('--sas-i', String(idx));
+      span.textContent = d;
+      container.append(span);
+    });
+  }
+
+  btn.addEventListener('click', () => {
+    const num = String(Math.floor(100000 + Math.random() * 900000));
+    renderCode(num);
+  });
+}
+
+async function boot() {
+  mountAllPebbles(document);
+  initTheme();
+  initMobileMenu();
+  initNavScroll();
+  initCopyButtons();
+  initRemoteStage();
+  initSasDemo();
+
+  const releases = createReleaseManager({ lang });
+  await releases.detectDevicePlatform();
+  releases.renderDownloadTargets();
+  releases.fetchLatestRelease();
+}
+
+boot();
