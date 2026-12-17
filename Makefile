@@ -43,7 +43,7 @@ desktop-wails:
 app: build
 	@set -euo pipefail; \
 	echo "Building native macOS $(APP_NAME).app ($(BUNDLE_ID), config=$(APP_CONFIG))..."; \
-	xcodebuild -project "$(APPLE_PROJ)" -scheme "$(MACOS_SCHEME)" -configuration "$(APP_CONFIG)" -derivedDataPath "$(MACOS_DERIVED)" PRODUCT_BUNDLE_IDENTIFIER="$(BUNDLE_ID)" build; \
+	xcodebuild -project "$(APPLE_PROJ)" -scheme "$(MACOS_SCHEME)" -configuration "$(APP_CONFIG)" -derivedDataPath "$(MACOS_DERIVED)" PRODUCT_BUNDLE_IDENTIFIER="$(BUNDLE_ID)" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build; \
 	BUILT_APP="$$(find "$(MACOS_DERIVED)/Build/Products/$(APP_CONFIG)" -maxdepth 1 -name '*.app' -print -quit)"; \
 	if [ -z "$${BUILT_APP}" ] || [ ! -d "$${BUILT_APP}" ]; then \
 		echo "Error: built macOS .app not found under $(MACOS_DERIVED)/Build/Products/$(APP_CONFIG)" >&2; \
