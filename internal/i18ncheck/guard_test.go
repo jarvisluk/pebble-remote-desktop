@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -273,6 +274,251 @@ func TestGoBackendNoHardcodedCJK(t *testing.T) {
 
 	if len(violations) > 0 {
 		t.Fatalf("hardcoded CJK found in Go backend (use canonical English + error code):\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+var (
+	tsBlockKeyValRE = regexp.MustCompile(`^\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z0-9_.-]+))\s*:\s*('(?:\\'|[^'])*'|"(?:\\"|[^"])*")`)
+	webTCallRE      = regexp.MustCompile(`\bt\(\s*(?:'([A-Za-z0-9_.-]+)'|"([A-Za-z0-9_.-]+)")`)
+)
+
+func parseWebMessagesTS(t *testing.T, path string) (map[string]string, map[string]string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	en := map[string]string{}
+	zh := map[string]string{}
+	cur := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		trim := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trim, "const en:") || strings.HasPrefix(trim, "en:") || strings.HasPrefix(trim, "const en ="):
+			if strings.Contains(trim, "{") {
+				cur = "en"
+				continue
+			}
+		case strings.HasPrefix(trim, "const zhCN:") || strings.HasPrefix(trim, "zhCN:") || strings.HasPrefix(trim, "'zh-CN':") || strings.HasPrefix(trim, `"zh-CN":`):
+			if strings.Contains(trim, "{") {
+				cur = "zh"
+				continue
+			}
+		case trim == "};" || trim == "},":
+			cur = ""
+			continue
+		}
+		if cur == "" {
+			continue
+		}
+		m := tsBlockKeyValRE.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		key := m[1]
+		if key == "" {
+			key = m[2]
+		}
+		if key == "" {
+			key = m[3]
+		}
+		val := m[4]
+		if len(val) >= 2 {
+			val = val[1 : len(val)-1]
+		}
+		if cur == "en" {
+			en[key] = val
+		} else {
+			zh[key] = val
+		}
+	}
+	return en, zh
+}
+
+func TestWebMessagesSymmetricAndEnglishClean(t *testing.T) {
+	root := repoRoot(t)
+	msgPath := filepath.Join(root, "web", "src", "i18n", "messages.ts")
+	if _, err := os.Stat(msgPath); os.IsNotExist(err) {
+		t.Skip("web/src/i18n/messages.ts not present")
+	}
+	en, zh := parseWebMessagesTS(t, msgPath)
+	if len(en) == 0 || len(zh) == 0 {
+		t.Fatalf("failed to parse web/src/i18n/messages.ts (en=%d, zh=%d)", len(en), len(zh))
+	}
+	for _, k := range sortedKeys(en) {
+		v := en[k]
+		if strings.TrimSpace(v) == "" {
+			t.Errorf("web/src/i18n/messages.ts en.%s is empty", k)
+		}
+		if hasCJK(v) {
+			t.Errorf("web/src/i18n/messages.ts en.%s contains CJK: %q", k, v)
+		}
+		if _, ok := zh[k]; !ok {
+			t.Errorf("web/src/i18n/messages.ts zhCN missing key %q", k)
+		}
+	}
+	for _, k := range sortedKeys(zh) {
+		if strings.TrimSpace(zh[k]) == "" {
+			t.Errorf("web/src/i18n/messages.ts zhCN.%s is empty", k)
+		}
+		if _, ok := en[k]; !ok {
+			t.Errorf("web/src/i18n/messages.ts en missing key %q", k)
+		}
+	}
+}
+
+func TestWebReferencedI18nKeysExist(t *testing.T) {
+	root := repoRoot(t)
+	msgPath := filepath.Join(root, "web", "src", "i18n", "messages.ts")
+	if _, err := os.Stat(msgPath); os.IsNotExist(err) {
+		t.Skip("web/src/i18n/messages.ts not present")
+	}
+	en, zh := parseWebMessagesTS(t, msgPath)
+	webSrc := filepath.Join(root, "web", "src")
+	var missing []string
+	err := filepath.WalkDir(webSrc, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if ext != ".ts" && ext != ".tsx" {
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), ".test.ts") || strings.HasSuffix(d.Name(), ".test.tsx") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for idx, line := range stripCommentsLineByLine(string(raw)) {
+			for _, m := range webTCallRE.FindAllStringSubmatch(line, -1) {
+				key := m[1]
+				if key == "" {
+					key = m[2]
+				}
+				if _, ok := en[key]; !ok {
+					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing en key "+key)
+				} else if _, ok := zh[key]; !ok {
+					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing zhCN key "+key)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk web/src: %v", err)
+	}
+	if len(missing) > 0 {
+		t.Fatalf("referenced t(...) keys missing from web/src/i18n/messages.ts:\n%s", strings.Join(missing, "\n"))
+	}
+}
+
+func TestEnglishResourcesNoCJK(t *testing.T) {
+	root := repoRoot(t)
+	candidates := []string{
+		"apps/android/app/src/main/res/values/strings.xml",
+		"apps/apple/PebbleRemoteDesktop/Resources/strings-en.json",
+	}
+	for _, rel := range candidates {
+		abs := filepath.Join(root, rel)
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		for idx, line := range strings.Split(string(raw), "\n") {
+			if hasCJK(line) {
+				t.Errorf("English resource %s:%d contains CJK: %s", rel, idx+1, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
+func TestClientCodeNoHardcodedCJK(t *testing.T) {
+	root := repoRoot(t)
+	roots := []struct {
+		dir  string
+		exts map[string]bool
+	}{
+		{"apps/apple", map[string]bool{".swift": true}},
+		{"apps/android/app/src/main/java", map[string]bool{".kt": true}},
+		{"web/src", map[string]bool{".ts": true, ".tsx": true}},
+	}
+	skipFiles := map[string]bool{
+		"web/src/i18n/messages.ts":  true,
+		"web/src/lib/i18n/zh-CN.ts": true,
+		"web/src/i18n/index.ts":     true,
+		"web/src/i18n/context.tsx":  true,
+	}
+	// Pre-existing hardcoded CJK baselines in unowned client files; ratchet down to 0 as each file migrates to i18n SSOT.
+	// TODO: migrate these remaining client strings to i18n/en.json + i18n/zh-CN.json and remove entries below.
+	baselineMaxCJK := map[string]int{
+		"apps/apple/PebbleRemoteDesktop/Core/RemoteClient.swift":                                  3,
+		"apps/apple/PebbleRemoteDesktop/Views/DiagnosticsView.swift":                              1,
+		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/data/RemoteAppState.kt":  8,
+		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/data/RemoteModels.kt":    8,
+		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/ui/screens/HostsScreen.kt": 17,
+		// Language picker native label ("简体中文") in SettingsView.tsx.
+		"web/src/components/SettingsView.tsx": 1,
+	}
+	fileCounts := map[string]int{}
+	fileSamples := map[string][]string{}
+	for _, spec := range roots {
+		absDir := filepath.Join(root, spec.dir)
+		if _, err := os.Stat(absDir); os.IsNotExist(err) {
+			continue
+		}
+		err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				if d.Name() == "build" || d.Name() == ".build" || d.Name() == "node_modules" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !spec.exts[strings.ToLower(filepath.Ext(d.Name()))] {
+				return nil
+			}
+			if strings.HasSuffix(d.Name(), "Tests.swift") || strings.HasSuffix(d.Name(), "Test.kt") || strings.HasSuffix(d.Name(), ".test.ts") || strings.HasSuffix(d.Name(), ".test.tsx") || d.Name() == "StringsZh.kt" {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, path)
+			slashRel := filepath.ToSlash(rel)
+			if skipFiles[slashRel] {
+				return nil
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for idx, line := range stripCommentsLineByLine(string(raw)) {
+				if hasCJK(line) {
+					fileCounts[slashRel]++
+					fileSamples[slashRel] = append(fileSamples[slashRel], slashRel+":"+itoa(idx+1)+" "+strings.TrimSpace(line))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", spec.dir, err)
+		}
+	}
+	var violations []string
+	for slashRel, count := range fileCounts {
+		limit := baselineMaxCJK[slashRel]
+		if count > limit {
+			violations = append(violations, fileSamples[slashRel]...)
+		}
+	}
+	sort.Strings(violations)
+	if len(violations) > 0 {
+		t.Fatalf("hardcoded CJK found in client source (move to i18n catalog or add // i18n:allow-cjk for language pickers):\n%s", strings.Join(violations, "\n"))
 	}
 }
 

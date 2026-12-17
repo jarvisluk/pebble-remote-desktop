@@ -20,6 +20,7 @@ export function IconPebbleMark({ size = 28 }: IconProps) {
   const uid = useId().replace(/:/g, '');
   const screenGradId = `prd-screen-${uid}`;
   const cobaltGradId = `prd-cobalt-${uid}`;
+  const shadowFilterId = `prd-pebble-shadow-${uid}`;
   return (
     <svg width={size} height={size} viewBox="0 0 1024 1024" fill="none" aria-hidden="true">
       <defs>
@@ -32,24 +33,27 @@ export function IconPebbleMark({ size = 28 }: IconProps) {
           <stop offset="55%" stopColor="#5A8EC8" />
           <stop offset="100%" stopColor="#487AB5" />
         </linearGradient>
+        <filter id={shadowFilterId} x="-20%" y="-20%" width="140%" height="140%">
+          <feDropShadow dx="2" dy="4" stdDeviation="6" floodColor="#000000" floodOpacity="0.28" />
+        </filter>
       </defs>
       <rect
-        x="16"
-        y="16"
-        width="992"
-        height="992"
+        x="12"
+        y="12"
+        width="1000"
+        height="1000"
         rx="224"
         fill="#FFFFFF"
         stroke="#000000"
-        strokeOpacity="0.10"
-        strokeWidth="20"
+        strokeOpacity="0.08"
+        strokeWidth="14"
       />
       <rect x="200" y="138" width="712" height="538" rx="88" fill="#16191D" />
       <rect x="234" y="172" width="644" height="470" rx="58" fill={`url(#${screenGradId})`} />
       <rect x="282" y="214" width="128" height="22" rx="11" fill="#7CB0E4" fillOpacity="0.62" />
       <circle cx="816" cy="225" r="14" fill="#7CB0E4" fillOpacity="0.90" />
       <rect x="520" y="576" width="286" height="30" rx="15" fill="#F3F1EE" fillOpacity="0.16" />
-      <g transform="translate(43 341) scale(6.1)">
+      <g transform="translate(43 341) scale(6.1)" filter={`url(#${shadowFilterId})`}>
         <g transform="rotate(-8 50 50)">
           <path
             d="M 85.73 56.25 Q 85.43 83.23 56.79 83.63 L 42.47 83.83 Q 13.82 84.23 14.47 57.25 L 14.79 43.76 Q 15.44 16.77 43.73 16.37 L 57.88 16.17 Q 86.18 15.77 85.88 42.75 Z"

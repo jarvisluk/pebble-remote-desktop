@@ -716,7 +716,7 @@ fun RemoteDesktopScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         PebbleIcon(
-                            iconRes = PebbleIcons.VpnKey,
+                            iconRes = PebbleIcons.Lock,
                             contentDescription = "Smart Autofill",
                             tint = p.lilacInk,
                             size = 20.dp,
@@ -735,7 +735,7 @@ fun RemoteDesktopScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         PebbleIcon(
-                            iconRes = PebbleIcons.VpnKey,
+                            iconRes = PebbleIcons.Lock,
                             contentDescription = "Smart Autofill",
                             tint = p.lilacInk,
                             size = 18.dp,

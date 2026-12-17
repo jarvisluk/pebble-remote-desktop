@@ -19,7 +19,7 @@ IOS_DEVICE ?=
 GO_LDFLAGS ?= -s -w -X main.version=$(VERSION)
 AUTO_RELEASE_THRESHOLD ?= 30
 
-.PHONY: build web desktop-wails windows-gui app macos-native vet test check-arch check-i18n check-web check-native check-ui clean ios-install ios-archive ios-export ios-testflight android-apk version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
+.PHONY: build web test-web desktop-wails windows-gui verify-wails app macos-native vet test check-arch check-i18n check-web check-native check-icons check-web-layout check-ui worktree-bootstrap clean ios-install ios-archive ios-export ios-testflight android-apk version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
 
 build:
 	@mkdir -p $(DIST_DIR)
@@ -36,6 +36,13 @@ web:
 	fi; \
 	(cd web && npm run build)
 
+test-web:
+	@set -euo pipefail; \
+	if [ ! -d web/node_modules ]; then \
+		(cd web && npm ci); \
+	fi; \
+	(cd web && npx tsc --noEmit && npm run build)
+
 desktop-wails:
 	@mkdir -p $(DIST_DIR)
 	go build -trimpath -tags wails -ldflags "$(GO_LDFLAGS)" -o $(DIST_DIR)/$(WAILS_BIN) ./cmd/pebble-remote-desktop-wails
@@ -45,6 +52,10 @@ windows-gui: web
 	CGO_ENABLED=0 GOOS=windows GOARCH=$(or $(GOARCH),amd64) \
 		go build -trimpath -tags wails -ldflags "$(GO_LDFLAGS) -H=windowsgui" \
 		-o $(DIST_DIR)/$(APP_NAME).exe ./cmd/pebble-remote-desktop-wails
+
+verify-wails: web
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails
 
 app: build
 	@set -euo pipefail; \
@@ -98,7 +109,25 @@ check-web:
 check-native:
 	go test -v ./internal/nativecheck
 
-check-ui: check-native check-web check-i18n
+check-icons:
+	python3 scripts/sync_icons.py --check
+
+check-web-layout:
+	node scripts/web-layout-audit.mjs
+
+check-ui: check-native check-web check-i18n check-icons
+
+worktree-bootstrap:
+	@set -euo pipefail; \
+	if [ ! -d ../pebble-kit ]; then \
+		echo "Warning: ../pebble-kit not found relative to worktree; ensure go.work or symlink points to pebble-kit." >&2; \
+	fi; \
+	if [ ! -d web/node_modules ] && [ -f web/package-lock.json ]; then \
+		(cd web && npm ci); \
+	fi; \
+	python3 scripts/version.py check; \
+	python3 scripts/sync_icons.py --check; \
+	echo "Worktree bootstrap OK."
 
 clean:
 	rm -rf $(DIST_DIR)

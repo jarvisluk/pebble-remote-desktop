@@ -1,10 +1,34 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="100"
-    android:viewportHeight="100">
-    <path
-        android:fillColor="#FFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M90.60,51.36 Q94.48,81.33 62.77,86.24 L46.92,88.69 Q15.21,93.60 11.72,63.58 L9.98,48.57 Q6.49,18.53 37.80,13.68 L53.47,11.25 Q84.79,6.40 88.66,36.37 Z M49.24,39.00 L51.73,49.00 A6.27,6.27 0 0,1 39.56,52.04 L37.07,42.04 A6.27,6.27 0 0,1 49.24,39.00 Z M70.52,39.00 L73.01,49.00 A6.27,6.27 0 0,1 60.84,52.04 L58.35,42.04 A6.27,6.27 0 0,1 70.52,39.00 Z" />
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group
+        android:translateX="73.32"
+        android:translateY="51.32"
+        android:scaleX="0.88"
+        android:scaleY="0.88">
+        <!-- Minimal desktop screen frame (upper-right) -->
+        <path
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="62"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M218,350 L218,230 Q218,156 292,156 L820,156 Q894,156 894,230 L894,584 Q894,658 820,658 L658,658" />
+        <!-- Status dot inside screen -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M806,207 A28,28 0 1,0 806,263 A28,28 0 1,0 806,207 Z" />
+        <!-- Cobalt Sky Stone Pebble silhouette with cutout capsule eyes (bottom-left) -->
+        <group
+            android:translateX="43"
+            android:translateY="341"
+            android:scaleX="6.1"
+            android:scaleY="6.1">
+            <path
+                android:fillColor="#FFFFFF"
+                android:fillType="evenOdd"
+                android:pathData="M86.25,51.21 Q89.71,77.97 61.40,82.36 L47.25,84.55 Q18.94,88.93 15.82,62.12 L14.26,48.72 Q11.15,21.91 39.12,17.57 L53.10,15.40 Q81.06,11.07 84.52,37.83 Z M48.76,40.42 L50.94,49.16 A5.00,5.00 0 0,1 41.24,51.58 L39.06,42.84 A5.00,5.00 0 0,1 48.76,40.42 Z M67.76,40.42 L69.94,49.16 A5.00,5.00 0 0,1 60.24,51.58 L58.06,42.84 A5.00,5.00 0 0,1 67.76,40.42 Z" />
+        </group>
+    </group>
 </vector>

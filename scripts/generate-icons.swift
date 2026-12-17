@@ -727,9 +727,112 @@ func generateFaviconSVG() -> String {
     """
 }
 
+/// Generates an Android 24dp monochrome status bar VectorDrawable (desktop screen + Pebble silhouette)
+/// aligned with `renderMacTrayTemplate` so Pebble Remote Desktop is distinct from Pebble-Bot.
+func generateAndroidStatusBarXML() -> String {
+    let bodyD = pebbleSVGPathData()
+    // Build capsule eye paths in 0..100 Pebble coordinate space (rotated by eyeLeanDeg around eye center).
+    func rotatedCapsulePath(cx: CGFloat, cy: CGFloat, rx: CGFloat, ry: CGFloat, deg: CGFloat) -> String {
+        let rad = deg * .pi / 180.0
+        let ca = cos(rad)
+        let sa = sin(rad)
+        func rot(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: cx + x * ca - y * sa, y: cy + x * sa + y * ca)
+        }
+        // Straight segment half-height between semicircle centers
+        let sh = max(0.0, ry - rx)
+        let p1 = rot(rx, -sh)
+        let p2 = rot(rx, sh)
+        let p3 = rot(-rx, sh)
+        let p4 = rot(-rx, -sh)
+        return String(
+            format: "M%.2f,%.2f L%.2f,%.2f A%.2f,%.2f 0 0,1 %.2f,%.2f L%.2f,%.2f A%.2f,%.2f 0 0,1 %.2f,%.2f Z",
+            p1.x, p1.y, p2.x, p2.y, rx, rx, p3.x, p3.y, p4.x, p4.y, rx, rx, p1.x, p1.y
+        )
+    }
+
+    // Rotate bodyD points by bodyRotDeg around (50, 50) so body + eyes share one evenOdd path cleanly.
+    func rotatedBodyPath() -> String {
+        let V = PebbleSpec.polygonVertices()
+        let rad = PebbleSpec.bodyRotDeg * .pi / 180.0
+        let ca = cos(rad)
+        let sa = sin(rad)
+        func rot(_ p: CGPoint) -> CGPoint {
+            let dx = p.x - 50.0
+            let dy = p.y - 50.0
+            return CGPoint(x: 50.0 + dx * ca - dy * sa, y: 50.0 + dx * sa + dy * ca)
+        }
+        var cmds: [String] = []
+        for i in 0..<V.count {
+            let P = V[(i - 1 + V.count) % V.count]
+            let v = V[i]
+            let N = V[(i + 1) % V.count]
+            let start = rot(PebbleSpec.cut(v, P, PebbleSpec.corner))
+            let ctrl = rot(v)
+            let end = rot(PebbleSpec.cut(v, N, PebbleSpec.corner))
+            if i == 0 {
+                cmds.append(String(format: "M%.2f,%.2f", start.x, start.y))
+            } else {
+                cmds.append(String(format: "L%.2f,%.2f", start.x, start.y))
+            }
+            cmds.append(String(format: "Q%.2f,%.2f %.2f,%.2f", ctrl.x, ctrl.y, end.x, end.y))
+        }
+        cmds.append("Z")
+        return cmds.joined(separator: " ")
+    }
+
+    let leftEyeCx = PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0
+    let rightEyeCx = PebbleSpec.eyeEx + PebbleSpec.eyeGap / 2.0
+    let leftEyeD = rotatedCapsulePath(cx: leftEyeCx, cy: PebbleSpec.eyeEy, rx: PebbleSpec.eyeW, ry: PebbleSpec.eyeH, deg: PebbleSpec.eyeLeanDeg)
+    let rightEyeD = rotatedCapsulePath(cx: rightEyeCx, cy: PebbleSpec.eyeEy, rx: PebbleSpec.eyeW, ry: PebbleSpec.eyeH, deg: PebbleSpec.eyeLeanDeg)
+    let rotBodyD = rotatedBodyPath()
+    _ = bodyD
+
+    // Desktop screen rounded-rect outline (open at bottom-left where Pebble overlaps) in 1024x1024 space,
+    // fitted with the same 0.88 scale centered on (498.5, 523.5) as renderMacTrayTemplate.
+    return """
+    <vector xmlns:android="http://schemas.android.com/apk/res/android"
+        android:width="24dp"
+        android:height="24dp"
+        android:viewportWidth="1024"
+        android:viewportHeight="1024">
+        <group
+            android:translateX="73.32"
+            android:translateY="51.32"
+            android:scaleX="0.88"
+            android:scaleY="0.88">
+            <!-- Minimal desktop screen frame (upper-right) -->
+            <path
+                android:strokeColor="#FFFFFF"
+                android:strokeWidth="62"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round"
+                android:pathData="M218,350 L218,230 Q218,156 292,156 L820,156 Q894,156 894,230 L894,584 Q894,658 820,658 L658,658" />
+            <!-- Status dot inside screen -->
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M806,207 A28,28 0 1,0 806,263 A28,28 0 1,0 806,207 Z" />
+            <!-- Cobalt Sky Stone Pebble silhouette with cutout capsule eyes (bottom-left) -->
+            <group
+                android:translateX="43"
+                android:translateY="341"
+                android:scaleX="6.1"
+                android:scaleY="6.1">
+                <path
+                    android:fillColor="#FFFFFF"
+                    android:fillType="evenOdd"
+                    android:pathData="\(rotBodyD) \(leftEyeD) \(rightEyeD)" />
+            </group>
+        </group>
+    </vector>
+    """
+}
+
 let root = FileManager.default.currentDirectoryPath
 let appleIconDir = "\(root)/apps/apple/PebbleRemoteDesktop/Assets.xcassets/AppIcon.appiconset"
+let appleMenuBarDir = "\(root)/apps/apple/PebbleRemoteDesktop/Assets.xcassets/MenuBarIcon.imageset"
 let androidNodpiDir = "\(root)/apps/android/app/src/main/res/drawable-nodpi"
+let androidDrawableDir = "\(root)/apps/android/app/src/main/res/drawable"
 let webPublicDir = "\(root)/web/public"
 let wailsAssetsDir = "\(root)/cmd/pebble-remote-desktop-wails/assets"
 
@@ -737,9 +840,16 @@ try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .light), to: "\(appleIc
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png", stripAlpha: true)
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png", stripAlpha: true)
 
+// macOS native menu bar template icons (desktop screen + Pebble silhouette, 18/36/54 px)
+try savePNG(renderMacTrayTemplate(size: 18), to: "\(appleMenuBarDir)/menubar@1x.png")
+try savePNG(renderMacTrayTemplate(size: 36), to: "\(appleMenuBarDir)/menubar@2x.png")
+try savePNG(renderMacTrayTemplate(size: 54), to: "\(appleMenuBarDir)/menubar@3x.png")
+
 try savePNG(renderAndroidBackground(size: 1024), to: "\(androidNodpiDir)/ic_launcher_background_img.png")
 try savePNG(renderAndroidForeground(size: 1024), to: "\(androidNodpiDir)/ic_launcher_foreground_img.png")
 try savePNG(renderAndroidMonochrome(size: 1024), to: "\(androidNodpiDir)/ic_launcher_monochrome_img.png")
+try FileManager.default.createDirectory(atPath: androidDrawableDir, withIntermediateDirectories: true)
+try generateAndroidStatusBarXML().write(toFile: "\(androidDrawableDir)/ic_stat_pebble.xml", atomically: true, encoding: .utf8)
 
 // Web favicons & touch icon
 try FileManager.default.createDirectory(atPath: webPublicDir, withIntermediateDirectories: true)
@@ -753,4 +863,4 @@ try savePNG(renderRoundedTileIcon(size: 256, variant: .light), to: "\(wailsAsset
 try savePNG(renderRoundedTileIcon(size: 64, variant: .light), to: "\(wailsAssetsDir)/tray_color.png")
 try savePNG(renderMacTrayTemplate(size: 44), to: "\(wailsAssetsDir)/tray_mac_template.png")
 
-print("Generated Cobalt Sky Stone icons (Apple + Android + Web + Wails assets) successfully.")
+print("Generated Cobalt Sky Stone icons (Apple + MenuBar + Android + StatusBar + Web + Wails assets) successfully.")

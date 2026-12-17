@@ -4,14 +4,15 @@
 
 ## 路线 B 平台架构与维护边界
 
-- **Apple 三端单源原生（`apps/apple/`）**：iOS、iPadOS、macOS 共享同一套 SwiftUI 代码库（`PebbleDesktopKit` + `PebbleRemoteDesktop`），**业务视图零 `#if os(...)` 分支**，仅按 `horizontalSizeClass` / 视口宽度适配布局；平台差异严格隔离在 `Core/` 或 `Design/` 适配原语层。macOS 主应用通过 `make app` 构建真正原生 `PebbleRemoteDesktop.app` 并内嵌 Go sidecar 二进制，禁止退回 bash 浏览器启动器。
-- **Android 原生（`apps/android/`）**：Jetpack Compose + Material 3，与 Apple 端共享同构信息架构与状态机。
+- **Apple 三端单源原生（`apps/apple/`）**：iOS、iPadOS、macOS 共享同一套 SwiftUI 代码库（`PebbleDesktopKit` + `PebbleRemoteDesktop`），**业务视图零 `#if os(...)` 分支**，仅按 `horizontalSizeClass` / 视口宽度适配布局；平台差异严格隔离在 `Core/` 或 `Design/` 适配原语层。macOS 主应用通过 `make app` 构建真正原生 `PebbleRemoteDesktop.app` 并内嵌 Go sidecar 二进制，禁止退回 bash 浏览器启动器。原生端规范见 [`docs/rules/native-clients.md`](docs/rules/native-clients.md)。
+- **Android 原生（`apps/android/`）**：Jetpack Compose + Material 3，与 Apple 端共享同构信息架构与状态机（详见 [`docs/rules/native-clients.md`](docs/rules/native-clients.md)）。
 - **Windows / Linux 桌面与浏览器端（`cmd/pebble-remote-desktop-wails/` + `web/`）**：采用 Wails v3 轻壳包裹 `web/` 前端（Vite + React 19 + TypeScript + 四层 CSS + WebCodecs 硬件解码），不再为 Windows/Linux 维护独立重型桌面 UI。
 - **核心能力上游单源（`../pebble-kit`）**：桌面采集、V2 视频流、输入控制、macOS 录屏与辅助功能授权（`pebble-kit/desktop/permissions_darwin.go`）、Mesh 与 Vault 协议统一由 `pebble-kit` 提供，禁止在 `internal/server/` 或客户端重复造轮子；`--link-pebble` 桥接本机 Pebble `host-daemon` 时不维护孤岛状态。
-- **三处单一事实源（SSOT）**：
-  - **版本**：根目录 `version.json`（通过 `scripts/version.py` 同步多端，Bundle ID 统一 `com.jarvislu.pebble-remote-desktop`，发版规范见 [`docs/rules/release-and-versioning.md`](docs/rules/release-and-versioning.md)）。
+- **四处单一事实源（SSOT）**：
+  - **版本**：根目录 `version.json`（通过 `scripts/version.py` 同步多端，Bundle ID 统一 `com.jarvislu.pebble-remote-desktop`，发版规范见 [`docs/rules/release-and-versioning.md`](docs/rules/release-and-versioning.md)，本地开发与发布自检见 [`docs/rules/local-dev-and-release.md`](docs/rules/local-dev-and-release.md)）。
   - **双语词典**：根目录 `i18n/en.json` 与 `i18n/zh-CN.json`（经 `scripts/sync_i18n.py` 校验/同步）；Go 后端（`cmd/`、`internal/`）禁止硬编码面向用户的中文文案，统一输出规范英文与结构化错误 `code`。
-  - **设计规范**：根目录 `DESIGN.md`，调整视觉方向前先改规范再改代码。
+  - **品牌图标**：`scripts/generate-icons.swift` + `scripts/generate-win-syso.py` 经 `scripts/sync_icons.py` 统一生成并写入 `scripts/icons.manifest.json`（通过 `make check-icons` 校验零漂移）。
+  - **设计规范**：根目录 `DESIGN.md`，调整视觉方向前先改规范再改代码；真实渲染视觉回归流程见 [`docs/rules/visual-regression.md`](docs/rules/visual-regression.md)。
 
 ## 交互安全与工程底线
 
@@ -26,9 +27,9 @@
 |---|---|---|
 | **纯文档 / 规则**（`*.md`） | 核对引用路径、链接与命令准确性 | 不编包、不跑单测、不做视觉回归 |
 | **Go 后端 / 协议 / Wails 壳 / 构建脚本**（`cmd/`、`internal/`、`Makefile`、`scripts/`） | `go vet ./...`、`make test`、`make check-arch`、`make check-i18n` | 不做视觉回归、不截屏、不启模拟器 |
-| **Web 前端 UI / 交互**（`web/`） | `make check-web && make check-i18n && make web`；对改动页面做浅/深色 + 宽/窄屏真实截图自审 | 未改动页面不截屏；不启移动模拟器 |
+| **Web 前端 UI / 交互**（`web/`） | `make check-web && make check-i18n && make check-web-layout && make web`；对改动页面做浅/深色 + 宽/窄屏真实截图自审 | 未改动页面不截屏；不启移动模拟器 |
 | **原生客户端非 UI 底层改动**（`apps/apple/`、`apps/android/` 零布局样式变动） | 仅编译与单测受影响平台 | 不做视觉回归、不强绑另一端同步 |
-| **原生客户端 UI / 布局 / 视觉 / 导航**（`apps/apple/`、`apps/android/`） | 同步受影响端 + `make check-ui`（`check-native` + `check-web` + `check-i18n`）+ 真实渲染截图自审（浅/深色） | 未改动页面不截屏 |
+| **原生客户端 UI / 布局 / 视觉 / 导航 / 图标**（`apps/apple/`、`apps/android/`、`scripts/*icons*`） | 同步受影响端 + `make check-ui && make check-icons` + 真实渲染截图自审（浅/深色） | 未改动页面不截屏 |
 
 ## 上游同步检查
 

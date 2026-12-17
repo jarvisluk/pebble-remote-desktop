@@ -1,8 +1,11 @@
 package nativecheck
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -38,5 +41,264 @@ func TestAppleProjectBundleIDClean(t *testing.T) {
 	}
 	if !strings.Contains(content, "com.jarvislu.pebble-remote-desktop") {
 		t.Error("project.pbxproj missing canonical bundle ID com.jarvislu.pebble-remote-desktop")
+	}
+}
+
+var (
+	swiftIfOSRE          = regexp.MustCompile(`^\s*#if\s+os\(`)
+	swiftSystemFontSzRE  = regexp.MustCompile(`\.font\(\s*\.system\(\s*size\s*:`)
+	androidFontSpRE      = regexp.MustCompile(`fontSize\s*=\s*\d+\.sp\b`)
+	androidSmallSizeDpRE = regexp.MustCompile(`\.size\(\s*(\d+)\.dp\s*\)`)
+)
+
+func TestAppleBusinessViewsNoPlatformIfDef(t *testing.T) {
+	root := repoRoot(t)
+	viewsDir := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views")
+	if _, err := os.Stat(viewsDir); os.IsNotExist(err) {
+		t.Skip("Apple Views directory not present")
+	}
+
+	var violations []string
+	err := filepath.WalkDir(viewsDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".swift") {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for idx, line := range strings.Split(string(raw), "\n") {
+			if swiftIfOSRE.MatchString(line) {
+				violations = append(violations, fmt.Sprintf("%s:%d %s", filepath.ToSlash(rel), idx+1, strings.TrimSpace(line)))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk Apple Views: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("business views in apps/apple/PebbleRemoteDesktop/Views must not use #if os(...) (isolate platform differences in Core/ or Design/):\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestAppleNoHardcodedFontSizesInViews(t *testing.T) {
+	root := repoRoot(t)
+	viewsDir := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views")
+	if _, err := os.Stat(viewsDir); os.IsNotExist(err) {
+		t.Skip("Apple Views directory not present")
+	}
+
+	// Pre-existing SAS verification code displays using fixed monospaced 30pt readout.
+	// TODO: replace with scaled @ScaledMetric / PebbleTheme.Font display token.
+	allowLines := map[string]bool{
+		`apps/apple/PebbleRemoteDesktop/Views/PairingOnboardingView.swift:.font(.system(size: 30, weight: .bold, design: .monospaced))`: true,
+		`apps/apple/PebbleRemoteDesktop/Views/QRPairingView.swift:.font(.system(size: 30, weight: .bold, design: .monospaced))`:         true,
+	}
+
+	var violations []string
+	err := filepath.WalkDir(viewsDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".swift") {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		slashRel := filepath.ToSlash(rel)
+		for idx, line := range strings.Split(string(raw), "\n") {
+			trim := strings.TrimSpace(line)
+			if strings.Contains(trim, "hig:allow-font-size") || allowLines[slashRel+":"+trim] {
+				continue
+			}
+			if swiftSystemFontSzRE.MatchString(trim) {
+				violations = append(violations, fmt.Sprintf("%s:%d %s", slashRel, idx+1, trim))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk Apple Views: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("hardcoded .font(.system(size:)) in Apple Views (use Dynamic Type / PebbleTheme tokens):\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestAppleIconOnlyButtonsHaveAccessibilityLabels(t *testing.T) {
+	root := repoRoot(t)
+	viewsDir := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views")
+	if _, err := os.Stat(viewsDir); os.IsNotExist(err) {
+		t.Skip("Apple Views directory not present")
+	}
+
+	iconLabelRE := regexp.MustCompile(`Image\(systemName:\s*"[^"]+"\)\s*\}?\s*$`)
+	var violations []string
+	err := filepath.WalkDir(viewsDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".swift") {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		lines := strings.Split(string(raw), "\n")
+		for i, line := range lines {
+			if !strings.Contains(line, "Button") || !strings.Contains(line, "label:") {
+				continue
+			}
+			end := i + 8
+			if end > len(lines) {
+				end = len(lines)
+			}
+			window := strings.Join(lines[i:end], "\n")
+			if iconLabelRE.MatchString(window) &&
+				!strings.Contains(window, "Text(") &&
+				!strings.Contains(window, "Label(") &&
+				!strings.Contains(window, ".accessibilityLabel(") &&
+				!strings.Contains(window, ".help(") {
+				violations = append(violations, fmt.Sprintf("%s:%d icon-only Button missing .accessibilityLabel or .help", filepath.ToSlash(rel), i+1))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk Apple Views: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Apple icon-only buttons missing accessibility labels:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestAndroidM3DeprecatedAPIsAndHitTargets(t *testing.T) {
+	root := repoRoot(t)
+	androidSrc := filepath.Join(root, "apps", "android", "app", "src", "main", "java")
+	if _, err := os.Stat(androidSrc); os.IsNotExist(err) {
+		t.Skip("Android source directory not present")
+	}
+
+	forbiddenAPIs := []struct {
+		needle string
+		reason string
+	}{
+		{"LocalClipboardManager", "deprecated in Compose 1.8+; use LocalClipboard or Context ClipboardManager"},
+		{"Icons.Filled.", "use PebbleIcons + local Material Symbols Rounded drawables instead of material-icons-extended"},
+		{"Icons.Outlined.", "use PebbleIcons + local Material Symbols Rounded drawables instead of material-icons-extended"},
+		{"Icons.Rounded.", "use PebbleIcons + local Material Symbols Rounded drawables instead of material-icons-extended"},
+		{"Icons.Default.", "use PebbleIcons + local Material Symbols Rounded drawables instead of material-icons-extended"},
+		{"LocalMinimumInteractiveComponentSize", "do not suppress M3 48dp minimum interactive touch targets"},
+	}
+
+	m2DividerRE := regexp.MustCompile(`\bDivider\s*\(`)
+	// Pre-existing Compose 1.7 LocalClipboardManager usages in HostsScreen.kt (non-icon logic).
+	// TODO: migrate HostsScreen.kt clipboard read to LocalClipboard / Context ClipboardManager.
+	baselineMaxClipboard := map[string]int{
+		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/ui/screens/HostsScreen.kt": 2,
+	}
+	clipboardCounts := map[string]int{}
+	var violations []string
+	err := filepath.WalkDir(androidSrc, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".kt") {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		slashRel := filepath.ToSlash(rel)
+		lines := strings.Split(string(raw), "\n")
+		for idx, line := range lines {
+			trim := strings.TrimSpace(line)
+			if strings.HasPrefix(trim, "//") || strings.Contains(trim, "m3:allow") {
+				continue
+			}
+			for _, f := range forbiddenAPIs {
+				if strings.Contains(line, f.needle) {
+					if f.needle == "LocalClipboardManager" {
+						clipboardCounts[slashRel]++
+						if clipboardCounts[slashRel] <= baselineMaxClipboard[slashRel] {
+							continue
+						}
+					}
+					violations = append(violations, fmt.Sprintf("%s:%d uses forbidden %s (%s)", slashRel, idx+1, f.needle, f.reason))
+				}
+			}
+			if m2DividerRE.MatchString(line) && !strings.Contains(line, "HorizontalDivider(") && !strings.Contains(line, "VerticalDivider(") {
+				violations = append(violations, fmt.Sprintf("%s:%d uses deprecated M2 Divider(); use HorizontalDivider() or VerticalDivider()", slashRel, idx+1))
+			}
+			if strings.Contains(line, "IconButton") && androidSmallSizeDpRE.MatchString(line) {
+				for _, m := range androidSmallSizeDpRE.FindAllStringSubmatch(line, -1) {
+					if dp, err := strconv.Atoi(m[1]); err == nil && dp < 48 {
+						violations = append(violations, fmt.Sprintf("%s:%d IconButton hit target %ddp < 48dp M3 minimum", slashRel, idx+1, dp))
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk Android sources: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Android Material 3 violations found:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestAndroidNoHardcodedFontSpInScreens(t *testing.T) {
+	root := repoRoot(t)
+	screensDir := filepath.Join(root, "apps", "android", "app", "src", "main", "java")
+	if _, err := os.Stat(screensDir); os.IsNotExist(err) {
+		t.Skip("Android source directory not present")
+	}
+
+	// Pre-existing hardcoded fontSize baselines per Android screen; ratchet down to 0 as screens migrate to MaterialTheme.typography.
+	// TODO: replace hardcoded fontSize = N.sp in existing Android screens with MaterialTheme.typography tokens.
+	baselineMaxFontSp := map[string]int{
+		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/ui/screens/AutofillBottomSheet.kt": 25,
+		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/ui/screens/HostsScreen.kt":         39,
+		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/ui/screens/RemoteDesktopScreen.kt": 17,
+		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/ui/screens/VaultScreen.kt":         9,
+	}
+	fileCounts := map[string]int{}
+	fileSamples := map[string][]string{}
+	err := filepath.WalkDir(screensDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".kt") {
+			return walkErr
+		}
+		if !strings.Contains(filepath.ToSlash(path), "/ui/screens/") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		slashRel := filepath.ToSlash(rel)
+		for idx, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, "m3:allow-font-sp") {
+				continue
+			}
+			if androidFontSpRE.MatchString(line) {
+				fileCounts[slashRel]++
+				fileSamples[slashRel] = append(fileSamples[slashRel], fmt.Sprintf("%s:%d hardcoded fontSize in screen (use MaterialTheme.typography): %s", slashRel, idx+1, strings.TrimSpace(line)))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk Android screens: %v", err)
+	}
+	var violations []string
+	for slashRel, count := range fileCounts {
+		if count > baselineMaxFontSp[slashRel] {
+			violations = append(violations, fileSamples[slashRel]...)
+		}
+	}
+	if len(violations) > 0 {
+		t.Fatalf("hardcoded fontSize = N.sp found in Android screens:\n%s", strings.Join(violations, "\n"))
 	}
 }

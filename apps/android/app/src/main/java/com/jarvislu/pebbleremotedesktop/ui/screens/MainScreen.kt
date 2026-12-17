@@ -42,7 +42,7 @@ private enum class MainTab(
     @DrawableRes val iconRes: Int,
 ) {
     Computers("Computers", PebbleIcons.DesktopWindows),
-    Vault("Vault", PebbleIcons.VpnKey),
+    Vault("Vault", PebbleIcons.Lock),
     Settings("Settings", PebbleIcons.Settings),
 }
 
