@@ -2,207 +2,15 @@
 import AppKit
 import Combine
 import Foundation
-import ServiceManagement
+import PebbleDesktopKit
 import SwiftUI
 
-/// Manages macOS Login Items registration (SMAppService) and windowless menu-bar-only startup.
+/// App-scoped launch-at-login coordinator preserving Pebble Remote Desktop's existing UserDefaults key.
 @MainActor
-final class MacLaunchAtLoginManager: ObservableObject {
-    static let shared = MacLaunchAtLoginManager()
-    private static let startWithoutWindowKey = "pebble.remoteDesktop.mac.startWithoutWindow"
-
-    @Published private(set) var isEnabled: Bool = false
-    @Published private(set) var requiresApproval: Bool = false
-    @Published var startWithoutWindow: Bool
-    @Published private(set) var lastError: String? = nil
-    @Published private(set) var isWindowlessSession: Bool = false
-
-    private var pendingWindowSuppression: Bool = false
-    private weak var attachedMainWindow: NSWindow?
-    private var windowlessObservers: [NSObjectProtocol] = []
-
-    private init() {
-        if UserDefaults.standard.object(forKey: Self.startWithoutWindowKey) == nil {
-            startWithoutWindow = true
-        } else {
-            startWithoutWindow = UserDefaults.standard.bool(forKey: Self.startWithoutWindowKey)
-        }
-        refreshStatus()
-    }
-
-    static func detectLaunchedAsLoginItem() -> Bool {
-        guard let event = NSAppleEventManager.shared().currentAppleEvent,
-              event.eventID == AEEventID(kAEOpenApplication),
-              let prop = event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData)) else {
-            return false
-        }
-        return prop.enumCodeValue == DescType(keyAELaunchedAsLogInItem)
-    }
-
-    static func resolveShouldStartWithoutWindow(
-        arguments: [String],
-        environment: [String: String],
-        launchedAsLoginItem: Bool,
-        startWithoutWindowPref: Bool
-    ) -> Bool {
-        if arguments.contains("--background") || arguments.contains("--hidden") || environment["PEBBLE_START_HIDDEN"] == "1" {
-            return true
-        }
-        return launchedAsLoginItem && startWithoutWindowPref
-    }
-
-    private func installWindowlessObservers() {
-        guard windowlessObservers.isEmpty else { return }
-        let names: [Notification.Name] = [
-            NSWindow.didBecomeKeyNotification,
-            NSWindow.didBecomeMainNotification,
-            NSApplication.didBecomeActiveNotification
-        ]
-        for name in names {
-            let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.enforceWindowlessState()
-                }
-            }
-            windowlessObservers.append(token)
-        }
-    }
-
-    private func removeWindowlessObservers() {
-        for token in windowlessObservers {
-            NotificationCenter.default.removeObserver(token)
-        }
-        windowlessObservers.removeAll()
-    }
-
-    private func enforceWindowlessState() {
-        guard isWindowlessSession else { return }
-        for w in NSApp.windows where w.level == .normal {
-            w.alphaValue = 0
-            w.orderOut(nil)
-            w.close()
-        }
-        if NSApp.activationPolicy() != .accessory {
-            NSApp.setActivationPolicy(.accessory)
-        }
-        MacStatusBarController.shared.updateStatusItem()
-    }
-
-    @discardableResult
-    func evaluateInitialLaunch() -> Bool {
-        guard !isWindowlessSession else { return true }
-        let shouldHide = Self.resolveShouldStartWithoutWindow(
-            arguments: ProcessInfo.processInfo.arguments,
-            environment: ProcessInfo.processInfo.environment,
-            launchedAsLoginItem: Self.detectLaunchedAsLoginItem(),
-            startWithoutWindowPref: startWithoutWindow
-        )
-        guard shouldHide else { return false }
-        isWindowlessSession = true
-        pendingWindowSuppression = true
-        installWindowlessObservers()
-        if NSApp.activationPolicy() != .accessory {
-            NSApp.setActivationPolicy(.accessory)
-        }
-        for delay in [0.05, 0.25, 0.6, 1.2] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                self?.enforceWindowlessState()
-            }
-        }
-        return true
-    }
-
-    func attachMainWindow(_ window: NSWindow) {
-        attachedMainWindow = window
-        guard isWindowlessSession else {
-            if window.alphaValue < 1 { window.alphaValue = 1 }
-            return
-        }
-        pendingWindowSuppression = false
-        window.alphaValue = 0
-        window.orderOut(nil)
-        DispatchQueue.main.async { [weak self] in
-            self?.enforceWindowlessState()
-        }
-    }
-
-    func revealMainWindow(openWindow: (() -> Void)? = nil) {
-        isWindowlessSession = false
-        pendingWindowSuppression = false
-        removeWindowlessObservers()
-        if NSApp.activationPolicy() != .regular {
-            NSApp.setActivationPolicy(.regular)
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        if let win = attachedMainWindow, win.isVisible || win.isMiniaturized {
-            win.alphaValue = 1
-            if win.isMiniaturized { win.deminiaturize(nil) }
-            win.makeKeyAndOrderFront(nil)
-        } else {
-            openWindow?()
-            DispatchQueue.main.async { [weak self] in
-                if let win = self?.attachedMainWindow ?? NSApp.windows.first(where: { $0.level == .normal }) {
-                    win.alphaValue = 1
-                    win.makeKeyAndOrderFront(nil)
-                }
-            }
-        }
-        MacStatusBarController.shared.updateStatusItem()
-    }
-
-    func refreshStatus() {
-        let status = SMAppService.mainApp.status
-        isEnabled = (status == .enabled)
-        requiresApproval = (status == .requiresApproval)
-    }
-
-    func setEnabled(_ enabled: Bool) {
-        lastError = nil
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            lastError = error.localizedDescription
-        }
-        refreshStatus()
-        if (isEnabled || requiresApproval) && startWithoutWindow && !MacStatusBarController.shared.showMenuBarIcon {
-            MacStatusBarController.shared.showMenuBarIcon = true
-        }
-    }
-
-    func setStartWithoutWindow(_ hidden: Bool) {
-        startWithoutWindow = hidden
-        UserDefaults.standard.set(hidden, forKey: Self.startWithoutWindowKey)
-        if hidden && !MacStatusBarController.shared.showMenuBarIcon {
-            MacStatusBarController.shared.showMenuBarIcon = true
-        }
-    }
-
-    func openSystemSettingsLoginItems() {
-        SMAppService.openSystemSettingsLoginItems()
-    }
-}
-
-private final class MacBackgroundLaunchObserverNSView: NSView {
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        guard let window else { return }
-        MainActor.assumeIsolated {
-            MacLaunchAtLoginManager.shared.attachMainWindow(window)
-        }
-    }
-}
-
-struct MacBackgroundLaunchWindowSuppressor: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { MacBackgroundLaunchObserverNSView() }
-    func updateNSView(_ nsView: NSView, context: Context) {
-        if let window = nsView.window {
-            MacLaunchAtLoginManager.shared.attachMainWindow(window)
-        }
-    }
+enum PebbleRemoteDesktopLaunchAtLogin {
+    static let shared = PebbleMacLaunchAtLoginManager(
+        startWithoutWindowKey: "pebble.remoteDesktop.mac.startWithoutWindow"
+    )
 }
 
 /// Manages the local Go `pebble-remote-desktop` sidecar daemon lifecycle on macOS.
@@ -669,7 +477,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
     }
 
     func updateStatusItem() {
-        let shouldShow = showMenuBarIcon || MacLaunchAtLoginManager.shared.isWindowlessSession
+        let shouldShow = showMenuBarIcon || PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession
         guard shouldShow else {
             if let item = statusItem {
                 NSStatusBar.system.removeStatusItem(item)
@@ -726,7 +534,8 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func bringMainWindowFront() {
-        MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: openMainWindow)
+        PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: openMainWindow)
+        updateStatusItem()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -812,21 +621,21 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     var onReopenWindow: (() -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        if MacLaunchAtLoginManager.shared.evaluateInitialLaunch() {
+        if PebbleRemoteDesktopLaunchAtLogin.shared.evaluateInitialLaunch() {
             MacStatusBarController.shared.updateStatusItem()
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if MacLaunchAtLoginManager.shared.evaluateInitialLaunch() {
+        if PebbleRemoteDesktopLaunchAtLogin.shared.evaluateInitialLaunch() {
             MacStatusBarController.shared.updateStatusItem()
         }
-        MacLaunchAtLoginManager.shared.refreshStatus()
+        PebbleRemoteDesktopLaunchAtLogin.shared.refreshStatus()
         MacDaemonManager.shared.startIfNeeded()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        MacLaunchAtLoginManager.shared.refreshStatus()
+        PebbleRemoteDesktopLaunchAtLogin.shared.refreshStatus()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -834,8 +643,9 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if MacLaunchAtLoginManager.shared.isWindowlessSession || !flag {
-            MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: onReopenWindow)
+        if PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession || !flag {
+            PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: onReopenWindow)
+            MacStatusBarController.shared.updateStatusItem()
             return false
         }
         return true
@@ -850,7 +660,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
 /// Native macOS Settings section for Menu Bar icon, Launch at Login, and Local Go Daemon lifecycle.
 struct MacHostSettingsSectionView: View {
     @ObservedObject private var daemon = MacDaemonManager.shared
-    @ObservedObject private var launchManager = MacLaunchAtLoginManager.shared
+    private var launchManager = PebbleRemoteDesktopLaunchAtLogin.shared
     @State private var showMenuBarIcon: Bool = MacStatusBarController.shared.showMenuBarIcon
 
     var body: some View {
@@ -864,7 +674,11 @@ struct MacHostSettingsSectionView: View {
             Toggle("Launch at Login", isOn: Binding(
                 get: { launchManager.isEnabled },
                 set: { next in
-                    launchManager.setEnabled(next)
+                    launchManager.setEnabled(next, ensureMenuBar: {
+                        if !MacStatusBarController.shared.showMenuBarIcon {
+                            MacStatusBarController.shared.showMenuBarIcon = true
+                        }
+                    })
                     showMenuBarIcon = MacStatusBarController.shared.showMenuBarIcon
                 }
             ))
@@ -874,7 +688,11 @@ struct MacHostSettingsSectionView: View {
                 Toggle("Start Without Window", isOn: Binding(
                     get: { launchManager.startWithoutWindow },
                     set: { next in
-                        launchManager.setStartWithoutWindow(next)
+                        launchManager.setStartWithoutWindow(next, ensureMenuBar: {
+                            if !MacStatusBarController.shared.showMenuBarIcon {
+                                MacStatusBarController.shared.showMenuBarIcon = true
+                            }
+                        })
                         showMenuBarIcon = MacStatusBarController.shared.showMenuBarIcon
                     }
                 ))
@@ -903,8 +721,8 @@ struct MacHostSettingsSectionView: View {
                 }
             }
 
-            if let launchErr = launchManager.lastError, !launchErr.isEmpty {
-                Label(launchErr, systemImage: "exclamationmark.triangle.fill")
+            if !launchManager.lastError.isEmpty {
+                Label(launchManager.lastError, systemImage: "exclamationmark.triangle.fill")
                     .font(AppFont.font(.caption))
                     .foregroundStyle(PebbleTheme.warning)
             }

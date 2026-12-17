@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/paths"
 	"github.com/jarvisluk/pebble-kit/vault"
 )
 
@@ -69,7 +70,8 @@ type ArchiveSyncOptions struct {
 // without failing if any path is absent.
 func DiscoverLocalPebble(homeDir string) LocalPebbleInfo {
 	home := strings.TrimSpace(homeDir)
-	if home == "" {
+	useDefaultPaths := home == ""
+	if useDefaultPaths {
 		if h, err := os.UserHomeDir(); err == nil {
 			home = strings.TrimSpace(h)
 		}
@@ -80,18 +82,36 @@ func DiscoverLocalPebble(homeDir string) LocalPebbleInfo {
 		return info
 	}
 
-	pebbleDir := filepath.Join(home, ".pebble")
-	agentToken := filepath.Join(pebbleDir, "agent-vault.token")
+	var (
+		pebbleDir          string
+		agentToken         string
+		siblingStateDirs   []string
+	)
+	if useDefaultPaths {
+		pebbleDir = paths.PebbleDataDir()
+		agentToken = paths.AgentVaultTokenPath()
+		for _, d := range paths.CandidateSiblingDirs(paths.AppPebbleRemoteDesktop) {
+			if filepath.Clean(d) == filepath.Clean(pebbleDir) {
+				continue
+			}
+			siblingStateDirs = append(siblingStateDirs, filepath.Join(d, "state"))
+		}
+	} else {
+		pebbleDir = filepath.Join(home, ".pebble")
+		agentToken = filepath.Join(pebbleDir, "agent-vault.token")
+		siblingStateDirs = []string{
+			filepath.Join(home, "Library", "Application Support", "Pebble", "state"),
+			filepath.Join(home, "Library", "Application Support", "bot-hub", "state"),
+		}
+	}
 	sharedArchive := filepath.Join(pebbleDir, DefaultSharedArchiveName)
-	macPebbleStateDir := filepath.Join(home, "Library", "Application Support", "Pebble", "state")
-	macBotHubStateDir := filepath.Join(home, "Library", "Application Support", "bot-hub", "state")
 	botHubStateDir := filepath.Join(home, "codespace", "bot-hub", "state")
 
-	botHubVaultCandidates := []string{
-		filepath.Join(macPebbleStateDir, "vault"),
-		filepath.Join(macBotHubStateDir, "vault"),
-		filepath.Join(botHubStateDir, "vault"),
+	botHubVaultCandidates := make([]string, 0, len(siblingStateDirs)+1)
+	for _, sd := range siblingStateDirs {
+		botHubVaultCandidates = append(botHubVaultCandidates, filepath.Join(sd, "vault"))
 	}
+	botHubVaultCandidates = append(botHubVaultCandidates, filepath.Join(botHubStateDir, "vault"))
 	botHubVaultDir := filepath.Join(botHubStateDir, "vault")
 	for _, cand := range botHubVaultCandidates {
 		if dirExists(cand) {
@@ -113,13 +133,15 @@ func DiscoverLocalPebble(homeDir string) LocalPebbleInfo {
 	info.HasSharedArchive = fileExists(sharedArchive)
 
 	// Probe standard locations for an existing Pebble-Bot Mesh identity.
-	identityCandidates := []string{
-		mesh.IdentityPath(macPebbleStateDir),
-		mesh.IdentityPath(macBotHubStateDir),
+	identityCandidates := make([]string, 0, len(siblingStateDirs)+3)
+	for _, sd := range siblingStateDirs {
+		identityCandidates = append(identityCandidates, mesh.IdentityPath(sd))
+	}
+	identityCandidates = append(identityCandidates,
 		mesh.IdentityPath(pebbleDir),
 		mesh.IdentityPath(botHubStateDir),
 		mesh.IdentityPath(botHubVaultDir),
-	}
+	)
 	for _, cand := range identityCandidates {
 		if fileExists(cand) {
 			info.MeshIdentityPath = cand

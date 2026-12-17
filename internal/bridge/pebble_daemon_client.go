@@ -21,11 +21,12 @@ import (
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/desktop"
+	"github.com/jarvisluk/pebble-kit/paths"
 )
 
 const (
 	// DefaultPebbleDaemonURL is the default local Pebble host-daemon HTTP address.
-	DefaultPebbleDaemonURL = "http://127.0.0.1:3789"
+	DefaultPebbleDaemonURL = paths.DefaultLocalPebbleURL
 
 	// DefaultRemoteDesktopPort is the default port used when constructing
 	// remote host URLs for Pebble Mesh peers.
@@ -649,14 +650,19 @@ func DiscoverPebbleAPIToken(homeDir string) string {
 	}
 
 	home := strings.TrimSpace(homeDir)
-	if home == "" {
+	useDefaultPaths := home == ""
+	if useDefaultPaths {
 		if h, err := os.UserHomeDir(); err == nil {
 			home = strings.TrimSpace(h)
 		}
 	}
 
 	var configCandidates []string
-	if home != "" {
+	if useDefaultPaths {
+		for _, dir := range paths.CandidateSiblingDirs(paths.AppPebbleRemoteDesktop) {
+			configCandidates = append(configCandidates, filepath.Join(dir, "config", "bots.json"))
+		}
+	} else if home != "" {
 		configCandidates = append(configCandidates,
 			filepath.Join(home, "Library", "Application Support", "Pebble", "config", "bots.json"),
 			filepath.Join(home, "Library", "Application Support", "bot-hub", "config", "bots.json"),
@@ -681,8 +687,13 @@ func DiscoverPebbleAPIToken(homeDir string) string {
 		}
 	}
 
-	if home != "" {
-		agentTokPath := filepath.Join(home, ".pebble", "agent-vault.token")
+	var agentTokPath string
+	if useDefaultPaths {
+		agentTokPath = paths.AgentVaultTokenPath()
+	} else if home != "" {
+		agentTokPath = filepath.Join(home, ".pebble", "agent-vault.token")
+	}
+	if agentTokPath != "" {
 		if raw, err := os.ReadFile(agentTokPath); err == nil {
 			if tok := strings.TrimSpace(string(raw)); tok != "" {
 				return tok
