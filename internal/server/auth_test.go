@@ -301,3 +301,82 @@ func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 		t.Fatalf("revoked token status = %d, want 401", afterRevokeRec.Code)
 	}
 }
+
+func TestMeshLANJoinRequiresPrivateLANAndHostApproval(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Date(2026, 4, 17, 14, 0, 0, 0, time.UTC)
+	srv := newMeshTestServer(t, dataDir, &now, []net.IP{net.ParseIP("192.168.1.42")})
+	h := srv.Handler()
+	hostH := hostTestHandler(srv)
+
+	// 1. Public internet caller MUST be rejected with 403 lan_only.
+	pubRec := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/lan-join", "203.0.113.55:41234", "", map[string]any{
+		"deviceName": "Public Attacker",
+		"os":         "macos",
+		"arch":       "arm64",
+	})
+	if pubRec.Code != http.StatusForbidden {
+		t.Fatalf("public /api/mesh/lan-join status = %d, want 403, body = %s", pubRec.Code, pubRec.Body.String())
+	}
+
+	// 2. Private LAN caller gets 202 pending with 6-digit SAS code and pollNonce, NEVER a sessionToken before approval.
+	lanRemote := "192.168.1.99:54321"
+	lanRec := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/lan-join", lanRemote, "", map[string]any{
+		"deviceName": "MacBook Pro",
+		"os":         "macos",
+		"arch":       "arm64",
+		"peerId":     "lan-peer-macbook",
+	})
+	if lanRec.Code != http.StatusAccepted {
+		t.Fatalf("private LAN /api/mesh/lan-join status = %d, want 202, body = %s", lanRec.Code, lanRec.Body.String())
+	}
+	if strings.Contains(lanRec.Body.String(), "sessionToken") {
+		t.Fatalf("POST /api/mesh/lan-join must not return sessionToken before host approval: %s", lanRec.Body.String())
+	}
+	var pendingResp struct {
+		Status    string `json:"status"`
+		RequestID string `json:"requestId"`
+		SASCode   string `json:"sasCode"`
+		PollNonce string `json:"pollNonce"`
+	}
+	if err := json.Unmarshal(lanRec.Body.Bytes(), &pendingResp); err != nil {
+		t.Fatalf("decode lan-join pending response: %v", err)
+	}
+	if pendingResp.Status != "pending" || pendingResp.RequestID == "" || len(pendingResp.SASCode) != 6 || len(pendingResp.PollNonce) != 64 {
+		t.Fatalf("unexpected lan-join pending response: %+v", pendingResp)
+	}
+
+	// 3. Host approves (triggers mandatory host OS owner auth hook).
+	approveRec := doJSON(t, hostH, http.MethodPost, "/api/mesh/join-requests/"+pendingResp.RequestID+"/approve", nil)
+	if approveRec.Code != http.StatusOK {
+		t.Fatalf("approve lan-join status = %d, body = %s", approveRec.Code, approveRec.Body.String())
+	}
+
+	// 4. Client polls with X-Pebble-Join-Nonce and receives sessionToken.
+	pollReq := httptest.NewRequest(http.MethodGet, "/api/mesh/join-requests/"+pendingResp.RequestID, nil)
+	pollReq.RemoteAddr = lanRemote
+	pollReq.Header.Set("X-Pebble-Join-Nonce", pendingResp.PollNonce)
+	pollRec := httptest.NewRecorder()
+	h.ServeHTTP(pollRec, pollReq)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("poll approved lan-join status = %d, body = %s", pollRec.Code, pollRec.Body.String())
+	}
+	var approvedResp struct {
+		Status    string `json:"status"`
+		Bootstrap struct {
+			SessionToken string `json:"sessionToken"`
+		} `json:"bootstrap"`
+	}
+	if err := json.Unmarshal(pollRec.Body.Bytes(), &approvedResp); err != nil {
+		t.Fatalf("decode approved lan-join response: %v", err)
+	}
+	if approvedResp.Status != "approved" || approvedResp.Bootstrap.SessionToken == "" {
+		t.Fatalf("expected approved bootstrap with sessionToken, got %+v", approvedResp)
+	}
+
+	// 5. Issued sessionToken authenticates /api/info.
+	infoRec := doRemoteJSON(t, h, http.MethodGet, "/api/info", lanRemote, approvedResp.Bootstrap.SessionToken, nil)
+	if infoRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/info with LAN-paired token status = %d, want 200", infoRec.Code)
+	}
+}

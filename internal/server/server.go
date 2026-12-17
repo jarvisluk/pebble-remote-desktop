@@ -414,6 +414,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/mesh/invites", s.handleMeshInvitesList)
 	s.mux.HandleFunc("DELETE /api/mesh/invites/{id}", s.handleMeshInviteDelete)
 	s.mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
+	s.mux.HandleFunc("POST /api/mesh/lan-join", s.handleMeshLANJoin)
 	s.mux.HandleFunc("GET /api/mesh/join-requests", s.handleMeshJoinRequestsList)
 	s.mux.HandleFunc("GET /api/mesh/join-requests/{id}", s.handleMeshJoinRequestPoll)
 	s.mux.HandleFunc("POST /api/mesh/join-requests/{id}/approve", s.handleMeshJoinRequestApprove)

@@ -69,6 +69,40 @@ struct MeshInvite: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+struct PendingHostJoinRequest: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var deviceName: String
+    var os: String
+    var arch: String
+    var remoteAddr: String
+    var sasCode: String
+    var status: String
+    var expiresAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id = "requestId"
+        case deviceName
+        case os
+        case arch
+        case remoteAddr
+        case sasCode
+        case status
+        case expiresAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? "New Device"
+        os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
+        arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+        remoteAddr = try c.decodeIfPresent(String.self, forKey: .remoteAddr) ?? ""
+        sasCode = try c.decodeIfPresent(String.self, forKey: .sasCode) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
+    }
+}
+
 struct MeshPeer: Codable, Identifiable, Hashable, Sendable {
     var id: String
     var peerId: String

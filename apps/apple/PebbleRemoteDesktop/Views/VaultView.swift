@@ -295,7 +295,7 @@ struct VaultView: View {
         Group {
             if client.vaultItems.isEmpty {
                 ContentUnavailableView {
-                    Label("Vault is Empty", systemImage: "lock.shield")
+                    Label("Vault is Empty", systemImage: "key.horizontal")
                 } description: {
                     Text("Secrets remain encrypted on the host and never touch the clipboard.")
                 } actions: {
