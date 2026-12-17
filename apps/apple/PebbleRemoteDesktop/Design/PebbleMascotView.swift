@@ -12,38 +12,120 @@ enum PebbleMascotMood: String, CaseIterable, Sendable {
     case error
 }
 
-/// Generates a fresh per-launch session salt so every Pebble in the UI has its own
-/// distinct organic silhouette and refreshes cleanly on each app launch without mid-session flicker.
+/// Exact canonical App Icon Pebble geometry (`scripts/generate-icons.swift` `PebbleSpec`).
+/// Used for the primary brand Pebble across opening/onboarding screens, brand headers, and status states
+/// so the main Pebble always matches the App Icon silhouette across launches.
+private enum PebbleCanonicalIconSpec {
+    static let n = 4
+    static let circ = 49.0
+    static let rot0 = Double.pi / 4.0
+    static let sx = 1.02
+    static let corner = 0.40
+    static let asym = 0.35
+    static let verts: [(s: Double, d: Double)] = [
+        (0.97, -0.04),
+        (1.06,  0.05),
+        (0.94, -0.03),
+        (1.03,  0.04),
+    ]
+    static let bodyRotDeg = -8.0
+    static let eyeW = 5.0
+    static let eyeH = 9.5
+    static let eyeGap = 19.0
+    static let eyeEx = 54.5
+    static let eyeEy = 46.0
+    static let eyeLeanDeg = -14.0
+
+    static let outline: [PebblePoint] = {
+        var pts: [PebblePoint] = []
+        pts.reserveCapacity(n)
+        for i in 0..<n {
+            let v = verts[i]
+            let a = rot0 + (Double(i) / Double(n)) * .pi * 2.0 + v.d * asym * 0.5
+            let rr = circ * (1.0 + (v.s - 1.0) * asym)
+            pts.append(PebblePoint(x: cos(a) * rr * sx, y: (sin(a) * rr) / sx))
+        }
+        let minX = pts.map(\.x).min() ?? 0
+        let maxX = pts.map(\.x).max() ?? 0
+        let minY = pts.map(\.y).min() ?? 0
+        let maxY = pts.map(\.y).max() ?? 0
+        let cx = (minX + maxX) / 2.0
+        let cy = (minY + maxY) / 2.0
+        return pts.map { PebblePoint(x: $0.x - cx, y: $0.y - cy) }
+    }()
+
+    static let params = PebbleParams(
+        n: n,
+        outline: outline,
+        corner: corner,
+        tilt: bodyRotDeg / 57.3,
+        side: 1.0,
+        breath: 0.65,
+        blinkEvery: 4.2,
+        blinkOff: 0.0,
+        lookEvery: 3.2,
+        lookOff: 0.0,
+        lookSeed: pebbleHash("prd:canonical#l"),
+        bob: 0.0
+    )
+
+    static let idleFrame: PebbleFrame = {
+        let shifted = outline.map { PebblePoint(x: 50.0 + $0.x, y: 50.0 + $0.y) }
+        let count = shifted.count
+        let corners: [PebbleCorner] = (0..<count).map { i in
+            let p = shifted[i]
+            let prev = shifted[(i - 1 + count) % count]
+            let next = shifted[(i + 1) % count]
+            return PebbleCorner(
+                ax: p.x + (prev.x - p.x) * corner,
+                ay: p.y + (prev.y - p.y) * corner,
+                vx: p.x,
+                vy: p.y,
+                bx: p.x + (next.x - p.x) * corner,
+                by: p.y + (next.y - p.y) * corner
+            )
+        }
+        let rx = min(eyeW, eyeH)
+        let leftCx = eyeEx - eyeGap / 2.0
+        let rightCx = eyeEx + eyeGap / 2.0
+        let eyes = [
+            PebbleEye(x: leftCx - eyeW, y: eyeEy - eyeH, width: eyeW * 2, height: eyeH * 2, rx: rx, cx: leftCx, cy: eyeEy, lean: eyeLeanDeg),
+            PebbleEye(x: rightCx - eyeW, y: eyeEy - eyeH, width: eyeW * 2, height: eyeH * 2, rx: rx, cx: rightCx, cy: eyeEy, lean: eyeLeanDeg),
+        ]
+        return PebbleFrame(corners: corners, bodyRotDeg: bodyRotDeg, eyes: eyes)
+    }()
+}
+
+/// Generates a fresh per-launch session salt for secondary/playful Pebble companions (when an explicit `seed` slot is provided).
 private enum PebbleLaunchSeeds {
     static let sessionToken: String = String(UUID().uuidString.prefix(8)).lowercased()
-    private static let lock = NSLock()
-    private static var counter: Int = 0
 
-    static func resolve(slot: String?) -> String {
-        if let slot, !slot.isEmpty {
-            return "prd:\(sessionToken):\(slot)"
-        }
-        lock.lock()
-        counter += 1
-        let next = counter
-        lock.unlock()
-        return "prd:\(sessionToken):auto-\(next)"
+    static func resolve(slot: String) -> String {
+        "prd:\(sessionToken):\(slot)"
     }
 }
 
 /// Native SwiftUI renderer for Pebble's Living Soft-Stone character backed by `PebbleDesktopKit.PebbleCore`.
+/// Defaults to the canonical App Icon Pebble (`seed == nil`); pass a non-empty `seed` for playful secondary Pebbles.
 struct PebbleMascotView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let size: CGFloat
     let mood: PebbleMascotMood
-    @State private var resolvedSeed: String
+    private let isCanonical: Bool
+    private let resolvedSeed: String?
     @State private var startTime = Date()
 
     init(size: CGFloat = 44, mood: PebbleMascotMood = .idle, seed: String? = nil) {
         self.size = size
         self.mood = mood
-        _resolvedSeed = State(initialValue: PebbleLaunchSeeds.resolve(slot: seed))
+        if let seed, !seed.isEmpty {
+            self.isCanonical = false
+            self.resolvedSeed = PebbleLaunchSeeds.resolve(slot: seed)
+        } else {
+            self.isCanonical = true
+            self.resolvedSeed = nil
+        }
     }
 
     private var coreMood: PebbleMood? {
@@ -101,7 +183,7 @@ struct PebbleMascotView: View {
     }
 
     var body: some View {
-        let params = pebbleParams(resolvedSeed)
+        let params = isCanonical ? PebbleCanonicalIconSpec.params : pebbleParams(resolvedSeed ?? "prd")
         let shouldAnimate = !reduceMotion && mood != .idle
 
         ZStack {
@@ -142,7 +224,9 @@ struct PebbleMascotView: View {
 
     private func drawPebbleBody(in ctx: inout GraphicsContext, size sz: CGSize, params: PebbleParams, t: Double) {
         let k = min(sz.width, sz.height) / 100.0
-        let frame = pebbleFrame(params, t: t, busy: mood != .idle, mood: coreMood)
+        let frame = (isCanonical && mood == .idle && t == 0.0)
+            ? PebbleCanonicalIconSpec.idleFrame
+            : pebbleFrame(params, t: t, busy: mood != .idle, mood: coreMood)
         let scale = CGAffineTransform(scaleX: k, y: k)
         let bodyPath = Path(pebblePath(frame.corners, transform: scale))
 

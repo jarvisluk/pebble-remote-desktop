@@ -35,6 +35,7 @@ import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.delay
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -50,14 +51,88 @@ enum class PebbleMascotMood {
 
 private data class PebblePressFX(val sx: Double, val sy: Double, val dy: Double, val eye: Double)
 
+private object PebbleCanonicalIconSpec {
+    private const val N = 4
+    private const val CIRC = 49.0
+    private const val ROT0 = PI / 4.0
+    private const val SX = 1.02
+    private const val CORNER = 0.40
+    private const val ASYM = 0.35
+    private val VERTS = listOf(
+        0.97 to -0.04,
+        1.06 to 0.05,
+        0.94 to -0.03,
+        1.03 to 0.04,
+    )
+    private const val BODY_ROT_DEG = -8.0
+    private const val EYE_W = 5.0
+    private const val EYE_H = 9.5
+    private const val EYE_GAP = 19.0
+    private const val EYE_EX = 54.5
+    private const val EYE_EY = 46.0
+    private const val EYE_LEAN_DEG = -14.0
+
+    val outline: List<DoubleArray> = run {
+        val raw = VERTS.mapIndexed { i, (s, d) ->
+            val a = ROT0 + (i.toDouble() / N) * PI * 2.0 + d * ASYM * 0.5
+            val rr = CIRC * (1.0 + (s - 1.0) * ASYM)
+            doubleArrayOf(cos(a) * rr * SX, (sin(a) * rr) / SX)
+        }
+        val minX = raw.minOf { it[0] }
+        val maxX = raw.maxOf { it[0] }
+        val minY = raw.minOf { it[1] }
+        val maxY = raw.maxOf { it[1] }
+        val cx = (minX + maxX) / 2.0
+        val cy = (minY + maxY) / 2.0
+        raw.map { doubleArrayOf(it[0] - cx, it[1] - cy) }
+    }
+
+    val params: PebbleParams = PebbleParams(
+        n = N,
+        outline = outline,
+        corner = CORNER,
+        tilt = BODY_ROT_DEG / 57.3,
+        side = 1.0,
+        breath = 0.65,
+        blinkEvery = 4.2,
+        blinkOff = 0.0,
+        lookEvery = 3.2,
+        lookOff = 0.0,
+        lookSeed = pebbleHash("prd:canonical#l"),
+        bob = 0.0,
+    )
+
+    val idleFrame: PebbleFrame = run {
+        val shifted = outline.map { doubleArrayOf(50.0 + it[0], 50.0 + it[1]) }
+        val count = shifted.size
+        val corners = List(count) { i ->
+            val p = shifted[i]
+            val prev = shifted[(i - 1 + count) % count]
+            val next = shifted[(i + 1) % count]
+            doubleArrayOf(
+                p[0] + (prev[0] - p[0]) * CORNER,
+                p[1] + (prev[1] - p[1]) * CORNER,
+                p[0],
+                p[1],
+                p[0] + (next[0] - p[0]) * CORNER,
+                p[1] + (next[1] - p[1]) * CORNER,
+            )
+        }
+        val rx = min(EYE_W, EYE_H)
+        val leftCx = EYE_EX - EYE_GAP / 2.0
+        val rightCx = EYE_EX + EYE_GAP / 2.0
+        val eyes = listOf(
+            PebbleEye(leftCx - EYE_W, EYE_EY - EYE_H, EYE_W * 2, EYE_H * 2, rx, leftCx, EYE_EY, EYE_LEAN_DEG),
+            PebbleEye(rightCx - EYE_W, EYE_EY - EYE_H, EYE_W * 2, EYE_H * 2, rx, rightCx, EYE_EY, EYE_LEAN_DEG),
+        )
+        PebbleFrame(corners = corners, bodyRotDeg = BODY_ROT_DEG, eyes = eyes)
+    }
+}
+
 private object PebbleLaunchSeeds {
     val sessionToken: String = java.util.UUID.randomUUID().toString().take(8)
-    private val counter = java.util.concurrent.atomic.AtomicInteger(0)
 
-    fun resolve(slot: String?): String {
-        val suffix = if (!slot.isNullOrBlank()) slot else "auto-${counter.incrementAndGet()}"
-        return "prd:$sessionToken:$suffix"
-    }
+    fun resolve(slot: String): String = "prd:$sessionToken:$slot"
 }
 
 private fun PebbleMascotMood.toCoreMood(): String = when (this) {
@@ -114,8 +189,14 @@ fun PebbleMascot(
     val p = LocalPalette.current
     val isStarted = LocalIsLifecycleStarted.current
     val reduceMotion = LocalReduceMotion.current
-    val resolvedSeed = remember(seed) { PebbleLaunchSeeds.resolve(seed) }
-    val params = remember(resolvedSeed) { pebbleParams(resolvedSeed) }
+    val isCanonical = seed.isNullOrBlank()
+    val params = remember(seed) {
+        if (isCanonical) {
+            PebbleCanonicalIconSpec.params
+        } else {
+            pebbleParams(PebbleLaunchSeeds.resolve(seed!!))
+        }
+    }
     val bodyPath = remember { Path() }
 
     var startNanos by remember { mutableLongStateOf(0L) }
@@ -219,7 +300,11 @@ fun PebbleMascot(
             val k = min(this.size.width, this.size.height) / 100f
             val gaze = if (fx != null) PebbleGaze(eye = fx.eye) else PebbleGaze()
             val drawBodyAndEyes: DrawScope.() -> Unit = {
-                val frame = pebbleFrame(params, t = t, busy = isWorking, gaze = gaze, mood = coreMood)
+                val frame = if (isCanonical && !isWorking && fx == null && t == 0.0) {
+                    PebbleCanonicalIconSpec.idleFrame
+                } else {
+                    pebbleFrame(params, t = t, busy = isWorking, gaze = gaze, mood = coreMood)
+                }
                 bodyPath.setPebbleOutline(frame.corners, k)
                 rotate(degrees = frame.bodyRotDeg.toFloat(), pivot = Offset(50f * k, 50f * k)) {
                     drawPath(bodyPath, color = bodyColor)
