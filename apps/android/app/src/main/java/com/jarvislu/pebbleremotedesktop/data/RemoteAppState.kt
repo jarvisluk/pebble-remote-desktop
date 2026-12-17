@@ -206,6 +206,8 @@ class RemoteAppState(
         private set
     var isJoiningMesh by mutableStateOf(false)
         private set
+    var pendingPairingSasCode by mutableStateOf<String?>(null)
+        private set
     var meshJoinError by mutableStateOf<String?>(null)
         private set
     var lastBootstrap by mutableStateOf<MeshJoinBootstrap?>(null)
@@ -1147,9 +1149,15 @@ class RemoteAppState(
         }
         scope.launch {
             isJoiningMesh = true
+            pendingPairingSasCode = null
             meshJoinError = null
             try {
-                val bootstrap = client.joinViaPairingUri(parsed.rawUri)
+                val bootstrap = client.joinViaPairingUri(
+                    uri = parsed.rawUri,
+                    onPendingApproval = { sasCode, _ ->
+                        pendingPairingSasCode = sasCode.trim().ifBlank { null }
+                    },
+                )
                 lastBootstrap = bootstrap
                 val targetHost = bootstrap.hostUrl.ifBlank { parsed.hostUrl }
                 val inviterLabel = bootstrap.inviterName.ifBlank { parsed.hostname.ifBlank { hostDisplayLabel(targetHost) } }
@@ -1170,6 +1178,7 @@ class RemoteAppState(
                 meshJoinError = e.message ?: "扫码组网失败，请检查网络或邀请有效期"
                 showToast("组网失败: ${meshJoinError}")
             } finally {
+                pendingPairingSasCode = null
                 isJoiningMesh = false
             }
         }

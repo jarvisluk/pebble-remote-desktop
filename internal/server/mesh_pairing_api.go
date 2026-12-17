@@ -159,7 +159,7 @@ type meshPairingStore struct {
 	tokenHashIndex map[string]string
 	peerIDIndex    map[string]string
 	enforcedTokens atomic.Int64
-	persistedEmpty bool
+	persistedEmpty atomic.Bool
 	dirEnsured     bool
 	tmpSeq         atomic.Uint64
 
@@ -230,7 +230,7 @@ func (st *meshPairingStore) putPeerLocked(p *MeshPeer) {
 	if p.PeerID != "" {
 		st.peerIDIndex[p.PeerID] = p.ID
 	}
-	st.persistedEmpty = false
+	st.persistedEmpty.Store(false)
 }
 
 func (st *meshPairingStore) deletePeerLocked(id string) *MeshPeer {
@@ -296,13 +296,13 @@ func (st *meshPairingStore) peersFilePath() string {
 func (st *meshPairingStore) loadPeersBestEffort() {
 	path := st.peersFilePath()
 	if path == "" {
-		st.persistedEmpty = true
+		st.persistedEmpty.Store(true)
 		return
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			st.persistedEmpty = true
+			st.persistedEmpty.Store(true)
 		}
 		return
 	}
@@ -322,7 +322,7 @@ func (st *meshPairingStore) loadPeersBestEffort() {
 		}
 	}
 	st.rebuildTokenIndexLocked()
-	st.persistedEmpty = len(st.peers) == 0
+	st.persistedEmpty.Store(len(st.peers) == 0)
 }
 
 func appendJSONString(b []byte, s string) []byte {
@@ -433,14 +433,14 @@ func (st *meshPairingStore) writePeersFile(peers []MeshPeer) error {
 		return nil
 	}
 	if len(peers) == 0 {
-		if st.persistedEmpty {
+		if st.persistedEmpty.Load() {
 			return nil
 		}
 		err := os.Remove(path)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		st.persistedEmpty = true
+		st.persistedEmpty.Store(true)
 		return nil
 	}
 
@@ -491,7 +491,7 @@ func (st *meshPairingStore) writePeersFile(peers []MeshPeer) error {
 		return err
 	}
 	cleanup = false
-	st.persistedEmpty = false
+	st.persistedEmpty.Store(false)
 	return nil
 }
 
@@ -1791,10 +1791,10 @@ func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
 	s.meshPairing.mu.Lock()
 	clearedPeers = len(s.meshPairing.peers)
 	clearedInvites = len(s.meshPairing.invites)
-	if clearedPeers > 0 || clearedInvites > 0 || !s.meshPairing.persistedEmpty {
+	if clearedPeers > 0 || clearedInvites > 0 || !s.meshPairing.persistedEmpty.Load() {
 		prevPeers := s.meshPairing.peers
 		prevInvites := s.meshPairing.invites
-		prevPersistedEmpty := s.meshPairing.persistedEmpty
+		prevPersistedEmpty := s.meshPairing.persistedEmpty.Load()
 
 		if clearedPeers > 0 {
 			s.meshPairing.peers = make(map[string]*MeshPeer)
@@ -1810,7 +1810,7 @@ func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
 		if err := s.meshPairing.persistPeersLocked(); err != nil {
 			s.meshPairing.peers = prevPeers
 			s.meshPairing.invites = prevInvites
-			s.meshPairing.persistedEmpty = prevPersistedEmpty
+			s.meshPairing.persistedEmpty.Store(prevPersistedEmpty)
 			s.meshPairing.rebuildIndexesLocked()
 			for id, p := range prevPeers {
 				s.meshPairing.peerIDs[id] = struct{}{}

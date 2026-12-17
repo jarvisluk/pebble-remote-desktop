@@ -72,6 +72,7 @@ final class RemoteClient: ObservableObject {
     @Published var peerThumbnails: [String: Data] = [:]
     @Published var reachableHostURLs: Set<String> = []
     @Published var pairingStatusMessage: String?
+    @Published var pendingPairingSASCode: String?
 
     // Settings, Diagnostics & Local iOS Preferences
     @Published var remoteSettings: RemoteSettings
@@ -824,6 +825,9 @@ final class RemoteClient: ObservableObject {
         // Never attach Authorization header on unauthenticated /api/mesh/join.
         req.httpBody = try JSONEncoder().encode(payload)
 
+        pendingPairingSASCode = nil
+        defer { pendingPairingSASCode = nil }
+
         let initial: JoinOrPollResponse = try await executeRequest(req)
         let bootstrap: MeshJoinBootstrap
         if initial.status?.lowercased() == "pending",
@@ -832,9 +836,10 @@ final class RemoteClient: ObservableObject {
                 throw RemoteClientError.invalidResponse
             }
             if let sas = initial.sasCode, !sas.isEmpty {
-                pairingStatusMessage = "Confirm on host (code: \(sas))"
+                pendingPairingSASCode = sas
+                pairingStatusMessage = "Confirm on computer (code: \(sas))"
             } else {
-                pairingStatusMessage = "Waiting for host approval..."
+                pairingStatusMessage = "Waiting for approval..."
             }
             bootstrap = try await pollJoinRequestApproval(
                 hostBaseURL: targetBase,
