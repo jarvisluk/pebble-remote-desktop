@@ -237,6 +237,9 @@ func TestPebbleKitDeduplication(t *testing.T) {
 		{"CGRequestScreenCaptureAccess", "macOS Screen Recording prompts must be imported from pebble-kit/desktop"},
 		{"AXIsProcessTrustedWithOptions", "macOS Accessibility checks must be imported from pebble-kit/desktop"},
 		{"CGWindowListCreateImage", "macOS screen capture must be imported from pebble-kit/desktop"},
+		{"SCStream", "ScreenCaptureKit capture must be imported from pebble-kit/desktop"},
+		{"VTCompressionSession", "VideoToolbox hardware encoding must be imported from pebble-kit/desktop"},
+		{"/usr/sbin/screencapture", "macOS still-frame fallback must reuse pebble-kit/desktop (zero-fork SCK JPEG first)"},
 	}
 	var violations []string
 	err := filepath.WalkDir(internalDir, func(path string, d os.DirEntry, walkErr error) error {

@@ -7,7 +7,7 @@
 - **Apple 三端单源原生（`apps/apple/`）**：iOS、iPadOS、macOS 共享同一套 SwiftUI 代码库（`PebbleDesktopKit` + `PebbleRemoteDesktop`），**业务视图零 `#if os(...)` 分支**，仅按 `horizontalSizeClass` / 视口宽度适配布局；平台差异严格隔离在 `Core/` 或 `Design/` 适配原语层。macOS 主应用通过 `make app` 构建真正原生 `PebbleRemoteDesktop.app` 并内嵌 Go sidecar 二进制，禁止退回 bash 浏览器启动器。原生端规范见 [`docs/rules/native-clients.md`](docs/rules/native-clients.md)。
 - **Android 原生（`apps/android/`）**：Jetpack Compose + Material 3，与 Apple 端共享同构信息架构与状态机（详见 [`docs/rules/native-clients.md`](docs/rules/native-clients.md)）。
 - **Windows / Linux 桌面与浏览器端（`cmd/pebble-remote-desktop-wails/` + `web/`）**：采用 Wails v3 轻壳包裹 `web/` 前端（Vite + React 19 + TypeScript + 四层 CSS + WebCodecs 硬件解码），不再为 Windows/Linux 维护独立重型桌面 UI。
-- **核心能力上游单源（`../pebble-kit`）**：桌面采集、V2 视频流、输入控制、macOS 录屏与辅助功能授权（`pebble-kit/desktop/permissions_darwin.go`）、Mesh 与 Vault 协议统一由 `pebble-kit` 提供，禁止在 `internal/server/` 或客户端重复造轮子；`--link-pebble` 桥接本机 Pebble `host-daemon` 时不维护孤岛状态。
+- **核心能力上游单源（`../pebble-kit`）**：桌面采集、零 fork 静帧回退、V2 视频流、输入控制、macOS 录屏与辅助功能授权（`pebble-kit/desktop/permissions_darwin.go`）、Mesh 与 Vault 协议统一由 `pebble-kit` 提供，禁止在 `internal/` 或客户端重复造轮子（`make check-arch` 中的 `TestPebbleKitDeduplication` 静态拦截 `SCStream`、`VTCompressionSession`、`/usr/sbin/screencapture` 与 TCC API 重复实现）；`--link-pebble` 桥接本机 Pebble `host-daemon` 时不维护孤岛状态。
 - **四处单一事实源（SSOT）**：
   - **版本**：根目录 `version.json`（通过 `scripts/version.py` 同步多端，Bundle ID 统一 `com.jarvislu.pebble-remote-desktop`，发版规范见 [`docs/rules/release-and-versioning.md`](docs/rules/release-and-versioning.md)，本地开发与发布自检见 [`docs/rules/local-dev-and-release.md`](docs/rules/local-dev-and-release.md)）。
   - **双语词典**：根目录 `i18n/en.json` 与 `i18n/zh-CN.json`（经 `scripts/sync_i18n.py` 校验/同步）；Go 后端（`cmd/`、`internal/`）禁止硬编码面向用户的中文文案，统一输出规范英文与结构化错误 `code`。
