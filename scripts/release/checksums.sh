@@ -34,6 +34,11 @@ fi
     echo "ERROR: no release artifacts found in $DIR" >&2
     exit 1
   fi
+  dupes="$(printf '%s\n' "${files[@]}" | tr '[:upper:]' '[:lower:]' | sort | uniq -d)"
+  if [ -n "$dupes" ]; then
+    echo "ERROR: case-insensitive filename collision in $DIR: $dupes" >&2
+    exit 1
+  fi
   "${HASH_CMD[@]}" "${files[@]}" > SHA256SUMS.txt
 )
 echo "Generated $DIR/SHA256SUMS.txt"

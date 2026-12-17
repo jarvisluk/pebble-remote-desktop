@@ -173,14 +173,16 @@ func TestWailsDesktopShellLayout(t *testing.T) {
 	root := repoRoot(t)
 	wailsFiles := []string{
 		"cmd/pebble-remote-desktop-wails/main.go",
-		"cmd/pebble-remote-desktop-wails/window_darwin.go",
-		"cmd/pebble-remote-desktop-wails/window_other.go",
+		"cmd/pebble-remote-desktop-wails/autostart.go",
 	}
 	for _, rel := range wailsFiles {
 		info, err := os.Stat(filepath.Join(root, rel))
 		if err != nil || info.IsDir() {
 			t.Errorf("missing Wails desktop shell file: %s", rel)
 		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, "cmd/pebble-remote-desktop-wails/autostart.go")); err != nil || !strings.Contains(string(raw), "github.com/jarvisluk/pebble-kit/wailskit") {
+		t.Errorf("cmd/pebble-remote-desktop-wails/autostart.go must delegate to pebble-kit/wailskit")
 	}
 }
 

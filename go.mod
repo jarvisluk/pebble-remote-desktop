@@ -4,9 +4,8 @@ go 1.27.1
 
 require (
 	github.com/coder/websocket v1.8.15
-	github.com/jarvisluk/pebble-kit v0.0.0-20261217162656-6b7c1e1e5f72
+	github.com/jarvisluk/pebble-kit v0.0.0-20261218011141-abe96f480d07
 	github.com/wailsapp/wails/v3 v3.1.0
-	golang.org/x/sys v0.49.0
 )
 
 require (
@@ -21,5 +20,8 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
 	golang.org/x/net v0.60.0 // indirect
+	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/term v0.46.0 // indirect
 )
+
+replace github.com/jarvisluk/pebble-kit => ../pebble-kit
