@@ -14,6 +14,11 @@ val versionProps = Properties().apply {
 }
 val appVersionName = versionProps.getProperty("VERSION_NAME", "1.0.0").trim()
 val appVersionCode = versionProps.getProperty("VERSION_CODE", "1").trim().toIntOrNull() ?: 1
+val requestedAbis = providers.gradleProperty("pebbleAbis").orNull
+    ?.split(",")
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    ?: emptyList()
 
 android {
     namespace = "com.jarvislu.pebbleremotedesktop"
@@ -29,12 +34,17 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
+        if (requestedAbis.isNotEmpty()) {
+            ndk {
+                abiFilters += requestedAbis
+            }
+        }
     }
 
-    val keystorePath = System.getenv("PEBBLE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
-    val keystorePassword = System.getenv("PEBBLE_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
-    val keyAliasName = System.getenv("PEBBLE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
-    val keyPasswordVal = System.getenv("PEBBLE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    val keystorePath = providers.environmentVariable("PEBBLE_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
+    val keystorePassword = providers.environmentVariable("PEBBLE_KEYSTORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+    val keyAliasName = providers.environmentVariable("PEBBLE_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
+    val keyPasswordVal = providers.environmentVariable("PEBBLE_KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() }
     val hasReleaseSigning = keystorePath != null && keystorePassword != null && keyAliasName != null && keyPasswordVal != null
 
     signingConfigs {
@@ -56,6 +66,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("fastRelease") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            ndk {
+                abiFilters.clear()
+                abiFilters += listOf("arm64-v8a")
+            }
         }
     }
 
