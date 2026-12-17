@@ -79,6 +79,37 @@ func TestDiscoverLocalPebble(t *testing.T) {
 	}
 }
 
+func TestDiscoverLocalPebbleMacOSAppSupport(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "Library", "Application Support", "Pebble", "state")
+	vaultDir := filepath.Join(stateDir, "vault")
+	cfgDir := filepath.Join(home, "Library", "Application Support", "Pebble", "config")
+	if err := os.MkdirAll(vaultDir, 0o700); err != nil {
+		t.Fatalf("mkdir vault: %v", err)
+	}
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatalf("mkdir config: %v", err)
+	}
+	if _, err := mesh.LoadOrCreateIdentity(stateDir); err != nil {
+		t.Fatalf("create identity: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(`{"http":{"apiToken":"pbl_test_local_tok"}}`), 0o600); err != nil {
+		t.Fatalf("write bots.json: %v", err)
+	}
+
+	found := DiscoverLocalPebble(home)
+	if !found.Detected || !found.HasMeshIdentity || !found.HasBotHubVaultDir {
+		t.Fatalf("expected macOS Pebble App Support discovery, got %+v", found)
+	}
+	if found.PreferredStateDir != stateDir {
+		t.Fatalf("expected PreferredStateDir=%q, got %q", stateDir, found.PreferredStateDir)
+	}
+	t.Setenv("PEBBLE_API_TOKEN", "")
+	if tok := DiscoverPebbleAPIToken(home); tok != "pbl_test_local_tok" {
+		t.Fatalf("expected DiscoverPebbleAPIToken to find macOS Pebble token, got %q", tok)
+	}
+}
+
 func TestSharedIdentityPathAndLoad(t *testing.T) {
 	dataDir := t.TempDir()
 	sharedDir := t.TempDir()

@@ -9,8 +9,11 @@ import SwiftUI
 final class MacDaemonManager: ObservableObject {
     static let shared = MacDaemonManager()
 
+    private static let linkPebbleKey = "pebble.remoteDesktop.mac.linkPebble"
+
     @Published private(set) var isRunning: Bool = false
     @Published private(set) var isManagedProcess: Bool = false
+    @Published private(set) var isLinkedToPebble: Bool = UserDefaults.standard.bool(forKey: linkPebbleKey)
     @Published private(set) var binaryPath: String? = nil
     @Published private(set) var listenAddress: String = "http://127.0.0.1:7890"
     @Published private(set) var statusText: String = "Stopped"
@@ -100,7 +103,11 @@ final class MacDaemonManager: ObservableObject {
     private func spawnProcess(binaryPath bin: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: bin)
-        proc.arguments = ["--listen", "127.0.0.1:7890"]
+        var args = ["--addr", "127.0.0.1:7890"]
+        if isLinkedToPebble {
+            args.append("--link-pebble")
+        }
+        proc.arguments = args
         proc.environment = ProcessInfo.processInfo.environment
 
         let logHandle = Self.openLogHandle()
@@ -161,6 +168,12 @@ final class MacDaemonManager: ObservableObject {
         startIfNeeded()
     }
 
+    func enablePebbleLinkAndRestart() {
+        isLinkedToPebble = true
+        UserDefaults.standard.set(true, forKey: Self.linkPebbleKey)
+        restart()
+    }
+
     func probeLocalHealth() async -> Bool {
         guard let url = URL(string: "\(listenAddress)/api/info") else { return false }
         var req = URLRequest(url: url)
@@ -190,6 +203,103 @@ final class MacDaemonManager: ObservableObject {
             fh.seekToEndOfFile()
             return fh
         }
+        return nil
+    }
+}
+
+/// Detects an existing same-machine, same-user Pebble (bot-hub) Mesh installation or running loopback daemon.
+enum MacLocalPebbleDetector {
+    private struct BotHubConfigPartial: Decodable {
+        struct HTTPConfig: Decodable { var apiToken: String? }
+        struct NodeConfig: Decodable { var name: String? }
+        var http: HTTPConfig?
+        var node: NodeConfig?
+    }
+
+    private struct MeshStatusResponse: Decodable {
+        var enabled: Bool?
+        var peerId: String?
+        var connectedPeers: [String]?
+    }
+
+    static func detect() async -> LocalSiblingMeshInfo? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+
+        let configCandidates = [
+            "\(home)/Library/Application Support/Pebble/config/bots.json",
+            "\(home)/Library/Application Support/bot-hub/config/bots.json",
+            "\(home)/.config/Pebble/config/bots.json",
+            "\(home)/.config/bot-hub/config/bots.json"
+        ]
+        var apiToken = ProcessInfo.processInfo.environment["PEBBLE_API_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var configuredNodeName = ""
+        for path in configCandidates {
+            guard let data = fm.contents(atPath: path),
+                  let cfg = try? JSONDecoder().decode(BotHubConfigPartial.self, from: data) else {
+                continue
+            }
+            if apiToken.isEmpty, let tok = cfg.http?.apiToken?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty {
+                apiToken = tok
+            }
+            if configuredNodeName.isEmpty, let n = cfg.node?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
+                configuredNodeName = n
+            }
+            if !apiToken.isEmpty && !configuredNodeName.isEmpty {
+                break
+            }
+        }
+        if apiToken.isEmpty,
+           let raw = try? String(contentsOfFile: "\(home)/.pebble/agent-vault.token", encoding: .utf8) {
+            apiToken = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let identityCandidates = [
+            "\(home)/Library/Application Support/Pebble/state/mesh-identity.json",
+            "\(home)/Library/Application Support/bot-hub/state/mesh-identity.json",
+            "\(home)/.pebble/mesh-identity.json",
+            "\(home)/codespace/bot-hub/state/mesh-identity.json"
+        ]
+        let hasLocalIdentity = identityCandidates.contains { fm.fileExists(atPath: $0) }
+        let fallbackHostName = configuredNodeName.isEmpty
+            ? (Host.current().localizedName ?? ProcessInfo.processInfo.hostName)
+            : configuredNodeName
+
+        // Strictly probe loopback 127.0.0.1:3789 only (same-machine trust boundary).
+        if let url = URL(string: "http://127.0.0.1:3789/api/mesh/status") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 1.2
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if !apiToken.isEmpty {
+                req.setValue("Bearer \(apiToken)", forHTTPHeaderField: "Authorization")
+            }
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let status = try? JSONDecoder().decode(MeshStatusResponse.self, from: data),
+               status.enabled == true {
+                let peerID = status.peerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let shortID = peerID.isEmpty ? nil : String(peerID.prefix(8))
+                return LocalSiblingMeshInfo(
+                    appName: "Pebble",
+                    nodeName: fallbackHostName,
+                    peerCount: status.connectedPeers?.count ?? 0,
+                    isRunning: true,
+                    peerIDShort: shortID
+                )
+            }
+        }
+
+        if hasLocalIdentity {
+            return LocalSiblingMeshInfo(
+                appName: "Pebble",
+                nodeName: fallbackHostName,
+                peerCount: 0,
+                isRunning: false,
+                peerIDShort: nil
+            )
+        }
+
         return nil
     }
 }
