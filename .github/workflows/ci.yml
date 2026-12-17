@@ -105,6 +105,18 @@ jobs:
           (cd web && npm ci && npm run build)
           node scripts/web-layout-audit.mjs
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Verify embedded Web UI assets in Go
+        env:
+          PEBBLE_REQUIRE_WEB_DIST: "1"
+        run: go test -race -count=1 ./ui
+
   verify-guards:
     needs: changes
     if: needs.changes.outputs.guards == 'true'

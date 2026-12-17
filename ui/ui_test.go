@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,9 @@ func TestEmbeddedDistAssets(t *testing.T) {
 		t.Fatalf("walk embedded dist: %v", err)
 	}
 	if !hasJS || !hasCSS {
+		if os.Getenv("PEBBLE_REQUIRE_WEB_DIST") != "1" {
+			t.Skipf("ui/dist built JS/CSS assets not present (hasJS=%v, hasCSS=%v); run 'make web' or set PEBBLE_REQUIRE_WEB_DIST=1", hasJS, hasCSS)
+		}
 		t.Fatalf("expected built JS and CSS assets in ui/dist (hasJS=%v, hasCSS=%v)", hasJS, hasCSS)
 	}
 }
