@@ -122,6 +122,7 @@ func TestDesktopV2RoutesVideoControlAudioAndFiles(t *testing.T) {
 	srv.mux = http.NewServeMux()
 	srv.registerRoutes()
 
+	defer srv.Close()
 	ts := httptest.NewServer(hostTestHandler(srv))
 	defer ts.Close()
 	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
@@ -718,6 +719,7 @@ func TestDesktopPermissionsNonDarwinPlatform(t *testing.T) {
 			}
 
 			// 7. Desktop V2 control hello reports "not_required" instead of "denied".
+			defer srvStandalone.Close()
 			ts := httptest.NewServer(hostTestHandler(srvStandalone))
 			defer ts.Close()
 			wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/desktop/control"
@@ -890,6 +892,7 @@ func TestDesktopProxyHopHeaderPreventsLoopback(t *testing.T) {
 	srv.mux = http.NewServeMux()
 	srv.registerRoutes()
 
+	defer srv.Close()
 	ts := httptest.NewServer(hostTestHandler(srv))
 	defer ts.Close()
 
@@ -1025,6 +1028,7 @@ func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
 		}),
 	})
 
+	defer linked.Close()
 	ts := httptest.NewServer(hostTestHandler(linked))
 	defer ts.Close()
 	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
@@ -1181,6 +1185,7 @@ func TestDesktopFrameSingleflightAndSWR(t *testing.T) {
 		NodeID:   "mac-mini",
 		Hostname: "mac-mini.local",
 	})
+	defer srv.Close()
 	srv.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
 		n := captures.Add(1)
 		time.Sleep(15 * time.Millisecond)

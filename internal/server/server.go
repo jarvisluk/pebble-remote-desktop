@@ -238,6 +238,12 @@ type Server struct {
 	frameCacheMu sync.RWMutex
 	frameCache   map[frameCacheKey]*cachedFrameEntry
 	frameFlight  flightGroup[[]byte]
+
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	bgMu        sync.RWMutex
+	closed      bool
+	bgWG        sync.WaitGroup
 }
 
 // New constructs a Server with all API routes and optional embedded static UI.
@@ -263,6 +269,8 @@ func New(cfg Config) *Server {
 	if dir := strings.TrimSpace(cfg.DataDir); dir != "" {
 		diagPath = filepath.Join(dir, "debug-logs.jsonl")
 	}
+
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 
 	s := &Server{
 		version:              version,
@@ -290,6 +298,8 @@ func New(cfg Config) *Server {
 		permissionsFn:        cfg.PermissionsFn,
 		displaysFn:           cfg.DisplaysFn,
 		mux:                  http.NewServeMux(),
+		closeCtx:             closeCtx,
+		closeCancel:          closeCancel,
 	}
 	v2Opts := v2.Options{
 		Engine:          s.desktop,
@@ -352,6 +362,33 @@ func New(cfg Config) *Server {
 // LocalSessionToken returns the per-process 256-bit loopback host session token.
 func (s *Server) LocalSessionToken() string {
 	return s.localSessionToken
+}
+
+func (s *Server) trackBG() bool {
+	s.bgMu.RLock()
+	if s.closed {
+		s.bgMu.RUnlock()
+		return false
+	}
+	s.bgWG.Add(1)
+	s.bgMu.RUnlock()
+	return true
+}
+
+// Close cancels active hijacked streams and background refresh tasks, then waits
+// for their cleanup (including diagnostic log flushes) to complete.
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	s.bgMu.Lock()
+	s.closed = true
+	s.bgMu.Unlock()
+	if s.closeCancel != nil {
+		s.closeCancel()
+	}
+	s.disconnectActiveStreams()
+	s.bgWG.Wait()
 }
 
 // Handler returns the root http.Handler wrapped with strict same-origin CORS, session token auth, and slow API telemetry.

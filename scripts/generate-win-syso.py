@@ -16,7 +16,7 @@ import argparse
 import io
 import struct
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageChops
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC_PNG = ROOT / "cmd/pebble-remote-desktop-wails/assets/app_icon.png"
@@ -73,6 +73,50 @@ def build_ico(frames: list[tuple[int, bytes]]) -> bytes:
         payload += png_bytes
         offset += len(png_bytes)
     return bytes(header + entries + payload)
+
+
+def parse_ico_frames(data: bytes) -> list[tuple[int, bytes]] | None:
+    """Parse PNG-encoded frames from an ICO container, returning None if malformed."""
+    if len(data) < 6:
+        return None
+    reserved, ico_type, count = struct.unpack_from("<HHH", data, 0)
+    if reserved != 0 or ico_type != 1 or count <= 0:
+        return None
+    dir_end = 6 + 16 * count
+    if len(data) < dir_end:
+        return None
+    frames: list[tuple[int, bytes]] = []
+    for i in range(count):
+        w, h, _colors, _res, _planes, _bpp, size, offset = struct.unpack_from(
+            "<BBBBHHII", data, 6 + 16 * i
+        )
+        if w != h or offset < dir_end or offset + size > len(data):
+            return None
+        sz = 256 if w == 0 else w
+        frames.append((sz, data[offset : offset + size]))
+    return frames
+
+
+def frames_match_source(committed: list[tuple[int, bytes]], expected: list[tuple[int, bytes]], max_channel_diff: int = 2) -> bool:
+    """Compare decoded RGBA pixels so cross-OS zlib/libpng compression differences do not cause false negatives."""
+    if len(committed) != len(expected):
+        return False
+    for (c_sz, c_png), (e_sz, e_png) in zip(committed, expected):
+        if c_sz != e_sz:
+            return False
+        if c_png == e_png:
+            continue
+        try:
+            c_img = Image.open(io.BytesIO(c_png)).convert("RGBA")
+            e_img = Image.open(io.BytesIO(e_png)).convert("RGBA")
+        except Exception:
+            return False
+        if c_img.size != (c_sz, c_sz) or e_img.size != (e_sz, e_sz):
+            return False
+        extrema = ImageChops.difference(c_img, e_img).getextrema()
+        if max(hi for _, hi in extrema) > max_channel_diff:
+            return False
+    return True
 
 
 def build_group_icon_data(frames: list[tuple[int, bytes]]) -> bytes:
@@ -283,11 +327,39 @@ def main() -> None:
 
     if args.check:
         mismatches = []
-        for path, want in expected.items():
+        if not WAILS_ICO.is_file():
+            mismatches.append(f"missing: {WAILS_ICO.relative_to(ROOT)}")
+            committed_ico = None
+            committed_frames = None
+        else:
+            committed_ico = WAILS_ICO.read_bytes()
+            committed_frames = parse_ico_frames(committed_ico)
+            if (
+                committed_frames is None
+                or build_ico(committed_frames) != committed_ico
+                or not frames_match_source(committed_frames, frames)
+            ):
+                mismatches.append(f"stale: {WAILS_ICO.relative_to(ROOT)}")
+
+        if not WEB_ICO.is_file():
+            mismatches.append(f"missing: {WEB_ICO.relative_to(ROOT)}")
+        elif committed_ico is None or WEB_ICO.read_bytes() != committed_ico:
+            mismatches.append(f"stale: {WEB_ICO.relative_to(ROOT)}")
+
+        if committed_frames is not None:
+            c_rsrc, c_relocs = build_rsrc_section(committed_frames)
+            want_amd64 = build_coff_syso(c_rsrc, c_relocs, IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB)
+            want_arm64 = build_coff_syso(c_rsrc, c_relocs, IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB)
+        else:
+            want_amd64 = syso_amd64_bytes
+            want_arm64 = syso_arm64_bytes
+
+        for path, want in ((SYSO_AMD64, want_amd64), (SYSO_ARM64, want_arm64)):
             if not path.is_file():
                 mismatches.append(f"missing: {path.relative_to(ROOT)}")
             elif path.read_bytes() != want:
                 mismatches.append(f"stale: {path.relative_to(ROOT)}")
+
         if mismatches:
             raise SystemExit(
                 "Windows ICO/.syso check failed:\n  "

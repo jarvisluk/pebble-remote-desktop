@@ -34,6 +34,7 @@ func TestWebSocketCSWSHCheckOrigin(t *testing.T) {
 			return []DisplayInfo{{ID: "main", Name: "Primary", Width: 1920, Height: 1080, Primary: true}}
 		},
 	})
+	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -393,6 +394,7 @@ func TestLiveSessionRevocationOnPeerDelete(t *testing.T) {
 		return []DisplayInfo{{ID: "main", Name: "Primary", Width: 1920, Height: 1080, Primary: true}}
 	}
 
+	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	hostH := hostTestHandler(srv)

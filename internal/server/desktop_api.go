@@ -275,6 +275,12 @@ func desktopStreamMode(upstreamPath string) string {
 }
 
 func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, upstreamPath string, requireAccessibility bool, localHandler http.HandlerFunc) {
+	if !s.trackBG() {
+		writeError(w, http.StatusServiceUnavailable, "server is shutting down")
+		return
+	}
+	defer s.bgWG.Done()
+
 	ctx, cancel := context.WithCancel(r.Context())
 	streamID := s.registerActiveStream(cancel)
 	unreg := s.peerSessions.register(requestPeerID(r), cancel)
@@ -659,14 +665,23 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		if now < entry.staleUntil {
 			writeJPEGFrame(w, entry.jpeg)
 			if entry.refreshing.CompareAndSwap(false, true) {
-				go func(e *cachedFrameEntry, k frameCacheKey) {
-					defer e.refreshing.Store(false)
-					bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-					defer cancel()
-					if imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop); err == nil && len(imgBytes) > 0 {
-						s.storeFrameCache(k, imgBytes)
-					}
-				}(entry, key)
+				if s.trackBG() {
+					go func(e *cachedFrameEntry, k frameCacheKey) {
+						defer s.bgWG.Done()
+						defer e.refreshing.Store(false)
+						parentCtx := s.closeCtx
+						if parentCtx == nil {
+							parentCtx = context.Background()
+						}
+						bgCtx, cancel := context.WithTimeout(parentCtx, 2*time.Second)
+						defer cancel()
+						if imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop); err == nil && len(imgBytes) > 0 {
+							s.storeFrameCache(k, imgBytes)
+						}
+					}(entry, key)
+				} else {
+					entry.refreshing.Store(false)
+				}
 			}
 			return
 		}

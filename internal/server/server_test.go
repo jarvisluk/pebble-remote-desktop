@@ -116,7 +116,7 @@ func newTestServer(t *testing.T, prober autofill.ContextProber, injector autofil
 		},
 		OwnerAuthFn: allowTestOwnerAuth,
 	})
-	return srv, func() { vSvc.Close() }
+	return srv, func() { srv.Close(); vSvc.Close() }
 }
 
 func doJSON(t *testing.T, handler http.Handler, method, path string, body any) *httptest.ResponseRecorder {

@@ -30,6 +30,7 @@ func newMeshTestServer(t *testing.T, dataDir string, now *time.Time, lanIPs []ne
 	})
 	srv.meshPairing.nowFn = func() time.Time { return *now }
 	srv.meshPairing.lanIPsFn = func() []net.IP { return lanIPs }
+	t.Cleanup(srv.Close)
 	return srv
 }
 

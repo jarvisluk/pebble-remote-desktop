@@ -173,6 +173,7 @@ func TestMeshLeaveFullTeardownAndPersistence(t *testing.T) {
 		DataDir:     dataDir,
 		OwnerAuthFn: allowTestOwnerAuth,
 	})
+	defer srv.Close()
 	h := srv.Handler()
 	hostH := hostTestHandler(srv)
 

@@ -33,6 +33,7 @@ func newPerfBenchServer(tb testing.TB, dataDir string) *Server {
 		},
 	})
 	srv.meshPairing.lanIPsFn = func() []net.IP { return []net.IP{net.ParseIP("192.168.1.42")} }
+	tb.Cleanup(srv.Close)
 	return srv
 }
 
