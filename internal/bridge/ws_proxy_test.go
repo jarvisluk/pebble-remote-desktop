@@ -108,9 +108,16 @@ func TestWSProxyQueuePriorityAndDropToIDR(t *testing.T) {
 }
 
 func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
+	const (
+		deltaPayloadBytes = 128 << 10
+		maxBurstDeltas    = 1024 // Up to 128 MiB; guarantees saturation even with large Linux loopback TCP buffers
+		recoveryIDRSeq    = uint32(1_000_000)
+	)
+
 	pliForUpstream := make(chan struct{}, 1)
 	pliObservedByTest := make(chan struct{}, 1)
 	releaseUpstream := make(chan struct{})
+	var deltasSent atomic.Int64
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -141,7 +148,8 @@ func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
 			}
 		}()
 
-		// Blast CodecConfig + IDR + 80 large delta P-frames to saturate client socket & trigger drop-to-IDR.
+		// Blast CodecConfig + IDR + delta P-frames until the client loopback socket saturates
+		// and the proxy triggers drop-to-IDR + PLI (Linux loopback buffers can exceed 4-6 MiB).
 		sendFrame := func(msgType, flags uint8, seq uint32, payloadSize int) error {
 			buf := makeV2TestFrame(msgType, v2.CodecHEVC, flags, seq, payloadSize)
 			defer releaseWSFrameBuf(buf)
@@ -149,20 +157,40 @@ func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
 		}
 		_ = sendFrame(v2.MsgCodecConfig, 0, 1, 64)
 		_ = sendFrame(v2.MsgVideoFrame, v2.FlagKey, 2, 16<<10)
-		for seq := uint32(3); seq <= 82; seq++ {
-			if err := sendFrame(v2.MsgVideoFrame, 0, seq, 32<<10); err != nil {
+
+		gotPLI := false
+		for seq := uint32(3); seq < 3+maxBurstDeltas; seq++ {
+			select {
+			case <-pliForUpstream:
+				gotPLI = true
+			case <-releaseUpstream:
+				return
+			case <-ctx.Done():
+				return
+			default:
+			}
+			if gotPLI {
+				break
+			}
+			if err := sendFrame(v2.MsgVideoFrame, 0, seq, deltaPayloadBytes); err != nil {
+				return
+			}
+			deltasSent.Add(1)
+		}
+
+		// If the burst finished just before the PLI arrived, wait until proxy triggers PLI or test releases.
+		if !gotPLI {
+			select {
+			case <-pliForUpstream:
+				gotPLI = true
+			case <-releaseUpstream:
+			case <-ctx.Done():
 				return
 			}
 		}
-
-		// Wait until proxy triggers PLI or test releases.
-		select {
-		case <-pliForUpstream:
-			_ = sendFrame(v2.MsgVideoFrame, v2.FlagKey, 100, 1024)
+		if gotPLI {
+			_ = sendFrame(v2.MsgVideoFrame, v2.FlagKey, recoveryIDRSeq, 1024)
 			_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"pong","ts":999}`))
-		case <-releaseUpstream:
-		case <-ctx.Done():
-			return
 		}
 		<-ctx.Done()
 	}))
@@ -179,7 +207,7 @@ func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
 	}))
 	defer proxySrv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	wsURL := "ws" + strings.TrimPrefix(proxySrv.URL, "http") + "/ws/desktop/v2?target=host:mac-mini"
@@ -198,10 +226,10 @@ func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
 	select {
 	case <-pliObservedByTest:
 	case <-ctx.Done():
-		t.Fatalf("timed out waiting for proxy PLI under backpressure")
+		t.Fatalf("timed out waiting for proxy PLI under backpressure (deltasSent=%d)", deltasSent.Load())
 	}
 
-	// Drain until we see the recovery IDR (seq=100) and priority pong; count total delta frames received.
+	// Drain until we see the recovery IDR and priority pong; count total delta frames received.
 	var (
 		deltasReceived int
 		gotRecoveryIDR bool
@@ -210,7 +238,7 @@ func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
 	for !(gotRecoveryIDR && gotPong) {
 		mt, data, err := conn.Read(ctx)
 		if err != nil {
-			t.Fatalf("read failed (deltas=%d idr=%v pong=%v): %v", deltasReceived, gotRecoveryIDR, gotPong, err)
+			t.Fatalf("read failed (deltas=%d sent=%d idr=%v pong=%v): %v", deltasReceived, deltasSent.Load(), gotRecoveryIDR, gotPong, err)
 		}
 		if mt == websocket.MessageText {
 			var msg map[string]any
@@ -226,13 +254,17 @@ func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
 		if hdr.MsgType == v2.MsgVideoFrame && (hdr.Flags&v2.FlagKey) == 0 {
 			deltasReceived++
 		}
-		if hdr.MsgType == v2.MsgVideoFrame && (hdr.Flags&v2.FlagKey) != 0 && hdr.Seq == 100 {
+		if hdr.MsgType == v2.MsgVideoFrame && (hdr.Flags&v2.FlagKey) != 0 && hdr.Seq == recoveryIDRSeq {
 			gotRecoveryIDR = true
 		}
 	}
 
-	if deltasReceived >= 80 {
-		t.Fatalf("expected stale deltas to be dropped under backpressure, but received %d/80", deltasReceived)
+	sent := deltasSent.Load()
+	if sent == 0 {
+		t.Fatalf("expected upstream to send deltas before PLI")
+	}
+	if int64(deltasReceived) >= sent {
+		t.Fatalf("expected stale deltas to be dropped under backpressure, but received %d/%d", deltasReceived, sent)
 	}
 }
 
