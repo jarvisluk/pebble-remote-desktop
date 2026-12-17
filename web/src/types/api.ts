@@ -95,6 +95,24 @@ export interface MeshLeaveResponse {
   leftAt: string;
 }
 
+export interface PendingJoinRequest {
+  requestId: string;
+  inviteId: string;
+  deviceName: string;
+  os?: string;
+  arch?: string;
+  peerId?: string;
+  remoteAddr?: string;
+  sasCode: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface PendingJoinRequestsResponse {
+  requests: PendingJoinRequest[];
+}
+
 export interface VaultStatus {
   unlocked?: boolean;
   totalItems?: number;

@@ -41,16 +41,17 @@ func TestBootstrapAndDiagnosticsEndpoints(t *testing.T) {
 	_ = srv.audit.RecordAudit(context.Background(), autofill.AuditEvent{
 		Action: "fill_succeeded",
 	})
-	h := srv.Handler()
+	srv.ownerAuthFn = allowTestOwnerAuth
+	h := hostTestHandler(srv)
 
-	// Create 1 invite and pair 1 peer so diagnostics counts are non-zero.
-	invRec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", nil)
+	// Create 1 invite (maxUses=2 so it remains active after 1 join) and pair 1 peer via approval.
+	invRec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", map[string]any{"maxUses": 2})
 	var invResp struct {
 		Invite MeshInvite `json:"invite"`
 	}
 	_ = json.Unmarshal(invRec.Body.Bytes(), &invResp)
 	u, _ := url.Parse(invResp.Invite.URI)
-	_ = doJSON(t, h, http.MethodPost, "/api/mesh/join", map[string]any{
+	_ = completeApprovedJoin(t, srv, "192.168.1.91:5000", map[string]any{
 		"inviteId":   invResp.Invite.ID,
 		"token":      u.Query().Get("token"),
 		"deviceName": "Pixel 9",
@@ -101,7 +102,7 @@ func TestEventsSSEBroadcastsAndHeartbeat(t *testing.T) {
 	defer cleanup()
 	srv.sseHeartbeatInterval = 80 * time.Millisecond
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(hostTestHandler(srv))
 	defer ts.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -205,7 +206,7 @@ func mustNewReq(t *testing.T, method, rawURL, body string) *http.Request {
 func TestMeshInviteRevocationEndpoint(t *testing.T) {
 	srv, cleanup := newTestServer(t, &testProber{}, &testInjector{})
 	defer cleanup()
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	invRec := doJSON(t, h, http.MethodPost, "/api/mesh/invites", nil)
 	if invRec.Code != http.StatusCreated {
@@ -276,7 +277,7 @@ func TestRemoteProxyDisplaysAutofillAndFiles(t *testing.T) {
 		Token:      "tok",
 		HTTPClient: mockDaemon.Client(),
 	})
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// 1. Remote displays proxy
 	dRec := doJSON(t, h, http.MethodGet, "/api/desktop/displays?target=host:predator-a0c1", nil)
@@ -316,7 +317,7 @@ func TestRemoteProxyDisplaysAutofillAndFiles(t *testing.T) {
 		{http.MethodGet, "/api/desktop/v2/files?target=host:predator-a0c1"},
 		{http.MethodGet, "/api/desktop/v2/files/a.txt?target=host:predator-a0c1"},
 	} {
-		rec := doJSON(t, standalone.Handler(), tc.method, tc.path, nil)
+		rec := doJSON(t, hostTestHandler(standalone), tc.method, tc.path, nil)
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("standalone %s %s status = %d, want 503", tc.method, tc.path, rec.Code)
 		}
@@ -326,7 +327,7 @@ func TestRemoteProxyDisplaysAutofillAndFiles(t *testing.T) {
 func TestVaultItemDTOExtendedFields(t *testing.T) {
 	srv, cleanup := newTestServer(t, &testProber{}, &testInjector{})
 	defer cleanup()
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// 1. SSH key item with sshHost, sshPort, tags, note.
 	recSSH := doJSON(t, h, http.MethodPost, "/api/vault/items", map[string]any{

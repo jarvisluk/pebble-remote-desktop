@@ -72,6 +72,7 @@ final class RemoteClient: ObservableObject {
     @Published var peerThumbnails: [String: Data] = [:]
     @Published var reachableHostURLs: Set<String> = []
     @Published var pairingStatusMessage: String?
+    @Published var pendingPairingSASCode: String?
 
     // Settings, Diagnostics & Local iOS Preferences
     @Published var remoteSettings: RemoteSettings
@@ -800,8 +801,12 @@ final class RemoteClient: ObservableObject {
             var arch: String
             var peerId: String
         }
-        struct BootstrapWrapper: Decodable {
-            var bootstrap: MeshJoinBootstrap
+        struct JoinOrPollResponse: Decodable {
+            var status: String?
+            var requestId: String?
+            var sasCode: String?
+            var pollNonce: String?
+            var bootstrap: MeshJoinBootstrap?
         }
 
         let payload = JoinRequest(
@@ -817,12 +822,45 @@ final class RemoteClient: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        // Never attach Authorization header on unauthenticated /api/mesh/join.
         req.httpBody = try JSONEncoder().encode(payload)
 
-        let wrapper: BootstrapWrapper = try await executeRequest(req)
-        let bootstrap = wrapper.bootstrap
+        pendingPairingSASCode = nil
+        defer { pendingPairingSASCode = nil }
 
-        let resolvedHost = Self.normalizeBaseURL(bootstrap.hostUrl.isEmpty ? parsed.hostUrl : bootstrap.hostUrl)
+        let initial: JoinOrPollResponse = try await executeRequest(req)
+        let bootstrap: MeshJoinBootstrap
+        if initial.status?.lowercased() == "pending",
+           let requestId = initial.requestId, !requestId.isEmpty {
+            guard let pollNonce = initial.pollNonce, !pollNonce.isEmpty else {
+                throw RemoteClientError.invalidResponse
+            }
+            if let sas = initial.sasCode, !sas.isEmpty {
+                pendingPairingSASCode = sas
+                pairingStatusMessage = "Confirm on computer (code: \(sas))"
+            } else {
+                pairingStatusMessage = "Waiting for approval..."
+            }
+            bootstrap = try await pollJoinRequestApproval(
+                hostBaseURL: targetBase,
+                requestId: requestId,
+                pollNonce: pollNonce
+            )
+        } else if let direct = initial.bootstrap {
+            bootstrap = direct
+        } else {
+            throw RemoteClientError.invalidResponse
+        }
+
+        // Validate bootstrap.hostUrl matches the scanned QR hostUrl.
+        if !bootstrap.hostUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let returnedHost = Self.normalizeBaseURL(bootstrap.hostUrl)
+            if returnedHost.lowercased() != targetBase.lowercased() {
+                throw RemoteClientError.serverError(statusCode: 400, message: "Host URL mismatch in pairing bootstrap")
+            }
+        }
+
+        let resolvedHost = targetBase
         let inviterLabel = !bootstrap.inviterName.isEmpty
             ? bootstrap.inviterName
             : (!parsed.hostname.isEmpty ? parsed.hostname : resolvedHost)
@@ -850,6 +888,45 @@ final class RemoteClient: ObservableObject {
             await self?.refreshSettings()
         }
         return bootstrap
+    }
+
+    private func pollJoinRequestApproval(
+        hostBaseURL: String,
+        requestId: String,
+        pollNonce: String
+    ) async throws -> MeshJoinBootstrap {
+        struct PollResponse: Decodable {
+            var status: String?
+            var bootstrap: MeshJoinBootstrap?
+        }
+        let escapedId = requestId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestId
+        guard let pollURL = URL(string: hostBaseURL + "/api/mesh/join-requests/\(escapedId)?wait=1") else {
+            throw RemoteClientError.invalidURL(hostBaseURL)
+        }
+        let deadline = Date().addingTimeInterval(95)
+        while Date() < deadline {
+            var pollReq = URLRequest(url: pollURL)
+            pollReq.httpMethod = "GET"
+            pollReq.timeoutInterval = 30
+            pollReq.setValue("application/json", forHTTPHeaderField: "Accept")
+            pollReq.setValue(pollNonce, forHTTPHeaderField: "X-Pebble-Join-Nonce")
+
+            let resp: PollResponse = try await executeRequest(pollReq)
+            switch resp.status?.lowercased() {
+            case "approved":
+                guard let bootstrap = resp.bootstrap else {
+                    throw RemoteClientError.invalidResponse
+                }
+                return bootstrap
+            case "rejected":
+                throw RemoteClientError.serverError(statusCode: 403, message: "Pairing request rejected by host")
+            case "expired":
+                throw RemoteClientError.serverError(statusCode: 408, message: "Pairing request expired")
+            default:
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        throw RemoteClientError.serverError(statusCode: 408, message: "Pairing confirmation timed out")
     }
 
     func refreshMeshPeers() async {

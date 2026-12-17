@@ -14,13 +14,15 @@ import (
 	"time"
 )
 
-func createInviteAndJoinPeer(t *testing.T, h http.Handler, deviceName, peerID string) (inviteID, enrollToken, sessionToken string) {
+func createInviteAndJoinPeer(t *testing.T, srv *Server, deviceName, peerID string) (inviteID, enrollToken, sessionToken string) {
 	t.Helper()
+	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
 	invReq := httptest.NewRequest(http.MethodPost, "/api/mesh/invites", bytes.NewBufferString(`{"ttlSeconds":600,"maxUses":5}`))
 	invReq.RemoteAddr = "127.0.0.1:50001"
 	invRec := httptest.NewRecorder()
-	h.ServeHTTP(invRec, invReq)
+	hostH.ServeHTTP(invRec, invReq)
 	if invRec.Code != http.StatusCreated {
 		t.Fatalf("create invite status=%d body=%s", invRec.Code, invRec.Body.String())
 	}
@@ -48,13 +50,37 @@ func createInviteAndJoinPeer(t *testing.T, h http.Handler, deviceName, peerID st
 	joinReq.RemoteAddr = "192.168.1.50:50002"
 	joinRec := httptest.NewRecorder()
 	h.ServeHTTP(joinRec, joinReq)
-	if joinRec.Code != http.StatusOK {
+	if joinRec.Code != http.StatusAccepted {
 		t.Fatalf("join peer status=%d body=%s", joinRec.Code, joinRec.Body.String())
+	}
+	var pendingResp struct {
+		RequestID string `json:"requestId"`
+		PollNonce string `json:"pollNonce"`
+	}
+	if err := json.Unmarshal(joinRec.Body.Bytes(), &pendingResp); err != nil {
+		t.Fatalf("unmarshal pending join: %v", err)
+	}
+
+	appReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join-requests/"+pendingResp.RequestID+"/approve", nil)
+	appReq.RemoteAddr = "127.0.0.1:50001"
+	appRec := httptest.NewRecorder()
+	hostH.ServeHTTP(appRec, appReq)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("approve peer status=%d body=%s", appRec.Code, appRec.Body.String())
+	}
+
+	pollReq := httptest.NewRequest(http.MethodGet, "/api/mesh/join-requests/"+pendingResp.RequestID, nil)
+	pollReq.RemoteAddr = "192.168.1.50:50002"
+	pollReq.Header.Set(joinPollNonceHeader, pendingResp.PollNonce)
+	pollRec := httptest.NewRecorder()
+	h.ServeHTTP(pollRec, pollReq)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("poll approved peer status=%d body=%s", pollRec.Code, pollRec.Body.String())
 	}
 	var joinResp struct {
 		Bootstrap MeshBootstrap `json:"bootstrap"`
 	}
-	if err := json.Unmarshal(joinRec.Body.Bytes(), &joinResp); err != nil {
+	if err := json.Unmarshal(pollRec.Body.Bytes(), &joinResp); err != nil {
 		t.Fatalf("unmarshal join: %v", err)
 	}
 	return inviteID, enrollToken, joinResp.Bootstrap.SessionToken
@@ -63,12 +89,14 @@ func createInviteAndJoinPeer(t *testing.T, h http.Handler, deviceName, peerID st
 func TestMeshLeaveAuthBoundaries(t *testing.T) {
 	dataDir := t.TempDir()
 	srv := New(Config{
-		Version:  "0.1.0-test",
-		NodeID:   "node-leave-auth",
-		Hostname: "MacMini-Test",
-		DataDir:  dataDir,
+		Version:     "0.1.0-test",
+		NodeID:      "node-leave-auth",
+		Hostname:    "MacMini-Test",
+		DataDir:     dataDir,
+		OwnerAuthFn: allowTestOwnerAuth,
 	})
 	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
 	// 1. Even with 0 paired peers, unauthenticated private LAN caller MUST be rejected.
 	lanReq := httptest.NewRequest(http.MethodPost, "/api/mesh/leave", bytes.NewBufferString(`{}`))
@@ -89,7 +117,7 @@ func TestMeshLeaveAuthBoundaries(t *testing.T) {
 	}
 
 	// Pair a peer and ensure invalid token is rejected without wiping state.
-	_, _, validToken := createInviteAndJoinPeer(t, h, "iPhone Test", "ios-peer-1")
+	_, _, validToken := createInviteAndJoinPeer(t, srv, "iPhone Test", "ios-peer-1")
 
 	badTokReq := httptest.NewRequest(http.MethodPost, "/api/mesh/leave", bytes.NewBufferString(`{}`))
 	badTokReq.RemoteAddr = "192.168.1.50:41236"
@@ -104,7 +132,7 @@ func TestMeshLeaveAuthBoundaries(t *testing.T) {
 	peersReq := httptest.NewRequest(http.MethodGet, "/api/mesh/peers", nil)
 	peersReq.RemoteAddr = "127.0.0.1:41237"
 	peersRec := httptest.NewRecorder()
-	h.ServeHTTP(peersRec, peersReq)
+	hostH.ServeHTTP(peersRec, peersReq)
 	var peersResp struct {
 		Peers []MeshPeer `json:"peers"`
 	}
@@ -139,25 +167,27 @@ func TestMeshLeaveAuthBoundaries(t *testing.T) {
 func TestMeshLeaveFullTeardownAndPersistence(t *testing.T) {
 	dataDir := t.TempDir()
 	srv := New(Config{
-		Version:  "0.1.0-test",
-		NodeID:   "node-leave-full",
-		Hostname: "Studio-Mac",
-		DataDir:  dataDir,
+		Version:     "0.1.0-test",
+		NodeID:      "node-leave-full",
+		Hostname:    "Studio-Mac",
+		DataDir:     dataDir,
+		OwnerAuthFn: allowTestOwnerAuth,
 	})
 	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
 	// Customize non-network local settings to verify they are preserved across leave.
 	patchReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(`{"defaultFps":60,"audioEnabled":true}`))
 	patchReq.RemoteAddr = "127.0.0.1:51000"
 	patchRec := httptest.NewRecorder()
-	h.ServeHTTP(patchRec, patchReq)
+	hostH.ServeHTTP(patchRec, patchReq)
 	if patchRec.Code != http.StatusOK {
 		t.Fatalf("patch settings status=%d body=%s", patchRec.Code, patchRec.Body.String())
 	}
 
 	// Create 2 invites & pair 2 peers.
-	inv1, tok1, _ := createInviteAndJoinPeer(t, h, "iPhone 16", "peer-iphone")
-	_, _, _ = createInviteAndJoinPeer(t, h, "Pixel 9", "peer-pixel")
+	inv1, tok1, _ := createInviteAndJoinPeer(t, srv, "iPhone 16", "peer-iphone")
+	_, _, _ = createInviteAndJoinPeer(t, srv, "Pixel 9", "peer-pixel")
 
 	// Register a simulated active desktop stream to verify cancellation.
 	streamCtx, streamCancel := context.WithCancel(context.Background())
@@ -174,6 +204,7 @@ func TestMeshLeaveFullTeardownAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new sse request: %v", err)
 	}
+	sseReq.Header.Set(localTokenHeaderName, srv.LocalSessionToken())
 	sseResp, err := ts.Client().Do(sseReq)
 	if err != nil {
 		t.Fatalf("connect sse: %v", err)
@@ -216,6 +247,7 @@ func TestMeshLeaveFullTeardownAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new leave req: %v", err)
 	}
+	leaveReq.Header.Set(localTokenHeaderName, srv.LocalSessionToken())
 	leaveResp, err := ts.Client().Do(leaveReq)
 	if err != nil {
 		t.Fatalf("post /api/mesh/leave: %v", err)
@@ -289,7 +321,7 @@ func TestMeshLeaveFullTeardownAndPersistence(t *testing.T) {
 	diagReq := httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil)
 	diagReq.RemoteAddr = "127.0.0.1:51011"
 	diagRec := httptest.NewRecorder()
-	h.ServeHTTP(diagRec, diagReq)
+	hostH.ServeHTTP(diagRec, diagReq)
 	var diag DiagnosticsResponse
 	if err := json.Unmarshal(diagRec.Body.Bytes(), &diag); err != nil {
 		t.Fatalf("unmarshal diagnostics: %v", err)
@@ -317,21 +349,23 @@ func TestMeshLeaveFullTeardownAndPersistence(t *testing.T) {
 
 func TestMeshLeaveSelfScope(t *testing.T) {
 	srv := New(Config{
-		Version:  "0.1.0-test",
-		NodeID:   "node-leave-self",
-		Hostname: "MacBook-Pro",
-		DataDir:  t.TempDir(),
+		Version:     "0.1.0-test",
+		NodeID:      "node-leave-self",
+		Hostname:    "MacBook-Pro",
+		DataDir:     t.TempDir(),
+		OwnerAuthFn: allowTestOwnerAuth,
 	})
 	h := srv.Handler()
+	hostH := hostTestHandler(srv)
 
-	_, _, tokenA := createInviteAndJoinPeer(t, h, "iPhone A", "peer-a")
-	_, _, tokenB := createInviteAndJoinPeer(t, h, "iPad B", "peer-b")
+	_, _, tokenA := createInviteAndJoinPeer(t, srv, "iPhone A", "peer-a")
+	_, _, tokenB := createInviteAndJoinPeer(t, srv, "iPad B", "peer-b")
 
 	// Invalid scope returns 400.
 	badScopeReq := httptest.NewRequest(http.MethodPost, "/api/mesh/leave", bytes.NewBufferString(`{"scope":"everything"}`))
 	badScopeReq.RemoteAddr = "127.0.0.1:52000"
 	badScopeRec := httptest.NewRecorder()
-	h.ServeHTTP(badScopeRec, badScopeReq)
+	hostH.ServeHTTP(badScopeRec, badScopeReq)
 	if badScopeRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid scope, got %d", badScopeRec.Code)
 	}

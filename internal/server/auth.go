@@ -2,63 +2,283 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
+	"sync"
+)
+
+const (
+	localSessionCookieName = "pebble_local_session"
+	localTokenHeaderName   = "X-Pebble-Local-Token"
 )
 
 type verifiedTokenHashCtxKey struct{}
 
-func hashSessionToken(token string) string {
-	token = strings.TrimSpace(token)
-	if token == "" {
+type authPrincipal struct {
+	IsHost bool
+	PeerID string
+}
+
+type authPrincipalContextKey struct{}
+
+func withAuthPrincipal(ctx context.Context, p authPrincipal) context.Context {
+	return context.WithValue(ctx, authPrincipalContextKey{}, p)
+}
+
+func authPrincipalFromContext(ctx context.Context) (authPrincipal, bool) {
+	if ctx == nil {
+		return authPrincipal{}, false
+	}
+	p, ok := ctx.Value(authPrincipalContextKey{}).(authPrincipal)
+	return p, ok
+}
+
+func isHostRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	p, ok := authPrincipalFromContext(r.Context())
+	return ok && p.IsHost
+}
+
+func requestPeerID(r *http.Request) string {
+	if r == nil {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(token))
+	p, ok := authPrincipalFromContext(r.Context())
+	if !ok || p.IsHost {
+		return ""
+	}
+	return p.PeerID
+}
+
+func generateLocalSessionToken() string {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		panic("failed to generate local session token: " + err.Error())
+	}
+	return hex.EncodeToString(buf)
+}
+
+func hashSessionTokenBytes(token string) ([32]byte, bool) {
+	token = trimASCIIWhitespace(token)
+	if token == "" {
+		return [32]byte{}, false
+	}
+	var stackBuf [128]byte
+	if len(token) <= len(stackBuf) {
+		n := copy(stackBuf[:], token)
+		return sha256.Sum256(stackBuf[:n]), true
+	}
+	return sha256.Sum256([]byte(token)), true
+}
+
+func hashSessionToken(token string) string {
+	sum, ok := hashSessionTokenBytes(token)
+	if !ok {
+		return ""
+	}
 	return hex.EncodeToString(sum[:])
 }
 
-func parseRemoteIP(remoteAddr string) net.IP {
-	addr := strings.TrimSpace(remoteAddr)
+func trimASCIIWhitespace(s string) string {
+	start := 0
+	end := len(s)
+	for start < end && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n') {
+		start++
+	}
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\r' || s[end-1] == '\n') {
+		end--
+	}
+	return s[start:end]
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	addr := trimASCIIWhitespace(remoteAddr)
 	if addr == "" {
-		return nil
+		return false
+	}
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		return ap.Addr().IsLoopback()
+	}
+	host := addr
+	if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
+		host = host[1 : len(host)-1]
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func remoteIPString(remoteAddr string) string {
+	addr := trimASCIIWhitespace(remoteAddr)
+	if addr == "" {
+		return ""
+	}
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		return ap.Addr().String()
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		host = strings.Trim(addr, "[]")
 	}
-	// Strip IPv6 zone identifier if present (e.g., fe80::1%en0).
-	if idx := strings.IndexByte(host, '%'); idx >= 0 {
-		host = host[:idx]
+	host = trimASCIIWhitespace(host)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.String()
 	}
-	return net.ParseIP(strings.TrimSpace(host))
+	return host
 }
 
-func isLoopbackRemoteAddr(remoteAddr string) bool {
-	if strings.HasPrefix(remoteAddr, "127.0.0.1:") || strings.HasPrefix(remoteAddr, "[::1]:") || remoteAddr == "127.0.0.1" || remoteAddr == "::1" {
-		return true
+func normalizeOriginHostPort(scheme, rawHost string) string {
+	host := strings.ToLower(strings.TrimSpace(rawHost))
+	if host == "" {
+		return ""
 	}
-	ip := parseRemoteIP(remoteAddr)
-	return ip != nil && ip.IsLoopback()
+	h, port, err := net.SplitHostPort(host)
+	if err != nil {
+		h = strings.Trim(host, "[]")
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(strings.ToLower(strings.TrimSpace(h)), strings.TrimSpace(port))
 }
 
-func isPrivateLANRemoteAddr(remoteAddr string) bool {
-	ip := parseRemoteIP(remoteAddr)
-	if ip == nil {
+func splitHostPortFast(raw, defPort string) (host, port string, ok bool) {
+	raw = trimASCIIWhitespace(raw)
+	if raw == "" {
+		return "", "", false
+	}
+	if raw[0] == '[' {
+		end := strings.IndexByte(raw, ']')
+		if end <= 1 {
+			return "", "", false
+		}
+		host = raw[1:end]
+		rest := raw[end+1:]
+		if rest == "" {
+			return host, defPort, true
+		}
+		if rest[0] == ':' && len(rest) > 1 {
+			return host, rest[1:], true
+		}
+		return "", "", false
+	}
+	colon := strings.LastIndexByte(raw, ':')
+	if colon < 0 {
+		return raw, defPort, true
+	}
+	// If there is another colon, it's an unbracketed IPv6 literal without port.
+	if strings.IndexByte(raw[:colon], ':') >= 0 {
+		return raw, defPort, true
+	}
+	if colon == 0 || colon == len(raw)-1 {
+		return "", "", false
+	}
+	return raw[:colon], raw[colon+1:], true
+}
+
+func requestScheme(r *http.Request) string {
+	if r != nil && r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+// isSameOrigin checks whether rawOrigin strictly matches the scheme and host:port of r.
+func isSameOrigin(rawOrigin string, r *http.Request) bool {
+	rawOrigin = trimASCIIWhitespace(rawOrigin)
+	if rawOrigin == "" || r == nil {
 		return false
 	}
-	// Covers RFC1918 (10/8, 172.16/12, 192.168/16), IPv6 ULA (fc00::/7),
-	// and Link-Local unicast (169.254/16, fe80::/10).
-	if ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+	reqHost := trimASCIIWhitespace(r.Host)
+	if reqHost == "" {
+		return false
+	}
+
+	var originAuthority string
+	var defPort string
+	if r.TLS != nil {
+		if len(rawOrigin) <= len("https://") || !strings.EqualFold(rawOrigin[:len("https://")], "https://") {
+			return false
+		}
+		originAuthority = rawOrigin[len("https://"):]
+		defPort = "443"
+	} else {
+		if len(rawOrigin) <= len("http://") || !strings.EqualFold(rawOrigin[:len("http://")], "http://") {
+			return false
+		}
+		originAuthority = rawOrigin[len("http://"):]
+		defPort = "80"
+	}
+
+	// Fast path for standard Origin headers (no path, query, fragment, or userinfo).
+	if strings.IndexAny(originAuthority, "/?#@") < 0 {
+		if originAuthority == "" {
+			return false
+		}
+		if strings.EqualFold(originAuthority, reqHost) {
+			return true
+		}
+		oh, op, ok1 := splitHostPortFast(originAuthority, defPort)
+		rh, rp, ok2 := splitHostPortFast(reqHost, defPort)
+		if ok1 && ok2 {
+			return op == rp && strings.EqualFold(oh, rh)
+		}
+	}
+
+	// Fallback to full URL parsing for non-standard origin strings.
+	u, err := url.Parse(rawOrigin)
+	if err != nil {
+		return false
+	}
+	originScheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if originScheme != "http" && originScheme != "https" {
+		return false
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return false
+	}
+	reqScheme := requestScheme(r)
+	if originScheme != reqScheme {
+		return false
+	}
+	return normalizeOriginHostPort(originScheme, u.Host) == normalizeOriginHostPort(reqScheme, reqHost)
+}
+
+// isSameOriginRequest allows native clients without an Origin header, and strictly
+// enforces exact same-origin host matching whenever an Origin header is present.
+func isSameOriginRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	origin := trimASCIIWhitespace(r.Header.Get("Origin"))
+	if origin == "" {
 		return true
 	}
-	if ip4 := ip.To4(); ip4 != nil {
-		// RFC6598 Shared Address Space (100.64.0.0/10), e.g., CGNAT/Tailscale.
-		return ip4[0] == 100 && ip4[1]&0xc0 == 64
+	return isSameOrigin(origin, r)
+}
+
+func isJoinRequestPollPath(method, path string) bool {
+	if method != http.MethodGet {
+		return false
 	}
-	return false
+	const prefix = "/api/mesh/join-requests/"
+	if !strings.HasPrefix(path, prefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(path, prefix)
+	return rest != "" && !strings.Contains(rest, "/")
 }
 
 func isAuthWhitelistedRequest(r *http.Request) bool {
@@ -71,6 +291,10 @@ func isAuthWhitelistedRequest(r *http.Request) bool {
 	if r.Method == http.MethodPost && path == "/api/mesh/join" {
 		return true
 	}
+	// Mesh join-request poll endpoint authenticates via X-Pebble-Join-Nonce.
+	if isJoinRequestPollPath(r.Method, path) {
+		return true
+	}
 	// Static web UI assets (non-/api/ and non-/ws/ paths) are allowed.
 	if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/ws/") && path != "/api" && path != "/ws" {
 		return true
@@ -81,9 +305,6 @@ func isAuthWhitelistedRequest(r *http.Request) bool {
 func allowsQueryToken(r *http.Request) bool {
 	path := r.URL.Path
 	if strings.HasPrefix(path, "/ws/") || path == "/api/events" {
-		return true
-	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
 		return true
 	}
 	switch path {
@@ -108,33 +329,132 @@ func extractRequestToken(r *http.Request) string {
 	return ""
 }
 
+func (s *Server) matchesLocalSessionToken(candidate string) bool {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" || s.localSessionToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(s.localSessionToken)) == 1
+}
+
+func (s *Server) authenticateLocalSession(r *http.Request) bool {
+	if !isLoopbackRemoteAddr(r.RemoteAddr) {
+		return false
+	}
+	if cookie, err := r.Cookie(localSessionCookieName); err == nil && s.matchesLocalSessionToken(cookie.Value) {
+		return true
+	}
+	if s.matchesLocalSessionToken(r.Header.Get(localTokenHeaderName)) {
+		return true
+	}
+	if s.matchesLocalSessionToken(extractRequestToken(r)) {
+		return true
+	}
+	return false
+}
+
+func (s *Server) maybeSetLocalSessionCookie(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		return
+	}
+	if r.URL.Path != "/" && r.URL.Path != "/index.html" {
+		return
+	}
+	if !isLoopbackRemoteAddr(r.RemoteAddr) || !isSameOriginRequest(r) {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     localSessionCookieName,
+		Value:    s.localSessionToken,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
 func isStrictAuthRequest(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == "/api/mesh/leave"
 }
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isLoopbackRemoteAddr(r.RemoteAddr) {
-			next.ServeHTTP(w, r)
-			return
-		}
 		if isAuthWhitelistedRequest(r) {
+			s.maybeSetLocalSessionCookie(w, r)
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !isStrictAuthRequest(r) && !s.meshPairing.hasEnforcedTokens() && isPrivateLANRemoteAddr(r.RemoteAddr) {
-			next.ServeHTTP(w, r)
+		if s.authenticateLocalSession(r) {
+			next.ServeHTTP(w, r.WithContext(withAuthPrincipal(r.Context(), authPrincipal{IsHost: true})))
 			return
 		}
 		token := extractRequestToken(r)
-		tokenHash := hashSessionToken(token)
-		if !s.meshPairing.validateSessionTokenHash(tokenHash) {
-			writeError(w, http.StatusUnauthorized, "unauthorized")
+		if peerID, ok := s.meshPairing.validateSessionTokenPeer(token); ok {
+			ctx := withAuthPrincipal(r.Context(), authPrincipal{IsHost: false, PeerID: peerID})
+			if isStrictAuthRequest(r) {
+				ctx = context.WithValue(ctx, verifiedTokenHashCtxKey{}, hashSessionToken(token))
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
-		if isStrictAuthRequest(r) {
-			r = r.WithContext(context.WithValue(r.Context(), verifiedTokenHashCtxKey{}, tokenHash))
-		}
-		next.ServeHTTP(w, r)
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error": "unauthorized",
+			"code":  "unauthorized",
+		})
 	})
+}
+
+// peerSessionTracker tracks active long-lived peer connections (WebSocket & SSE)
+// keyed by peer ID so revoking a peer immediately terminates all live sessions.
+type peerSessionTracker struct {
+	mu     sync.Mutex
+	nextID uint64
+	conns  map[string]map[uint64]context.CancelFunc
+}
+
+func newPeerSessionTracker() *peerSessionTracker {
+	return &peerSessionTracker{
+		conns: make(map[string]map[uint64]context.CancelFunc),
+	}
+}
+
+func (t *peerSessionTracker) register(peerID string, cancel context.CancelFunc) func() {
+	peerID = strings.TrimSpace(peerID)
+	if t == nil || peerID == "" || cancel == nil {
+		return func() {}
+	}
+	t.mu.Lock()
+	t.nextID++
+	id := t.nextID
+	if t.conns[peerID] == nil {
+		t.conns[peerID] = make(map[uint64]context.CancelFunc)
+	}
+	t.conns[peerID][id] = cancel
+	t.mu.Unlock()
+
+	return func() {
+		t.mu.Lock()
+		if m := t.conns[peerID]; m != nil {
+			delete(m, id)
+			if len(m) == 0 {
+				delete(t.conns, peerID)
+			}
+		}
+		t.mu.Unlock()
+	}
+}
+
+func (t *peerSessionTracker) revoke(peerID string) int {
+	peerID = strings.TrimSpace(peerID)
+	if t == nil || peerID == "" {
+		return 0
+	}
+	t.mu.Lock()
+	m := t.conns[peerID]
+	delete(t.conns, peerID)
+	t.mu.Unlock()
+
+	for _, cancel := range m {
+		cancel()
+	}
+	return len(m)
 }

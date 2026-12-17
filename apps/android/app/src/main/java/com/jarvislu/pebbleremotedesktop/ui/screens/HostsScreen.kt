@@ -1366,6 +1366,46 @@ private fun MeshPairingModal(
                 }
             }
 
+            val pendingSas = state.pendingPairingSasCode
+            if (state.isJoiningMesh && !pendingSas.isNullOrBlank()) {
+                val formattedSas = if (pendingSas.length == 6) {
+                    "${pendingSas.substring(0, 3)} ${pendingSas.substring(3)}"
+                } else {
+                    pendingSas
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(PebbleDimens.rowShape)
+                        .background(p.s1)
+                        .border(1.dp, p.s2, PebbleDimens.rowShape)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "安全验证码",
+                        color = p.mute,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = formattedSas,
+                        color = p.text,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = MonoFont,
+                        letterSpacing = 4.sp,
+                    )
+                    Text(
+                        text = "请在电脑端核对一致后使用 Touch ID 或系统密码批准",
+                        color = p.text2,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+
             Button(
                 onClick = {
                     state.joinViaPairingUri(uriInput) {
@@ -1391,7 +1431,10 @@ private fun MeshPairingModal(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("正在加入组网…", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (!pendingSas.isNullOrBlank()) "等待电脑端批准…" else "正在加入组网…",
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 } else {
                     Text("加入组网并自动连接", fontWeight = FontWeight.Bold)
                 }

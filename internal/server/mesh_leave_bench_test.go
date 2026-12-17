@@ -291,6 +291,7 @@ func TestMeshLeaveStressConcurrency(t *testing.T) {
 			for j := 0; j < opsPerWorker; j++ {
 				req := httptest.NewRequest(http.MethodPost, "/api/mesh/leave", bytes.NewBufferString(`{"scope":"network"}`))
 				req.RemoteAddr = "127.0.0.1:55001"
+				req.Header.Set(localTokenHeaderName, srv.LocalSessionToken())
 				rec := httptest.NewRecorder()
 
 				t0 := time.Now()
@@ -326,6 +327,7 @@ func TestMeshLeaveStressConcurrency(t *testing.T) {
 			for j := 0; j < opsPerWorker; j++ {
 				req := httptest.NewRequest(http.MethodGet, "/api/mesh/peers", nil)
 				req.RemoteAddr = "127.0.0.1:55002"
+				req.Header.Set(localTokenHeaderName, srv.LocalSessionToken())
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, req)
 				if rec.Code != http.StatusOK {
@@ -343,6 +345,7 @@ func TestMeshLeaveStressConcurrency(t *testing.T) {
 			for j := 0; j < opsPerWorker; j++ {
 				invReq := httptest.NewRequest(http.MethodPost, "/api/mesh/invites", bytes.NewBufferString(`{"ttlSeconds":60,"maxUses":2}`))
 				invReq.RemoteAddr = "127.0.0.1:55003"
+				invReq.Header.Set(localTokenHeaderName, srv.LocalSessionToken())
 				invRec := httptest.NewRecorder()
 				h.ServeHTTP(invRec, invReq)
 				if invRec.Code != http.StatusCreated {
@@ -356,13 +359,13 @@ func TestMeshLeaveStressConcurrency(t *testing.T) {
 					errCount.Add(1)
 					continue
 				}
-				// Attempt join (may legitimately return 401 if a concurrent leave cleared the invite).
+				// Attempt join (may legitimately return 401 or 429 rate-limited).
 				joinBody := fmt.Sprintf(`{"inviteId":%q,"token":"dummy","deviceName":"Stress-%d-%d"}`, invResp.Invite.ID, id, j)
 				joinReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join", bytes.NewBufferString(joinBody))
 				joinReq.RemoteAddr = "192.168.1.77:55004"
 				joinRec := httptest.NewRecorder()
 				h.ServeHTTP(joinRec, joinReq)
-				if joinRec.Code != http.StatusOK && joinRec.Code != http.StatusUnauthorized {
+				if joinRec.Code != http.StatusAccepted && joinRec.Code != http.StatusUnauthorized && joinRec.Code != http.StatusTooManyRequests {
 					errCount.Add(1)
 				}
 			}

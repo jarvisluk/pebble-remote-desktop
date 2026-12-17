@@ -57,6 +57,27 @@ func (inj *testInjector) PressKey(_ context.Context, k string) error {
 	return nil
 }
 
+func allowTestOwnerAuth(_ context.Context, _ string) error {
+	return nil
+}
+
+// hostTestHandler wraps srv.Handler() with the server's real per-process localSessionToken
+// cookie on loopback requests, simulating a same-origin local host browser session.
+func hostTestHandler(srv *Server) http.Handler {
+	base := srv.Handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.RemoteAddr == "" {
+			r.RemoteAddr = "127.0.0.1:12345"
+		}
+		if _, err := r.Cookie(localSessionCookieName); err != nil &&
+			r.Header.Get("Authorization") == "" &&
+			r.Header.Get(localTokenHeaderName) == "" {
+			r.AddCookie(&http.Cookie{Name: localSessionCookieName, Value: srv.LocalSessionToken()})
+		}
+		base.ServeHTTP(w, r)
+	})
+}
+
 func newTestServer(t *testing.T, prober autofill.ContextProber, injector autofill.KeystrokeInjector) (*Server, func()) {
 	t.Helper()
 	tmpDir := t.TempDir()
@@ -93,6 +114,7 @@ func newTestServer(t *testing.T, prober autofill.ContextProber, injector autofil
 		DisplaysFn: func(context.Context) []DisplayInfo {
 			return []DisplayInfo{{ID: "main", Name: "Primary Display", Width: 2560, Height: 1440, Primary: true}}
 		},
+		OwnerAuthFn: allowTestOwnerAuth,
 	})
 	return srv, func() { vSvc.Close() }
 }
@@ -106,6 +128,7 @@ func doJSON(t *testing.T, handler http.Handler, method, path string, body any) *
 		}
 	}
 	req := httptest.NewRequest(method, path, &buf)
+	req.Host = "127.0.0.1:7890"
 	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://127.0.0.1:7890")
@@ -117,7 +140,7 @@ func doJSON(t *testing.T, handler http.Handler, method, path string, body any) *
 func TestHealthAndInfoEndpoints(t *testing.T) {
 	srv, cleanup := newTestServer(t, &testProber{}, &testInjector{})
 	defer cleanup()
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// GET /api/health
 	rec := doJSON(t, h, http.MethodGet, "/api/health", nil)
@@ -165,7 +188,7 @@ func TestHealthAndInfoEndpoints(t *testing.T) {
 func TestVaultCRUDAndTOTPNoSecretLeak(t *testing.T) {
 	srv, cleanup := newTestServer(t, &testProber{}, &testInjector{})
 	defer cleanup()
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	secretPass := "UltraSecretPassword!99"
 	totpSeed := "JBSWY3DPEHPK3PXP"
@@ -258,7 +281,7 @@ func TestAutofillHTTPFlowEndToEnd(t *testing.T) {
 
 	srv, cleanup := newTestServer(t, prober, injector)
 	defer cleanup()
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// Seed an OS password in the vault.
 	osPass := "mac-sudo-secret-42"
@@ -382,41 +405,45 @@ func TestLANCORSMiddleware(t *testing.T) {
 	defer cleanup()
 	h := srv.Handler()
 
-	allowed := []string{
-		"http://localhost:7890",
-		"http://127.0.0.1:7890",
-		"http://192.168.1.50:7890",
-		"http://10.0.0.12:3000",
-		"http://172.16.5.2:7890",
-		"http://mac-mini.local:7890",
-		"https://100.64.1.10:7890",
+	// Exact same-origin requests are allowed and reflected.
+	sameOriginCases := []struct {
+		host   string
+		origin string
+	}{
+		{"localhost:7890", "http://localhost:7890"},
+		{"127.0.0.1:7890", "http://127.0.0.1:7890"},
+		{"192.168.1.50:7890", "http://192.168.1.50:7890"},
+		{"mac-mini.local:7890", "http://mac-mini.local:7890"},
 	}
-	for _, origin := range allowed {
+	for _, tc := range sameOriginCases {
 		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
-		req.Header.Set("Origin", origin)
+		req.Host = tc.host
+		req.Header.Set("Origin", tc.origin)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("GET with origin %q: status = %d", origin, rec.Code)
+			t.Fatalf("GET host=%q origin=%q: status = %d", tc.host, tc.origin, rec.Code)
 		}
-		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
-			t.Fatalf("GET with origin %q: ACAO = %q, want %q", origin, got, origin)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != tc.origin {
+			t.Fatalf("GET host=%q origin=%q: ACAO = %q, want %q", tc.host, tc.origin, got, tc.origin)
 		}
 
 		optReq := httptest.NewRequest(http.MethodOptions, "/api/health", nil)
-		optReq.Header.Set("Origin", origin)
+		optReq.Host = tc.host
+		optReq.Header.Set("Origin", tc.origin)
 		optRec := httptest.NewRecorder()
 		h.ServeHTTP(optRec, optReq)
 		if optRec.Code != http.StatusNoContent {
-			t.Fatalf("OPTIONS with origin %q: status = %d", origin, optRec.Code)
+			t.Fatalf("OPTIONS host=%q origin=%q: status = %d", tc.host, tc.origin, optRec.Code)
 		}
-		if got := optRec.Header().Get("Access-Control-Allow-Origin"); got != origin {
-			t.Fatalf("OPTIONS with origin %q: ACAO = %q, want %q", origin, got, origin)
+		if got := optRec.Header().Get("Access-Control-Allow-Origin"); got != tc.origin {
+			t.Fatalf("OPTIONS host=%q origin=%q: ACAO = %q, want %q", tc.host, tc.origin, got, tc.origin)
 		}
 	}
 
 	// Native clients with empty Origin pass through cleanly.
 	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	req.Host = "127.0.0.1:7890"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -426,19 +453,26 @@ func TestLANCORSMiddleware(t *testing.T) {
 		t.Fatalf("GET with empty origin: unexpected ACAO %q", got)
 	}
 
-	// External origins must not receive Access-Control-Allow-Origin.
+	// Cross-origin requests (including RFC1918, CGNAT, different ports, and external sites)
+	// must NOT receive Access-Control-Allow-Origin.
 	disallowed := []string{
 		"https://evil.example.com",
+		"http://192.168.1.50:7890",
+		"http://10.0.0.12:3000",
+		"http://172.16.5.2:7890",
+		"http://100.64.1.10:7890",
+		"http://localhost:3000",
 		"http://.local:7890",
 		"javascript://localhost",
 	}
 	for _, origin := range disallowed {
 		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		req.Host = "127.0.0.1:7890"
 		req.Header.Set("Origin", origin)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
-			t.Fatalf("origin %q should not be allowed, got ACAO=%q", origin, got)
+			t.Fatalf("cross-origin %q against host 127.0.0.1:7890 should not be reflected, got ACAO=%q", origin, got)
 		}
 	}
 }

@@ -93,8 +93,11 @@ object BiometricAuthHelper {
         onError: (String) -> Unit,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            BiometricSessionCache.markUnlocked()
-            onSuccess()
+            onError("Device owner authentication is unavailable on this Android version")
+            return
+        }
+        if (!isAvailable(context)) {
+            onError("Device lock screen or biometric authentication is not configured")
             return
         }
         val executor = context.mainExecutor

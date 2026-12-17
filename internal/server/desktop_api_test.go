@@ -50,7 +50,7 @@ func TestLegacyDesktopWSRemoved(t *testing.T) {
 		NodeID:   "mac-mini-v2",
 		Hostname: "mac-mini.local",
 	})
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(hostTestHandler(srv))
 	defer ts.Close()
 
 	resp, err := http.Get(ts.URL + "/ws/desktop")
@@ -122,7 +122,7 @@ func TestDesktopV2RoutesVideoControlAudioAndFiles(t *testing.T) {
 	srv.mux = http.NewServeMux()
 	srv.registerRoutes()
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(hostTestHandler(srv))
 	defer ts.Close()
 	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
 
@@ -359,7 +359,7 @@ func TestDesktopFrameMeshProxyAndLocalFallback(t *testing.T) {
 	srv.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
 		return "", errors.New("macOS Screen Recording permission is denied")
 	}
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// 1. Remote Mesh target proxies directly via Pebble host-daemon.
 	rec := httptest.NewRecorder()
@@ -400,7 +400,7 @@ func TestDesktopFrameMeshProxyAndLocalFallback(t *testing.T) {
 	recDenied := httptest.NewRecorder()
 	reqDenied := httptest.NewRequest(http.MethodGet, "/api/desktop/frame", nil)
 	reqDenied.RemoteAddr = "127.0.0.1:12345"
-	standalone.Handler().ServeHTTP(recDenied, reqDenied)
+	hostTestHandler(standalone).ServeHTTP(recDenied, reqDenied)
 	if recDenied.Code != http.StatusServiceUnavailable {
 		t.Fatalf("standalone denied status = %d, want 503", recDenied.Code)
 	}
@@ -419,7 +419,7 @@ func TestDesktopFrameMeshProxyAndLocalFallback(t *testing.T) {
 	recRemoteNoLink := httptest.NewRecorder()
 	reqRemoteNoLink := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1", nil)
 	reqRemoteNoLink.RemoteAddr = "127.0.0.1:12345"
-	standalone.Handler().ServeHTTP(recRemoteNoLink, reqRemoteNoLink)
+	hostTestHandler(standalone).ServeHTTP(recRemoteNoLink, reqRemoteNoLink)
 	if recRemoteNoLink.Code != http.StatusServiceUnavailable {
 		t.Fatalf("standalone remote status = %d, want 503", recRemoteNoLink.Code)
 	}
@@ -457,7 +457,7 @@ func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
 	}
 
 	// GET /api/info must report real false/false permissions (not hardcoded true).
-	recInfo := doJSON(t, standalone.Handler(), http.MethodGet, "/api/info", nil)
+	recInfo := doJSON(t, hostTestHandler(standalone), http.MethodGet, "/api/info", nil)
 	if recInfo.Code != http.StatusOK {
 		t.Fatalf("GET /api/info status = %d", recInfo.Code)
 	}
@@ -472,7 +472,7 @@ func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
 	}
 
 	// GET /api/desktop/permissions
-	recPerms := doJSON(t, standalone.Handler(), http.MethodGet, "/api/desktop/permissions?target=local", nil)
+	recPerms := doJSON(t, hostTestHandler(standalone), http.MethodGet, "/api/desktop/permissions?target=local", nil)
 	if recPerms.Code != http.StatusOK {
 		t.Fatalf("GET /api/desktop/permissions status = %d, body = %s", recPerms.Code, recPerms.Body.String())
 	}
@@ -485,13 +485,13 @@ func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
 	}
 
 	// POST /api/desktop/permissions/request (missing permission -> 400)
-	recBad := doJSON(t, standalone.Handler(), http.MethodPost, "/api/desktop/permissions/request", map[string]any{})
+	recBad := doJSON(t, hostTestHandler(standalone), http.MethodPost, "/api/desktop/permissions/request", map[string]any{})
 	if recBad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for empty permission, got %d", recBad.Code)
 	}
 
 	// POST /api/desktop/permissions/request (valid)
-	recReq := doJSON(t, standalone.Handler(), http.MethodPost, "/api/desktop/permissions/request", map[string]any{
+	recReq := doJSON(t, hostTestHandler(standalone), http.MethodPost, "/api/desktop/permissions/request", map[string]any{
 		"target":       "local",
 		"permission":   "screen_recording",
 		"openSettings": true,
@@ -542,7 +542,7 @@ func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
 	linked.listPermissionsFn = standalone.listPermissionsFn
 
 	// GET /api/info merges linked Pebble daemon granted status since frame proxying works.
-	recLinkedInfo := doJSON(t, linked.Handler(), http.MethodGet, "/api/info", nil)
+	recLinkedInfo := doJSON(t, hostTestHandler(linked), http.MethodGet, "/api/info", nil)
 	if recLinkedInfo.Code != http.StatusOK {
 		t.Fatalf("linked GET /api/info status = %d", recLinkedInfo.Code)
 	}
@@ -555,7 +555,7 @@ func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
 	}
 
 	// GET /api/desktop/permissions?target=host:predator-a0c1 proxies to Pebble daemon.
-	recRemotePerms := doJSON(t, linked.Handler(), http.MethodGet, "/api/desktop/permissions?target=host:predator-a0c1", nil)
+	recRemotePerms := doJSON(t, hostTestHandler(linked), http.MethodGet, "/api/desktop/permissions?target=host:predator-a0c1", nil)
 	if recRemotePerms.Code != http.StatusOK {
 		t.Fatalf("remote permissions status = %d, body = %s", recRemotePerms.Code, recRemotePerms.Body.String())
 	}
@@ -566,7 +566,7 @@ func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
 	}
 
 	// POST /api/desktop/permissions/request for remote target proxies to Pebble daemon.
-	recRemoteReq := doJSON(t, linked.Handler(), http.MethodPost, "/api/desktop/permissions/request", map[string]any{
+	recRemoteReq := doJSON(t, hostTestHandler(linked), http.MethodPost, "/api/desktop/permissions/request", map[string]any{
 		"target":       "host:predator-a0c1",
 		"permission":   "accessibility",
 		"openSettings": true,
@@ -725,7 +725,7 @@ func TestDesktopProxyHopHeaderPreventsLoopback(t *testing.T) {
 	srv.mux = http.NewServeMux()
 	srv.registerRoutes()
 
-	ts := httptest.NewServer(srv.Handler())
+	ts := httptest.NewServer(hostTestHandler(srv))
 	defer ts.Close()
 
 	// 1. GET /api/desktop/frame with X-Pebble-Desktop-Hop: 1 must NOT fall back to Pebble daemon.
@@ -860,7 +860,7 @@ func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
 		}),
 	})
 
-	ts := httptest.NewServer(linked.Handler())
+	ts := httptest.NewServer(hostTestHandler(linked))
 	defer ts.Close()
 	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
 
@@ -974,7 +974,7 @@ func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
 		return nil
 	}
 
-	recLocal := doJSON(t, standalone.Handler(), http.MethodPost, "/api/desktop/input", map[string]any{
+	recLocal := doJSON(t, hostTestHandler(standalone), http.MethodPost, "/api/desktop/input", map[string]any{
 		"kind": "click",
 		"x":    150,
 		"y":    250,
@@ -986,7 +986,7 @@ func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
 		t.Fatalf("unexpected local dispatched input: %+v", localInput)
 	}
 
-	recRemoteInput := doJSON(t, standalone.Handler(), http.MethodPost, "/api/desktop/input?target=host:predator-a0c1", map[string]any{
+	recRemoteInput := doJSON(t, hostTestHandler(standalone), http.MethodPost, "/api/desktop/input?target=host:predator-a0c1", map[string]any{
 		"kind": "click",
 		"x":    10,
 		"y":    20,
@@ -998,7 +998,7 @@ func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
 	recRemoteWS := httptest.NewRecorder()
 	reqRemoteWS := httptest.NewRequest(http.MethodGet, "/ws/desktop/v2?target=host:predator-a0c1", nil)
 	reqRemoteWS.RemoteAddr = "127.0.0.1:12345"
-	standalone.Handler().ServeHTTP(recRemoteWS, reqRemoteWS)
+	hostTestHandler(standalone).ServeHTTP(recRemoteWS, reqRemoteWS)
 	if recRemoteWS.Code != http.StatusServiceUnavailable {
 		t.Fatalf("standalone remote WS status = %d, want 503", recRemoteWS.Code)
 	}
@@ -1024,7 +1024,7 @@ func TestDesktopFrameSingleflightAndSWR(t *testing.T) {
 		}
 		return frame2B64, nil
 	}
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// 1. 32 concurrent requests coalesce into 1 capture call.
 	var wg sync.WaitGroup
@@ -1108,7 +1108,7 @@ func TestDesktopPermissionsCacheInvalidatedOnRequest(t *testing.T) {
 			Items: []desktop.PermissionItem{{ID: opts.ID, Status: "granted"}},
 		}, nil
 	}
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// Warm both /api/desktop/permissions and /api/info -> single inspectLocalPermissions call.
 	doJSON(t, h, http.MethodGet, "/api/desktop/permissions", nil)
@@ -1160,7 +1160,7 @@ func BenchmarkHandleInfo(b *testing.B) {
 			},
 		}, nil
 	}
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 	req := httptest.NewRequest(http.MethodGet, "/api/info", nil)
 	req.RemoteAddr = "127.0.0.1:12345"
 
@@ -1194,7 +1194,7 @@ func BenchmarkHandleDesktopPermissions(b *testing.B) {
 			},
 		}, nil
 	}
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/permissions?target=local", nil)
 	req.RemoteAddr = "127.0.0.1:12345"
 
@@ -1256,7 +1256,7 @@ func BenchmarkHandleDesktopFrameLocal(b *testing.B) {
 	srv.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
 		return fakeB64, nil
 	}
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil)
 	req.RemoteAddr = "127.0.0.1:12345"
 
@@ -1291,7 +1291,7 @@ func BenchmarkHandleDesktopFrameMeshProxy(b *testing.B) {
 			Token:   "bench-tok",
 		}),
 	})
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 	req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:predator-a0c1&maxWidth=640", nil)
 	req.RemoteAddr = "127.0.0.1:12345"
 

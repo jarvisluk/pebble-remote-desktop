@@ -105,10 +105,7 @@ enum BiometricGuard {
     }
 
     /// Evaluates `.deviceOwnerAuthentication` (biometrics with automatic passcode fallback).
-    /// Reuses an active 5-minute session when available.
-    /// Returns `true` when authenticated, or `false` when cancelled/failed.
-    /// If the device has no passcode or biometry configured (e.g., fresh iOS Simulator), returns `true`
-    /// so the user is not permanently locked out.
+    /// Returns `true` when authenticated, or `false` when cancelled, failed, or unavailable (fail-closed).
     @MainActor
     static func authenticate(reason: String) async -> Bool {
         installLifecycleObserversIfNeeded()
@@ -121,9 +118,8 @@ enum BiometricGuard {
 
         var authError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
-            // No passcode / biometry enrolled on this device (common on fresh Simulators).
-            lastAuthenticatedAt = Date()
-            return true
+            // Fail-closed: never bypass authentication when passcode/biometry is not enrolled.
+            return false
         }
 
         let success: Bool = await withCheckedContinuation { continuation in

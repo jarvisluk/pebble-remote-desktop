@@ -299,6 +299,9 @@ func (s *Server) handleVaultStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVaultExport(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHostOwnerAuth(w, r, "Export vault credentials") {
+		return
+	}
 	if s.proxyVaultToPebble(w, r) {
 		return
 	}
@@ -316,7 +319,6 @@ func (s *Server) handleVaultExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
 	writeJSON(w, http.StatusOK, res)
 }
 

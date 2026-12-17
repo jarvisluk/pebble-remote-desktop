@@ -310,17 +310,38 @@ struct PairingOnboardingView: View {
         VStack(spacing: 12) {
             ProgressView()
                 .controlSize(.regular)
-            Text(pairingFromScan ? "Pairing with Computer…" : "Connecting…")
-                .font(.headline)
-                .foregroundStyle(PebbleTheme.textPrimary)
-            Text(
-                pairingFromScan
-                    ? "Exchanging mesh credentials and establishing a secure session."
-                    : "Connecting to your remote desktop host."
-            )
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
+            if let sas = client.pendingPairingSASCode, !sas.isEmpty {
+                Text("Confirm on Computer")
+                    .font(.headline)
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Text(formatPendingSASCode(sas))
+                    .font(.system(size: 30, weight: .bold, design: .monospaced))
+                    .tracking(4)
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                    )
+                Text("Match this code and approve with Touch ID or password on your computer.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                Text(pairingFromScan ? "Pairing with Computer…" : "Connecting…")
+                    .font(.headline)
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Text(
+                    pairingFromScan
+                        ? "Exchanging mesh credentials and establishing a secure session."
+                        : "Connecting to your remote desktop device."
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            }
             Button("Cancel") {
                 cancelPairing()
             }
@@ -335,6 +356,13 @@ struct PairingOnboardingView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
         )
+    }
+
+    private func formatPendingSASCode(_ raw: String) -> String {
+        let digits = raw.filter { !$0.isWhitespace }
+        guard digits.count == 6 else { return digits }
+        let idx = digits.index(digits.startIndex, offsetBy: 3)
+        return "\(digits[..<idx]) \(digits[idx...])"
     }
 
     // MARK: - Manual Setup Native Form

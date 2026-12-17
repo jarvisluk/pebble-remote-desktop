@@ -35,6 +35,7 @@ func newVaultTestServerWithPebble(t *testing.T, pebbleClient *bridge.PebbleDaemo
 		DataDir:      tmpDir,
 		Vault:        vSvc,
 		PebbleClient: pebbleClient,
+		OwnerAuthFn:  allowTestOwnerAuth,
 	})
 	return srv, func() { vSvc.Close() }
 }
@@ -104,7 +105,7 @@ func TestVaultProxyToPebbleDaemon(t *testing.T) {
 	})
 	srv, cleanup := newVaultTestServerWithPebble(t, client)
 	defer cleanup()
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// 1. GET /api/vault/items?kind=system_key
 	rec := doJSON(t, h, http.MethodGet, "/api/vault/items?kind=system_key", nil)
@@ -186,7 +187,7 @@ func TestVaultProxyFallbackToLocalStoreWhenDaemonUnreachable(t *testing.T) {
 	})
 	srv, cleanup := newVaultTestServerWithPebble(t, deadClient)
 	defer cleanup()
-	h := srv.Handler()
+	h := hostTestHandler(srv)
 
 	// POST falls back cleanly to local vault with restored body.
 	rec := doJSON(t, h, http.MethodPost, "/api/vault/items", map[string]any{

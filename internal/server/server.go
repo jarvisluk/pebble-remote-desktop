@@ -6,9 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"reflect"
 	"runtime"
@@ -169,9 +167,11 @@ type Config struct {
 	PebbleClient *bridge.PebbleDaemonClient
 	UI           fs.FS
 
-	// Optional overrides for deterministic testing.
+	// Optional overrides for deterministic testing and host owner authentication.
 	PermissionsFn func(ctx context.Context) PermissionsSummary
 	DisplaysFn    func(ctx context.Context) []DisplayInfo
+	OwnerAuthFn   OwnerAuthFunc
+	HostPIN       string
 }
 
 // Server serves the pebble-remote-desktop REST API, desktop WebSocket stream, and embedded UI.
@@ -181,6 +181,10 @@ type Server struct {
 	hostname             string
 	listenAddr           string
 	startedAt            time.Time
+	localSessionToken    string
+	hostPIN              string
+	ownerAuthFn          OwnerAuthFunc
+	peerSessions         *peerSessionTracker
 	desktop              *desktop.Engine
 	desktopV2            *v2.Handler
 	vault                *vault.Service
@@ -245,6 +249,10 @@ func New(cfg Config) *Server {
 		hostname:             hostname,
 		listenAddr:           strings.TrimSpace(cfg.ListenAddr),
 		startedAt:            time.Now().UTC(),
+		localSessionToken:    generateLocalSessionToken(),
+		hostPIN:              strings.TrimSpace(cfg.HostPIN),
+		ownerAuthFn:          cfg.OwnerAuthFn,
+		peerSessions:         newPeerSessionTracker(),
 		desktop:              cfg.Desktop,
 		vault:                cfg.Vault,
 		autofill:             cfg.Autofill,
@@ -264,7 +272,11 @@ func New(cfg Config) *Server {
 		Engine:          s.desktop,
 		Target:          s.nodeID,
 		CanonicalTarget: s.nodeID,
+		CheckOrigin:     isSameOriginRequest,
 		SendInput: func(ctx context.Context, ev desktop.UnifiedInput) error {
+			if p, ok := authPrincipalFromContext(ctx); ok && !p.IsHost && !s.settings.Get().AllowPeerControl {
+				return errors.New("peer control is disabled by host policy")
+			}
 			return s.dispatchInput(ctx, ev)
 		},
 		Permissions: func(ctx context.Context) v2.PermissionsState {
@@ -307,7 +319,12 @@ func New(cfg Config) *Server {
 	return s
 }
 
-// Handler returns the root http.Handler wrapped with localhost/LAN CORS and session token auth.
+// LocalSessionToken returns the per-process 256-bit loopback host session token.
+func (s *Server) LocalSessionToken() string {
+	return s.localSessionToken
+}
+
+// Handler returns the root http.Handler wrapped with strict same-origin CORS and session token auth.
 func (s *Server) Handler() http.Handler {
 	return lanCORSMiddleware(s.authMiddleware(s.mux))
 }
@@ -362,6 +379,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/mesh/invites", s.handleMeshInvitesList)
 	s.mux.HandleFunc("DELETE /api/mesh/invites/{id}", s.handleMeshInviteDelete)
 	s.mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
+	s.mux.HandleFunc("GET /api/mesh/join-requests", s.handleMeshJoinRequestsList)
+	s.mux.HandleFunc("GET /api/mesh/join-requests/{id}", s.handleMeshJoinRequestPoll)
+	s.mux.HandleFunc("POST /api/mesh/join-requests/{id}/approve", s.handleMeshJoinRequestApprove)
+	s.mux.HandleFunc("POST /api/mesh/join-requests/{id}/reject", s.handleMeshJoinRequestReject)
 	s.mux.HandleFunc("POST /api/mesh/leave", s.handleMeshLeave)
 	s.mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
 	s.mux.HandleFunc("GET /api/peers", s.handleMeshPeersList)
@@ -545,11 +566,12 @@ func permissionsSummaryFromResponse(resp *desktop.PermissionsResponse) Permissio
 func lanCORSMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		if origin != "" && isAllowedOrigin(origin) {
+		if origin != "" && isSameOrigin(origin, r) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -557,34 +579,6 @@ func lanCORSMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func isAllowedOrigin(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	if scheme != "http" && scheme != "https" {
-		return false
-	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if host == "" {
-		return false
-	}
-	if host == "localhost" || host == "127.0.0.1" || host == "::1" || (len(host) > len(".local") && strings.HasSuffix(host, ".local")) {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
-			return true
-		}
-		// Allow RFC 6598 CGNAT (100.64.0.0/10) for tailnet/LAN overlay clients.
-		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-			return true
-		}
-	}
-	return false
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

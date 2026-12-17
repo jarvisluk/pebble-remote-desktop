@@ -10,6 +10,7 @@ import {
   IconVault,
 } from './components/Icons';
 import { SettingsView } from './components/SettingsView';
+import { PairingApprovalModal } from './components/PairingApprovalModal';
 import { VaultView } from './components/VaultView';
 import { detectInitialLocale, dictionaries, type MessageKey } from './i18n/messages';
 import {
@@ -30,6 +31,8 @@ import type {
   MeshLeaveResponse,
   MeshPeer,
   NavRoute,
+  PendingJoinRequest,
+  PendingJoinRequestsResponse,
   PermissionsSummary,
   ThemeMode,
 } from './types/api';
@@ -76,6 +79,7 @@ export function App() {
   });
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [peers, setPeers] = useState<MeshPeer[]>([]);
+  const [pendingJoins, setPendingJoins] = useState<PendingJoinRequest[]>([]);
   const [settings, setSettings] = useState<HostSettings | null>(null);
   const [vaultItemCount, setVaultItemCount] = useState<number>(0);
   const [vaultRefreshSignal, setVaultRefreshSignal] = useState(0);
@@ -174,11 +178,25 @@ export function App() {
     }
   }, []);
 
+  const loadPendingJoins = useCallback(async () => {
+    try {
+      const data = await apiJson<PendingJoinRequestsResponse>('/api/mesh/join-requests', {
+        skipAuthTrigger: true,
+      });
+      if (Array.isArray(data.requests)) {
+        setPendingJoins(data.requests.filter((item) => item.status === 'pending'));
+      }
+    } catch {
+      // Non-host paired browsers receive 403 host_only; ignore silently.
+    }
+  }, []);
+
   useEffect(() => {
     loadBootstrap();
-  }, [loadBootstrap]);
+    loadPendingJoins();
+  }, [loadBootstrap, loadPendingJoins]);
 
-  // Subscribe to SSE events for live peer / vault / settings sync
+  // Subscribe to SSE events for live peer / vault / settings / pairing approval sync
   useEffect(() => {
     if (authRequired) return;
     let es: EventSource | null = null;
@@ -187,9 +205,38 @@ export function App() {
       es.addEventListener('peers_updated', () => {
         loadBootstrap();
       });
+      es.addEventListener('pairing_request', (ev) => {
+        try {
+          const incoming = JSON.parse((ev as MessageEvent).data) as PendingJoinRequest;
+          if (!incoming?.requestId) return;
+          setPendingJoins((prev) => {
+            const filtered = prev.filter((item) => item.requestId !== incoming.requestId);
+            return [...filtered, incoming];
+          });
+        } catch {
+          loadPendingJoins();
+        }
+      });
+      es.addEventListener('pairing_request_resolved', (ev) => {
+        try {
+          const resolved = JSON.parse((ev as MessageEvent).data) as {
+            requestId?: string;
+            status?: string;
+          };
+          if (resolved?.requestId) {
+            setPendingJoins((prev) => prev.filter((item) => item.requestId !== resolved.requestId));
+          }
+          if (resolved?.status === 'approved') {
+            loadBootstrap();
+          }
+        } catch {
+          loadPendingJoins();
+        }
+      });
       es.addEventListener('mesh_left', () => {
         setSessionToken('');
         setPeers([]);
+        setPendingJoins([]);
         setDesktopTarget('local');
         navigate('hosts');
         loadBootstrap();
@@ -212,7 +259,7 @@ export function App() {
     return () => {
       es?.close();
     };
-  }, [authRequired, loadBootstrap]);
+  }, [authRequired, loadBootstrap, loadPendingJoins, navigate]);
 
   const handleRequestPermissions = useCallback(async () => {
     const missing: string[] = [];
@@ -402,6 +449,19 @@ export function App() {
           </button>
         ))}
       </nav>
+
+      {/* Host Pairing Approval Modal */}
+      <PairingApprovalModal
+        requests={pendingJoins}
+        t={t}
+        onResolved={(requestId, outcome) => {
+          setPendingJoins((prev) => prev.filter((item) => item.requestId !== requestId));
+          if (outcome === 'approved') {
+            loadBootstrap();
+          }
+        }}
+        onToast={pushToast}
+      />
 
       {/* Toasts */}
       {toasts.length > 0 && (

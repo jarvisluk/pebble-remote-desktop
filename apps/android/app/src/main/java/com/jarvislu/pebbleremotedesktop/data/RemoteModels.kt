@@ -614,7 +614,12 @@ data class MeshJoinBootstrap(
 
 @Serializable
 data class MeshJoinResponse(
-    val bootstrap: MeshJoinBootstrap = MeshJoinBootstrap(),
+    val status: String = "",
+    val requestId: String = "",
+    val sasCode: String = "",
+    val pollNonce: String = "",
+    val expiresAt: String = "",
+    val bootstrap: MeshJoinBootstrap? = null,
 )
 
 @Serializable
