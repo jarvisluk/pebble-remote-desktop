@@ -291,7 +291,7 @@ class RemoteClient(
     private fun probeUrl(baseUrl: String, path: String): Boolean {
         val req = Request.Builder()
             .url("$baseUrl$path")
-            .withBearerAuth()
+            .withBearerAuth(baseUrl)
             .get()
             .build()
         return runCatching {
@@ -576,7 +576,7 @@ class RemoteClient(
         if (normalized.isBlank()) return@withContext null
         val req = Request.Builder()
             .url("$normalized$path")
-            .withBearerAuth()
+            .withBearerAuth(normalized)
             .get()
             .build()
         runCatching {
