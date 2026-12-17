@@ -128,9 +128,18 @@ jobs:
           STAGE_PATHS=(
             version.json
             CHANGELOG.md
-            apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj
-            apps/android/version.properties
           )
+          for candidate in \
+            web/package.json \
+            web/package-lock.json \
+            apps/apple/Config/Version.xcconfig \
+            apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj \
+            apps/android/version.properties \
+            build/darwin/Info.plist; do
+            if [ -f "$candidate" ]; then
+              STAGE_PATHS+=("$candidate")
+            fi
+          done
 
           RELEASE_BRANCH="release-pr/main"
 

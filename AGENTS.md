@@ -9,7 +9,7 @@
 - **Windows / Linux 桌面与浏览器端（`cmd/pebble-remote-desktop-wails/` + `web/`）**：采用 Wails v3 轻壳包裹 `web/` 前端（Vite + React 19 + TypeScript + 四层 CSS + WebCodecs 硬件解码），不再为 Windows/Linux 维护独立重型桌面 UI。
 - **核心能力上游单源（`../pebble-kit`）**：桌面采集、V2 视频流、输入控制、macOS 录屏与辅助功能授权（`pebble-kit/desktop/permissions_darwin.go`）、Mesh 与 Vault 协议统一由 `pebble-kit` 提供，禁止在 `internal/server/` 或客户端重复造轮子；`--link-pebble` 桥接本机 Pebble `host-daemon` 时不维护孤岛状态。
 - **三处单一事实源（SSOT）**：
-  - **版本**：根目录 `version.json`（通过 `scripts/version.py` 同步多端，Bundle ID 统一 `com.jarvislu.pebble-remote-desktop`）。
+  - **版本**：根目录 `version.json`（通过 `scripts/version.py` 同步多端，Bundle ID 统一 `com.jarvislu.pebble-remote-desktop`，发版规范见 [`docs/rules/release-and-versioning.md`](docs/rules/release-and-versioning.md)）。
   - **双语词典**：根目录 `i18n/en.json` 与 `i18n/zh-CN.json`（经 `scripts/sync_i18n.py` 校验/同步）；Go 后端（`cmd/`、`internal/`）禁止硬编码面向用户的中文文案，统一输出规范英文与结构化错误 `code`。
   - **设计规范**：根目录 `DESIGN.md`，调整视觉方向前先改规范再改代码。
 
