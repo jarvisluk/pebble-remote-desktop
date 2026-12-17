@@ -165,6 +165,9 @@ internal class HardwareDesktopNativeView(
     private var videoW: Int = 0
     private var videoH: Int = 0
 
+    @Volatile
+    private var isDetached: Boolean = false
+
     init {
         textureView.surfaceTextureListener = this
         addView(textureView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -187,25 +190,41 @@ internal class HardwareDesktopNativeView(
     }
 
     private fun postDecode(block: () -> Unit) {
+        if (isDetached) return
         ensureDecodeHandler().post(block)
+    }
+
+    private fun postDecodeIfAlive(block: () -> Unit): Boolean {
+        val handler = synchronized(decodeThreadLock) {
+            val thread = decodeThread
+            if (thread != null && thread.isAlive) decodeHandler else null
+        } ?: return false
+        return handler.post(block)
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        isDetached = false
         controller.attach(this)
     }
 
     override fun onDetachedFromWindow() {
+        isDetached = true
         controller.detach(this)
-        postDecode {
-            releaseCodecLocked()
-            surface?.release()
-            surface = null
-        }
-        synchronized(decodeThreadLock) {
-            decodeThread?.quitSafely()
-            decodeThread = null
+        val (handler, thread) = synchronized(decodeThreadLock) {
+            val h = decodeHandler
+            val t = decodeThread
             decodeHandler = null
+            decodeThread = null
+            h to t
+        }
+        if (handler != null && thread != null && thread.isAlive) {
+            handler.post {
+                releaseCodecLocked()
+                surface?.release()
+                surface = null
+            }
+            thread.quitSafely()
         }
         super.onDetachedFromWindow()
     }
@@ -237,7 +256,7 @@ internal class HardwareDesktopNativeView(
     }
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-        postDecode {
+        postDecodeIfAlive {
             releaseCodecLocked()
             surface?.release()
             surface = null
@@ -251,7 +270,7 @@ internal class HardwareDesktopNativeView(
         synchronized(jpegLock) {
             latestStillJpeg = null
         }
-        postDecode {
+        postDecodeIfAlive {
             releaseCodecLocked()
             pendingFrames.clear()
             pendingKeyFrame = null
@@ -262,7 +281,7 @@ internal class HardwareDesktopNativeView(
             needKeyframe = true
             syntheticPtsUs = 0L
         }
-        if (clearFrame) {
+        if (clearFrame && !isDetached) {
             mainHandler.post {
                 jpegImageView.setImageBitmap(null)
                 jpegImageView.visibility = View.GONE
@@ -342,7 +361,9 @@ internal class HardwareDesktopNativeView(
 
             val w = next.header.width.takeIf { it > 0 } ?: bmp.width
             val h = next.header.height.takeIf { it > 0 } ?: bmp.height
+            if (isDetached) return
             mainHandler.post {
+                if (isDetached) return@post
                 videoW = w
                 videoH = h
                 if (jpegImageView.visibility != View.VISIBLE) {
@@ -474,12 +495,13 @@ internal class HardwareDesktopNativeView(
                 }
             }
 
-            if (rendered) {
+            if (rendered && !isDetached) {
                 val w = frame.header.width.takeIf { it > 0 } ?: configuredW
                 val h = frame.header.height.takeIf { it > 0 } ?: configuredH
                 val codecLabel = frame.header.codecName
                 val isHeartbeat = frame.header.isIdleHeartbeat
                 mainHandler.post {
+                    if (isDetached) return@post
                     if (videoW != w || videoH != h) {
                         videoW = w
                         videoH = h

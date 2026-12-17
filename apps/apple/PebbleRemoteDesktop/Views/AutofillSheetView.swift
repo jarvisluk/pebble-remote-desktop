@@ -1,4 +1,3 @@
-import Combine
 import SwiftUI
 
 struct AutofillSheetView: View {
@@ -10,7 +9,6 @@ struct AutofillSheetView: View {
 
     @State private var focus: FocusContext?
     @State private var isSecureField: Bool = false
-    @State private var focusHash: String = ""
     @State private var matchResult: MatchResult?
 
     @State private var selectedMode: String = "password_only"
@@ -21,8 +19,6 @@ struct AutofillSheetView: View {
     @State private var remainingTTL: Int = 0
     @State private var isExecuting: Bool = false
     @State private var executeResult: FillExecuteResult?
-
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private let fillModes: [(id: String, label: String)] = [
         ("password_only", "Password"),
@@ -75,10 +71,14 @@ struct AutofillSheetView: View {
         .task {
             await probeAndMatch()
         }
-        .onReceive(timer) { _ in
+        .task(id: activeChallenge?.id) {
             guard activeChallenge != nil else { return }
-            if remainingTTL > 0 {
-                remainingTTL -= 1
+            while !Task.isCancelled && remainingTTL > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, activeChallenge != nil else { break }
+                if remainingTTL > 0 {
+                    remainingTTL -= 1
+                }
             }
         }
     }
@@ -313,6 +313,7 @@ struct AutofillSheetView: View {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(PebblePressButtonStyle())
                 }
@@ -383,6 +384,7 @@ struct AutofillSheetView: View {
                 .buttonBorderShape(.capsule)
                 .controlSize(platformControlSize)
                 .frame(maxWidth: .infinity, minHeight: platformMinHitTarget)
+                .contentShape(Capsule())
 
                 PebblePrimaryButton(
                     remainingTTL == 0 ? "Challenge Expired" : "Confirm & Inject",
@@ -488,12 +490,8 @@ struct AutofillSheetView: View {
         defer { isLoading = false }
 
         do {
-            let probe = try await client.probeFocus()
-            focus = probe.focus
-            isSecureField = probe.isSecureField
-            focusHash = probe.focusHash
-
-            let matched = try await client.matchAutofill(focus: probe.focus)
+            // Single round-trip: POST /api/autofill/match probes live focus and ranks credentials atomically.
+            let matched = try await client.matchAutofill(focus: nil)
             focus = matched.focus
             isSecureField = matched.isSecureField
             matchResult = matched.match

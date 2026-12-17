@@ -287,19 +287,26 @@ fun HostsScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(p.s1)
-                            .border(0.75.dp, p.s2, CircleShape)
                             .clickable { showAddSheet = true },
                         contentAlignment = Alignment.Center,
                     ) {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.Add,
-                            contentDescription = "Add Computer",
-                            tint = p.text,
-                            size = 20.dp,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(p.s1)
+                                .border(0.75.dp, p.s2, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.Add,
+                                contentDescription = "Add Computer",
+                                tint = p.text,
+                                size = 20.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -431,15 +438,16 @@ fun HostsScreen(
                     )
                     Box(
                         modifier = Modifier
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .clickable { state.clearPeerSwitchStatus() }
-                            .padding(4.dp),
+                            .clickable { state.clearPeerSwitchStatus() },
+                        contentAlignment = Alignment.Center,
                     ) {
                         PebbleIcon(
                             iconRes = PebbleIcons.Close,
                             contentDescription = "Dismiss",
                             tint = p.busyInk,
-                            size = 14.dp,
+                            size = 16.dp,
                         )
                     }
                 }

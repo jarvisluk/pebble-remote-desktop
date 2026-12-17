@@ -56,10 +56,11 @@ export function HostsView({
   }, []);
 
   useEffect(() => {
+    if (!openMenuId) return;
     const closeMenu = () => setOpenMenuId(null);
     window.addEventListener('click', closeMenu);
     return () => window.removeEventListener('click', closeMenu);
-  }, []);
+  }, [openMenuId]);
 
   const handleCreateInvite = async () => {
     setCreatingInvite(true);
@@ -80,10 +81,12 @@ export function HostsView({
   };
 
   const handleRevokeInvite = async (id: string) => {
+    const previous = invites;
+    setInvites((prev) => prev.filter((inv) => inv.id !== id));
     try {
       await apiJson(`/api/mesh/invites/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      setInvites((prev) => prev.filter((inv) => inv.id !== id));
     } catch (err) {
+      setInvites(previous);
       onToast(t('hostsRevokeInvite'), err instanceof Error ? err.message : 'Failed', 'error');
     }
   };

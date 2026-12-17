@@ -29,8 +29,10 @@ import okio.ByteString
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class RemoteApiException(message: String, val statusCode: Int = 0) : IOException(message)
 
@@ -93,14 +95,13 @@ class RemoteClient(
             .build()
     }
 
-    @Volatile
-    private var videoWebSocket: WebSocket? = null
+    private val videoWebSocket = AtomicReference<WebSocket?>(null)
+    private val controlWebSocket = AtomicReference<WebSocket?>(null)
+    private val audioWebSocket = AtomicReference<WebSocket?>(null)
 
-    @Volatile
-    private var controlWebSocket: WebSocket? = null
-
-    @Volatile
-    private var audioWebSocket: WebSocket? = null
+    private val streamIoExecutor = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "pebble-stream-io").apply { isDaemon = true }
+    }
 
     private val connectionGen = AtomicLong(0L)
     private val audioConnectionGen = AtomicLong(0L)
@@ -697,103 +698,126 @@ class RemoteClient(
             return
         }
         val gen = connectionGen.incrementAndGet()
+        val videoUrl = buildV2VideoWsUrl(normalized, displayId, codec, quality, fps, target)
+        val controlUrl = buildV2ControlWsUrl(normalized, displayId, target)
 
-        val videoReq = Request.Builder()
-            .url(buildV2VideoWsUrl(normalized, displayId, codec, quality, fps, target))
-            .withBearerAuth(normalized)
-            .build()
-        val controlReq = Request.Builder()
-            .url(buildV2ControlWsUrl(normalized, displayId, target))
-            .withBearerAuth(normalized)
-            .build()
+        // Offload EncryptedSharedPreferences token read and WebSocket setup off the Main thread
+        streamIoExecutor.execute {
+            if (connectionGen.get() != gen) return@execute
 
-        // Open Video WS and Control WS in parallel with zero serial HTTP blocking
-        videoWebSocket = httpClient.newWebSocket(
-            videoReq,
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (connectionGen.get() != gen) return
-                    callbacks.onVideoOpen()
-                    webSocket.send("""{"type":"ping","ts":${System.currentTimeMillis()}}""")
-                }
+            val videoReq = Request.Builder()
+                .url(videoUrl)
+                .withBearerAuth(normalized)
+                .build()
+            val controlReq = Request.Builder()
+                .url(controlUrl)
+                .withBearerAuth(normalized)
+                .build()
 
-                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    if (connectionGen.get() != gen) return
-                    val raw = bytes.toByteArray()
-                    val header = DesktopV2Wire.parseHeader(raw) ?: return
-                    when (header.msgType) {
-                        DesktopV2Wire.MSG_CODEC_CONFIG -> {
-                            val cfg = DesktopV2Wire.parseCodecConfig(
-                                raw,
-                                offset = DesktopV2Wire.HEADER_SIZE,
-                                length = header.payloadLen.toInt(),
-                            ) ?: return
-                            callbacks.onCodecConfig(header, cfg)
+            if (connectionGen.get() != gen) return@execute
+
+            // Open Video WS and Control WS in parallel with zero serial HTTP blocking
+            val vWs = httpClient.newWebSocket(
+                videoReq,
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (connectionGen.get() != gen) {
+                            runCatching { webSocket.close(1000, "stale") }
+                            return
                         }
+                        callbacks.onVideoOpen()
+                        webSocket.send("""{"type":"ping","ts":${System.currentTimeMillis()}}""")
+                    }
 
-                        DesktopV2Wire.MSG_VIDEO_FRAME -> {
-                            callbacks.onVideoFrame(
-                                header,
-                                raw,
-                                DesktopV2Wire.HEADER_SIZE,
-                                header.payloadLen.toInt(),
-                            )
-                        }
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        if (connectionGen.get() != gen) return
+                        val raw = bytes.toByteArray()
+                        val header = DesktopV2Wire.parseHeader(raw) ?: return
+                        when (header.msgType) {
+                            DesktopV2Wire.MSG_CODEC_CONFIG -> {
+                                val cfg = DesktopV2Wire.parseCodecConfig(
+                                    raw,
+                                    offset = DesktopV2Wire.HEADER_SIZE,
+                                    length = header.payloadLen.toInt(),
+                                ) ?: return
+                                callbacks.onCodecConfig(header, cfg)
+                            }
 
-                        DesktopV2Wire.MSG_STILL_JPEG -> {
-                            callbacks.onStillJpeg(
-                                header,
-                                raw,
-                                DesktopV2Wire.HEADER_SIZE,
-                                header.payloadLen.toInt(),
-                            )
+                            DesktopV2Wire.MSG_VIDEO_FRAME -> {
+                                callbacks.onVideoFrame(
+                                    header,
+                                    raw,
+                                    DesktopV2Wire.HEADER_SIZE,
+                                    header.payloadLen.toInt(),
+                                )
+                            }
+
+                            DesktopV2Wire.MSG_STILL_JPEG -> {
+                                callbacks.onStillJpeg(
+                                    header,
+                                    raw,
+                                    DesktopV2Wire.HEADER_SIZE,
+                                    header.payloadLen.toInt(),
+                                )
+                            }
                         }
                     }
-                }
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (connectionGen.get() != gen) return
-                    handleV2TextMessage(text, callbacks)
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (connectionGen.get() != gen) return
-                    val msg = if (response?.code == 401) {
-                        "HTTP 401: Unauthorized — please re-pair via QR code"
-                    } else {
-                        t.message ?: "V2 video WebSocket connection failed"
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (connectionGen.get() != gen) return
+                        handleV2TextMessage(text, callbacks)
                     }
-                    callbacks.onError(msg)
-                }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (connectionGen.get() != gen) return
-                    callbacks.onClosed()
-                }
-            },
-        )
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        if (connectionGen.get() != gen) return
+                        val msg = if (response?.code == 401) {
+                            "HTTP 401: Unauthorized — please re-pair via QR code"
+                        } else {
+                            t.message ?: "V2 video WebSocket connection failed"
+                        }
+                        callbacks.onError(msg)
+                    }
 
-        controlWebSocket = httpClient.newWebSocket(
-            controlReq,
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (connectionGen.get() != gen) return
-                    callbacks.onControlOpen()
-                    webSocket.send("""{"type":"ping","ts":${System.currentTimeMillis()}}""")
-                }
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        if (connectionGen.get() != gen) return
+                        callbacks.onClosed()
+                    }
+                },
+            )
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (connectionGen.get() != gen) return
-                    handleV2TextMessage(text, callbacks)
-                }
+            val cWs = httpClient.newWebSocket(
+                controlReq,
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (connectionGen.get() != gen) {
+                            runCatching { webSocket.close(1000, "stale") }
+                            return
+                        }
+                        callbacks.onControlOpen()
+                        webSocket.send("""{"type":"ping","ts":${System.currentTimeMillis()}}""")
+                    }
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    // Video stream continues independently if control momentarily drops
-                }
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (connectionGen.get() != gen) return
+                        handleV2TextMessage(text, callbacks)
+                    }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = Unit
-            },
-        )
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        // Video stream continues independently if control momentarily drops
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = Unit
+                },
+            )
+
+            if (connectionGen.get() != gen) {
+                runCatching { vWs.cancel() }
+                runCatching { cWs.cancel() }
+            } else {
+                videoWebSocket.getAndSet(vWs)?.let { prev -> runCatching { prev.close(1000, "replaced") } }
+                controlWebSocket.getAndSet(cWs)?.let { prev -> runCatching { prev.close(1000, "replaced") } }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -809,55 +833,73 @@ class RemoteClient(
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) return
         val gen = audioConnectionGen.incrementAndGet()
+        val audioUrl = buildV2AudioWsUrl(normalized, displayId, target)
 
-        val audioReq = Request.Builder()
-            .url(buildV2AudioWsUrl(normalized, displayId, target))
-            .withBearerAuth(normalized)
-            .build()
+        streamIoExecutor.execute {
+            if (audioConnectionGen.get() != gen) return@execute
 
-        audioWebSocket = httpClient.newWebSocket(
-            audioReq,
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (audioConnectionGen.get() != gen) return
-                    callbacks.onOpen()
-                }
+            val audioReq = Request.Builder()
+                .url(audioUrl)
+                .withBearerAuth(normalized)
+                .build()
 
-                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    if (audioConnectionGen.get() != gen) return
-                    callbacks.onPcmFrame(bytes.toByteArray())
-                }
+            if (audioConnectionGen.get() != gen) return@execute
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (audioConnectionGen.get() != gen) return
-                    runCatching {
-                        val obj = json.parseToJsonElement(text).jsonObject
-                        val rate = obj["sampleRate"]?.jsonPrimitive?.intOrNull
-                            ?: obj["sample_rate"]?.jsonPrimitive?.intOrNull
-                        val channels = obj["channels"]?.jsonPrimitive?.intOrNull
-                        if (rate != null && rate > 0) {
-                            callbacks.onFormat(rate, channels ?: 2)
+            val aWs = httpClient.newWebSocket(
+                audioReq,
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (audioConnectionGen.get() != gen) {
+                            runCatching { webSocket.close(1000, "stale") }
+                            return
+                        }
+                        callbacks.onOpen()
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        if (audioConnectionGen.get() != gen) return
+                        callbacks.onPcmFrame(bytes.toByteArray())
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (audioConnectionGen.get() != gen) return
+                        runCatching {
+                            val obj = json.parseToJsonElement(text).jsonObject
+                            val rate = obj["sampleRate"]?.jsonPrimitive?.intOrNull
+                                ?: obj["sample_rate"]?.jsonPrimitive?.intOrNull
+                            val channels = obj["channels"]?.jsonPrimitive?.intOrNull
+                            if (rate != null && rate > 0) {
+                                callbacks.onFormat(rate, channels ?: 2)
+                            }
                         }
                     }
-                }
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (audioConnectionGen.get() != gen) return
-                    callbacks.onError(t.message ?: "Audio stream unavailable")
-                }
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        if (audioConnectionGen.get() != gen) return
+                        callbacks.onError(t.message ?: "Audio stream unavailable")
+                    }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (audioConnectionGen.get() != gen) return
-                    callbacks.onClosed()
-                }
-            },
-        )
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        if (audioConnectionGen.get() != gen) return
+                        callbacks.onClosed()
+                    }
+                },
+            )
+
+            if (audioConnectionGen.get() != gen) {
+                runCatching { aWs.cancel() }
+            } else {
+                audioWebSocket.getAndSet(aWs)?.let { prev -> runCatching { prev.close(1000, "replaced") } }
+            }
+        }
     }
 
     fun disconnectDesktopAudio() {
         audioConnectionGen.incrementAndGet()
-        audioWebSocket?.close(1000, "audio disconnect")
-        audioWebSocket = null
+        val aWs = audioWebSocket.getAndSet(null) ?: return
+        streamIoExecutor.execute {
+            runCatching { aWs.close(1000, "audio disconnect") }
+        }
     }
 
     private fun handleV2TextMessage(text: String, callbacks: V2StreamCallbacks) {
@@ -941,33 +983,38 @@ class RemoteClient(
 
     fun disconnectDesktopStream() {
         connectionGen.incrementAndGet()
-        runCatching { controlWebSocket?.send("""{"type":"release_all"}""") }
-        videoWebSocket?.close(1000, "client disconnect")
-        controlWebSocket?.close(1000, "client disconnect")
-        videoWebSocket = null
-        controlWebSocket = null
-        disconnectDesktopAudio()
+        audioConnectionGen.incrementAndGet()
+        val vWs = videoWebSocket.getAndSet(null)
+        val cWs = controlWebSocket.getAndSet(null)
+        val aWs = audioWebSocket.getAndSet(null)
+        if (vWs == null && cWs == null && aWs == null) return
+        streamIoExecutor.execute {
+            runCatching { cWs?.send("""{"type":"release_all"}""") }
+            runCatching { vWs?.close(1000, "client disconnect") }
+            runCatching { cWs?.close(1000, "client disconnect") }
+            runCatching { aWs?.close(1000, "audio disconnect") }
+        }
     }
 
     fun sendControlPing(): Boolean {
         val payload = """{"type":"ping","ts":${System.currentTimeMillis()}}"""
-        val sentControl = controlWebSocket?.send(payload) == true
+        val sentControl = controlWebSocket.get()?.send(payload) == true
         if (sentControl) return true
-        return videoWebSocket?.send(payload) == true
+        return videoWebSocket.get()?.send(payload) == true
     }
 
     fun sendRefreshStream(): Boolean {
-        val sentKey = videoWebSocket?.send("""{"type":"keyframe"}""") == true
-        val sentRefresh = controlWebSocket?.send("""{"type":"refresh_stream"}""") == true
+        val sentKey = videoWebSocket.get()?.send("""{"type":"keyframe"}""") == true
+        val sentRefresh = controlWebSocket.get()?.send("""{"type":"refresh_stream"}""") == true
         return sentKey || sentRefresh
     }
 
     fun sendCurtainMode(enabled: Boolean): Boolean {
-        return controlWebSocket?.send("""{"type":"curtain","enabled":$enabled}""") == true
+        return controlWebSocket.get()?.send("""{"type":"curtain","enabled":$enabled}""") == true
     }
 
     fun sendHidEvent(event: HidEventPayload): Boolean {
-        val ws = controlWebSocket ?: return false
+        val ws = controlWebSocket.get() ?: return false
         val encoded = json.encodeToString(event)
         return ws.send(encoded)
     }

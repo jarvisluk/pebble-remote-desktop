@@ -314,40 +314,58 @@ class RemoteAppState(
     }
 
     fun exitDesktopSession() {
+        if (!isInDesktopSession && streamStatus == StreamStatus.Disconnected && !hasRenderedFrame) {
+            return
+        }
         isInDesktopSession = false
         disconnectStreamsKeepSessionFlag()
     }
 
     private fun disconnectStreamsKeepSessionFlag() {
         fpsJob?.cancel()
+        fpsJob = null
         pingJob?.cancel()
-        audioPlayer.stop()
-        videoController.reset(clearFrame = false)
-        client.disconnectDesktopStream()
+        pingJob = null
+        // Update observable UI state immediately (<0.1ms) before non-blocking IO teardown
         streamStatus = StreamStatus.Disconnected
+        streamError = null
         hasRenderedFrame = false
         measuredFps = 0
         rttMs = -1
+        audioPlayer.stop()
+        videoController.reset(clearFrame = false)
+        client.disconnectDesktopStream()
     }
 
     private fun wireVideoControllerCallbacks() {
         videoController.onFrameRendered = { w, h, codecLabel, isIdleHeartbeat ->
-            if (!isIdleHeartbeat) {
-                frameCounter.incrementAndGet()
-            }
-            scope.launch(Dispatchers.Main) {
-                hasRenderedFrame = true
-                if (w > 0) frameWidth = w
-                if (h > 0) frameHeight = h
-                if (codecLabel.isNotBlank()) activeCodec = codecLabel
-                if (streamStatus != StreamStatus.Connected) {
-                    streamStatus = StreamStatus.Connected
+            if (isInDesktopSession) {
+                if (!isIdleHeartbeat) {
+                    frameCounter.incrementAndGet()
                 }
-                streamError = null
+                val needsUiUpdate = !hasRenderedFrame ||
+                    (w > 0 && frameWidth != w) ||
+                    (h > 0 && frameHeight != h) ||
+                    (codecLabel.isNotBlank() && activeCodec != codecLabel) ||
+                    streamStatus != StreamStatus.Connected ||
+                    streamError != null
+                if (needsUiUpdate) {
+                    scope.launch(Dispatchers.Main.immediate) {
+                        if (!isInDesktopSession) return@launch
+                        hasRenderedFrame = true
+                        if (w > 0) frameWidth = w
+                        if (h > 0) frameHeight = h
+                        if (codecLabel.isNotBlank()) activeCodec = codecLabel
+                        if (streamStatus != StreamStatus.Connected) {
+                            streamStatus = StreamStatus.Connected
+                        }
+                        streamError = null
+                    }
+                }
             }
         }
         videoController.onHardwareDecodeFailed = { reason ->
-            scope.launch(Dispatchers.Main) {
+            scope.launch(Dispatchers.Main.immediate) {
                 if (isInDesktopSession && !steppedDownToJpeg && codecPreference != "jpeg") {
                     steppedDownToJpeg = true
                     activeCodec = "JPEG"
@@ -762,6 +780,7 @@ class RemoteAppState(
             callbacks = V2StreamCallbacks(
                 onVideoOpen = {
                     scope.launch(Dispatchers.Main) {
+                        if (!isInDesktopSession) return@launch
                         streamStatus = StreamStatus.Connected
                         streamError = null
                         if ((meshPeers.isEmpty() || meshPeersError != null) && !isLoadingMeshPeers) {
@@ -773,26 +792,32 @@ class RemoteAppState(
                     }
                 },
                 onControlOpen = {
-                    if (sessionCurtainEnabled) {
+                    if (isInDesktopSession && sessionCurtainEnabled) {
                         client.sendCurtainMode(true)
                     }
                 },
                 onCodecConfig = { header, config ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
                     videoController.onCodecConfig(header, config)
                     scope.launch(Dispatchers.Main) {
+                        if (!isInDesktopSession) return@launch
                         activeCodec = header.codecName
                         if (header.width > 0) frameWidth = header.width
                         if (header.height > 0) frameHeight = header.height
                     }
                 },
                 onVideoFrame = { header, raw, offset, length ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
                     videoController.onVideoFrame(header, raw, offset, length)
                 },
                 onStillJpeg = { header, raw, offset, length ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
                     videoController.onStillJpeg(header, raw, offset, length)
                 },
                 onTelemetry = { codec, _, bitrate, w, h ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
                     scope.launch(Dispatchers.Main) {
+                        if (!isInDesktopSession) return@launch
                         if (!codec.isNullOrBlank()) activeCodec = codec
                         if (bitrate != null && bitrate > 0) bitrateKbps = bitrate
                         if (w != null && w > 0) frameWidth = w
@@ -800,18 +825,24 @@ class RemoteAppState(
                     }
                 },
                 onRttMs = { rtt ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
                     scope.launch(Dispatchers.Main) {
+                        if (!isInDesktopSession) return@launch
                         rttMs = rtt
                     }
                 },
                 onPermissionDenied = { msg ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
                     scope.launch(Dispatchers.Main) {
+                        if (!isInDesktopSession) return@launch
                         streamStatus = StreamStatus.PermissionDenied
                         streamError = msg
                     }
                 },
                 onError = { err ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
                     scope.launch(Dispatchers.Main) {
+                        if (!isInDesktopSession) return@launch
                         if (err.contains("401")) {
                             authRequired = true
                             authErrorMessage = "Pairing expired or device access was revoked (401). Your saved computers are kept — please scan the QR code on your computer to pair again."
@@ -822,7 +853,7 @@ class RemoteAppState(
                 },
                 onClosed = {
                     scope.launch(Dispatchers.Main) {
-                        if (streamStatus == StreamStatus.Connected) {
+                        if (isInDesktopSession && streamStatus == StreamStatus.Connected) {
                             streamStatus = StreamStatus.Disconnected
                         }
                     }

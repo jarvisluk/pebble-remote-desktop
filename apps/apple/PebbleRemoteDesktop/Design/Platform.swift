@@ -257,15 +257,31 @@ var platformAppDidEnterBackgroundNotification: Notification.Name {
     #endif
 }
 
+#if os(iOS)
+private final class PebbleAudioSessionConfigurator: @unchecked Sendable {
+    static let shared = PebbleAudioSessionConfigurator()
+    private let queue = DispatchQueue(label: "ai.pebble.remotedesktop.audio.session", qos: .userInitiated)
+    private var isConfigured = false
+
+    func configureForPlaybackAsync() {
+        queue.async { [weak self] in
+            guard let self, !self.isConfigured else { return }
+            do {
+                let audioSession = AVAudioSession.sharedInstance()
+                try audioSession.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try audioSession.setActive(true)
+                self.isConfigured = true
+            } catch {
+                // Continue even if AVAudioSession throws on simulator.
+            }
+        }
+    }
+}
+#endif
+
 func platformConfigureAudioSessionForPlayback() {
     #if os(iOS)
-    do {
-        let audioSession = AVAudioSession.sharedInstance()
-        try audioSession.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try audioSession.setActive(true)
-    } catch {
-        // Continue even if AVAudioSession throws on simulator.
-    }
+    PebbleAudioSessionConfigurator.shared.configureForPlaybackAsync()
     #endif
 }
 
@@ -368,10 +384,11 @@ extension View {
     @ViewBuilder
     func pebbleSessionPresentation<SessionContent: View>(
         isPresented: Binding<Bool>,
+        onDismiss: (() -> Void)? = nil,
         @ViewBuilder content: @escaping () -> SessionContent
     ) -> some View {
         #if os(iOS)
-        self.fullScreenCover(isPresented: isPresented) {
+        self.fullScreenCover(isPresented: isPresented, onDismiss: onDismiss) {
             content()
                 .statusBarHidden(true)
         }
@@ -383,6 +400,11 @@ extension View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
                     .zIndex(10)
+            }
+        }
+        .onChange(of: isPresented.wrappedValue) { wasPresented, nowPresented in
+            if wasPresented && !nowPresented {
+                onDismiss?()
             }
         }
         #endif

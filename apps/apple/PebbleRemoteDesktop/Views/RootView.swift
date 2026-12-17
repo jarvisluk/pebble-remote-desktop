@@ -30,6 +30,7 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var isSessionPresented = false
+    @State private var sessionGeneration = 0
     @State private var isDesktopFullscreen = true
     @State private var showAutofillSheet = false
     @State private var showAddDeviceSheet = false
@@ -88,7 +89,18 @@ struct RootView: View {
             .environmentObject(client)
             .pebblePresentationDragIndicatorVisible()
         }
-        .pebbleSessionPresentation(isPresented: $isSessionPresented) {
+        .pebbleSessionPresentation(
+            isPresented: $isSessionPresented,
+            onDismiss: {
+                let gen = sessionGeneration
+                Task { @MainActor in
+                    guard sessionGeneration == gen, !isSessionPresented else { return }
+                    if client.isConnected || client.connectionState == .connecting {
+                        client.disconnect()
+                    }
+                }
+            }
+        ) {
             RemoteDesktopView(
                 isFullscreen: $isDesktopFullscreen,
                 onOpenAutofill: { showAutofillSheet = true },
@@ -113,7 +125,7 @@ struct RootView: View {
         }
         .task {
             if ProcessInfo.processInfo.arguments.contains("--auto-connect") && client.hasConfiguredHost {
-                isSessionPresented = true
+                openRemoteSession()
                 client.connect()
             } else if client.hasConfiguredHost {
                 async let info: Void = client.refreshInfo()
@@ -125,10 +137,21 @@ struct RootView: View {
         }
     }
 
+    private func openRemoteSession() {
+        sessionGeneration &+= 1
+        isSessionPresented = true
+    }
+
     private func exitRemoteSession() {
-        client.disconnect()
+        let exitGen = sessionGeneration
+        // 1. Update UI state at 0ms so fullScreenCover / overlay dismisses immediately without waiting on teardown.
         showAutofillSheet = false
         isSessionPresented = false
+        // 2. Defer stream/audio/socket teardown to the next runloop tick so dismissal begins on the current frame.
+        Task { @MainActor in
+            guard sessionGeneration == exitGen, !isSessionPresented else { return }
+            client.disconnect()
+        }
     }
 
     // MARK: - Compact TabView (iPhone / Compact Width)
@@ -220,7 +243,7 @@ struct RootView: View {
     private var computersContent: some View {
         HostConnectView(
             onOpenDesktop: {
-                isSessionPresented = true
+                openRemoteSession()
             },
             onOpenAddDevice: {
                 addDeviceStartScan = false

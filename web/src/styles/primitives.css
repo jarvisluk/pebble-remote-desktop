@@ -28,6 +28,13 @@ textarea {
   color: inherit;
 }
 
+button,
+select,
+a {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
 button {
   cursor: pointer;
   background: none;
@@ -85,14 +92,17 @@ p {
   font-weight: 500;
   line-height: 1.25;
   white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-out);
+  touch-action: manipulation;
+  transition: none;
 }
 
 .btn:hover:not(:disabled) {
   background: var(--s1);
   border-color: var(--s3);
+}
+
+.btn:active:not(:disabled) {
+  background: var(--s2);
 }
 
 .btn-primary {
@@ -229,7 +239,8 @@ p {
   line-height: 1.25;
   white-space: nowrap;
   color: var(--text-2);
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  touch-action: manipulation;
+  transition: none;
 }
 
 .segmented-btn[aria-pressed="true"] {
@@ -249,7 +260,8 @@ p {
   background: var(--s3);
   padding: 2px;
   flex-shrink: 0;
-  transition: background var(--dur-fast) var(--ease-out);
+  touch-action: manipulation;
+  transition: background 60ms linear;
 }
 
 .switch[aria-checked="true"] {
@@ -261,7 +273,7 @@ p {
   height: 20px;
   border-radius: var(--r-pill);
   background: var(--sw-thumb);
-  transition: transform var(--dur-fast) var(--ease-out);
+  transition: transform 60ms linear;
 }
 
 .switch[aria-checked="true"] .switch-thumb {

@@ -28,6 +28,8 @@ struct HostConnectView: View {
     @State private var stageActors: [PebbleStageActor] = []
     @State private var tileStatusBanner: String? = nil
     @State private var probingTileID: String? = nil
+    @State private var decodedThumbnails: [String: Image] = [:]
+    @State private var decodedThumbnailData: [String: Data] = [:]
 
     private var tileItems: [ComputerTileItem] {
         // L1 Computers Home shows your configured host plus all paired/synced Pebble Mesh computers.
@@ -216,6 +218,26 @@ struct HostConnectView: View {
         .task(id: offlineTileIDs) {
             await runPebbleStageLoop(offlineIDs: offlineTileIDs)
         }
+        .task(id: client.peerThumbnails) {
+            let rawSnapshots = client.peerThumbnails
+            let existingRaw = decodedThumbnailData
+            let changed = rawSnapshots.filter { existingRaw[$0.key] != $0.value }
+            guard !changed.isEmpty else { return }
+            let newlyDecoded: [String: Image] = await Task.detached(priority: .userInitiated) {
+                var result: [String: Image] = [:]
+                for (key, data) in changed {
+                    if let img = decodePlatformImage(from: data) {
+                        result[key] = img
+                    }
+                }
+                return result
+            }.value
+            guard !Task.isCancelled else { return }
+            for (key, img) in newlyDecoded {
+                decodedThumbnails[key] = img
+                decodedThumbnailData[key] = changed[key]
+            }
+        }
         .task {
             await client.refreshInfo()
             await client.refreshMeshPeers()
@@ -274,10 +296,10 @@ struct HostConnectView: View {
     private func handleTileTap(_ item: ComputerTileItem) {
         if item.isCurrentConfigured {
             tileStatusBanner = nil
+            onOpenDesktop?()
             if client.activeDesktopTarget != nil || !client.isConnected {
                 client.selectDesktopTarget(target: nil, name: item.title, os: item.rawOS)
             }
-            onOpenDesktop?()
             return
         }
 
@@ -285,8 +307,8 @@ struct HostConnectView: View {
            !target.isEmpty {
             if item.isOnline {
                 tileStatusBanner = nil
-                client.selectDesktopTarget(target: target, name: item.title, os: item.rawOS)
                 onOpenDesktop?()
+                client.selectDesktopTarget(target: target, name: item.title, os: item.rawOS)
             } else {
                 tileStatusBanner = "\(item.title) is currently offline on Pebble Mesh. Wake \(item.title) to connect."
             }
@@ -299,19 +321,30 @@ struct HostConnectView: View {
             return
         }
 
+        // If already known reachable, open immediately at 0ms without re-probing.
+        if item.isDesktopReachable {
+            tileStatusBanner = nil
+            onOpenDesktop?()
+            if RemoteClient.normalizeBaseURL(client.hostURLString).lowercased() != item.url.lowercased() {
+                client.setHostURL(item.url)
+            }
+            client.connect()
+            return
+        }
+
         guard probingTileID == nil else { return }
         probingTileID = item.id
         tileStatusBanner = nil
 
         Task {
-            let reachable = await client.probeRemoteDesktopHost(urlString: item.url)
+            let reachable = await client.probeRemoteDesktopHost(urlString: item.url, timeout: 1.5)
             probingTileID = nil
             if reachable {
+                onOpenDesktop?()
                 if RemoteClient.normalizeBaseURL(client.hostURLString).lowercased() != item.url.lowercased() {
                     client.setHostURL(item.url)
                 }
                 client.connect()
-                onOpenDesktop?()
             } else {
                 let port = URL(string: item.url)?.port ?? 7890
                 if item.isOnline {
@@ -323,12 +356,12 @@ struct HostConnectView: View {
         }
     }
 
-    private func thumbnailData(for item: ComputerTileItem) -> Data? {
-        if let data = client.peerThumbnails[item.peerID] {
-            return data
+    private func cachedThumbnailImage(for item: ComputerTileItem) -> Image? {
+        if let img = decodedThumbnails[item.peerID] {
+            return img
         }
-        if item.isCurrentConfigured, let localData = client.peerThumbnails["local"] {
-            return localData
+        if item.isCurrentConfigured, let localImg = decodedThumbnails["local"] {
+            return localImg
         }
         return nil
     }
@@ -341,7 +374,7 @@ struct HostConnectView: View {
     }
 
     private func computerScreenTile(_ item: ComputerTileItem) -> some View {
-        let liveImage = item.isOnline ? thumbnailData(for: item).flatMap(Self.decodedImage(from:)) : nil
+        let liveImage = item.isOnline ? cachedThumbnailImage(for: item) : nil
         let statusText = statusLabel(for: item, hasLivePreview: liveImage != nil)
 
         return Button {

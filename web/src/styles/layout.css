@@ -104,7 +104,8 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  touch-action: manipulation;
+  transition: none;
 }
 
 .nav-item > span:not(.nav-item-badge) {
@@ -428,7 +429,8 @@ html.win-app .win-caption-controls {
   border: none;
   border-radius: 0;
   cursor: default;
-  transition: background-color 100ms ease, color 100ms ease;
+  touch-action: manipulation;
+  transition: none;
   app-region: no-drag;
   -webkit-app-region: no-drag;
   --wails-draggable: no-drag;

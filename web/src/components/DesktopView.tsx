@@ -3,6 +3,7 @@ import type { MessageKey } from '../i18n/messages';
 import { apiJson, buildWsUrl, getSessionToken, isMacOSPlatform } from '../lib/api';
 import {
   CODEC_JPEG,
+  getCachedWebCodec,
   MSG_CODEC_CONFIG,
   MSG_STILL_JPEG,
   MSG_VIDEO_FRAME,
@@ -55,6 +56,9 @@ export function DesktopView({
 }: DesktopViewProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const fpsStatRef = useRef<HTMLSpanElement | null>(null);
+  const resStatRef = useRef<HTMLSpanElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const controlWsRef = useRef<WebSocket | null>(null);
   const decoderRef = useRef<V2WebCodecsDecoder | null>(null);
@@ -63,8 +67,16 @@ export function DesktopView({
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
   const frameCounterRef = useRef({ count: 0, lastTick: performance.now() });
   const httpPollRef = useRef<number | null>(null);
+  const httpAbortRef = useRef<AbortController | null>(null);
   const httpInFlightRef = useRef(false);
   const hasFrameRef = useRef(false);
+  const disconnectedRef = useRef(false);
+  const jpegDecodingRef = useRef(false);
+  const pendingJpegRef = useRef<Uint8Array | null>(null);
+  const tRef = useRef(t);
+  const onToastRef = useRef(onToast);
+  tRef.current = t;
+  onToastRef.current = onToast;
 
   const [selectedDisplay, setSelectedDisplay] = useState<string>(() => {
     const primary = displays.find((d) => d.primary) || displays[0];
@@ -78,8 +90,6 @@ export function DesktopView({
   const [forcedJpeg, setForcedJpeg] = useState(false);
   const [status, setStatus] = useState<StreamStatus>('connecting');
   const [errorText, setErrorText] = useState('');
-  const [measuredFps, setMeasuredFps] = useState(0);
-  const [resolution, setResolution] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
 
@@ -118,14 +128,22 @@ export function DesktopView({
   }, [settings]);
 
   const drawSourceToCanvas = useCallback((source: CanvasImageSource, width: number, height: number) => {
+    if (disconnectedRef.current) return;
     const canvas = canvasRef.current;
     if (!canvas || !width || !height) return;
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
-      setResolution(`${width}×${height}`);
+      canvasCtxRef.current = null;
+      if (resStatRef.current) {
+        resStatRef.current.textContent = ` · ${width}×${height}`;
+      }
     }
-    const ctx = canvas.getContext('2d');
+    let ctx = canvasCtxRef.current;
+    if (!ctx) {
+      ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+      canvasCtxRef.current = ctx;
+    }
     if (!ctx) return;
     ctx.drawImage(source, 0, 0, width, height);
 
@@ -139,7 +157,10 @@ export function DesktopView({
     fc.count += 1;
     const now = performance.now();
     if (now - fc.lastTick >= 1000) {
-      setMeasuredFps(Math.round((fc.count * 1000) / (now - fc.lastTick)));
+      const nextFps = Math.round((fc.count * 1000) / (now - fc.lastTick));
+      if (fpsStatRef.current) {
+        fpsStatRef.current.textContent = nextFps > 0 ? ` · ${nextFps}fps` : '';
+      }
       fc.count = 0;
       fc.lastTick = now;
     }
@@ -147,31 +168,49 @@ export function DesktopView({
 
   const renderJpegBytes = useCallback(
     async (bytes: Uint8Array) => {
-      if (bytes.byteLength === 0) return;
+      if (disconnectedRef.current || bytes.byteLength === 0) return;
+      // Coalesce incoming JPEG frames so decode backlog never starves UI click handlers
+      if (jpegDecodingRef.current) {
+        pendingJpegRef.current = bytes;
+        return;
+      }
+      jpegDecodingRef.current = true;
+      let current: Uint8Array | null = bytes;
       try {
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        const blob = new Blob([copy], { type: 'image/jpeg' });
-        if (typeof createImageBitmap === 'function') {
-          const bmp = await createImageBitmap(blob);
-          drawSourceToCanvas(bmp, bmp.width, bmp.height);
-          bmp.close();
-        } else {
-          const url = URL.createObjectURL(blob);
-          try {
-            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-              const el = new Image();
-              el.onload = () => resolve(el);
-              el.onerror = reject;
-              el.src = url;
-            });
-            drawSourceToCanvas(img, img.naturalWidth, img.naturalHeight);
-          } finally {
-            URL.revokeObjectURL(url);
+        while (current && !disconnectedRef.current) {
+          const copy = new Uint8Array(current.byteLength);
+          copy.set(current);
+          const blob = new Blob([copy], { type: 'image/jpeg' });
+          if (typeof createImageBitmap === 'function') {
+            const bmp = await createImageBitmap(blob);
+            if (!disconnectedRef.current) {
+              drawSourceToCanvas(bmp, bmp.width, bmp.height);
+            }
+            bmp.close();
+          } else {
+            const url = URL.createObjectURL(blob);
+            try {
+              const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+                const el = new Image();
+                el.onload = () => resolve(el);
+                el.onerror = reject;
+                el.src = url;
+              });
+              if (!disconnectedRef.current) {
+                drawSourceToCanvas(img, img.naturalWidth, img.naturalHeight);
+              }
+            } finally {
+              URL.revokeObjectURL(url);
+            }
           }
+          current = pendingJpegRef.current;
+          pendingJpegRef.current = null;
         }
       } catch {
         // Ignore corrupt frame
+      } finally {
+        jpegDecodingRef.current = false;
+        pendingJpegRef.current = null;
       }
     },
     [drawSourceToCanvas]
@@ -182,17 +221,85 @@ export function DesktopView({
       window.clearInterval(httpPollRef.current);
       httpPollRef.current = null;
     }
+    if (httpAbortRef.current) {
+      httpAbortRef.current.abort();
+      httpAbortRef.current = null;
+    }
     httpInFlightRef.current = false;
   }, []);
 
+  const detachAndCloseStreams = useCallback(() => {
+    if (mouseRafRef.current) {
+      cancelAnimationFrame(mouseRafRef.current);
+      mouseRafRef.current = 0;
+    }
+    pendingMoveRef.current = null;
+    pendingJpegRef.current = null;
+    stopHttpFallback();
+
+    const ws = wsRef.current;
+    const cws = controlWsRef.current;
+    const dec = decoderRef.current;
+    wsRef.current = null;
+    controlWsRef.current = null;
+    decoderRef.current = null;
+
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+    }
+    if (cws) {
+      cws.onopen = null;
+      cws.onmessage = null;
+      cws.onerror = null;
+      cws.onclose = null;
+    }
+    if (dec) {
+      dec.close();
+    }
+
+    if (ws || cws) {
+      queueMicrotask(() => {
+        try {
+          ws?.close();
+        } catch {
+          // ignore
+        }
+        try {
+          cws?.close();
+        } catch {
+          // ignore
+        }
+      });
+    }
+  }, [stopHttpFallback]);
+
+  const handleDisconnect = useCallback(() => {
+    disconnectedRef.current = true;
+    detachAndCloseStreams();
+    queueMicrotask(() => {
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+    });
+    onDisconnect();
+  }, [detachAndCloseStreams, onDisconnect]);
+
   const startHttpFallback = useCallback(() => {
-    if (httpPollRef.current !== null) return;
+    if (disconnectedRef.current || httpPollRef.current !== null) return;
     setStatus('http');
     const intervalMs = Math.max(160, Math.round(1000 / Math.min(fps, 8)));
 
     const pollOnce = async () => {
-      if (httpInFlightRef.current) return;
+      if (disconnectedRef.current || httpInFlightRef.current) return;
       httpInFlightRef.current = true;
+      const controller = new AbortController();
+      httpAbortRef.current = controller;
       try {
         const params = new URLSearchParams();
         if (target && target !== 'local') params.set('target', target);
@@ -203,20 +310,27 @@ export function DesktopView({
         const res = await fetch(`/api/desktop/frame?${params.toString()}`, {
           cache: 'no-store',
           headers,
+          signal: controller.signal,
         });
+        if (disconnectedRef.current) return;
         if (res.ok) {
           const buf = await res.arrayBuffer();
-          await renderJpegBytes(new Uint8Array(buf));
+          if (!disconnectedRef.current) {
+            await renderJpegBytes(new Uint8Array(buf));
+          }
         } else if (res.status === 503) {
           const payload = (await res.json().catch(() => ({}))) as { error?: string };
-          if (!hasFrameRef.current) {
+          if (!disconnectedRef.current && !hasFrameRef.current) {
             setStatus('error');
             setErrorText(payload.error || 'Capture unavailable');
           }
         }
       } catch {
-        // keep polling
+        // keep polling unless aborted/disconnected
       } finally {
+        if (httpAbortRef.current === controller) {
+          httpAbortRef.current = null;
+        }
         httpInFlightRef.current = false;
       }
     };
@@ -228,56 +342,24 @@ export function DesktopView({
   // Connect Video + Control WebSockets with WebCodecs -> JPEG automatic downgrade
   useEffect(() => {
     let cancelled = false;
+    disconnectedRef.current = false;
     hasFrameRef.current = false;
     setStatus('connecting');
     setErrorText('');
-    setMeasuredFps(0);
-
-    const cleanupSockets = () => {
-      stopHttpFallback();
-      if (wsRef.current) {
-        wsRef.current.onopen = null;
-        wsRef.current.onmessage = null;
-        wsRef.current.onerror = null;
-        wsRef.current.onclose = null;
-        try {
-          wsRef.current.close();
-        } catch {
-          // ignore
-        }
-        wsRef.current = null;
-      }
-      if (controlWsRef.current) {
-        controlWsRef.current.onopen = null;
-        controlWsRef.current.onmessage = null;
-        controlWsRef.current.onerror = null;
-        controlWsRef.current.onclose = null;
-        try {
-          controlWsRef.current.close();
-        } catch {
-          // ignore
-        }
-        controlWsRef.current = null;
-      }
-      if (decoderRef.current) {
-        decoderRef.current.close();
-        decoderRef.current = null;
-      }
-    };
+    if (fpsStatRef.current) {
+      fpsStatRef.current.textContent = '';
+    }
 
     const downgradeToJpeg = (reason: string) => {
-      if (cancelled) return;
+      if (cancelled || disconnectedRef.current) return;
       if (!forcedJpeg) {
-        onToast(t('deskCodecDowngraded'), reason, 'info');
+        onToastRef.current(tRef.current('deskCodecDowngraded'), reason, 'info');
         setForcedJpeg(true);
       }
     };
 
-    const connect = async () => {
-      const chosenCodec: PreferredCodec = forcedJpeg
-        ? 'jpeg'
-        : await probeBestWebCodec(Boolean(capabilities?.hevc));
-      if (cancelled) return;
+    const startSockets = (chosenCodec: PreferredCodec) => {
+      if (cancelled || disconnectedRef.current) return;
       setActiveCodec(chosenCodec);
 
       // Control WebSocket
@@ -288,7 +370,7 @@ export function DesktopView({
         const cws = new WebSocket(ctrlUrl);
         controlWsRef.current = cws;
         cws.onmessage = (ev) => {
-          if (typeof ev.data !== 'string') return;
+          if (cancelled || disconnectedRef.current || typeof ev.data !== 'string') return;
           try {
             const msg = JSON.parse(ev.data) as { type?: string; text?: string; error?: string };
             if (msg.type === 'clipboard_data' && typeof msg.text === 'string') {
@@ -306,7 +388,9 @@ export function DesktopView({
       if (chosenCodec !== 'jpeg') {
         decoderRef.current = new V2WebCodecsDecoder({
           onFrame: (frame) => {
-            drawSourceToCanvas(frame, frame.displayWidth || frame.codedWidth, frame.displayHeight || frame.codedHeight);
+            if (!cancelled && !disconnectedRef.current) {
+              drawSourceToCanvas(frame, frame.displayWidth || frame.codedWidth, frame.displayHeight || frame.codedHeight);
+            }
             frame.close();
           },
           onError: (reason) => {
@@ -334,12 +418,12 @@ export function DesktopView({
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (cancelled || wsRef.current !== ws) return;
+        if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
         stopHttpFallback();
       };
 
       ws.onmessage = async (ev) => {
-        if (cancelled || wsRef.current !== ws) return;
+        if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
         if (typeof ev.data === 'string') {
           try {
             const msg = JSON.parse(ev.data) as {
@@ -366,17 +450,17 @@ export function DesktopView({
         }
 
         const buf = ev.data instanceof Blob ? await ev.data.arrayBuffer() : (ev.data as ArrayBuffer);
-        if (!(buf instanceof ArrayBuffer) || buf.byteLength === 0) return;
+        if (cancelled || disconnectedRef.current || !(buf instanceof ArrayBuffer) || buf.byteLength === 0) return;
 
         const parsed = parseV2Frame(buf);
         if (parsed) {
           const { header, payload } = parsed;
           if (header.msgType === MSG_STILL_JPEG || header.codec === CODEC_JPEG) {
-            await renderJpegBytes(payload);
+            void renderJpegBytes(payload);
           } else if (header.msgType === MSG_CODEC_CONFIG) {
             if (decoderRef.current) {
               const ok = await decoderRef.current.configure(header, payload);
-              if (!ok) {
+              if (!ok && !cancelled && !disconnectedRef.current) {
                 downgradeToJpeg('Codec configuration unsupported');
               }
             }
@@ -389,12 +473,12 @@ export function DesktopView({
         // Raw JPEG SOI fallback
         const bytes = new Uint8Array(buf);
         if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-          await renderJpegBytes(bytes);
+          void renderJpegBytes(bytes);
         }
       };
 
       ws.onerror = () => {
-        if (cancelled || wsRef.current !== ws) return;
+        if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
         if (chosenCodec !== 'jpeg' && !hasFrameRef.current) {
           downgradeToJpeg('WebSocket hardware stream error');
         } else {
@@ -403,31 +487,42 @@ export function DesktopView({
       };
 
       ws.onclose = () => {
-        if (cancelled || wsRef.current !== ws) return;
+        if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
         wsRef.current = null;
         startHttpFallback();
       };
     };
 
-    connect();
+    const hostHevc = Boolean(capabilities?.hevc);
+    if (forcedJpeg) {
+      startSockets('jpeg');
+    } else {
+      const cached = getCachedWebCodec(hostHevc);
+      if (cached) {
+        startSockets(cached);
+      } else {
+        void probeBestWebCodec(hostHevc).then((chosenCodec) => {
+          startSockets(chosenCodec);
+        });
+      }
+    }
 
     return () => {
       cancelled = true;
-      cleanupSockets();
+      detachAndCloseStreams();
     };
   }, [
     capabilities?.hevc,
+    detachAndCloseStreams,
     drawSourceToCanvas,
     forcedJpeg,
     fps,
-    onToast,
     preset,
     reconnectNonce,
     renderJpegBytes,
     selectedDisplay,
     startHttpFallback,
     stopHttpFallback,
-    t,
     target,
   ]);
 
@@ -539,15 +634,17 @@ export function DesktopView({
     setShowKeysPopover(false);
   };
 
-  const toggleFullscreen = async () => {
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else if (stageRef.current?.requestFullscreen) {
-        await stageRef.current.requestFullscreen();
-      }
-    } catch {
-      // ignore
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      setIsFullscreen(false);
+      document.exitFullscreen?.().catch(() => {
+        setIsFullscreen(Boolean(document.fullscreenElement));
+      });
+    } else if (stageRef.current?.requestFullscreen) {
+      setIsFullscreen(true);
+      stageRef.current.requestFullscreen().catch(() => {
+        setIsFullscreen(Boolean(document.fullscreenElement));
+      });
     }
   };
 
@@ -556,7 +653,9 @@ export function DesktopView({
     try {
       const q = target && target !== 'local' ? `?target=${encodeURIComponent(target)}` : '';
       const res = await apiJson<{ events?: AuditEvent[] }>(`/api/autofill/audit${q}`);
-      setAuditEvents(Array.isArray(res.events) ? res.events.slice(0, 6) : []);
+      if (!disconnectedRef.current) {
+        setAuditEvents(Array.isArray(res.events) ? res.events.slice(0, 6) : []);
+      }
     } catch {
       // ignore
     }
@@ -564,18 +663,24 @@ export function DesktopView({
 
   const handleProbeAutofill = async () => {
     setProbing(true);
+    void loadAutofillAudit();
     try {
       const q = target && target !== 'local' ? `?target=${encodeURIComponent(target)}` : '';
       const res = await apiJson<AutofillMatchResponse>(`/api/autofill/match${q}`, {
         method: 'POST',
         body: JSON.stringify({}),
       });
-      setMatchData(res);
-      await loadAutofillAudit();
+      if (!disconnectedRef.current) {
+        setMatchData(res);
+      }
     } catch (err) {
-      onToast(t('afTitle'), err instanceof Error ? err.message : 'Probe failed', 'error');
+      if (!disconnectedRef.current) {
+        onToast(t('afTitle'), err instanceof Error ? err.message : 'Probe failed', 'error');
+      }
     } finally {
-      setProbing(false);
+      if (!disconnectedRef.current) {
+        setProbing(false);
+      }
     }
   };
 
@@ -591,11 +696,13 @@ export function DesktopView({
           focus: matchData.focus,
         }),
       });
-      if (res.challenge) {
+      if (!disconnectedRef.current && res.challenge) {
         setPendingChallenge({ challenge: res.challenge, candidate });
       }
     } catch (err) {
-      onToast(t('afTitle'), err instanceof Error ? err.message : 'Challenge failed', 'error');
+      if (!disconnectedRef.current) {
+        onToast(t('afTitle'), err instanceof Error ? err.message : 'Challenge failed', 'error');
+      }
     }
   };
 
@@ -615,17 +722,22 @@ export function DesktopView({
           submit: autoSubmit,
         }),
       });
+      if (disconnectedRef.current) return;
       if (res.result?.ok === false) {
         onToast(t('afTitle'), res.result.error || 'Autofill rejected', 'error');
       } else {
         onToast(t('afTitle'), t('afFilledOk'), 'ok');
       }
       setPendingChallenge(null);
-      await loadAutofillAudit();
+      void loadAutofillAudit();
     } catch (err) {
-      onToast(t('afTitle'), err instanceof Error ? err.message : 'Execute failed', 'error');
+      if (!disconnectedRef.current) {
+        onToast(t('afTitle'), err instanceof Error ? err.message : 'Execute failed', 'error');
+      }
     } finally {
-      setExecutingFill(false);
+      if (!disconnectedRef.current) {
+        setExecutingFill(false);
+      }
     }
   };
 
@@ -698,8 +810,8 @@ export function DesktopView({
 
         <span className="stage-stat mono">
           {codecLabel}
-          {measuredFps > 0 ? ` · ${measuredFps}fps` : ''}
-          {resolution ? ` · ${resolution}` : ''}
+          <span ref={fpsStatRef} />
+          <span ref={resStatRef} />
         </span>
 
         <span className="desktop-bar-sep" />
@@ -737,7 +849,7 @@ export function DesktopView({
           <span>{isFullscreen ? t('deskExitFullscreen') : t('deskFullscreen')}</span>
         </button>
 
-        <button type="button" className="stage-btn stage-btn-danger" onClick={onDisconnect}>
+        <button type="button" className="stage-btn stage-btn-danger" onClick={handleDisconnect}>
           {t('disconnect')}
         </button>
       </div>
@@ -979,12 +1091,17 @@ export function DesktopView({
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                onClick={() => setReconnectNonce((n) => n + 1)}
+                onClick={() => {
+                  setStatus('connecting');
+                  setErrorText('');
+                  setForcedJpeg(false);
+                  setReconnectNonce((n) => n + 1);
+                }}
               >
                 <IconRefresh size={14} />
                 <span>{t('deskReconnect')}</span>
               </button>
-              <button type="button" className="btn btn-sm" onClick={onDisconnect}>
+              <button type="button" className="btn btn-sm" onClick={handleDisconnect}>
                 {t('disconnect')}
               </button>
             </div>

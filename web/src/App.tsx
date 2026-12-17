@@ -278,12 +278,14 @@ export function App() {
       return;
     }
     try {
-      for (const permId of missing) {
-        await apiJson('/api/desktop/permissions/request', {
-          method: 'POST',
-          body: JSON.stringify({ id: permId, permission: permId, openSettings: true }),
-        });
-      }
+      await Promise.all(
+        missing.map((permId) =>
+          apiJson('/api/desktop/permissions/request', {
+            method: 'POST',
+            body: JSON.stringify({ id: permId, permission: permId, openSettings: true }),
+          })
+        )
+      );
       pushToast(t('permBannerTitle'), t('permRequestedToast'), 'info');
       window.setTimeout(() => loadBootstrap(), 1500);
     } catch (err) {
@@ -300,6 +302,10 @@ export function App() {
     },
     [navigate]
   );
+
+  const handleDisconnectDesktop = useCallback(() => {
+    navigate('hosts');
+  }, [navigate]);
 
   const handleLeaveNetwork = useCallback(async () => {
     await apiJson<MeshLeaveResponse>('/api/mesh/leave', {
@@ -418,7 +424,7 @@ export function App() {
             displays={displays}
             capabilities={capabilities}
             settings={settings}
-            onDisconnect={() => navigate('hosts')}
+            onDisconnect={handleDisconnectDesktop}
             onToast={pushToast}
           />
         )}

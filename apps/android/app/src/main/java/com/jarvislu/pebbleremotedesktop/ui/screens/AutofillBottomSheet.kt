@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -99,17 +100,24 @@ fun AutofillBottomSheet(
                 }
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(PebbleDimens.pillShape)
-                        .background(p.s1)
-                        .clickable { state.probeAndMatchAutofill() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .clickable { state.probeAndMatchAutofill() },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Box(
+                        modifier = Modifier
+                            .clip(PebbleDimens.pillShape)
+                            .background(p.s1)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        PebbleIcon(PebbleIcons.Refresh, contentDescription = "Probe", tint = p.text2, size = 15.dp)
-                        Text("Probe", color = p.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            PebbleIcon(PebbleIcons.Refresh, contentDescription = "Probe", tint = p.text2, size = 15.dp)
+                            Text("Probe", color = p.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }
@@ -140,22 +148,29 @@ fun AutofillBottomSheet(
                             val selected = mode == state.selectedFillMode
                             Box(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(PebbleDimens.pillShape)
-                                    .background(if (selected) p.lilac else p.s1)
-                                    .border(
-                                        width = 0.75.dp,
-                                        color = if (selected) p.lilacInk else p.s2,
-                                        shape = PebbleDimens.pillShape,
-                                    )
-                                    .clickable { state.selectedFillMode = mode }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    .clickable { state.selectedFillMode = mode },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = mode.shortLabel,
-                                    color = if (selected) p.lilacInk else p.text2,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(PebbleDimens.pillShape)
+                                        .background(if (selected) p.lilac else p.s1)
+                                        .border(
+                                            width = 0.75.dp,
+                                            color = if (selected) p.lilacInk else p.s2,
+                                            shape = PebbleDimens.pillShape,
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        text = mode.shortLabel,
+                                        color = if (selected) p.lilacInk else p.text2,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
                     }
