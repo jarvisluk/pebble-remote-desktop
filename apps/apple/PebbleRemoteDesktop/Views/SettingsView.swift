@@ -10,7 +10,6 @@ struct SettingsView: View {
     @State private var revokingPeerID: String? = nil
     @State private var showLeaveNetworkConfirm: Bool = false
     @State private var isLeavingNetwork: Bool = false
-    @State private var requestingPermissionID: String? = nil
     @State private var actionError: String? = nil
 
     private let presetOptions: [(id: String, label: String)] = [
@@ -53,6 +52,11 @@ struct SettingsView: View {
 
             // MARK: - Section 1: Hosts & Connection
             hostsAndConnectionSection
+
+            // MARK: - Section 1.5: macOS System Permissions (Shared Pebble Flow)
+            if let info = client.hostInfo, info.isMacOSHost {
+                DesktopPermissionsSectionView()
+            }
 
             // MARK: - Section 2: Paired Devices
             pairedDevicesSection
@@ -208,18 +212,6 @@ struct SettingsView: View {
                 }
             }
 
-            if let info = client.hostInfo, info.isMacOSHost {
-                hostPermissionRow(
-                    title: "Screen Recording",
-                    permissionKey: "screen_recording",
-                    granted: info.permissions.screenRecording
-                )
-                hostPermissionRow(
-                    title: "Accessibility",
-                    permissionKey: "accessibility",
-                    granted: info.permissions.accessibility
-                )
-            }
         } header: {
             Text("Hosts & Connection")
         }
@@ -241,38 +233,7 @@ struct SettingsView: View {
         }
     }
 
-    private func hostPermissionRow(title: String, permissionKey: String, granted: Bool) -> some View {
-        HStack {
-            Label {
-                Text(title)
-            } icon: {
-                Image(systemName: granted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                    .foregroundStyle(granted ? PebbleTheme.success : PebbleTheme.warning)
-            }
-            Spacer()
-            if granted {
-                Text("Granted")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(PebbleTheme.success)
-            } else {
-                Button {
-                    Task { await requestPermission(permissionKey) }
-                } label: {
-                    if requestingPermissionID == permissionKey {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Text("Request")
-                            .font(.footnote.weight(.semibold))
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(PebbleTheme.accent)
-                .disabled(requestingPermissionID != nil)
-            }
-        }
-    }
+
 
     // MARK: - Section 2: Paired Devices (Pure Peer Mesh Semantics + Menu-Gated Revoke)
 
@@ -508,16 +469,7 @@ struct SettingsView: View {
         revokingPeerID = nil
     }
 
-    private func requestPermission(_ key: String) async {
-        requestingPermissionID = key
-        actionError = nil
-        do {
-            try await client.requestHostPermission(key)
-        } catch {
-            actionError = error.localizedDescription
-        }
-        requestingPermissionID = nil
-    }
+
 
     private func performLeaveNetwork() async {
         isLeavingNetwork = true

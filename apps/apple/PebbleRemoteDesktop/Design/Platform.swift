@@ -180,6 +180,67 @@ func platformEnsureLocalDaemonRunning() async -> (url: String?, token: String?, 
     #endif
 }
 
+@MainActor
+func platformReloadLocalHostDaemon() async -> (reloaded: Bool, token: String?) {
+    #if os(macOS)
+    let daemon = MacDaemonManager.shared
+    await daemon.restartAsync()
+    let ready = await daemon.waitForReady(timeout: 7.0)
+    return (ready.token != nil, ready.token)
+    #else
+    return (false, nil)
+    #endif
+}
+
+var platformAppDidBecomeActiveNotification: Notification.Name {
+    #if os(macOS)
+    return NSApplication.didBecomeActiveNotification
+    #else
+    return UIApplication.didBecomeActiveNotification
+    #endif
+}
+
+struct PebbleFlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        var usedW: CGFloat = 0
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if x > 0 && x + sz.width > maxW {
+                x = 0
+                y += rowH + spacing
+                rowH = 0
+            }
+            x += sz.width + spacing
+            usedW = max(usedW, x - spacing)
+            rowH = max(rowH, sz.height)
+        }
+        return CGSize(width: min(usedW, maxW), height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowH: CGFloat = 0
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + sz.width > bounds.maxX {
+                x = bounds.minX
+                y += rowH + spacing
+                rowH = 0
+            }
+            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
+    }
+}
+
 var platformMinHitTarget: CGFloat {
     #if os(macOS)
     return 28

@@ -27,6 +27,7 @@
 		A10000142C00000100000001 /* BiometricGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000142C00000100000001 /* BiometricGuard.swift */; };
 		A10000152C00000100000001 /* SecureClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000152C00000100000001 /* SecureClipboard.swift */; };
 		A10000162C00000100000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000162C00000100000001 /* SettingsView.swift */; };
+		A10000262C00000100000001 /* DesktopPermissionsSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000262C00000100000001 /* DesktopPermissionsSectionView.swift */; };
 		A10000172C00000100000001 /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000172C00000100000001 /* DiagnosticsView.swift */; };
 		A10000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
 		A10000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
@@ -54,6 +55,7 @@
 		A20000142C00000100000001 /* BiometricGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000142C00000100000001 /* BiometricGuard.swift */; };
 		A20000152C00000100000001 /* SecureClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000152C00000100000001 /* SecureClipboard.swift */; };
 		A20000162C00000100000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000162C00000100000001 /* SettingsView.swift */; };
+		A20000262C00000100000001 /* DesktopPermissionsSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000262C00000100000001 /* DesktopPermissionsSectionView.swift */; };
 		A20000172C00000100000001 /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000172C00000100000001 /* DiagnosticsView.swift */; };
 		A20000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
 		A20000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
@@ -84,6 +86,7 @@
 		B10000142C00000100000001 /* BiometricGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricGuard.swift; sourceTree = "<group>"; };
 		B10000152C00000100000001 /* SecureClipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureClipboard.swift; sourceTree = "<group>"; };
 		B10000162C00000100000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		B10000262C00000100000001 /* DesktopPermissionsSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopPermissionsSectionView.swift; sourceTree = "<group>"; };
 		B10000172C00000100000001 /* DiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsView.swift; sourceTree = "<group>"; };
 		B10000182C00000100000001 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
 		B10000192C00000100000001 /* MacHostRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHostRuntime.swift; sourceTree = "<group>"; };
@@ -188,6 +191,7 @@
 				B100000A2C00000100000001 /* AutofillSheetView.swift */,
 				B100000B2C00000100000001 /* VaultView.swift */,
 				B10000162C00000100000001 /* SettingsView.swift */,
+				B10000262C00000100000001 /* DesktopPermissionsSectionView.swift */,
 				B10000172C00000100000001 /* DiagnosticsView.swift */,
 			);
 			path = Views;
@@ -333,6 +337,7 @@
 				A100000A2C00000100000001 /* AutofillSheetView.swift in Sources */,
 				A100000B2C00000100000001 /* VaultView.swift in Sources */,
 				A10000162C00000100000001 /* SettingsView.swift in Sources */,
+				A10000262C00000100000001 /* DesktopPermissionsSectionView.swift in Sources */,
 				A10000172C00000100000001 /* DiagnosticsView.swift in Sources */,
 				A100001A2C00000100000001 /* PairingOnboardingView.swift in Sources */,
 			);
@@ -364,6 +369,7 @@
 				A200000A2C00000100000001 /* AutofillSheetView.swift in Sources */,
 				A200000B2C00000100000001 /* VaultView.swift in Sources */,
 				A20000162C00000100000001 /* SettingsView.swift in Sources */,
+				A20000262C00000100000001 /* DesktopPermissionsSectionView.swift in Sources */,
 				A20000172C00000100000001 /* DiagnosticsView.swift in Sources */,
 				A200001A2C00000100000001 /* PairingOnboardingView.swift in Sources */,
 			);

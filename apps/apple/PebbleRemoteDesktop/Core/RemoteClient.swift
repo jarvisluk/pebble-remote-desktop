@@ -115,6 +115,11 @@ final class RemoteClient: ObservableObject {
         }
     }
 
+    let permissionsCoordinator = PebbleDesktopPermissionsCoordinator(
+        appName: "Pebble Remote Desktop",
+        defaultsPrefix: "pebble.remoteDesktop.perms"
+    )
+
     private let session: URLSession
     private let keychain = AuthKeychainStore.shared
     private var shouldStayConnected: Bool = false
@@ -201,7 +206,47 @@ final class RemoteClient: ObservableObject {
 
         applyLocalPreferencesToSession()
         bindDesktopSession()
+        configurePermissionsCoordinator()
         ClientDiagnosticsLogger.shared.attach(client: self)
+    }
+
+    private func configurePermissionsCoordinator() {
+        permissionsCoordinator.configure(
+            fetchPermissions: { [weak self] in
+                guard let self, self.hasConfiguredHost else { return nil }
+                return try await self.fetchDesktopPermissions(target: "local")
+            },
+            requestPermission: { [weak self] perm, openSettings, reset in
+                guard let self, self.hasConfiguredHost else { return nil }
+                let res = try await self.requestDesktopPermission(
+                    target: "local",
+                    permission: perm,
+                    openSettings: openSettings,
+                    reset: reset
+                )
+                Task { @MainActor [weak self] in
+                    await self?.refreshInfo()
+                }
+                return res
+            },
+            reloadDaemon: { [weak self] in
+                guard let self, self.isLocalHostLoopback else { return false }
+                let res = await platformReloadLocalHostDaemon()
+                if let tok = res.token, !tok.isEmpty {
+                    let hostKey = Self.normalizeBaseURL(self.hostURLString)
+                    self.keychain.saveSessionToken(tok, for: hostKey)
+                    self.lastSyncedLoopbackTokens[hostKey.lowercased()] = tok
+                }
+                if res.reloaded {
+                    await self.refreshInfo()
+                }
+                return res.reloaded
+            },
+            isLocalTarget: { [weak self] in
+                guard let self else { return false }
+                return platformHasLocalHostDaemon && self.isLocalHostLoopback
+            }
+        )
     }
 
     private func applyLocalPreferencesToSession() {
@@ -725,20 +770,36 @@ final class RemoteClient: ObservableObject {
         }
     }
 
-    func requestHostPermission(_ permission: String) async throws {
+    func fetchDesktopPermissions(target: String = "local") async throws -> PebbleDesktopPermissionsResponse {
+        let encodedTarget = target.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "local"
+        return try await requestJSON(method: "GET", path: "/api/desktop/permissions?target=\(encodedTarget)")
+    }
+
+    func requestDesktopPermission(
+        target: String = "local",
+        permission: String,
+        openSettings: Bool,
+        reset: Bool = false
+    ) async throws -> PebbleDesktopPermissionRequestResult {
         if let info = hostInfo, !info.isMacOSHost {
-            return
+            return PebbleDesktopPermissionRequestResult(ok: true, notRequired: true)
         }
-        struct PermissionReq: Encodable {
-            var target: String
-            var permission: String
-            var openSettings: Bool
-        }
-        struct PermissionResp: Decodable {
-            var ok: Bool?
-        }
-        let body = PermissionReq(target: "local", permission: permission, openSettings: true)
-        let _: PermissionResp = try await requestJSON(method: "POST", path: "/api/desktop/permissions/request", body: body)
+        let body = PebbleDesktopPermissionRequestPayload(
+            target: target,
+            permission: permission,
+            openSettings: openSettings,
+            reset: reset
+        )
+        let resp: PebbleDesktopPermissionRequestResult = try await requestJSON(
+            method: "POST",
+            path: "/api/desktop/permissions/request",
+            body: body
+        )
+        return resp
+    }
+
+    func requestHostPermission(_ permission: String) async throws {
+        _ = try await requestDesktopPermission(target: "local", permission: permission, openSettings: true, reset: false)
         await refreshInfo()
     }
 

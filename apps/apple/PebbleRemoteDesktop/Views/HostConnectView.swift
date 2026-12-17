@@ -190,6 +190,10 @@ struct HostConnectView: View {
                     hostStatusBanner(banner)
                 }
 
+                if shouldShowLocalPermissionsBanner {
+                    localPermissionsBanner
+                }
+
                 if tileItems.isEmpty {
                     PairingOnboardingView(isGate: true)
                 } else {
@@ -249,6 +253,65 @@ struct HostConnectView: View {
                 await client.refreshMeshThumbnails()
             }
         }
+    }
+
+    private var shouldShowLocalPermissionsBanner: Bool {
+        guard platformHasLocalHostDaemon,
+              client.isLocalHostLoopback,
+              let info = client.hostInfo,
+              info.isMacOSHost else {
+            return false
+        }
+        if !client.permissionsCoordinator.items.isEmpty {
+            return client.permissionsCoordinator.hasMissingCorePermissions
+        }
+        return !info.permissions.screenRecording || !info.permissions.accessibility
+    }
+
+    private var localPermissionsBanner: some View {
+        let coord = client.permissionsCoordinator
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "hand.raised.fill")
+                    .foregroundStyle(PebbleTheme.warning)
+                    .accessibilityHidden(true)
+                Text("Remote Desktop Permissions Needed")
+                    .font(PebbleTheme.headlineFont(.semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Spacer()
+            }
+            Text("Enable Screen Recording and Accessibility so remote devices can view and control this Mac.")
+                .font(PebbleTheme.captionFont())
+                .foregroundStyle(.secondary)
+            PebbleFlowLayout(spacing: 8) {
+                Button(coord.guidedAutoChain ? "Authorizing…" : "Enable Permissions") {
+                    Task {
+                        coord.startLiveMonitor()
+                        await coord.startGuidedAuth()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(PebbleTheme.accent)
+                .pebbleProminentForeground(disabled: coord.requesting)
+                .controlSize(platformControlSize)
+                .disabled(coord.requesting)
+
+                if let onOpenHostSettings {
+                    Button("Manage in Settings") {
+                        onOpenHostSettings()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(PebbleTheme.warning.opacity(0.35), lineWidth: 1)
+        )
     }
 
     private var unauthorizedBanner: some View {
