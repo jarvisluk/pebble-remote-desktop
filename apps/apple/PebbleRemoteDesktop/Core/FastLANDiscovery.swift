@@ -1,6 +1,109 @@
+import Darwin
 import Foundation
 import Network
 import Observation
+
+enum LocalSelfHostFilter {
+    static func localInterfaceIPs() -> Set<String> {
+        var ips: Set<String> = ["127.0.0.1", "::1", "localhost"]
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let firstAddr = ifaddrPtr else {
+            return ips
+        }
+        defer { freeifaddrs(ifaddrPtr) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = ptr {
+            defer { ptr = current.pointee.ifa_next }
+            guard let sa = current.pointee.ifa_addr else { continue }
+            let family = Int32(sa.pointee.sa_family)
+            if family == AF_INET {
+                var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                    let ip = String(cString: buf)
+                    if ip != "0.0.0.0" { ips.insert(ip) }
+                }
+            } else if family == AF_INET6 {
+                var sin6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+                var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                if inet_ntop(AF_INET6, &sin6.sin6_addr, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil {
+                    let ip = String(cString: buf).lowercased()
+                    if ip != "::" { ips.insert(ip) }
+                }
+            }
+        }
+        return ips
+    }
+
+    static func localHostNames() -> Set<String> {
+        var names: Set<String> = ["localhost"]
+        let raw = ProcessInfo.processInfo.hostName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        if !raw.isEmpty {
+            names.insert(raw)
+            if raw.hasSuffix(".local") {
+                let base = String(raw.dropLast(6))
+                if !base.isEmpty { names.insert(base) }
+            } else {
+                names.insert("\(raw).local")
+            }
+        }
+        return names
+    }
+
+    static func normalizedHost(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return "" }
+        if value.contains("://"), let url = URL(string: value), let host = url.host {
+            value = host
+        } else if value.hasPrefix("[") {
+            if let close = value.firstIndex(of: "]") {
+                value = String(value[value.index(after: value.startIndex)..<close])
+            }
+        } else if value.filter({ $0 == ":" }).count == 1, let colon = value.firstIndex(of: ":") {
+            value = String(value[..<colon])
+        }
+        if let pct = value.firstIndex(of: "%") {
+            value = String(value[..<pct])
+        }
+        return value
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+    }
+
+    static func isLocalHost(
+        _ rawHost: String,
+        localIPs: Set<String> = localInterfaceIPs(),
+        localHosts: Set<String> = localHostNames()
+    ) -> Bool {
+        let host = normalizedHost(rawHost)
+        guard !host.isEmpty else { return false }
+        if localIPs.contains(host) || localHosts.contains(host) {
+            return true
+        }
+        if host.hasPrefix("127.") || host == "::1" || host == "localhost" || host.hasSuffix(".localhost") {
+            return true
+        }
+        return false
+    }
+
+    static func isLocalPeer(
+        _ peer: FastLANDiscoveredPeer,
+        localIPs: Set<String> = localInterfaceIPs(),
+        localHosts: Set<String> = localHostNames()
+    ) -> Bool {
+        if isLocalHost(peer.host, localIPs: localIPs, localHosts: localHosts) {
+            return true
+        }
+        if isLocalHost(peer.urlString, localIPs: localIPs, localHosts: localHosts) {
+            return true
+        }
+        return false
+    }
+}
 
 // MARK: - Clean Hostname Normalization
 
@@ -229,7 +332,14 @@ final class FastLANDiscoveryBrowser: NSObject {
             return
         }
         let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
-        cachedPeers = decoded.filter { $0.lastSeenAt >= cutoff && !$0.host.isEmpty && $0.port > 0 }
+        let localIPs = LocalSelfHostFilter.localInterfaceIPs()
+        let localHosts = LocalSelfHostFilter.localHostNames()
+        cachedPeers = decoded.filter {
+            $0.lastSeenAt >= cutoff
+                && !$0.host.isEmpty
+                && $0.port > 0
+                && !LocalSelfHostFilter.isLocalPeer($0, localIPs: localIPs, localHosts: localHosts)
+        }
         rebuildMergedPeers(persist: false)
     }
 
@@ -242,12 +352,19 @@ final class FastLANDiscoveryBrowser: NSObject {
 
     private func rebuildMergedPeers(persist: Bool) {
         // Live peers take precedence; cached peers remain visible for instant 0ms launch UX
-        // until live discovery replaces them.
-        let combined = Array(livePeersByKey.values) + cachedPeers
-        let deduped = Self.deduplicate(combined)
+        // until live discovery replaces them. Always exclude self-hosted services on this machine.
+        let localIPs = LocalSelfHostFilter.localInterfaceIPs()
+        let localHosts = LocalSelfHostFilter.localHostNames()
+        let filteredLive = livePeersByKey.values.filter {
+            !LocalSelfHostFilter.isLocalPeer($0, localIPs: localIPs, localHosts: localHosts)
+        }
+        let filteredCached = cachedPeers.filter {
+            !LocalSelfHostFilter.isLocalPeer($0, localIPs: localIPs, localHosts: localHosts)
+        }
+        let deduped = Self.deduplicate(filteredLive + filteredCached)
         peers = deduped
         if persist && !livePeersByKey.isEmpty {
-            let liveDeduped = Self.deduplicate(Array(livePeersByKey.values))
+            let liveDeduped = Self.deduplicate(filteredLive)
             persistLivePeers(liveDeduped)
         }
     }
@@ -366,6 +483,7 @@ final class FastLANDiscoveryBrowser: NSObject {
     ) -> FastLANDiscoveredPeer? {
         let ipCandidate = txt["ip"] ?? txt["addr"] ?? ""
         guard !ipCandidate.isEmpty, PebbleHostNameCleaner.isIPAddress(ipCandidate) else { return nil }
+        guard !LocalSelfHostFilter.isLocalHost(ipCandidate) else { return nil }
         guard let portStr = txt["port"], let port = Int(portStr), port > 0 else { return nil }
 
         let displayName = resolveDisplayName(rawServiceName: rawName, txt: txt, fallbackHost: ipCandidate)
@@ -422,6 +540,15 @@ extension FastLANDiscoveryBrowser: NetServiceDelegate {
             guard port > 0 else { return }
             let ip = Self.preferredIPv4(from: addresses) ?? hostName ?? ""
             guard !ip.isEmpty else { return }
+
+            let localIPs = LocalSelfHostFilter.localInterfaceIPs()
+            let localHosts = LocalSelfHostFilter.localHostNames()
+            if LocalSelfHostFilter.isLocalHost(ip, localIPs: localIPs, localHosts: localHosts)
+                || (hostName != nil && LocalSelfHostFilter.isLocalHost(hostName!, localIPs: localIPs, localHosts: localHosts)) {
+                self.livePeersByKey.removeValue(forKey: key)
+                self.rebuildMergedPeers(persist: false)
+                return
+            }
 
             var txt = self.txtHintsByKey[key] ?? [:]
             for (k, v) in Self.extractTXTMap(from: txtData) {

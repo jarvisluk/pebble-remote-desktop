@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 
@@ -235,7 +236,7 @@ class LanDiscoveryManager(context: Context) {
             serviceInfo.host?.hostAddress
         }?.trim().orEmpty()
 
-        if (address.isEmpty()) return
+        if (address.isEmpty() || isLocalSelfAddress(address)) return
 
         val txtHost = extractTxtHostname(serviceInfo)
         val host = DiscoveredLanHost(
@@ -251,8 +252,35 @@ class LanDiscoveryManager(context: Context) {
         }
     }
 
+    private fun localInterfaceIPs(): Set<String> {
+        val ips = hashSetOf("127.0.0.1", "::1", "localhost")
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr.isAnyLocalAddress || addr.isMulticastAddress) continue
+                    val raw = addr.hostAddress?.substringBefore('%')?.trim()?.lowercase().orEmpty()
+                    if (raw.isNotEmpty() && raw != "0.0.0.0" && raw != "::") {
+                        ips.add(raw)
+                    }
+                }
+            }
+        }
+        return ips
+    }
+
+    private fun isLocalSelfAddress(rawAddress: String, localIPs: Set<String> = localInterfaceIPs()): Boolean {
+        val normalized = rawAddress.substringBefore('%').trim().trimStart('[').trimEnd(']').lowercase()
+        if (normalized.isEmpty()) return false
+        return normalized in localIPs || normalized.startsWith("127.") || normalized == "::1" || normalized == "localhost"
+    }
+
     private fun publishLocked() {
-        val deduped = deduplicate(resolvedByUrl.values.toList())
+        val localIPs = localInterfaceIPs()
+        val deduped = deduplicate(resolvedByUrl.values.filterNot { isLocalSelfAddress(it.hostAddress, localIPs) })
         _discoveredHosts.value = deduped
         saveCachedHosts(deduped)
     }
@@ -282,8 +310,10 @@ class LanDiscoveryManager(context: Context) {
 
     private fun loadCachedHosts(): List<DiscoveredLanHost> {
         val raw = prefs.getString(KEY_CACHED_HOSTS, null) ?: return emptyList()
+        val localIPs = localInterfaceIPs()
         return runCatching {
             json.decodeFromString<List<DiscoveredLanHost>>(raw)
+                .filterNot { isLocalSelfAddress(it.hostAddress, localIPs) }
         }.getOrDefault(emptyList())
     }
 
