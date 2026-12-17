@@ -1,7 +1,11 @@
-/dist/
+dist/
 build/
 *.test
 *.out
+*.stamp
+*.key
+.stamps/
+.worktree-bootstrap.lock/
 .DS_Store
 go.work
 go.work.sum

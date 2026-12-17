@@ -103,18 +103,39 @@ ARCHIVE_PATH="$OUT_DIR/PebbleRemoteDesktop-iOS-${DISPLAY_VERSION}-b${DISPLAY_BUI
 EXPORT_DIR="$OUT_DIR/PebbleRemoteDesktop-iOS-${DISPLAY_VERSION}-b${DISPLAY_BUILD}-export"
 mkdir -p "$OUT_DIR"
 
+XCODE_SHARED_CACHE="${XCODE_SHARED_CACHE_DIR:-$HOME/Library/Caches/PebbleRemoteDesktop}"
+CAS_PATH="${XCODE_CAS_PATH:-$XCODE_SHARED_CACHE/CompilationCache.noindex}"
+SPM_CACHE_DIR="${PEBBLE_SPM_CACHE_DIR:-$HOME/.cache/pebble-remote-desktop-spm}"
+XCODE_JOBS="${PEBBLE_XCODE_JOBS:-6}"
+CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"
+mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex" "$SPM_CACHE_DIR"
+
 rm -rf "$ARCHIVE_PATH"
 echo "Archiving $SCHEME ($BUNDLE_ID v${DISPLAY_VERSION} build ${DISPLAY_BUILD}, team ${TEAM_ID})..."
-xcodebuild archive \
+nice -n 10 xcodebuild -jobs "$XCODE_JOBS" archive \
   -project "$PROJ" \
   -scheme "$SCHEME" \
   -configuration Release \
   -destination 'generic/platform=iOS' \
+  -clonedSourcePackagesDirPath "$SPM_CACHE_DIR" \
   -archivePath "$ARCHIVE_PATH" \
   ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} \
   DEVELOPMENT_TEAM="$TEAM_ID" \
   PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
-  ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
+  ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} \
+  ENABLE_PREVIEWS=NO \
+  COMPILER_INDEX_STORE_ENABLE=NO \
+  COMPILATION_CACHE_ENABLE_CACHING=YES \
+  COMPILATION_CACHE_CAS_PATH="$CAS_PATH" \
+  COMPILATION_CACHE_LIMIT_SIZE="$CAS_LIMIT_MB" \
+  SWIFT_ENABLE_PREFIX_MAPPING=YES \
+  SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
+  SWIFT_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
+  CLANG_ENABLE_PREFIX_MAPPING=YES \
+  CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES \
+  CLANG_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
+  SDK_STAT_CACHE_DIR="$XCODE_SHARED_CACHE" \
+  MODULE_CACHE_DIR="$XCODE_SHARED_CACHE/ModuleCache.noindex"
 
 APP_INFO="$ARCHIVE_PATH/Products/Applications/PebbleRemoteDesktop.app/Info.plist"
 if [ -f "$APP_INFO" ]; then

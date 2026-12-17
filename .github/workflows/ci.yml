@@ -7,12 +7,106 @@ on:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  verify:
+  changes:
+    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'release-pr/')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      web: ${{ steps.filter.outputs.web }}
+      scripts: ${{ steps.filter.outputs.scripts }}
+      guards: ${{ steps.filter.outputs.guards }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            go:
+              - 'cmd/**'
+              - 'internal/**'
+              - 'ui/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'Makefile'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'web/**'
+              - 'ui/**'
+              - '.github/workflows/ci.yml'
+            scripts:
+              - 'scripts/**'
+              - 'version.json'
+              - 'CHANGELOG.md'
+              - 'apps/apple/Config/Version.xcconfig'
+              - 'apps/android/version.properties'
+              - 'cmd/pebble-remote-desktop-wails/assets/**'
+              - 'web/public/favicon.ico'
+              - '.github/workflows/ci.yml'
+            guards:
+              - 'cmd/**'
+              - 'internal/**'
+              - 'web/**'
+              - 'apps/**'
+              - 'go.mod'
+              - 'go.sum'
+              - '.github/workflows/ci.yml'
+            android:
+              - 'apps/android/**'
+              - '.github/workflows/ci.yml'
+
+  verify-scripts:
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout pebble-remote-desktop
+        uses: actions/checkout@v4
+
+      - name: Verify version, icons, and release scripts
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pillow
+          python3 scripts/version.py check
+          python3 scripts/generate-win-syso.py --check
+          cmp -s cmd/pebble-remote-desktop-wails/assets/app_icon.ico web/public/favicon.ico
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+  verify-web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout pebble-remote-desktop
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Typecheck, build, and audit Web UI
+        run: |
+          set -euo pipefail
+          (cd web && npm ci && npm run build)
+
+  verify-guards:
+    needs: changes
+    if: needs.changes.outputs.guards == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout pebble-remote-desktop
         uses: actions/checkout@v4
@@ -30,18 +124,76 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: pebble-remote-desktop/go.mod
+          cache: true
+          cache-dependency-path: pebble-remote-desktop/go.sum
 
-      - name: Verify version metadata and release scripts
+      - name: Run architecture, i18n, native, and web static guards
+        working-directory: pebble-remote-desktop
+        run: go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck
+
+  verify-go:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout pebble-remote-desktop
+        uses: actions/checkout@v4
+        with:
+          path: pebble-remote-desktop
+
+      - name: Checkout private pebble-kit
+        uses: actions/checkout@v4
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: pebble-remote-desktop/go.mod
+          cache: true
+          cache-dependency-path: pebble-remote-desktop/go.sum
+
+      - name: Run Go vet, race tests, and Windows/Wails cross-compile checks
         working-directory: pebble-remote-desktop
         run: |
-          python3 -m pip install --quiet pillow
-          python3 scripts/version.py check
-          python3 scripts/generate-win-syso.py --check
-          cmp -s cmd/pebble-remote-desktop-wails/assets/app_icon.ico web/public/favicon.ico
-          python3 -m unittest discover -s scripts -p 'test_*.py'
-
-      - name: Run Go vet and tests
-        working-directory: pebble-remote-desktop
-        run: |
+          set -euo pipefail
           go vet ./...
-          go test -race -count=1 ./...
+          # Exclude static guard packages already verified in parallel by verify-guards
+          PKGS=$(go list ./... | grep -Ev '/internal/(archcheck|i18ncheck|nativecheck|webcheck)$')
+          echo "$PKGS" | xargs go test -race -count=1
+          (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails) &
+          P1=$!
+          (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails) &
+          P2=$!
+          (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/pebble-remote-desktop) &
+          P3=$!
+          wait $P1 && wait $P2 && wait $P3
+
+  android-test:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout pebble-remote-desktop
+        uses: actions/checkout@v4
+        with:
+          path: pebble-remote-desktop
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Run Android unit tests
+        working-directory: pebble-remote-desktop/apps/android
+        run: ./gradlew testDebugUnitTest --no-daemon

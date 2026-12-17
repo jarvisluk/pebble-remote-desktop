@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 cd "$ROOT"
 
 VERSION=""
@@ -32,14 +32,27 @@ if [ -z "$OUT_DIR" ]; then
 fi
 mkdir -p "$OUT_DIR"
 
-(cd "$ROOT/apps/android" && ./gradlew --no-daemon assembleRelease)
+if [ -x "$ROOT/scripts/build-android-apk.sh" ]; then
+  "$ROOT/scripts/build-android-apk.sh" release
+  APK_SRC="$ROOT/dist/PebbleRemoteDesktop-release.apk"
+else
+  GRADLE_FLAGS=(--build-cache --parallel --configuration-cache)
+  if [ "${GRADLE_NO_DAEMON:-0}" = "1" ] || [ "${CI:-false}" = "true" ]; then
+    GRADLE_FLAGS+=(--no-daemon)
+  fi
+  (cd "$ROOT/apps/android" && ./gradlew :app:assembleRelease "${GRADLE_FLAGS[@]}")
+  APK_SRC="$(find "$ROOT/apps/android/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' -print -quit)"
+fi
 
-APK_SRC="$(find "$ROOT/apps/android/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' -print -quit)"
 if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
-  echo "ERROR: release APK not found under apps/android/app/build/outputs/apk/release" >&2
+  echo "ERROR: release APK not found" >&2
   exit 1
 fi
 
 APK_OUT="$OUT_DIR/PebbleRemoteDesktop_${VERSION}_android.apk"
-cp "$APK_SRC" "$APK_OUT"
+if [ "$(uname -s)" = "Darwin" ] && cp -c "$APK_SRC" "$APK_OUT" 2>/dev/null; then
+  :
+else
+  cp "$APK_SRC" "$APK_OUT"
+fi
 echo "Created $APK_OUT"
