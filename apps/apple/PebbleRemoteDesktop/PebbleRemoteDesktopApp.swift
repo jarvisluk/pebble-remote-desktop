@@ -36,6 +36,11 @@ struct PebbleRemoteDesktopApp: App {
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
     #endif
     @StateObject private var client = RemoteClient()
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        ClientDiagnosticsLogger.shared.startSession()
+    }
 
     var body: some Scene {
         #if os(macOS)
@@ -46,6 +51,20 @@ struct PebbleRemoteDesktopApp: App {
                 .font(AppFont.font(.body))
                 .pebbleApplyAppearance(client.appAppearance)
                 .frame(minWidth: 760, minHeight: 540)
+                .onAppear {
+                    ClientDiagnosticsLogger.shared.attach(client: client)
+                    ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "macos_window_appear")
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .active:
+                        ClientDiagnosticsLogger.shared.markActive()
+                    case .background:
+                        ClientDiagnosticsLogger.shared.markCleanBackground()
+                    default:
+                        break
+                    }
+                }
         }
         .defaultSize(width: 1120, height: 740)
         .commands {
@@ -58,6 +77,20 @@ struct PebbleRemoteDesktopApp: App {
                 .environmentObject(client)
                 .tint(PebbleTheme.accent)
                 .pebbleApplyAppearance(client.appAppearance)
+                .onAppear {
+                    ClientDiagnosticsLogger.shared.attach(client: client)
+                    ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "ios_window_appear")
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .active:
+                        ClientDiagnosticsLogger.shared.markActive()
+                    case .background:
+                        ClientDiagnosticsLogger.shared.markCleanBackground()
+                    default:
+                        break
+                    }
+                }
         }
         .commands {
             PebbleRemoteCommands()

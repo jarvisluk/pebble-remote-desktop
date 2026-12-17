@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -153,8 +154,10 @@ func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	minJPEGQuality = 30
-	maxJPEGQuality = 95
+	minJPEGQuality            = 30
+	maxJPEGQuality            = 95
+	slowDesktopInputThreshold = 120 * time.Millisecond
+	slowDesktopFrameThreshold = 300 * time.Millisecond
 )
 
 func parseQualityParam(raw string, defaultVal int) int {
@@ -260,24 +263,78 @@ func (s *Server) handleDesktopAudioWS(w http.ResponseWriter, r *http.Request) {
 	s.serveDesktopV2Stream(w, r, "/api/desktop/v2/audio/ws", false, s.desktopV2.ServeAudioWS)
 }
 
+func desktopStreamMode(upstreamPath string) string {
+	switch {
+	case strings.Contains(upstreamPath, "control"):
+		return "control"
+	case strings.Contains(upstreamPath, "audio"):
+		return "audio"
+	default:
+		return "video"
+	}
+}
+
 func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, upstreamPath string, requireAccessibility bool, localHandler http.HandlerFunc) {
 	ctx, cancel := context.WithCancel(r.Context())
 	streamID := s.registerActiveStream(cancel)
 	unreg := s.peerSessions.register(requestPeerID(r), cancel)
+
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	normTarget := target
+	if normTarget == "" {
+		normTarget = "local"
+	}
+	mode := desktopStreamMode(upstreamPath)
+	proxied := s.shouldProxyDesktopToPebble(r, target, requireAccessibility)
+	transport := "ws"
+	if proxied {
+		transport = "proxy"
+	}
+
+	start := time.Now()
+	sessionStatus := "closed"
+	sessionErr := ""
+
+	s.logDiag("info", "desktop", fmt.Sprintf("desktop_session_open mode=%s target=%s transport=%s", mode, normTarget, transport), map[string]string{
+		"target":    normTarget,
+		"mode":      mode,
+		"transport": transport,
+		"status":    "open",
+	})
+
 	defer func() {
 		unreg()
 		s.unregisterActiveStream(streamID)
 		cancel()
+		durMs := strconv.FormatInt(time.Since(start).Milliseconds(), 10)
+		fields := map[string]string{
+			"target":     normTarget,
+			"mode":       mode,
+			"transport":  transport,
+			"sessionMs":  durMs,
+			"durationMs": durMs,
+			"status":     sessionStatus,
+		}
+		level := "info"
+		if sessionErr != "" {
+			fields["err"] = sessionErr
+			level = "warn"
+		}
+		s.logDiag(level, "desktop", fmt.Sprintf("desktop_session_close mode=%s target=%s dur=%sms status=%s", mode, normTarget, durMs, sessionStatus), fields)
 	}()
 	r = r.WithContext(ctx)
 
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
-	if s.shouldProxyDesktopToPebble(r, target, requireAccessibility) {
-		_ = s.pebbleClient.ProxyDesktopRequest(w, r, upstreamPath)
+	if proxied {
+		if err := s.pebbleClient.ProxyDesktopRequest(w, r, upstreamPath); err != nil {
+			sessionStatus = "error"
+			sessionErr = err.Error()
+		}
 		return
 	}
 	if isRemoteMeshTarget(target) {
-		writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
+		sessionStatus = "error"
+		sessionErr = "pebble host-daemon is not linked for remote target"
+		writeError(w, http.StatusServiceUnavailable, sessionErr)
 		return
 	}
 	localHandler(w, r)
@@ -310,8 +367,27 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	start := time.Now()
+	normTarget := target
+	if normTarget == "" {
+		normTarget = "local"
+	}
+
 	if s.shouldProxyDesktopToPebble(r, target, true) {
-		_ = s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/input")
+		err := s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/input")
+		if dur := time.Since(start); dur >= slowDesktopInputThreshold {
+			fields := map[string]string{
+				"target":    normTarget,
+				"transport": "proxy",
+				"durMs":     strconv.FormatInt(dur.Milliseconds(), 10),
+				"status":    "ok",
+			}
+			if err != nil {
+				fields["status"] = "error"
+				fields["err"] = err.Error()
+			}
+			s.logDiag("warn", "desktop", fmt.Sprintf("desktop_input_rtt slow proxied input (%dms)", dur.Milliseconds()), fields)
+		}
 		return
 	}
 	if isRemoteMeshTarget(target) {
@@ -328,7 +404,22 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "input kind is required")
 		return
 	}
-	if err := s.dispatchInput(r.Context(), ev); err != nil {
+	err := s.dispatchInput(r.Context(), ev)
+	if dur := time.Since(start); dur >= slowDesktopInputThreshold {
+		fields := map[string]string{
+			"target":    normTarget,
+			"kind":      ev.Kind,
+			"transport": "http",
+			"durMs":     strconv.FormatInt(dur.Milliseconds(), 10),
+			"status":    "ok",
+		}
+		if err != nil {
+			fields["status"] = "error"
+			fields["err"] = err.Error()
+		}
+		s.logDiag("warn", "desktop", fmt.Sprintf("desktop_input_rtt slow input kind=%s (%dms)", ev.Kind, dur.Milliseconds()), fields)
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -581,6 +672,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	start := time.Now()
 	imgBytes, err := s.frameFlight.Do(key.flightKey(), func() ([]byte, error) {
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		defer cancel()
@@ -593,6 +685,19 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		}
 		return img, nil
 	})
+	if dur := time.Since(start); dur >= slowDesktopFrameThreshold {
+		fields := map[string]string{
+			"target": normTarget,
+			"durMs":  strconv.FormatInt(dur.Milliseconds(), 10),
+			"bytes":  strconv.Itoa(len(imgBytes)),
+			"status": "ok",
+		}
+		if err != nil {
+			fields["status"] = "error"
+			fields["err"] = err.Error()
+		}
+		s.logDiag("warn", "desktop", fmt.Sprintf("desktop_frame_perf slow frame target=%s (%dms)", normTarget, dur.Milliseconds()), fields)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error":              err.Error(),

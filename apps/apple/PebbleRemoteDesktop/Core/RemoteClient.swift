@@ -118,6 +118,15 @@ final class RemoteClient: ObservableObject {
     private var shouldStayConnected: Bool = false
     private var cancellables: Set<AnyCancellable> = []
 
+    // Telemetry tracking state
+    private var connectStartedAt: CFAbsoluteTime? = nil
+    private var sessionOpenedAt: CFAbsoluteTime? = nil
+    private var firstFrameRecordedForSession: Bool = false
+    private var lastNonZeroFrameAt: CFAbsoluteTime? = nil
+    private var lastDecodeStallLogAt: CFAbsoluteTime = 0
+    private var lastInputRttLogAt: CFAbsoluteTime = 0
+    private var audioEnableStartedAt: CFAbsoluteTime? = nil
+
     var hasConfiguredHost: Bool {
         !hostURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -190,6 +199,7 @@ final class RemoteClient: ObservableObject {
 
         applyLocalPreferencesToSession()
         bindDesktopSession()
+        ClientDiagnosticsLogger.shared.attach(client: self)
     }
 
     private func applyLocalPreferencesToSession() {
@@ -211,6 +221,22 @@ final class RemoteClient: ObservableObject {
                     self.connectionState = .connected
                     self.connectionError = nil
                     if !wasConnected {
+                        if !self.firstFrameRecordedForSession, let started = self.connectStartedAt {
+                            self.firstFrameRecordedForSession = true
+                            let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - started) * 1000))
+                            let level = ms >= 1500 ? "warn" : "info"
+                            ClientDiagnosticsLogger.shared.log(
+                                level,
+                                category: "desktop",
+                                "video_first_frame (\(ms)ms)",
+                                fields: [
+                                    "firstFrameMs": "\(ms)",
+                                    "codec": self.desktopSession.codecLabel,
+                                    "target": self.activeDesktopTarget ?? "local"
+                                ]
+                            )
+                        }
+                        self.lastNonZeroFrameAt = CFAbsoluteTimeGetCurrent()
                         if self.remoteSettings.audioEnabled && !self.desktopSession.audioEnabled {
                             self.setRemoteAudioEnabled(true)
                         }
@@ -232,7 +258,69 @@ final class RemoteClient: ObservableObject {
         desktopSession.$fps
             .receive(on: DispatchQueue.main)
             .sink { [weak self] fps in
-                self?.currentFPS = fps
+                guard let self else { return }
+                self.currentFPS = fps
+                let now = CFAbsoluteTimeGetCurrent()
+                if fps > 0 {
+                    if let prev = self.lastNonZeroFrameAt {
+                        let gapMs = Int((now - prev) * 1000)
+                        if self.isConnected && gapMs >= 250 && (now - self.lastDecodeStallLogAt) >= 5.0 {
+                            self.lastDecodeStallLogAt = now
+                            ClientDiagnosticsLogger.shared.log(
+                                "warn",
+                                category: "desktop",
+                                "desktop_decode_stall (gap=\(gapMs)ms)",
+                                fields: [
+                                    "gapMs": "\(gapMs)",
+                                    "fps": String(format: "%.1f", fps),
+                                    "codec": self.desktopSession.codecLabel
+                                ]
+                            )
+                        }
+                    }
+                    self.lastNonZeroFrameAt = now
+                } else if self.isConnected, let prev = self.lastNonZeroFrameAt {
+                    let gapMs = Int((now - prev) * 1000)
+                    if gapMs >= 250 && (now - self.lastDecodeStallLogAt) >= 5.0 {
+                        self.lastDecodeStallLogAt = now
+                        ClientDiagnosticsLogger.shared.log(
+                            "warn",
+                            category: "desktop",
+                            "desktop_decode_stall (gap=\(gapMs)ms)",
+                            fields: [
+                                "gapMs": "\(gapMs)",
+                                "fps": "0.0",
+                                "codec": self.desktopSession.codecLabel
+                            ]
+                        )
+                    }
+                }
+            }
+            .store(in: &cancellables)
+
+        desktopSession.$rttMs
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] rtt in
+                guard let self, let rtt, rtt >= 0, self.isConnected else { return }
+                let now = CFAbsoluteTimeGetCurrent()
+                let isHigh = rtt >= 150
+                if (isHigh && (now - self.lastInputRttLogAt) >= 5.0) || (now - self.lastInputRttLogAt) >= 15.0 {
+                    self.lastInputRttLogAt = now
+                    let ackMs = self.desktopSession.controlClient.lastAckRoundTripMs
+                    var fields: [String: String] = [
+                        "rttMs": "\(rtt)",
+                        "target": self.activeDesktopTarget ?? "local"
+                    ]
+                    if let ackMs {
+                        fields["inputAckMs"] = "\(ackMs)"
+                    }
+                    ClientDiagnosticsLogger.shared.log(
+                        isHigh ? "warn" : "info",
+                        category: "desktop",
+                        "desktop_input_rtt (\(rtt)ms)",
+                        fields: fields
+                    )
+                }
             }
             .store(in: &cancellables)
 
@@ -474,6 +562,21 @@ final class RemoteClient: ObservableObject {
             audioPath: "/ws/desktop/audio",
             stillSnapshotPath: "/api/desktop/frame"
         )
+        let now = CFAbsoluteTimeGetCurrent()
+        connectStartedAt = now
+        sessionOpenedAt = now
+        firstFrameRecordedForSession = false
+        lastNonZeroFrameAt = nil
+        ClientDiagnosticsLogger.shared.log(
+            "info",
+            category: "desktop",
+            "desktop_session_open",
+            fields: [
+                "target": effectiveTarget ?? "local",
+                "preset": remoteSettings.defaultPreset,
+                "host": baseURL.host ?? normalized
+            ]
+        )
         desktopSession.connect(config: config)
 
         // Run REST metadata syncs concurrently so they never delay the first video frame.
@@ -484,6 +587,22 @@ final class RemoteClient: ObservableObject {
     }
 
     func disconnect() {
+        if let openedAt = sessionOpenedAt {
+            let durationMs = max(0, Int((CFAbsoluteTimeGetCurrent() - openedAt) * 1000))
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "desktop",
+                "desktop_session_close (\(durationMs)ms)",
+                fields: [
+                    "durationMs": "\(durationMs)",
+                    "target": activeDesktopTarget ?? "local"
+                ]
+            )
+            sessionOpenedAt = nil
+        }
+        connectStartedAt = nil
+        firstFrameRecordedForSession = false
+        lastNonZeroFrameAt = nil
         shouldStayConnected = false
         setRemoteAudioEnabled(false)
         desktopSession.disconnect()
@@ -494,10 +613,38 @@ final class RemoteClient: ObservableObject {
 
     /// Configures audio playback before toggling remote desktop audio on touch platforms.
     func setRemoteAudioEnabled(_ enabled: Bool) {
+        let now = CFAbsoluteTimeGetCurrent()
         if enabled {
+            audioEnableStartedAt = now
             platformConfigureAudioSessionForPlayback()
         }
         desktopSession.setAudioEnabled(enabled)
+        if enabled {
+            let setupMs = max(0, Int((CFAbsoluteTimeGetCurrent() - now) * 1000))
+            ClientDiagnosticsLogger.shared.log(
+                setupMs >= 500 ? "warn" : "info",
+                category: "desktop",
+                "desktop_audio_perf (enabled, setup=\(setupMs)ms)",
+                fields: [
+                    "state": "enabled",
+                    "setupMs": "\(setupMs)",
+                    "target": activeDesktopTarget ?? "local"
+                ]
+            )
+        } else if let started = audioEnableStartedAt {
+            let activeMs = max(0, Int((now - started) * 1000))
+            audioEnableStartedAt = nil
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "desktop",
+                "desktop_audio_perf (muted, active=\(activeMs)ms)",
+                fields: [
+                    "state": "muted",
+                    "activeMs": "\(activeMs)",
+                    "target": activeDesktopTarget ?? "local"
+                ]
+            )
+        }
     }
 
     // MARK: - Settings & Diagnostics API (with Graceful 404 Degradation)
@@ -596,6 +743,7 @@ final class RemoteClient: ObservableObject {
 
     func refreshInfo() async {
         guard hasConfiguredHost else { return }
+        let start = CFAbsoluteTimeGetCurrent()
         do {
             let info: HostInfo
             do {
@@ -607,6 +755,17 @@ final class RemoteClient: ObservableObject {
                     throw RemoteClientError.serverError(statusCode: code, message: "")
                 }
             }
+            let elapsedMs = max(0, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
+            ClientDiagnosticsLogger.shared.log(
+                elapsedMs >= 1500 ? "warn" : "info",
+                category: "perf",
+                "host_connect_perf (\(elapsedMs)ms)",
+                fields: [
+                    "connectMs": "\(elapsedMs)",
+                    "host": info.hostname.isEmpty ? hostURLString : info.hostname,
+                    "status": "ok"
+                ]
+            )
             hostInfo = info
             displays = info.displays
             if !info.hostname.isEmpty {
@@ -629,6 +788,18 @@ final class RemoteClient: ObservableObject {
                 await self?.refreshMeshThumbnails()
             }
         } catch {
+            let elapsedMs = max(0, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
+            ClientDiagnosticsLogger.shared.log(
+                "warn",
+                category: "perf",
+                "host_connect_perf failed (\(elapsedMs)ms)",
+                fields: [
+                    "connectMs": "\(elapsedMs)",
+                    "host": hostURLString,
+                    "status": "error",
+                    "err": String(error.localizedDescription.prefix(160))
+                ]
+            )
             if !isConnected {
                 connectionError = error.localizedDescription
             }
@@ -1437,6 +1608,29 @@ final class RemoteClient: ObservableObject {
     }
 
     // MARK: - HTTP Helpers
+
+    func makeAuthenticatedRequest(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        timeout: TimeInterval = 12
+    ) -> URLRequest? {
+        guard let url = makeHTTPURL(path: path, queryItems: queryItems) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = timeout
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthHeader(to: &req)
+        return req
+    }
+
+    func executeAuthenticatedJSONRequest<Response: Decodable>(_ req: URLRequest) async throws -> Response {
+        try await executeRequest(req)
+    }
+
+    func performRawRequest(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        try await session.data(for: req)
+    }
 
     private func requestJSON<Response: Decodable>(
         method: String,
