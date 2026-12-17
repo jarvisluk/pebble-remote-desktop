@@ -31,3 +31,46 @@ func TestDefaultDataDirNonEmpty(t *testing.T) {
 		t.Fatal("defaultDataDir returned empty string")
 	}
 }
+
+func TestWindowShellConfigForWindows(t *testing.T) {
+	cfg := windowShellConfigForOS("windows")
+	if !cfg.Frameless {
+		t.Fatal("expected Frameless=true on windows")
+	}
+	if !cfg.AllowSimpleEventEmit {
+		t.Fatal("expected AllowSimpleEventEmit=true on windows")
+	}
+	wantBG := [3]uint8{23, 23, 23}
+	if cfg.BackgroundRGB != wantBG {
+		t.Fatalf("BackgroundRGB = %v, want %v", cfg.BackgroundRGB, wantBG)
+	}
+	if cfg.DisableFramelessWindowDecorations {
+		t.Fatal("expected DisableFramelessWindowDecorations=false to preserve Win11 rounded corners & shadow")
+	}
+	if !cfg.NonClientRegionSupport {
+		t.Fatal("expected NonClientRegionSupport=true on windows")
+	}
+	if !strings.Contains(cfg.InitJS, "win-app") || !strings.Contains(cfg.InitJS, "__pebbleWinShell") {
+		t.Fatalf("windows InitJS missing win-app shell injection: %q", cfg.InitJS)
+	}
+	if !strings.Contains(cfg.InitJS, "mac-app") {
+		t.Fatalf("windows InitJS should retain mac-app guard: %q", cfg.InitJS)
+	}
+}
+
+func TestWindowShellConfigForDarwin(t *testing.T) {
+	cfg := windowShellConfigForOS("darwin")
+	if cfg.Frameless {
+		t.Fatal("expected Frameless=false on darwin")
+	}
+	if cfg.AllowSimpleEventEmit {
+		t.Fatal("expected AllowSimpleEventEmit=false on darwin")
+	}
+	wantBG := [3]uint8{255, 255, 255}
+	if cfg.BackgroundRGB != wantBG {
+		t.Fatalf("BackgroundRGB = %v, want %v", cfg.BackgroundRGB, wantBG)
+	}
+	if !strings.Contains(cfg.InitJS, "mac-app") {
+		t.Fatalf("darwin InitJS missing mac-app class: %q", cfg.InitJS)
+	}
+}

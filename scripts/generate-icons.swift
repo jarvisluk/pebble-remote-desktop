@@ -548,9 +548,190 @@ func savePNG(_ rep: NSBitmapImageRep, to path: String, stripAlpha: Bool = false)
     try data.write(to: url)
 }
 
+func renderRoundedTileIcon(size: Int, variant: Variant = .light) -> NSBitmapImageRep {
+    let (rep, ctx) = makeBitmapContext(size: size)
+    let s = CGFloat(size)
+    let u = s / 1024.0
+    let inset = max(1.0, 12.0 * u)
+    let tileRect = CGRect(x: inset, y: inset, width: s - inset * 2.0, height: s - inset * 2.0)
+    let radius = tileRect.width * 0.225
+    let tilePath = CGPath(roundedRect: tileRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
+    ctx.saveGState()
+    ctx.addPath(tilePath)
+    ctx.clip()
+    drawBackground(ctx: ctx, rect: tileRect, variant: variant)
+    let innerScale = tileRect.width / s
+    ctx.translateBy(x: tileRect.minX, y: tileRect.minY)
+    ctx.scaleBy(x: innerScale, y: innerScale)
+    drawArtwork(ctx: ctx, u: u, variant: variant)
+    ctx.restoreGState()
+
+    // Crisp subtle hairline so the white tile stays defined on light taskbars/tabs
+    ctx.saveGState()
+    ctx.addPath(tilePath)
+    ctx.setStrokeColor(RGB(hex: 0x000000, alpha: variant == .light ? 0.10 : 0.24).cgColor)
+    ctx.setLineWidth(max(1.0, 14.0 * u))
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    return rep
+}
+
+/// macOS menu bar template icon (44x44 monochrome black silhouette on transparent background).
+func renderMacTrayTemplate(size: Int) -> NSBitmapImageRep {
+    let (rep, ctx) = makeBitmapContext(size: size)
+    let s = CGFloat(size)
+    let u = s / 1024.0
+    let fitScale: CGFloat = 0.88
+    let artworkCenter = CGPoint(x: 498.5, y: 523.5)
+
+    ctx.saveGState()
+    ctx.translateBy(x: s * 0.5, y: s * 0.5)
+    ctx.scaleBy(x: fitScale, y: fitScale)
+    ctx.translateBy(x: -artworkCenter.x * u, y: -artworkCenter.y * u)
+
+    // Screen outline frame (solid black stroke for macOS template rendering)
+    let frameRect = CGRect(x: 218 * u, y: 156 * u, width: 676 * u, height: 502 * u)
+    let framePath = CGPath(roundedRect: frameRect, cornerWidth: 74 * u, cornerHeight: 74 * u, transform: nil)
+    ctx.addPath(framePath)
+    ctx.setStrokeColor(RGB(hex: 0x000000).cgColor)
+    ctx.setLineWidth(54 * u)
+    ctx.strokePath()
+
+    // Status dot inside screen
+    let dotCenter = CGPoint(x: 806 * u, y: 235 * u)
+    let dotR = 24 * u
+    ctx.setFillColor(RGB(hex: 0x000000).cgColor)
+    ctx.fillEllipse(in: CGRect(x: dotCenter.x - dotR, y: dotCenter.y - dotR, width: dotR * 2, height: dotR * 2))
+
+    // Cut out halo around Pebble so it cleanly separates from the screen outline
+    let pebbleCenter = CGPoint(x: 348 * u, y: 646 * u)
+    let pebbleSize = 610 * u
+    let scale = pebbleSize / 100.0
+    let bodyPath = PebbleSpec.bodyCGPath()
+
+    ctx.saveGState()
+    ctx.translateBy(x: pebbleCenter.x - 50.0 * scale, y: pebbleCenter.y - 50.0 * scale)
+    ctx.scaleBy(x: scale, y: scale)
+
+    ctx.saveGState()
+    ctx.setBlendMode(.clear)
+    ctx.translateBy(x: 50, y: 50)
+    ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
+    ctx.translateBy(x: -50, y: -50)
+    ctx.addPath(bodyPath)
+    ctx.setLineWidth(14.0)
+    ctx.strokePath()
+    ctx.addPath(bodyPath)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    // Solid black Pebble body
+    ctx.saveGState()
+    ctx.translateBy(x: 50, y: 50)
+    ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
+    ctx.translateBy(x: -50, y: -50)
+    ctx.addPath(bodyPath)
+    ctx.setFillColor(RGB(hex: 0x000000).cgColor)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    // Cut out signature tilted capsule eyes
+    ctx.setBlendMode(.clear)
+    let eyeCxs = [
+        PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0,
+        PebbleSpec.eyeEx + PebbleSpec.eyeGap / 2.0,
+    ]
+    let w = PebbleSpec.eyeW * 2.0
+    let h = PebbleSpec.eyeH * 2.0
+    let rx = min(PebbleSpec.eyeW, PebbleSpec.eyeH)
+    for cx in eyeCxs {
+        ctx.saveGState()
+        ctx.translateBy(x: cx, y: PebbleSpec.eyeEy)
+        ctx.rotate(by: PebbleSpec.eyeLeanDeg * .pi / 180.0)
+        ctx.translateBy(x: -cx, y: -PebbleSpec.eyeEy)
+        let eyeRect = CGRect(x: cx - PebbleSpec.eyeW, y: PebbleSpec.eyeEy - PebbleSpec.eyeH, width: w, height: h)
+        let eyePath = CGPath(roundedRect: eyeRect, cornerWidth: rx, cornerHeight: rx, transform: nil)
+        ctx.addPath(eyePath)
+        ctx.fillPath()
+        ctx.restoreGState()
+    }
+
+    ctx.restoreGState()
+    ctx.restoreGState()
+    return rep
+}
+
+func pebbleSVGPathData() -> String {
+    let V = PebbleSpec.polygonVertices()
+    var cmds: [String] = []
+    for i in 0..<V.count {
+        let P = V[(i - 1 + V.count) % V.count]
+        let v = V[i]
+        let N = V[(i + 1) % V.count]
+        let start = PebbleSpec.cut(v, P, PebbleSpec.corner)
+        let end = PebbleSpec.cut(v, N, PebbleSpec.corner)
+        if i == 0 {
+            cmds.append(String(format: "M %.2f %.2f", start.x, start.y))
+        } else {
+            cmds.append(String(format: "L %.2f %.2f", start.x, start.y))
+        }
+        cmds.append(String(format: "Q %.2f %.2f %.2f %.2f", v.x, v.y, end.x, end.y))
+    }
+    cmds.append("Z")
+    return cmds.joined(separator: " ")
+}
+
+func generateFaviconSVG() -> String {
+    let bodyD = pebbleSVGPathData()
+    let leftEyeCx = PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0
+    let rightEyeCx = PebbleSpec.eyeEx + PebbleSpec.eyeGap / 2.0
+    let eyeW = PebbleSpec.eyeW * 2.0
+    let eyeH = PebbleSpec.eyeH * 2.0
+    let eyeRx = min(PebbleSpec.eyeW, PebbleSpec.eyeH)
+    let leftEyeX = leftEyeCx - PebbleSpec.eyeW
+    let rightEyeX = rightEyeCx - PebbleSpec.eyeW
+    let eyeY = PebbleSpec.eyeEy - PebbleSpec.eyeH
+
+    return """
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+      <defs>
+        <radialGradient id="prd-screen" cx="70%" cy="32%" r="78%">
+          <stop offset="0%" stop-color="#203142" />
+          <stop offset="100%" stop-color="#101419" />
+        </radialGradient>
+        <linearGradient id="prd-cobalt" x1="15%" y1="12%" x2="85%" y2="88%">
+          <stop offset="0%" stop-color="#72A6DF" />
+          <stop offset="55%" stop-color="#5A8EC8" />
+          <stop offset="100%" stop-color="#487AB5" />
+        </linearGradient>
+        <filter id="prd-pebble-shadow" x="-20%" y="-20%" width="140%" height="140%">
+          <feDropShadow dx="2" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.28" />
+        </filter>
+      </defs>
+      <rect x="12" y="12" width="1000" height="1000" rx="224" fill="#FFFFFF" stroke="#000000" stroke-opacity="0.08" stroke-width="14" />
+      <rect x="200" y="138" width="712" height="538" rx="88" fill="#16191D" />
+      <rect x="234" y="172" width="644" height="470" rx="58" fill="url(#prd-screen)" />
+      <rect x="282" y="214" width="128" height="22" rx="11" fill="#7CB0E4" fill-opacity="0.62" />
+      <circle cx="816" cy="225" r="14" fill="#7CB0E4" fill-opacity="0.90" />
+      <rect x="520" y="576" width="286" height="30" rx="15" fill="#F3F1EE" fill-opacity="0.16" />
+      <g transform="translate(43 341) scale(6.1)" filter="url(#prd-pebble-shadow)">
+        <g transform="rotate(-8 50 50)">
+          <path d="\(bodyD)" fill="url(#prd-cobalt)" />
+        </g>
+        <rect x="\(String(format: "%.2f", leftEyeX))" y="\(String(format: "%.2f", eyeY))" width="\(String(format: "%.2f", eyeW))" height="\(String(format: "%.2f", eyeH))" rx="\(String(format: "%.2f", eyeRx))" fill="#1C1917" fill-opacity="0.94" transform="rotate(\(Int(PebbleSpec.eyeLeanDeg)) \(String(format: "%.2f", leftEyeCx)) \(String(format: "%.2f", PebbleSpec.eyeEy)))" />
+        <rect x="\(String(format: "%.2f", rightEyeX))" y="\(String(format: "%.2f", eyeY))" width="\(String(format: "%.2f", eyeW))" height="\(String(format: "%.2f", eyeH))" rx="\(String(format: "%.2f", eyeRx))" fill="#1C1917" fill-opacity="0.94" transform="rotate(\(Int(PebbleSpec.eyeLeanDeg)) \(String(format: "%.2f", rightEyeCx)) \(String(format: "%.2f", PebbleSpec.eyeEy)))" />
+      </g>
+    </svg>
+    """
+}
+
 let root = FileManager.default.currentDirectoryPath
 let appleIconDir = "\(root)/apps/apple/PebbleRemoteDesktop/Assets.xcassets/AppIcon.appiconset"
 let androidNodpiDir = "\(root)/apps/android/app/src/main/res/drawable-nodpi"
+let webPublicDir = "\(root)/web/public"
+let wailsAssetsDir = "\(root)/cmd/pebble-remote-desktop-wails/assets"
 
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .light), to: "\(appleIconDir)/icon.png", stripAlpha: true)
 try savePNG(renderRemoteDesktopIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png", stripAlpha: true)
@@ -560,4 +741,16 @@ try savePNG(renderAndroidBackground(size: 1024), to: "\(androidNodpiDir)/ic_laun
 try savePNG(renderAndroidForeground(size: 1024), to: "\(androidNodpiDir)/ic_launcher_foreground_img.png")
 try savePNG(renderAndroidMonochrome(size: 1024), to: "\(androidNodpiDir)/ic_launcher_monochrome_img.png")
 
-print("Generated Cobalt Sky Stone icons (Apple Light/Dark/Tinted + Android 1024px Adaptive PNGs) successfully.")
+// Web favicons & touch icon
+try FileManager.default.createDirectory(atPath: webPublicDir, withIntermediateDirectories: true)
+try savePNG(renderRoundedTileIcon(size: 64, variant: .light), to: "\(webPublicDir)/favicon.png")
+try savePNG(renderRemoteDesktopIcon(size: 180, variant: .light), to: "\(webPublicDir)/apple-touch-icon.png", stripAlpha: true)
+try generateFaviconSVG().write(toFile: "\(webPublicDir)/favicon.svg", atomically: true, encoding: .utf8)
+
+// Wails desktop & tray assets
+try FileManager.default.createDirectory(atPath: wailsAssetsDir, withIntermediateDirectories: true)
+try savePNG(renderRoundedTileIcon(size: 256, variant: .light), to: "\(wailsAssetsDir)/app_icon.png")
+try savePNG(renderRoundedTileIcon(size: 64, variant: .light), to: "\(wailsAssetsDir)/tray_color.png")
+try savePNG(renderMacTrayTemplate(size: 44), to: "\(wailsAssetsDir)/tray_mac_template.png")
+
+print("Generated Cobalt Sky Stone icons (Apple + Android + Web + Wails assets) successfully.")

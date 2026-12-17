@@ -82,7 +82,7 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
       <form className="auth-card" onSubmit={handleSubmit}>
         <div className="auth-brand">
           <div className="sidebar-brand-mark">
-            <IconPebbleMark size={18} />
+            <IconPebbleMark size={28} />
           </div>
           <div>
             <h1 className="modal-title">{t('authTitle')}</h1>

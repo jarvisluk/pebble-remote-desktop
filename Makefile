@@ -19,7 +19,7 @@ IOS_DEVICE ?=
 GO_LDFLAGS ?= -s -w -X main.version=$(VERSION)
 AUTO_RELEASE_THRESHOLD ?= 30
 
-.PHONY: build web desktop-wails app macos-native vet test check-arch check-i18n check-web check-native check-ui clean ios-install ios-archive ios-export ios-testflight android-apk version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
+.PHONY: build web desktop-wails windows-gui app macos-native vet test check-arch check-i18n check-web check-native check-ui clean ios-install ios-archive ios-export ios-testflight android-apk version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
 
 build:
 	@mkdir -p $(DIST_DIR)
@@ -39,6 +39,12 @@ web:
 desktop-wails:
 	@mkdir -p $(DIST_DIR)
 	go build -trimpath -tags wails -ldflags "$(GO_LDFLAGS)" -o $(DIST_DIR)/$(WAILS_BIN) ./cmd/pebble-remote-desktop-wails
+
+windows-gui: web
+	@mkdir -p $(DIST_DIR)
+	CGO_ENABLED=0 GOOS=windows GOARCH=$(or $(GOARCH),amd64) \
+		go build -trimpath -tags wails -ldflags "$(GO_LDFLAGS) -H=windowsgui" \
+		-o $(DIST_DIR)/$(APP_NAME).exe ./cmd/pebble-remote-desktop-wails
 
 app: build
 	@set -euo pipefail; \
