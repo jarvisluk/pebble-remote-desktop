@@ -235,7 +235,6 @@ final class RemoteClient: ObservableObject {
                 if let tok = res.token, !tok.isEmpty {
                     let hostKey = Self.normalizeBaseURL(self.hostURLString)
                     self.keychain.saveSessionToken(tok, for: hostKey)
-                    self.lastSyncedLoopbackTokens[hostKey.lowercased()] = tok
                 }
                 if res.reloaded {
                     await self.refreshInfo()
