@@ -14,6 +14,18 @@ import java.net.Inet4Address
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 
+private val BONJOUR_CONFLICT_SUFFIX_REGEX = Regex("\\s+\\(\\d+\\)$")
+
+internal fun stripBonjourConflictSuffix(raw: String): String {
+    var s = raw.trim()
+    while (true) {
+        val stripped = BONJOUR_CONFLICT_SUFFIX_REGEX.replace(s, "").trim()
+        if (stripped == s || stripped.isEmpty()) break
+        s = stripped
+    }
+    return s
+}
+
 @Serializable
 data class DiscoveredLanHost(
     val serviceName: String,
@@ -21,6 +33,7 @@ data class DiscoveredLanHost(
     val port: Int,
     val serviceType: String,
     val hostname: String = "",
+    val peerId: String = "",
     val alternateUrls: List<String> = emptyList(),
 ) {
     val url: String
@@ -29,17 +42,22 @@ data class DiscoveredLanHost(
     val displayName: String
         get() {
             val preferred = hostname.trim().ifBlank { serviceName.trim() }
-            return if (preferred.isBlank()) hostAddress else cleanDeviceLabel(preferred)
+            return if (preferred.isBlank()) hostAddress else cleanDeviceLabel(stripBonjourConflictSuffix(preferred))
+        }
+
+    val isRemoteDesktopService: Boolean
+        get() {
+            val t = serviceType.lowercase()
+            return t.contains("_pebble-remote.") || t.contains("_pebble-desktop.")
         }
 
     val servicePriority: Int
         get() {
             val t = serviceType.lowercase()
             return when {
-                t.contains("_pebble-desktop.") -> 0
-                t.contains("_pebble-remote.") -> 1
-                t.contains("_pebble.") -> 2
-                else -> 3
+                t.contains("_pebble-remote.") -> 0
+                t.contains("_pebble-desktop.") -> 1
+                else -> 2
             }
         }
 
@@ -63,21 +81,75 @@ data class DiscoveredLanHost(
 }
 
 /**
- * Fast, parallel LAN discovery for Pebble Remote Desktop & Pebble Bot nodes using Android's native [NsdManager].
+ * Fast, parallel LAN discovery for Pebble Remote Desktop nodes using Android's native [NsdManager].
  * - 0ms perceived launch via SharedPreferences cache of last-seen hosts (refreshed live in background).
- * - Parallel NsdManager browsing across `_pebble-desktop._tcp.`, `_pebble-remote._tcp.`, and `_pebble._tcp.`.
- * - Parallel resolution thread pool + immediate TXT record hostname extraction (`name` / `hostname` / `host`).
- * - Deduplicates hosts by cleaned hostname/IP, preferring desktop endpoints while preserving alternate URLs.
+ * - Parallel NsdManager browsing across canonical `_pebble-remote._tcp.` and legacy `_pebble-desktop._tcp.`
+ *   (strictly excluding `_pebble._tcp.` bot-hub nodes).
+ * - Parallel resolution thread pool + immediate TXT record extraction (`name` / `hostname` / `peer` / `service`).
+ * - Deduplicates hosts by peerId, host:port, IP, or cleaned hostname (stripping Bonjour `(2)` suffixes).
  */
 class LanDiscoveryManager(context: Context) {
     companion object {
         private val SERVICE_TYPES = listOf(
-            "_pebble-desktop._tcp.",
             "_pebble-remote._tcp.",
-            "_pebble._tcp.",
+            "_pebble-desktop._tcp.",
         )
         private const val PREFS_NAME = "pebble_lan_discovery_cache"
         private const val KEY_CACHED_HOSTS = "cached_hosts_v1"
+
+        internal fun deduplicateHosts(hosts: List<DiscoveredLanHost>): List<DiscoveredLanHost> {
+            val eligible = hosts.filter { it.isRemoteDesktopService }
+            val sorted = eligible.sortedWith(
+                compareBy<DiscoveredLanHost> { it.servicePriority }
+                    .thenBy { it.displayName.lowercase() }
+                    .thenBy { it.port },
+            )
+            val result = mutableListOf<DiscoveredLanHost>()
+            val indexByPeerId = HashMap<String, Int>()
+            val indexByHostPort = HashMap<String, Int>()
+            val indexByHost = HashMap<String, Int>()
+            val indexByName = HashMap<String, Int>()
+
+            for (host in sorted) {
+                val peerKey = host.peerId.trim().lowercase()
+                val hostKey = host.hostAddress.trim().lowercase()
+                val hostPortKey = if (hostKey.isNotEmpty() && host.port > 0) "$hostKey:${host.port}" else ""
+                val nameKey = host.displayName.trim().lowercase()
+
+                val existingIdx = when {
+                    peerKey.isNotEmpty() && indexByPeerId.containsKey(peerKey) -> indexByPeerId[peerKey]
+                    hostPortKey.isNotEmpty() && indexByHostPort.containsKey(hostPortKey) -> indexByHostPort[hostPortKey]
+                    hostKey.isNotEmpty() && indexByHost.containsKey(hostKey) -> indexByHost[hostKey]
+                    nameKey.isNotEmpty() && indexByName.containsKey(nameKey) -> indexByName[nameKey]
+                    else -> null
+                }
+
+                if (existingIdx != null) {
+                    val existing = result[existingIdx]
+                    val mergedAlts = (existing.alternateUrls + host.url + host.alternateUrls)
+                        .map { normalizeMeshHostUrl(it) }
+                        .filter { it.isNotBlank() && !it.equals(existing.url, ignoreCase = true) }
+                        .distinct()
+                    val mergedPeerId = existing.peerId.ifBlank { host.peerId }
+                    result[existingIdx] = existing.copy(
+                        peerId = mergedPeerId,
+                        alternateUrls = mergedAlts,
+                    )
+                    if (peerKey.isNotEmpty()) indexByPeerId[peerKey] = existingIdx
+                    if (hostPortKey.isNotEmpty()) indexByHostPort[hostPortKey] = existingIdx
+                    if (hostKey.isNotEmpty()) indexByHost[hostKey] = existingIdx
+                    if (nameKey.isNotEmpty()) indexByName[nameKey] = existingIdx
+                } else {
+                    val idx = result.size
+                    result.add(host)
+                    if (peerKey.isNotEmpty()) indexByPeerId[peerKey] = idx
+                    if (hostPortKey.isNotEmpty()) indexByHostPort[hostPortKey] = idx
+                    if (hostKey.isNotEmpty()) indexByHost[hostKey] = idx
+                    if (nameKey.isNotEmpty()) indexByName[nameKey] = idx
+                }
+            }
+            return result.sortedBy { it.displayName.lowercase() }
+        }
     }
 
     private val appContext = context.applicationContext
@@ -128,10 +200,9 @@ class LanDiscoveryManager(context: Context) {
                 override fun onDiscoveryStarted(regType: String) = Unit
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                    val nameLower = serviceInfo.serviceName.orEmpty().lowercase()
                     val typeLower = serviceInfo.serviceType.orEmpty().lowercase()
-                    val isPebble = typeLower.contains("pebble") || nameLower.contains("pebble")
-                    if (!isPebble) return
+                    val isRemoteDesktop = typeLower.contains("_pebble-remote.") || typeLower.contains("_pebble-desktop.")
+                    if (!isRemoteDesktop) return
                     resolveService(manager, serviceInfo)
                 }
 
@@ -209,9 +280,8 @@ class LanDiscoveryManager(context: Context) {
         }
     }
 
-    private fun extractTxtHostname(serviceInfo: NsdServiceInfo): String {
+    private fun extractTxtAttr(serviceInfo: NsdServiceInfo, vararg keys: String): String {
         val attrs = runCatching { serviceInfo.attributes }.getOrNull() ?: return ""
-        val keys = listOf("name", "hostname", "host", "device", "device_name", "label")
         for (k in keys) {
             val raw = attrs[k] ?: attrs.entries.firstOrNull { it.key.equals(k, ignoreCase = true) }?.value
             if (raw != null && raw.isNotEmpty()) {
@@ -226,6 +296,15 @@ class LanDiscoveryManager(context: Context) {
         val port = serviceInfo.port
         if (port <= 0) return
 
+        val serviceType = serviceInfo.serviceType.orEmpty()
+        val typeLower = serviceType.lowercase()
+        if (!typeLower.contains("_pebble-remote.") && !typeLower.contains("_pebble-desktop.")) return
+
+        val txtService = extractTxtAttr(serviceInfo, "service")
+        if (txtService.isNotBlank() && !txtService.equals("pebble-remote-desktop", ignoreCase = true)) {
+            return
+        }
+
         val address = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val addrs = serviceInfo.hostAddresses
             (addrs.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
@@ -237,53 +316,33 @@ class LanDiscoveryManager(context: Context) {
 
         if (address.isEmpty()) return
 
-        val txtHost = extractTxtHostname(serviceInfo)
+        val txtHost = extractTxtAttr(serviceInfo, "name", "hostname", "host", "device", "device_name", "label")
+        val txtPeerId = extractTxtAttr(serviceInfo, "peer")
         val host = DiscoveredLanHost(
             serviceName = serviceInfo.serviceName.orEmpty(),
             hostAddress = address,
             port = port,
-            serviceType = serviceInfo.serviceType.orEmpty(),
+            serviceType = serviceType,
             hostname = txtHost,
+            peerId = txtPeerId,
         )
+        val entryKey = "${serviceType.lowercase()}|${host.serviceName}|${host.url.lowercase()}"
         synchronized(lock) {
-            resolvedByUrl[host.url.lowercase()] = host
+            resolvedByUrl[entryKey] = host
             publishLocked()
         }
     }
 
     private fun publishLocked() {
-        val deduped = deduplicate(resolvedByUrl.values.toList())
+        val deduped = deduplicateHosts(resolvedByUrl.values.toList())
         _discoveredHosts.value = deduped
         saveCachedHosts(deduped)
-    }
-
-    private fun deduplicate(hosts: List<DiscoveredLanHost>): List<DiscoveredLanHost> {
-        val sorted = hosts.sortedWith(
-            compareBy<DiscoveredLanHost> { it.servicePriority }
-                .thenBy { it.displayName.lowercase() }
-                .thenBy { it.port },
-        )
-        val byKey = LinkedHashMap<String, DiscoveredLanHost>()
-        for (host in sorted) {
-            val key = host.displayName.lowercase().ifBlank { host.hostAddress.lowercase() }
-            val existing = byKey[key]
-            if (existing == null) {
-                byKey[key] = host
-            } else {
-                val mergedAlts = (existing.alternateUrls + host.url + host.alternateUrls)
-                    .map { normalizeMeshHostUrl(it) }
-                    .filter { it.isNotBlank() && !it.equals(existing.url, ignoreCase = true) }
-                    .distinct()
-                byKey[key] = existing.copy(alternateUrls = mergedAlts)
-            }
-        }
-        return byKey.values.toList()
     }
 
     private fun loadCachedHosts(): List<DiscoveredLanHost> {
         val raw = prefs.getString(KEY_CACHED_HOSTS, null) ?: return emptyList()
         return runCatching {
-            json.decodeFromString<List<DiscoveredLanHost>>(raw)
+            deduplicateHosts(json.decodeFromString<List<DiscoveredLanHost>>(raw))
         }.getOrDefault(emptyList())
     }
 

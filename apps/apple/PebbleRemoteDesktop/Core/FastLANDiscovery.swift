@@ -8,6 +8,7 @@ enum PebbleHostNameCleaner {
     /// Returns a clean, human-readable computer hostname:
     /// - Strips leading `host:` prefix
     /// - Strips trailing `.local.` / `.local`
+    /// - Strips trailing Bonjour conflict suffixes like ` (2)`, ` (3)`
     /// - Strips trailing peer-ID / hex-hash suffixes like `-a0c1-5d43350874` or `-a0c1`
     ///   while preserving normal names like `Mac-Mini`, `Mac Studio`, or `workstation-7`.
     static func clean(_ raw: String) -> String {
@@ -18,12 +19,17 @@ enum PebbleHostNameCleaner {
             value = String(value.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        while value.hasSuffix(".") {
-            value.removeLast()
-        }
-
-        if value.lowercased().hasSuffix(".local") {
-            value = String(value.dropLast(6))
+        while true {
+            let prev = value
+            while value.hasSuffix(".") {
+                value.removeLast()
+                value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if value.lowercased().hasSuffix(".local") {
+                value = String(value.dropLast(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            value = stripBonjourConflictSuffix(value)
+            if value == prev { break }
         }
 
         // Repeatedly strip trailing peer-ID hex segments (e.g. "predator-a0c1-5d43350874" -> "predator").
@@ -40,7 +46,28 @@ enum PebbleHostNameCleaner {
             }
         }
 
+        value = stripBonjourConflictSuffix(value)
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Strips trailing Bonjour conflict suffixes like `" (2)"` or `" (12)"` while preserving
+    /// normal names like `"Mac Studio"` or `"workstation-7"`.
+    static func stripBonjourConflictSuffix(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix(")"), let openIdx = s.lastIndex(of: "("), openIdx > s.startIndex {
+            let inside = s[s.index(after: openIdx)..<s.index(before: s.endIndex)]
+            guard !inside.isEmpty, inside.unicodeScalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }) else {
+                break
+            }
+            let beforeOpen = s[..<openIdx]
+            guard let lastBefore = beforeOpen.last, lastBefore.isWhitespace else {
+                break
+            }
+            let prefix = beforeOpen.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prefix.isEmpty else { break }
+            s = prefix
+        }
+        return s
     }
 
     static func isIPAddress(_ value: String) -> Bool {
@@ -87,12 +114,18 @@ struct FastLANDiscoveredPeer: Identifiable, Hashable, Codable, Sendable {
     var alternateURLs: [String]
     var lastSeenAt: Date
 
-    /// Priority rank for deduplication: dedicated remote-desktop services beat generic _pebble._tcp.
+    /// Returns true only for dedicated remote-desktop mDNS services (`_pebble-remote._tcp`
+    /// and legacy `_pebble-desktop._tcp`), excluding `_pebble._tcp` bot-hub nodes.
+    var isRemoteDesktopService: Bool {
+        let t = serviceType.lowercased()
+        return t.contains("_pebble-remote.") || t.contains("_pebble-desktop.")
+    }
+
+    /// Priority rank for deduplication: canonical `_pebble-remote._tcp` beats legacy `_pebble-desktop._tcp`.
     var servicePriority: Int {
         let t = serviceType.lowercased()
-        if t.contains("_pebble-desktop.") { return 3 }
-        if t.contains("_pebble-remote.") { return 2 }
-        if t.contains("_pebble.") { return 1 }
+        if t.contains("_pebble-remote.") { return 3 }
+        if t.contains("_pebble-desktop.") { return 2 }
         return 0
     }
 }
@@ -101,21 +134,21 @@ struct FastLANDiscoveredPeer: Identifiable, Hashable, Codable, Sendable {
 
 /// High-speed Bonjour / mDNS LAN discovery:
 /// - 0ms instant display from UserDefaults cache on launch, refreshed live in background
-/// - Parallel `NWBrowser` across `_pebble-desktop._tcp`, `_pebble-remote._tcp`, and `_pebble._tcp`
+/// - Parallel `NWBrowser` across `_pebble-remote._tcp` and legacy `_pebble-desktop._tcp`
+///   (never mixing in `_pebble._tcp` bot-hub nodes)
 /// - Immediate TXT record parsing from `NWBrowser.Result.metadata` (no blocking HTTP probes)
 /// - Parallel fast `NetService` resolution with 1.8s timeout
-/// - Clean hostname extraction & smart deduplication preferring direct desktop endpoints
+/// - Clean hostname extraction (stripping Bonjour `(2)` suffixes) & smart deduplication
 @MainActor
 @Observable
 final class FastLANDiscoveryBrowser: NSObject {
     var peers: [FastLANDiscoveredPeer] = []
     var isScanning: Bool = false
 
-    @ObservationIgnored static let cacheDefaultsKey = "pebble.remoteDesktop.cachedLANPeers.v1"
-    @ObservationIgnored static let defaultServiceTypes = [
-        "_pebble-desktop._tcp",
+    @ObservationIgnored nonisolated static let cacheDefaultsKey = "pebble.remoteDesktop.cachedLANPeers.v1"
+    @ObservationIgnored nonisolated static let defaultServiceTypes = [
         "_pebble-remote._tcp",
-        "_pebble._tcp",
+        "_pebble-desktop._tcp",
     ]
 
     @ObservationIgnored let serviceTypes: [String]
@@ -229,7 +262,9 @@ final class FastLANDiscoveryBrowser: NSObject {
             return
         }
         let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
-        cachedPeers = decoded.filter { $0.lastSeenAt >= cutoff && !$0.host.isEmpty && $0.port > 0 }
+        cachedPeers = decoded.filter {
+            $0.lastSeenAt >= cutoff && !$0.host.isEmpty && $0.port > 0 && $0.isRemoteDesktopService
+        }
         rebuildMergedPeers(persist: false)
     }
 
@@ -252,13 +287,39 @@ final class FastLANDiscoveryBrowser: NSObject {
         }
     }
 
-    /// Deduplicates peers by peerId, host IP, or clean display name,
-    /// preferring dedicated remote-desktop services over generic `_pebble._tcp`
-    /// while preserving alternate endpoint URLs for fast parallel racing.
+    /// Deduplicates remote-desktop peers by peerId, host:port, host IP, or cleaned display name
+    /// (stripping Bonjour `(2)` conflict suffixes), preferring canonical `_pebble-remote._tcp`
+    /// over legacy `_pebble-desktop._tcp`, strictly excluding `_pebble._tcp` bot-hub nodes,
+    /// and merging alternate endpoint URLs for fast parallel racing.
     nonisolated static func deduplicate(_ input: [FastLANDiscoveredPeer]) -> [FastLANDiscoveredPeer] {
-        let sorted = input.sorted { lhs, rhs in
+        let normalized: [FastLANDiscoveredPeer] = input.compactMap { raw in
+            guard raw.isRemoteDesktopService else { return nil }
+            let cleanedName = PebbleHostNameCleaner.clean(raw.displayName)
+            let finalName = cleanedName.isEmpty ? raw.displayName : cleanedName
+            guard finalName != raw.displayName else { return raw }
+            return FastLANDiscoveredPeer(
+                id: raw.id,
+                rawServiceName: raw.rawServiceName,
+                displayName: finalName,
+                host: raw.host,
+                port: raw.port,
+                serviceType: raw.serviceType,
+                meshId: raw.meshId,
+                peerId: raw.peerId,
+                urlString: raw.urlString,
+                alternateURLs: raw.alternateURLs,
+                lastSeenAt: raw.lastSeenAt
+            )
+        }
+
+        let sorted = normalized.sorted { lhs, rhs in
             if lhs.servicePriority != rhs.servicePriority {
                 return lhs.servicePriority > rhs.servicePriority
+            }
+            let lhsIsIP = PebbleHostNameCleaner.isIPAddress(lhs.host)
+            let rhsIsIP = PebbleHostNameCleaner.isIPAddress(rhs.host)
+            if lhsIsIP != rhsIsIP {
+                return lhsIsIP
             }
             if lhs.lastSeenAt != rhs.lastSeenAt {
                 return lhs.lastSeenAt > rhs.lastSeenAt
@@ -268,24 +329,28 @@ final class FastLANDiscoveryBrowser: NSObject {
 
         var result: [FastLANDiscoveredPeer] = []
         var indexByPeerID: [String: Int] = [:]
+        var indexByHostPort: [String: Int] = [:]
         var indexByHost: [String: Int] = [:]
         var indexByName: [String: Int] = [:]
 
         for peer in sorted {
             let peerIDKey = peer.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             let hostKey = peer.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let hostPortKey = (!hostKey.isEmpty && peer.port > 0) ? "\(hostKey):\(peer.port)" : ""
             let nameKey = peer.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
             let existingIdx: Int? = {
                 if !peerIDKey.isEmpty, let idx = indexByPeerID[peerIDKey] { return idx }
+                if !hostPortKey.isEmpty, let idx = indexByHostPort[hostPortKey] { return idx }
                 if !hostKey.isEmpty, let idx = indexByHost[hostKey] { return idx }
                 if !nameKey.isEmpty, let idx = indexByName[nameKey] { return idx }
                 return nil
             }()
 
             if let idx = existingIdx {
-                // Merge alternate URLs so connect racing can try all discovered ports on this machine.
-                var existing = result[idx]
+                // Merge alternate URLs and backfill missing identity fields so all addresses
+                // discovered across _pebble-remote._tcp / _pebble-desktop._tcp / "(2)" collapse cleanly.
+                let existing = result[idx]
                 var alts = existing.alternateURLs
                 let candidateURLs = [peer.urlString] + peer.alternateURLs
                 for url in candidateURLs {
@@ -294,12 +359,30 @@ final class FastLANDiscoveryBrowser: NSObject {
                         alts.append(url)
                     }
                 }
-                existing.alternateURLs = alts
-                result[idx] = existing
+                let mergedPeerID = (existing.peerId?.isEmpty == false) ? existing.peerId : peer.peerId
+                let mergedMeshID = (existing.meshId?.isEmpty == false) ? existing.meshId : peer.meshId
+                result[idx] = FastLANDiscoveredPeer(
+                    id: existing.id,
+                    rawServiceName: existing.rawServiceName,
+                    displayName: existing.displayName,
+                    host: existing.host,
+                    port: existing.port,
+                    serviceType: existing.serviceType,
+                    meshId: mergedMeshID,
+                    peerId: mergedPeerID,
+                    urlString: existing.urlString,
+                    alternateURLs: alts,
+                    lastSeenAt: max(existing.lastSeenAt, peer.lastSeenAt)
+                )
+                if !peerIDKey.isEmpty { indexByPeerID[peerIDKey] = idx }
+                if !hostPortKey.isEmpty { indexByHostPort[hostPortKey] = idx }
+                if !hostKey.isEmpty { indexByHost[hostKey] = idx }
+                if !nameKey.isEmpty { indexByName[nameKey] = idx }
             } else {
                 let idx = result.count
                 result.append(peer)
                 if !peerIDKey.isEmpty { indexByPeerID[peerIDKey] = idx }
+                if !hostPortKey.isEmpty { indexByHostPort[hostPortKey] = idx }
                 if !hostKey.isEmpty { indexByHost[hostKey] = idx }
                 if !nameKey.isEmpty { indexByName[nameKey] = idx }
             }
@@ -310,10 +393,17 @@ final class FastLANDiscoveryBrowser: NSObject {
         }
     }
 
+    private static func isEligibleRemoteDesktopTXT(_ txt: [String: String]) -> Bool {
+        if let svc = txt["service"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !svc.isEmpty {
+            return svc == "pebble-remote-desktop"
+        }
+        return true
+    }
+
     private static func extractTXTMap(from metadata: NWBrowser.Result.Metadata) -> [String: String] {
         guard case .bonjour(let txtRecord) = metadata else { return [:] }
         var map: [String: String] = [:]
-        for key in ["name", "hostname", "host", "ip", "addr", "port", "mesh", "peer"] {
+        for key in ["name", "hostname", "host", "ip", "addr", "port", "mesh", "peer", "service"] {
             if let entry = txtRecord.getEntry(for: key) {
                 switch entry {
                 case .string(let val):
@@ -364,6 +454,9 @@ final class FastLANDiscoveryBrowser: NSObject {
         serviceType: String,
         txt: [String: String]
     ) -> FastLANDiscoveredPeer? {
+        guard isEligibleRemoteDesktopTXT(txt) else { return nil }
+        let svcLower = serviceType.lowercased()
+        guard svcLower.contains("_pebble-remote.") || svcLower.contains("_pebble-desktop.") else { return nil }
         let ipCandidate = txt["ip"] ?? txt["addr"] ?? ""
         guard !ipCandidate.isEmpty, PebbleHostNameCleaner.isIPAddress(ipCandidate) else { return nil }
         guard let portStr = txt["port"], let port = Int(portStr), port > 0 else { return nil }
@@ -429,6 +522,9 @@ extension FastLANDiscoveryBrowser: NetServiceDelegate {
             }
 
             let svcType = self.serviceTypeByKey[key] ?? type
+            let svcLower = svcType.lowercased()
+            guard svcLower.contains("_pebble-remote.") || svcLower.contains("_pebble-desktop.") else { return }
+            guard Self.isEligibleRemoteDesktopTXT(txt) else { return }
             let displayName = Self.resolveDisplayName(
                 rawServiceName: name,
                 txt: txt,
