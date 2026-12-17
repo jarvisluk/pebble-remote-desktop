@@ -8,12 +8,34 @@ struct RemoteDesktopView: View {
     var onOpenAutofill: () -> Void
     var onExitSession: (() -> Void)? = nil
 
+    private var resolvedHostName: String {
+        if let active = client.activeComputerName, !active.isEmpty {
+            return active
+        }
+        guard let raw = client.hostInfo?.hostname, !raw.isEmpty else {
+            return URL(string: client.hostURLString)?.host ?? "Remote Host"
+        }
+        return raw.hasSuffix(".local") ? String(raw.dropLast(6)) : raw
+    }
+
     var body: some View {
         RemoteDesktopStageContent(
             session: client.desktopSession,
+            hostName: resolvedHostName,
+            targetName: client.activeDesktopTarget ?? "local",
             isFullscreen: $isFullscreen,
+            onToggleAudio: { enabled in client.setRemoteAudioEnabled(enabled) },
+            onReconnect: { client.connect() },
             onOpenAutofill: onOpenAutofill,
-            onExitSession: onExitSession
+            onExitSession: onExitSession,
+            diagnosticsSheetBuilder: {
+                AnyView(
+                    NavigationStack {
+                        DiagnosticsView(isModal: true)
+                            .environmentObject(client)
+                    }
+                )
+            }
         )
     }
 }
@@ -37,20 +59,25 @@ private struct StageResolution: Equatable {
     let height: Int
 }
 
-/// Decoupled stage host that deliberately avoids `@ObservedObject var session` so high-frequency
-/// video telemetry (FPS, RTT, bitrate, cursor) never invalidates toolbar/chrome buttons or drops taps.
+/// Decoupled stage host that deliberately avoids `@ObservedObject var session` AND `@EnvironmentObject var client`
+/// so high-frequency video telemetry and background REST/mDNS refreshes never invalidate the video stage or toolbar.
 private struct RemoteDesktopStageContent: View {
-    @EnvironmentObject var client: RemoteClient
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    let session: PebbleDesktopSession
+    let session: SmoothDesktopSession
+    let hostName: String
+    let targetName: String
     @Binding var isFullscreen: Bool
+    var onToggleAudio: (Bool) -> Void
+    var onReconnect: () -> Void
     var onOpenAutofill: () -> Void
     var onExitSession: (() -> Void)?
+    var diagnosticsSheetBuilder: () -> AnyView
 
     @State private var isStageActive: Bool
     @State private var isConnected: Bool
+    @State private var sessionErrorMessage: String?
     @State private var zoomSnapshot: StageZoomSnapshot
     @State private var stageResolution: StageResolution
     @State private var showKeyboardBar = ProcessInfo.processInfo.arguments.contains("--show-keybar")
@@ -66,17 +93,28 @@ private struct RemoteDesktopStageContent: View {
     private let stageAccent = Color(hex: "#7CB0E4")
 
     init(
-        session: PebbleDesktopSession,
+        session: SmoothDesktopSession,
+        hostName: String,
+        targetName: String,
         isFullscreen: Binding<Bool>,
+        onToggleAudio: @escaping (Bool) -> Void,
+        onReconnect: @escaping () -> Void,
         onOpenAutofill: @escaping () -> Void,
-        onExitSession: (() -> Void)?
+        onExitSession: (() -> Void)?,
+        diagnosticsSheetBuilder: @escaping () -> AnyView
     ) {
         self.session = session
+        self.hostName = hostName
+        self.targetName = targetName
         self._isFullscreen = isFullscreen
+        self.onToggleAudio = onToggleAudio
+        self.onReconnect = onReconnect
         self.onOpenAutofill = onOpenAutofill
         self.onExitSession = onExitSession
+        self.diagnosticsSheetBuilder = diagnosticsSheetBuilder
         self._isStageActive = State(initialValue: Self.stageActive(for: session.state))
         self._isConnected = State(initialValue: session.isConnected)
+        self._sessionErrorMessage = State(initialValue: session.errorMessage)
         self._zoomSnapshot = State(initialValue: StageZoomSnapshot(viewport: session.viewport))
         let initialWidth: Int
         let initialHeight: Int
@@ -104,13 +142,7 @@ private struct RemoteDesktopStageContent: View {
     }
 
     private var shortHostName: String {
-        if let active = client.activeComputerName, !active.isEmpty {
-            return active
-        }
-        guard let raw = client.hostInfo?.hostname, !raw.isEmpty else {
-            return URL(string: client.hostURLString)?.host ?? "Remote Host"
-        }
-        return raw.hasSuffix(".local") ? String(raw.dropLast(6)) : raw
+        hostName
     }
 
     private func handleExit() {
@@ -174,14 +206,8 @@ private struct RemoteDesktopStageContent: View {
             Color.black.ignoresSafeArea()
 
             if isStageActive {
-                PebbleHardwareDesktopView(session: session)
+                SmoothHardwareDesktopView(session: session)
                     .ignoresSafeArea()
-                    .opacity(isConnected ? 1 : 0)
-                    .scaleEffect(isConnected || reduceMotion ? 1.0 : 0.975)
-                    .animation(
-                        PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion),
-                        value: isConnected
-                    )
 
                 if !isConnected {
                     StageConnectingBanner(
@@ -256,7 +282,7 @@ private struct RemoteDesktopStageContent: View {
                 keyboardOverlay: {
                     Group {
                         if showKeyboardBar {
-                            PebbleMobileKeyBar(session: session, showTextInput: true)
+                            SmoothMobileKeyBar(session: session, showTextInput: true)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
@@ -272,9 +298,7 @@ private struct RemoteDesktopStageContent: View {
                         stageAccent: stageAccent,
                         hudInk: hudInk,
                         showKeyboardBar: $showKeyboardBar,
-                        onToggleAudio: { enabled in
-                            client.setRemoteAudioEnabled(enabled)
-                        },
+                        onToggleAudio: onToggleAudio,
                         onOpenDiagnostics: {
                             showDiagnosticsSheet = true
                         },
@@ -310,6 +334,9 @@ private struct RemoteDesktopStageContent: View {
         .onReceive(session.$isConnected.removeDuplicates()) { connected in
             isConnected = connected
         }
+        .onReceive(session.$errorMessage.removeDuplicates()) { err in
+            sessionErrorMessage = err
+        }
         .onReceive(session.$viewport.map(StageZoomSnapshot.init(viewport:)).removeDuplicates()) { snap in
             zoomSnapshot = snap
         }
@@ -335,18 +362,15 @@ private struct RemoteDesktopStageContent: View {
             }
         }
         .sheet(isPresented: $showDiagnosticsSheet) {
-            NavigationStack {
-                DiagnosticsView(isModal: true)
-                    .environmentObject(client)
-            }
-            .pebbleSheetDetentsMediumLarge()
+            diagnosticsSheetBuilder()
+                .pebbleSheetDetentsMediumLarge()
         }
         .onAppear {
             ClientDiagnosticsLogger.shared.log(
                 "info",
                 category: "desktop",
                 "desktop_stage_appear",
-                fields: ["target": client.activeDesktopTarget ?? "local"]
+                fields: ["target": targetName]
             )
         }
         .onDisappear {
@@ -354,7 +378,7 @@ private struct RemoteDesktopStageContent: View {
                 "info",
                 category: "desktop",
                 "desktop_stage_disappear",
-                fields: ["target": client.activeDesktopTarget ?? "local"]
+                fields: ["target": targetName]
             )
         }
     }
@@ -363,15 +387,15 @@ private struct RemoteDesktopStageContent: View {
         VStack(spacing: 16) {
             PebbleMascotView(
                 size: 64,
-                mood: client.connectionError != nil ? .error : .idle
+                mood: sessionErrorMessage != nil ? .error : .idle
             )
 
             VStack(spacing: 4) {
-                Text(client.connectionError != nil ? "Connection Interrupted" : "Session Paused")
+                Text(sessionErrorMessage != nil ? "Connection Interrupted" : "Session Paused")
                     .font(PebbleTheme.titleFont(.bold))
                     .foregroundStyle(hudInk)
 
-                if let err = client.connectionError, !err.isEmpty {
+                if let err = sessionErrorMessage, !err.isEmpty {
                     Text(err)
                         .font(PebbleTheme.captionFont())
                         .foregroundStyle(PebbleTheme.danger)
@@ -383,7 +407,7 @@ private struct RemoteDesktopStageContent: View {
             HStack(spacing: 10) {
                 PebblePrimaryButton("Reconnect", systemImage: "arrow.clockwise", tint: stageAccent) {
                     isStageActive = true
-                    client.connect()
+                    onReconnect()
                 }
 
                 if onExitSession != nil {
@@ -444,7 +468,7 @@ private struct StageExitButton: View {
 
 /// Isolated telemetry pill — the ONLY view on the stage that updates when FPS/RTT ticks.
 private struct StageTelemetryPillButton: View {
-    let session: PebbleDesktopSession
+    let session: SmoothDesktopSession
     let hostName: String
     let isCompact: Bool
     let stageAccent: Color
@@ -457,7 +481,7 @@ private struct StageTelemetryPillButton: View {
     @State private var viewOnly: Bool
 
     init(
-        session: PebbleDesktopSession,
+        session: SmoothDesktopSession,
         hostName: String,
         isCompact: Bool,
         stageAccent: Color,
@@ -532,7 +556,7 @@ private struct StageDisplayItem: Identifiable, Equatable {
 /// Isolated bottom action bar that subscribes only to discrete control state changes (never FPS/RTT/cursor)
 /// and applies 0ms optimistic UI updates on every tap.
 private struct StageBottomControls: View {
-    let session: PebbleDesktopSession
+    let session: SmoothDesktopSession
     let isCompact: Bool
     let stageAccent: Color
     let hudInk: Color
@@ -551,7 +575,7 @@ private struct StageBottomControls: View {
     @State private var activeDisplayId: Int
 
     init(
-        session: PebbleDesktopSession,
+        session: SmoothDesktopSession,
         isCompact: Bool,
         stageAccent: Color,
         hudInk: Color,
@@ -789,14 +813,14 @@ private struct StageBottomControls: View {
 }
 
 private struct StageConnectingBanner: View {
-    let session: PebbleDesktopSession
+    let session: SmoothDesktopSession
     let stageAccent: Color
     let hudInk: Color
 
     @State private var codecLabel: String
     @State private var phase: PebbleConnectPhase
 
-    init(session: PebbleDesktopSession, stageAccent: Color, hudInk: Color) {
+    init(session: SmoothDesktopSession, stageAccent: Color, hudInk: Color) {
         self.session = session
         self.stageAccent = stageAccent
         self.hudInk = hudInk

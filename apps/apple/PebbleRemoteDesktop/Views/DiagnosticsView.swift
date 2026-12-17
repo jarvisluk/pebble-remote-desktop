@@ -18,7 +18,7 @@ struct DiagnosticsView: View {
 
 private struct DiagnosticsContentView: View {
     @EnvironmentObject var client: RemoteClient
-    @ObservedObject var session: PebbleDesktopSession
+    @ObservedObject var session: SmoothDesktopSession
     let isModal: Bool
     let onDismiss: () -> Void
 

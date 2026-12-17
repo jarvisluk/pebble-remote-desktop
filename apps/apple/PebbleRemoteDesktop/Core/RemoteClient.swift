@@ -44,8 +44,8 @@ final class RemoteClient: ObservableObject {
     private static let keyRemapModeDefaultsKey = "pebble.remoteDesktop.keyRemapMode"
     private static let biometricLockEnabledDefaultsKey = "pebble.remoteDesktop.biometricLockEnabled"
 
-    /// High-performance hardware-decoded V2 remote desktop session (HEVC/H.264 + Control WS).
-    let desktopSession = PebbleDesktopSession()
+    /// Zero-stutter hardware-decoded V2 remote desktop session (HEVC/H.264 + Control WS).
+    let desktopSession = SmoothDesktopSession()
 
     /// High-speed Bonjour / mDNS LAN discovery browser with 0ms launch cache
     /// (`_pebble-desktop._tcp`, `_pebble-remote._tcp`, `_pebble._tcp`).
@@ -296,13 +296,6 @@ final class RemoteClient: ObservableObject {
                         if self.remoteSettings.curtainEnabled && !self.desktopSession.curtainEnabled {
                             self.desktopSession.setCurtainEnabled(true)
                         }
-                        Task { [weak self] in
-                            guard let self else { return }
-                            async let vault: Void = self.refreshVault()
-                            async let peers: Void = self.refreshMeshPeers()
-                            async let settings: Void = self.refreshSettings()
-                            _ = await (vault, peers, settings)
-                        }
                     }
                 } else {
                     let nextState: RemoteConnectionState = self.shouldStayConnected ? .connecting : .disconnected
@@ -313,44 +306,24 @@ final class RemoteClient: ObservableObject {
             }
             .store(in: &cancellables)
 
-        desktopSession.$fps
+        desktopSession.$lastFreezeMs
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] fps in
-                guard let self else { return }
+            .sink { [weak self] freezeMs in
+                guard let self, self.isConnected, freezeMs >= 400 else { return }
                 let now = CFAbsoluteTimeGetCurrent()
-                if fps > 0 {
-                    if let prev = self.lastNonZeroFrameAt {
-                        let gapMs = Int((now - prev) * 1000)
-                        if self.isConnected && gapMs >= 250 && (now - self.lastDecodeStallLogAt) >= 5.0 {
-                            self.lastDecodeStallLogAt = now
-                            ClientDiagnosticsLogger.shared.log(
-                                "warn",
-                                category: "desktop",
-                                "desktop_decode_stall (gap=\(gapMs)ms)",
-                                fields: [
-                                    "gapMs": "\(gapMs)",
-                                    "fps": String(format: "%.1f", fps),
-                                    "codec": self.desktopSession.codecLabel
-                                ]
-                            )
-                        }
-                    }
-                    self.lastNonZeroFrameAt = now
-                } else if self.isConnected, let prev = self.lastNonZeroFrameAt {
-                    let gapMs = Int((now - prev) * 1000)
-                    if gapMs >= 250 && (now - self.lastDecodeStallLogAt) >= 5.0 {
-                        self.lastDecodeStallLogAt = now
-                        ClientDiagnosticsLogger.shared.log(
-                            "warn",
-                            category: "desktop",
-                            "desktop_decode_stall (gap=\(gapMs)ms)",
-                            fields: [
-                                "gapMs": "\(gapMs)",
-                                "fps": "0.0",
-                                "codec": self.desktopSession.codecLabel
-                            ]
-                        )
-                    }
+                if (now - self.lastDecodeStallLogAt) >= 5.0 {
+                    self.lastDecodeStallLogAt = now
+                    ClientDiagnosticsLogger.shared.log(
+                        "warn",
+                        category: "desktop",
+                        "desktop_decode_stall (gap=\(freezeMs)ms)",
+                        fields: [
+                            "gapMs": "\(freezeMs)",
+                            "fps": String(format: "%.1f", self.desktopSession.fps),
+                            "codec": self.desktopSession.codecLabel
+                        ]
+                    )
                 }
             }
             .store(in: &cancellables)
@@ -638,6 +611,13 @@ final class RemoteClient: ObservableObject {
                 "host": baseURL.host ?? normalized
             ]
         )
+        // Seed instant progressive preview from cached peer thumbnail if available
+        let cacheKey = "\(baseURL.absoluteString)|\(effectiveTarget ?? "local")"
+        if let target = effectiveTarget,
+           let thumbData = peerThumbnails[target] ?? peerThumbnails[target.replacingOccurrences(of: "host:", with: "")] {
+            desktopSession.seedPreviewImageData(thumbData, forKey: cacheKey)
+        }
+
         desktopSession.connect(config: config)
 
         // Run REST metadata syncs concurrently so they never delay the first video frame.
