@@ -802,13 +802,14 @@ final class RemoteClient: ObservableObject {
             var bootstrap: MeshJoinBootstrap?
         }
         let escapedId = requestId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestId
-        guard let pollURL = URL(string: hostBaseURL + "/api/mesh/join-requests/\(escapedId)") else {
+        guard let pollURL = URL(string: hostBaseURL + "/api/mesh/join-requests/\(escapedId)?wait=1") else {
             throw RemoteClientError.invalidURL(hostBaseURL)
         }
         let deadline = Date().addingTimeInterval(95)
         while Date() < deadline {
             var pollReq = URLRequest(url: pollURL)
             pollReq.httpMethod = "GET"
+            pollReq.timeoutInterval = 30
             pollReq.setValue("application/json", forHTTPHeaderField: "Accept")
             pollReq.setValue(pollNonce, forHTTPHeaderField: "X-Pebble-Join-Nonce")
 

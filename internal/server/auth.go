@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -64,41 +65,74 @@ func generateLocalSessionToken() string {
 	return hex.EncodeToString(buf)
 }
 
-func hashSessionToken(token string) string {
-	token = strings.TrimSpace(token)
+func hashSessionTokenBytes(token string) ([32]byte, bool) {
+	token = trimASCIIWhitespace(token)
 	if token == "" {
+		return [32]byte{}, false
+	}
+	var stackBuf [128]byte
+	if len(token) <= len(stackBuf) {
+		n := copy(stackBuf[:], token)
+		return sha256.Sum256(stackBuf[:n]), true
+	}
+	return sha256.Sum256([]byte(token)), true
+}
+
+func hashSessionToken(token string) string {
+	sum, ok := hashSessionTokenBytes(token)
+	if !ok {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 
+func trimASCIIWhitespace(s string) string {
+	start := 0
+	end := len(s)
+	for start < end && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n') {
+		start++
+	}
+	for end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\r' || s[end-1] == '\n') {
+		end--
+	}
+	return s[start:end]
+}
+
 func isLoopbackRemoteAddr(remoteAddr string) bool {
-	addr := strings.TrimSpace(remoteAddr)
+	addr := trimASCIIWhitespace(remoteAddr)
 	if addr == "" {
 		return false
 	}
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		host = strings.Trim(addr, "[]")
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		return ap.Addr().IsLoopback()
 	}
-	ip := net.ParseIP(strings.TrimSpace(host))
-	return ip != nil && ip.IsLoopback()
+	host := addr
+	if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
+		host = host[1 : len(host)-1]
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
 func remoteIPString(remoteAddr string) string {
-	addr := strings.TrimSpace(remoteAddr)
+	addr := trimASCIIWhitespace(remoteAddr)
 	if addr == "" {
 		return ""
+	}
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		return ap.Addr().String()
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		host = strings.Trim(addr, "[]")
 	}
-	if ip := net.ParseIP(strings.TrimSpace(host)); ip != nil {
+	host = trimASCIIWhitespace(host)
+	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip.String()
 	}
-	return strings.TrimSpace(host)
+	return host
 }
 
 func normalizeOriginHostPort(scheme, rawHost string) string {
@@ -118,6 +152,40 @@ func normalizeOriginHostPort(scheme, rawHost string) string {
 	return net.JoinHostPort(strings.ToLower(strings.TrimSpace(h)), strings.TrimSpace(port))
 }
 
+func splitHostPortFast(raw, defPort string) (host, port string, ok bool) {
+	raw = trimASCIIWhitespace(raw)
+	if raw == "" {
+		return "", "", false
+	}
+	if raw[0] == '[' {
+		end := strings.IndexByte(raw, ']')
+		if end <= 1 {
+			return "", "", false
+		}
+		host = raw[1:end]
+		rest := raw[end+1:]
+		if rest == "" {
+			return host, defPort, true
+		}
+		if rest[0] == ':' && len(rest) > 1 {
+			return host, rest[1:], true
+		}
+		return "", "", false
+	}
+	colon := strings.LastIndexByte(raw, ':')
+	if colon < 0 {
+		return raw, defPort, true
+	}
+	// If there is another colon, it's an unbracketed IPv6 literal without port.
+	if strings.IndexByte(raw[:colon], ':') >= 0 {
+		return raw, defPort, true
+	}
+	if colon == 0 || colon == len(raw)-1 {
+		return "", "", false
+	}
+	return raw[:colon], raw[colon+1:], true
+}
+
 func requestScheme(r *http.Request) string {
 	if r != nil && r.TLS != nil {
 		return "https"
@@ -127,14 +195,47 @@ func requestScheme(r *http.Request) string {
 
 // isSameOrigin checks whether rawOrigin strictly matches the scheme and host:port of r.
 func isSameOrigin(rawOrigin string, r *http.Request) bool {
-	rawOrigin = strings.TrimSpace(rawOrigin)
+	rawOrigin = trimASCIIWhitespace(rawOrigin)
 	if rawOrigin == "" || r == nil {
 		return false
 	}
-	reqHost := strings.TrimSpace(r.Host)
+	reqHost := trimASCIIWhitespace(r.Host)
 	if reqHost == "" {
 		return false
 	}
+
+	var originAuthority string
+	var defPort string
+	if r.TLS != nil {
+		if len(rawOrigin) <= len("https://") || !strings.EqualFold(rawOrigin[:len("https://")], "https://") {
+			return false
+		}
+		originAuthority = rawOrigin[len("https://"):]
+		defPort = "443"
+	} else {
+		if len(rawOrigin) <= len("http://") || !strings.EqualFold(rawOrigin[:len("http://")], "http://") {
+			return false
+		}
+		originAuthority = rawOrigin[len("http://"):]
+		defPort = "80"
+	}
+
+	// Fast path for standard Origin headers (no path, query, fragment, or userinfo).
+	if strings.IndexAny(originAuthority, "/?#@") < 0 {
+		if originAuthority == "" {
+			return false
+		}
+		if strings.EqualFold(originAuthority, reqHost) {
+			return true
+		}
+		oh, op, ok1 := splitHostPortFast(originAuthority, defPort)
+		rh, rp, ok2 := splitHostPortFast(reqHost, defPort)
+		if ok1 && ok2 {
+			return op == rp && strings.EqualFold(oh, rh)
+		}
+	}
+
+	// Fallback to full URL parsing for non-standard origin strings.
 	u, err := url.Parse(rawOrigin)
 	if err != nil {
 		return false
@@ -159,7 +260,7 @@ func isSameOriginRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	origin := trimASCIIWhitespace(r.Header.Get("Origin"))
 	if origin == "" {
 		return true
 	}

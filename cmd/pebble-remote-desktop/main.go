@@ -248,6 +248,9 @@ func main() {
 	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("http serve: %v", err)
 	}
+	if err := srv.FlushPeers(); err != nil {
+		log.Printf("flush peers warning: %v", err)
+	}
 	if archiveSyncDone != nil {
 		<-archiveSyncDone
 	}

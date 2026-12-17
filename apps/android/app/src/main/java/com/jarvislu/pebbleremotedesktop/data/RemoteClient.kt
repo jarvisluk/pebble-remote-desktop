@@ -73,6 +73,12 @@ class RemoteClient(
         .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
+    private val longPollHttpClient by lazy {
+        httpClient.newBuilder()
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
     @Volatile
     private var videoWebSocket: WebSocket? = null
 
@@ -205,6 +211,7 @@ class RemoteClient(
         bodyJson: String? = null,
         includeAuth: Boolean = true,
         extraHeaders: Map<String, String> = emptyMap(),
+        client: OkHttpClient = httpClient,
     ): T = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) {
@@ -227,7 +234,7 @@ class RemoteClient(
             "PATCH" -> reqBuilder.patch((bodyJson ?: "{}").toRequestBody(JSON_MEDIA))
             else -> reqBuilder.method(method, bodyJson?.toRequestBody(JSON_MEDIA))
         }
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        client.newCall(reqBuilder.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 val errMsg = runCatching {
@@ -462,9 +469,10 @@ class RemoteClient(
             val poll = requestJson<MeshJoinResponse>(
                 baseUrl = hostUrl,
                 method = "GET",
-                path = "/api/mesh/join-requests/$encId",
+                path = "/api/mesh/join-requests/$encId?wait=1",
                 includeAuth = false,
                 extraHeaders = mapOf("X-Pebble-Join-Nonce" to pollNonce),
+                client = longPollHttpClient,
             )
             when (poll.status.lowercase()) {
                 "approved" -> return poll.bootstrap

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
@@ -32,8 +34,11 @@ const (
 	pendingJoinRequestTTL    = 90 * time.Second
 	resolvedJoinRetainTTL    = 5 * time.Minute
 	joinPollNonceHeader      = "X-Pebble-Join-Nonce"
+	joinPollMaxWait          = 25 * time.Second
 	joinRateLimitMaxAttempts = 10
 	joinRateLimitWindow      = 60 * time.Second
+	joinRateLimiterShards    = 32
+	peerPersistDebounce      = 25 * time.Millisecond
 )
 
 // MeshInvite represents an active QR pairing invite issued by this host.
@@ -103,6 +108,37 @@ type PendingJoinRequest struct {
 	createdAtTime time.Time
 	expiresAtTime time.Time
 	bootstrap     *MeshBootstrap
+	notifyCh      chan struct{}
+}
+
+func (req *PendingJoinRequest) signalResolvedLocked() {
+	if req == nil || req.notifyCh == nil {
+		return
+	}
+	select {
+	case <-req.notifyCh:
+	default:
+		close(req.notifyCh)
+	}
+}
+
+type peerAuthEntry struct {
+	peerID string
+}
+
+type joinRateShard struct {
+	mu       sync.Mutex
+	attempts map[string][]time.Time
+	_        [40]byte // pad to avoid false sharing across CPU cores
+}
+
+func rateShardIndex(ip string) uint32 {
+	var h uint32 = 2166136261
+	for i := 0; i < len(ip); i++ {
+		h ^= uint32(ip[i])
+		h *= 16777619
+	}
+	return h & (joinRateLimiterShards - 1)
 }
 
 type persistedMeshPeers struct {
@@ -115,8 +151,21 @@ type meshPairingStore struct {
 	dataDir      string
 	invites      map[string]*MeshInvite
 	peers        map[string]*MeshPeer
+	peerIDs      map[string]struct{}
 	pendingJoins map[string]*PendingJoinRequest
-	joinAttempts map[string][]time.Time
+
+	// Lock-free immutable index mapping raw SHA-256(sessionToken) -> peerAuthEntry.
+	tokenIndex atomic.Pointer[map[[32]byte]peerAuthEntry]
+
+	// Sharded per-IP join rate limiter (eliminates global mutex contention).
+	rateShards [joinRateLimiterShards]joinRateShard
+
+	// Coalesced async disk persistence for mesh-peers.json.
+	persistMu      sync.Mutex
+	persistDirty   atomic.Bool
+	persistQueued  atomic.Bool
+	persistTimerMu sync.Mutex
+	persistTimer   *time.Timer
 
 	// Optional overrides for deterministic testing.
 	nowFn    func() time.Time
@@ -128,9 +177,14 @@ func newMeshPairingStore(dataDir string) *meshPairingStore {
 		dataDir:      strings.TrimSpace(dataDir),
 		invites:      make(map[string]*MeshInvite),
 		peers:        make(map[string]*MeshPeer),
+		peerIDs:      make(map[string]struct{}),
 		pendingJoins: make(map[string]*PendingJoinRequest),
-		joinAttempts: make(map[string][]time.Time),
 	}
+	for i := range st.rateShards {
+		st.rateShards[i].attempts = make(map[string][]time.Time)
+	}
+	emptyIdx := make(map[[32]byte]peerAuthEntry)
+	st.tokenIndex.Store(&emptyIdx)
 	st.loadPeersBestEffort()
 	return st
 }
@@ -175,10 +229,29 @@ func (st *meshPairingStore) loadPeersBestEffort() {
 		}
 		cp := p
 		st.peers[cp.ID] = &cp
+		st.peerIDs[cp.ID] = struct{}{}
+		if cp.PeerID != "" {
+			st.peerIDs[cp.PeerID] = struct{}{}
+		}
 	}
+	st.rebuildTokenIndexLocked()
 }
 
-func (st *meshPairingStore) persistPeersLocked() error {
+func (st *meshPairingStore) rebuildTokenIndexLocked() {
+	idx := make(map[[32]byte]peerAuthEntry, len(st.peers))
+	for _, p := range st.peers {
+		if p == nil || len(p.SessionTokenHash) != 64 {
+			continue
+		}
+		var key [32]byte
+		if n, err := hex.Decode(key[:], []byte(p.SessionTokenHash)); err == nil && n == 32 {
+			idx[key] = peerAuthEntry{peerID: p.ID}
+		}
+	}
+	st.tokenIndex.Store(&idx)
+}
+
+func (st *meshPairingStore) writePeersFile(peers []MeshPeer) error {
 	path := st.peersFilePath()
 	if path == "" {
 		return nil
@@ -188,7 +261,7 @@ func (st *meshPairingStore) persistPeersLocked() error {
 	}
 	doc := persistedMeshPeers{
 		Version: 1,
-		Peers:   st.snapshotPeersForDiskLocked(),
+		Peers:   peers,
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -229,6 +302,59 @@ func (st *meshPairingStore) persistPeersLocked() error {
 	return nil
 }
 
+func (st *meshPairingStore) schedulePersist() {
+	if st.dataDir == "" {
+		return
+	}
+	st.persistDirty.Store(true)
+	if !st.persistQueued.CompareAndSwap(false, true) {
+		return
+	}
+	st.persistTimerMu.Lock()
+	st.persistTimer = time.AfterFunc(peerPersistDebounce, func() {
+		st.persistQueued.Store(false)
+		_ = st.flushPeers()
+	})
+	st.persistTimerMu.Unlock()
+}
+
+func (st *meshPairingStore) flushPeers() error {
+	if st.dataDir == "" {
+		return nil
+	}
+	st.persistTimerMu.Lock()
+	if st.persistTimer != nil {
+		st.persistTimer.Stop()
+		st.persistTimer = nil
+	}
+	st.persistTimerMu.Unlock()
+	st.persistQueued.Store(false)
+
+	st.persistMu.Lock()
+	defer st.persistMu.Unlock()
+	if !st.persistDirty.Swap(false) {
+		return nil
+	}
+	st.mu.Lock()
+	peers := st.snapshotPeersForDiskLocked()
+	st.mu.Unlock()
+
+	if err := st.writePeersFile(peers); err != nil {
+		st.persistDirty.Store(true)
+		return err
+	}
+	return nil
+}
+
+// FlushPeers synchronously flushes any pending coalesced mesh-peers.json writes to disk.
+// Call this on graceful shutdown or in tests that inspect mesh-peers.json immediately.
+func (s *Server) FlushPeers() error {
+	if s == nil || s.meshPairing == nil {
+		return nil
+	}
+	return s.meshPairing.flushPeers()
+}
+
 func (st *meshPairingStore) pruneInvitesLocked(now time.Time) {
 	for id, inv := range st.invites {
 		if !now.Before(inv.expiresAtTime) || inv.UsedCount >= inv.MaxUses {
@@ -242,6 +368,7 @@ func (st *meshPairingStore) prunePendingJoinsLocked(now time.Time) {
 		if req.Status == "pending" && !now.Before(req.expiresAtTime) {
 			req.Status = "expired"
 			req.bootstrap = nil
+			req.signalResolvedLocked()
 		}
 		if now.After(req.expiresAtTime.Add(resolvedJoinRetainTTL)) {
 			delete(st.pendingJoins, id)
@@ -249,12 +376,15 @@ func (st *meshPairingStore) prunePendingJoinsLocked(now time.Time) {
 	}
 }
 
-func (st *meshPairingStore) allowJoinAttemptLocked(ip string, now time.Time) bool {
+func (st *meshPairingStore) checkJoinRateLimit(ip string, now time.Time) bool {
 	if ip == "" {
 		ip = "unknown"
 	}
+	shard := &st.rateShards[rateShardIndex(ip)]
 	cutoff := now.Add(-joinRateLimitWindow)
-	prev := st.joinAttempts[ip]
+
+	shard.mu.Lock()
+	prev := shard.attempts[ip]
 	kept := prev[:0]
 	for _, ts := range prev {
 		if ts.After(cutoff) {
@@ -262,25 +392,31 @@ func (st *meshPairingStore) allowJoinAttemptLocked(ip string, now time.Time) boo
 		}
 	}
 	if len(kept) >= joinRateLimitMaxAttempts {
-		st.joinAttempts[ip] = kept
+		shard.attempts[ip] = kept
+		shard.mu.Unlock()
 		return false
 	}
 	kept = append(kept, now)
-	st.joinAttempts[ip] = kept
+	shard.attempts[ip] = kept
+	shard.mu.Unlock()
 	return true
 }
 
+func (st *meshPairingStore) resetRateLimitForBench() {
+	for i := range st.rateShards {
+		st.rateShards[i].mu.Lock()
+		clear(st.rateShards[i].attempts)
+		st.rateShards[i].mu.Unlock()
+	}
+}
+
 func (st *meshPairingStore) hasPairedPeerIDLocked(peerID string) bool {
-	peerID = strings.TrimSpace(peerID)
+	peerID = trimASCIIWhitespace(peerID)
 	if peerID == "" {
 		return false
 	}
-	for _, p := range st.peers {
-		if p != nil && (p.PeerID == peerID || p.ID == peerID) {
-			return true
-		}
-	}
-	return false
+	_, ok := st.peerIDs[peerID]
+	return ok
 }
 
 func (st *meshPairingStore) snapshotInvitesLocked() []MeshInvite {
@@ -340,24 +476,19 @@ func (st *meshPairingStore) snapshotPeersLocked() []MeshPeer {
 }
 
 func (st *meshPairingStore) validateSessionTokenPeer(token string) (string, bool) {
-	candidate := hashSessionToken(token)
-	if candidate == "" {
+	key, ok := hashSessionTokenBytes(token)
+	if !ok {
 		return "", false
 	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	matched := 0
-	var matchedID string
-	for _, p := range st.peers {
-		if p == nil || p.SessionTokenHash == "" {
-			continue
-		}
-		if subtle.ConstantTimeCompare([]byte(candidate), []byte(p.SessionTokenHash)) == 1 {
-			matched = 1
-			matchedID = p.ID
-		}
+	idxPtr := st.tokenIndex.Load()
+	if idxPtr == nil {
+		return "", false
 	}
-	return matchedID, matched == 1
+	entry, found := (*idxPtr)[key]
+	if !found {
+		return "", false
+	}
+	return entry.peerID, true
 }
 
 func (st *meshPairingStore) validateSessionToken(token string) bool {
@@ -535,10 +666,7 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	now := s.meshPairing.now()
 	clientIP := remoteIPString(r.RemoteAddr)
 
-	s.meshPairing.mu.Lock()
-	allowed := s.meshPairing.allowJoinAttemptLocked(clientIP, now)
-	s.meshPairing.mu.Unlock()
-	if !allowed {
+	if !s.meshPairing.checkJoinRateLimit(clientIP, now) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{
 			"error": "too many pairing requests",
 			"code":  "rate_limited",
@@ -697,6 +825,7 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		pollNonce:     pollNonce,
 		createdAtTime: now,
 		expiresAtTime: expiresAt,
+		notifyCh:      make(chan struct{}),
 	}
 	s.meshPairing.pendingJoins[pending.ID] = pending
 	eventPayload := map[string]any{
@@ -759,6 +888,9 @@ func (s *Server) handleMeshJoinRequestPoll(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	waitParam := strings.TrimSpace(r.URL.Query().Get("wait"))
+	shouldWait := waitParam == "1" || strings.EqualFold(waitParam, "true")
+
 	now := s.meshPairing.now()
 	s.meshPairing.mu.Lock()
 	s.meshPairing.prunePendingJoinsLocked(now)
@@ -778,6 +910,42 @@ func (s *Server) handleMeshJoinRequestPoll(w http.ResponseWriter, r *http.Reques
 			"code":  "invalid_poll_nonce",
 		})
 		return
+	}
+
+	if shouldWait && req.Status == "pending" && req.notifyCh != nil {
+		notifyCh := req.notifyCh
+		waitDur := joinPollMaxWait
+		if rem := req.expiresAtTime.Sub(now); rem > 0 && rem < waitDur {
+			waitDur = rem
+		} else if rem <= 0 {
+			waitDur = 0
+		}
+		s.meshPairing.mu.Unlock()
+
+		if waitDur > 0 {
+			timer := time.NewTimer(waitDur)
+			select {
+			case <-notifyCh:
+				timer.Stop()
+			case <-timer.C:
+			case <-r.Context().Done():
+				timer.Stop()
+				return
+			}
+		}
+
+		now = s.meshPairing.now()
+		s.meshPairing.mu.Lock()
+		s.meshPairing.prunePendingJoinsLocked(now)
+		req = s.meshPairing.pendingJoins[id]
+		if req == nil {
+			s.meshPairing.mu.Unlock()
+			writeJSON(w, http.StatusNotFound, map[string]any{
+				"error": "join request not found",
+				"code":  "join_request_not_found",
+			})
+			return
+		}
 	}
 
 	status := req.Status
@@ -869,6 +1037,12 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// Compute SHA-256 hash and meshID outside the mutex.
+	tokenHash := hashSessionToken(sessionToken)
+	meshID := mesh.MeshIDFromSeed(s.nodeID)
+	if meshID == "" {
+		meshID = mesh.MeshIDFromSeed(s.hostname)
+	}
 	approveNow := s.meshPairing.now()
 	nowStr := approveNow.Format(time.RFC3339)
 
@@ -894,6 +1068,8 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 	}
 	if req.PeerID != "" && s.meshPairing.hasPairedPeerIDLocked(req.PeerID) {
 		req.Status = "rejected"
+		req.bootstrap = nil
+		req.signalResolvedLocked()
 		s.meshPairing.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error": "peer id is already paired",
@@ -915,47 +1091,62 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 		Arch:             req.Arch,
 		JoinedAt:         nowStr,
 		LastSeenAt:       nowStr,
-		SessionTokenHash: hashSessionToken(sessionToken),
+		SessionTokenHash: tokenHash,
 	}
 	s.meshPairing.peers[createdID] = newPeer
-	if err := s.meshPairing.persistPeersLocked(); err != nil {
-		delete(s.meshPairing.peers, createdID)
-		s.meshPairing.mu.Unlock()
-		writeError(w, http.StatusInternalServerError, "failed to persist paired peers")
-		return
+	s.meshPairing.peerIDs[createdID] = struct{}{}
+	if peerID != "" {
+		s.meshPairing.peerIDs[peerID] = struct{}{}
 	}
+	s.meshPairing.rebuildTokenIndexLocked()
 
 	hostURL := req.HostURL
 	localPeers := s.meshPairing.snapshotPeersLocked()
 	peerDTO := *newPeer
 	peerDTO.SessionTokenHash = ""
-	s.meshPairing.mu.Unlock()
 
-	mergedPeers := s.mergePebbleMeshPeers(r.Context(), r, localPeers)
-	if hostURL == "" {
-		hostURL = s.bestReachableHostURL(r)
-	}
-	meshID := mesh.MeshIDFromSeed(s.nodeID)
-	if meshID == "" {
-		meshID = mesh.MeshIDFromSeed(s.hostname)
+	if s.pebbleClient == nil && hostURL != "" {
+		bootstrap := MeshBootstrap{
+			MeshID:        meshID,
+			InviterPeerID: s.nodeID,
+			InviterName:   s.hostname,
+			HostURL:       hostURL,
+			SessionToken:  sessionToken,
+			Role:          "client",
+			Peers:         localPeers,
+		}
+		req.Status = "approved"
+		req.bootstrap = &bootstrap
+		req.signalResolvedLocked()
+		s.meshPairing.mu.Unlock()
+	} else {
+		s.meshPairing.mu.Unlock()
+
+		mergedPeers := s.mergePebbleMeshPeers(r.Context(), r, localPeers)
+		if hostURL == "" {
+			hostURL = s.bestReachableHostURL(r)
+		}
+		bootstrap := MeshBootstrap{
+			MeshID:        meshID,
+			InviterPeerID: s.nodeID,
+			InviterName:   s.hostname,
+			HostURL:       hostURL,
+			SessionToken:  sessionToken,
+			Role:          "client",
+			Peers:         mergedPeers,
+		}
+
+		s.meshPairing.mu.Lock()
+		if cur := s.meshPairing.pendingJoins[id]; cur != nil {
+			cur.Status = "approved"
+			cur.bootstrap = &bootstrap
+			cur.signalResolvedLocked()
+		}
+		s.meshPairing.mu.Unlock()
 	}
 
-	bootstrap := MeshBootstrap{
-		MeshID:        meshID,
-		InviterPeerID: s.nodeID,
-		InviterName:   s.hostname,
-		HostURL:       hostURL,
-		SessionToken:  sessionToken,
-		Role:          "client",
-		Peers:         mergedPeers,
-	}
-
-	s.meshPairing.mu.Lock()
-	if cur := s.meshPairing.pendingJoins[id]; cur != nil {
-		cur.Status = "approved"
-		cur.bootstrap = &bootstrap
-	}
-	s.meshPairing.mu.Unlock()
+	// Schedule coalesced async persistence outside the mutex.
+	s.meshPairing.schedulePersist()
 
 	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_joined", "peerId": createdID})
 	s.broadcastEvent("pairing_request_resolved", map[string]any{
@@ -1009,6 +1200,7 @@ func (s *Server) handleMeshJoinRequestReject(w http.ResponseWriter, r *http.Requ
 	}
 	req.Status = "rejected"
 	req.bootstrap = nil
+	req.signalResolvedLocked()
 	s.meshPairing.mu.Unlock()
 
 	s.broadcastEvent("pairing_request_resolved", map[string]any{
@@ -1172,15 +1364,17 @@ func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	delete(s.meshPairing.peers, targetKey)
-	if err := s.meshPairing.persistPeersLocked(); err != nil {
-		s.meshPairing.peers[targetKey] = removed
-		s.meshPairing.mu.Unlock()
-		writeError(w, http.StatusInternalServerError, "failed to persist paired peers")
-		return
+	delete(s.meshPairing.peerIDs, targetKey)
+	if removed.PeerID != "" {
+		delete(s.meshPairing.peerIDs, removed.PeerID)
 	}
+	s.meshPairing.rebuildTokenIndexLocked()
 	removedPeerID := removed.PeerID
 	removed.SessionTokenHash = ""
 	s.meshPairing.mu.Unlock()
+
+	// Schedule coalesced async persistence outside the mutex.
+	s.meshPairing.schedulePersist()
 
 	// Immediately terminate any active WebSocket or SSE sessions belonging to the revoked peer.
 	s.peerSessions.revoke(targetKey)

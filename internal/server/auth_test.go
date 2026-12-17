@@ -224,6 +224,9 @@ func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 	peerID := pollResp.Bootstrap.Peers[0].ID
 
 	// 5. Verify mesh-peers.json stores SHA-256 hash and NOT plaintext token.
+	if err := srv.FlushPeers(); err != nil {
+		t.Fatalf("FlushPeers: %v", err)
+	}
 	rawPeersFile, err := os.ReadFile(filepath.Join(dataDir, meshPeersFilename))
 	if err != nil {
 		t.Fatalf("read mesh-peers.json: %v", err)

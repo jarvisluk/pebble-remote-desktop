@@ -251,6 +251,9 @@ func TestMeshJoinValidWrongTokenConflictAndPersistence(t *testing.T) {
 	}
 
 	// Verify atomic persistence file exists on disk.
+	if err := srv.FlushPeers(); err != nil {
+		t.Fatalf("FlushPeers: %v", err)
+	}
 	peersPath := filepath.Join(dataDir, meshPeersFilename)
 	if _, err := os.Stat(peersPath); err != nil {
 		t.Fatalf("expected persisted peers file at %s: %v", peersPath, err)
