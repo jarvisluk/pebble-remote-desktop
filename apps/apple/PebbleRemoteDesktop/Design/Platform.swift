@@ -184,9 +184,19 @@ func platformEnsureLocalDaemonRunning() async -> (url: String?, token: String?, 
 func platformReloadLocalHostDaemon() async -> (reloaded: Bool, token: String?) {
     #if os(macOS)
     let daemon = MacDaemonManager.shared
-    await daemon.restartAsync()
-    let ready = await daemon.waitForReady(timeout: 7.0)
-    return (ready.token != nil, ready.token)
+    await daemon.stopAndWait()
+    daemon.startIfNeeded()
+    let deadline = Date().addingTimeInterval(7.0)
+    while Date() < deadline {
+        if await daemon.probeLocalHealth(),
+           let tok = MacDaemonManager.readLocalSessionToken(),
+           !tok.isEmpty,
+           await daemon.verifyLocalSessionToken(tok) {
+            return (true, tok)
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+    }
+    return (false, nil)
     #else
     return (false, nil)
     #endif
