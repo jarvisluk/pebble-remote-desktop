@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) proxyAutofillIfNeeded(w http.ResponseWriter, r *http.Request) bool {
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	if isRemoteDesktopTarget(target) {
 		if s.pebbleClient == nil || hasDesktopProxyHop(r) {
 			writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")

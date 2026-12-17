@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -237,9 +239,10 @@ type Server struct {
 	hostname             string
 	dataDir              string
 	listenAddr           string
-	startedAt            time.Time
-	localSessionToken    string
-	hostPIN              string
+	startedAt              time.Time
+	localSessionToken      string
+	localSessionTokenBytes []byte
+	hostPIN                string
 	ownerAuthFn          OwnerAuthFunc
 	peerSessions         *peerSessionTracker
 	desktop              *desktop.Engine
@@ -344,14 +347,16 @@ func New(cfg Config) *Server {
 	})
 	healthJSON = append(healthJSON, '\n')
 
+	localToken := generateLocalSessionToken()
 	s := &Server{
-		version:              version,
-		nodeID:               nodeID,
-		hostname:             hostname,
-		dataDir:              strings.TrimSpace(cfg.DataDir),
-		listenAddr:           strings.TrimSpace(cfg.ListenAddr),
-		startedAt:            time.Now().UTC(),
-		localSessionToken:    generateLocalSessionToken(),
+		version:                version,
+		nodeID:                 nodeID,
+		hostname:               hostname,
+		dataDir:                strings.TrimSpace(cfg.DataDir),
+		listenAddr:             strings.TrimSpace(cfg.ListenAddr),
+		startedAt:              time.Now().UTC(),
+		localSessionToken:      localToken,
+		localSessionTokenBytes: []byte(localToken),
 		hostPIN:              strings.TrimSpace(cfg.HostPIN),
 		ownerAuthFn:          cfg.OwnerAuthFn,
 		peerSessions:         newPeerSessionTracker(),
@@ -893,6 +898,12 @@ func isStreamingAPIPath(r *http.Request) bool {
 	return strings.Contains(p, "/desktop/v2/control")
 }
 
+var statusRecorderPool = sync.Pool{
+	New: func() any {
+		return &statusRecorder{}
+	},
+}
+
 func (s *Server) slowAPIMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isStreamingAPIPath(r) {
@@ -904,13 +915,18 @@ func (s *Server) slowAPIMiddleware(next http.Handler) http.Handler {
 			threshold = defaultSlowHTTPAPIThreshold
 		}
 		start := time.Now()
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rec := statusRecorderPool.Get().(*statusRecorder)
+		rec.ResponseWriter = w
+		rec.status = http.StatusOK
 		next.ServeHTTP(rec, r)
+		status := rec.status
+		rec.ResponseWriter = nil
+		statusRecorderPool.Put(rec)
 		if dur := time.Since(start); dur >= threshold {
 			s.logDiag("warn", "perf", fmt.Sprintf("slow_http_api %s %s (%dms)", r.Method, r.URL.Path, dur.Milliseconds()), map[string]string{
 				"method": r.Method,
 				"path":   r.URL.Path,
-				"status": strconv.Itoa(rec.status),
+				"status": strconv.Itoa(status),
 				"durMs":  strconv.FormatInt(dur.Milliseconds(), 10),
 			})
 		}
@@ -935,21 +951,103 @@ func lanCORSMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+type pooledJSONEncoder struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var jsonEncPool = sync.Pool{
+	New: func() any {
+		p := &pooledJSONEncoder{}
+		p.buf.Grow(1024)
+		p.enc = json.NewEncoder(&p.buf)
+		return p
+	},
+}
+
+// queryParamFast extracts the first value for key from a URL RawQuery without
+// allocating a url.Values map on the common ASCII fast path.
+func queryParamFast(rawQuery, key string) string {
+	if rawQuery == "" || key == "" {
+		return ""
+	}
+	for len(rawQuery) > 0 {
+		var pair string
+		if amp := strings.IndexByte(rawQuery, '&'); amp >= 0 {
+			pair = rawQuery[:amp]
+			rawQuery = rawQuery[amp+1:]
+		} else {
+			pair = rawQuery
+			rawQuery = ""
+		}
+		if pair == "" {
+			continue
+		}
+		k := pair
+		v := ""
+		if eq := strings.IndexByte(pair, '='); eq >= 0 {
+			k = pair[:eq]
+			v = pair[eq+1:]
+		}
+		if strings.IndexAny(k, "%+") >= 0 {
+			if unesc, err := url.QueryUnescape(k); err == nil {
+				k = unesc
+			}
+		}
+		if k != key {
+			continue
+		}
+		if strings.IndexAny(v, "%+") >= 0 {
+			if unesc, err := url.QueryUnescape(v); err == nil {
+				return unesc
+			}
+		}
+		return v
+	}
+	return ""
+}
+
+var jsonContentTypeHeader = []string{"application/json; charset=utf-8"}
+
 func writePreEncodedJSON(w http.ResponseWriter, status int, raw []byte) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	h := w.Header()
+	h["Content-Type"] = jsonContentTypeHeader
+	h.Set("Content-Length", strconv.Itoa(len(raw)))
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	p := jsonEncPool.Get().(*pooledJSONEncoder)
+	p.buf.Reset()
+	err := p.enc.Encode(v)
+	if err != nil {
+		if p.buf.Cap() <= 64<<10 {
+			p.buf.Reset()
+			jsonEncPool.Put(p)
+		}
+		w.Header()["Content-Type"] = jsonContentTypeHeader
+		w.WriteHeader(status)
+		return
+	}
+	b := p.buf.Bytes()
+	h := w.Header()
+	h["Content-Type"] = jsonContentTypeHeader
+	h.Set("Content-Length", strconv.Itoa(len(b)))
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(b)
+	if p.buf.Cap() <= 64<<10 {
+		p.buf.Reset()
+		jsonEncPool.Put(p)
+	}
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{"error": msg})
+	writeJSON(w, status, errorResponse{Error: msg})
 }
 
 func decodeJSON(r *http.Request, dst any, allowEmpty bool) error {

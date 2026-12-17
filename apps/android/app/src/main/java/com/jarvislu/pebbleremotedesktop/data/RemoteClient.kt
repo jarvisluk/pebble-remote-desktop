@@ -1154,9 +1154,9 @@ class RemoteClient(
         } else {
             lastMoveSentMs.set(now)
         }
-        return sendHidEvent(
-            HidEventPayload(type = "mouse_move", x = nx, y = ny, nx = nx, ny = ny),
-        )
+        val ws = controlWebSocket.get() ?: return false
+        if (!nx.isFinite() || !ny.isFinite()) return false
+        return ws.send("""{"type":"mouse_move","x":$nx,"y":$ny,"nx":$nx,"ny":$ny}""")
     }
 
     fun sendMouseDown(nx: Double, ny: Double, button: String = "left"): Boolean = sendHidEvent(
@@ -1186,19 +1186,11 @@ class RemoteClient(
         )
     }
 
-    fun sendScroll(nx: Double, ny: Double, deltaX: Double, deltaY: Double): Boolean = sendHidEvent(
-        HidEventPayload(
-            type = "scroll",
-            x = nx,
-            y = ny,
-            nx = nx,
-            ny = ny,
-            dx = deltaX,
-            dy = deltaY,
-            deltaX = deltaX,
-            deltaY = deltaY,
-        ),
-    )
+    fun sendScroll(nx: Double, ny: Double, deltaX: Double, deltaY: Double): Boolean {
+        val ws = controlWebSocket.get() ?: return false
+        if (!nx.isFinite() || !ny.isFinite() || !deltaX.isFinite() || !deltaY.isFinite()) return false
+        return ws.send("""{"type":"scroll","x":$nx,"y":$ny,"nx":$nx,"ny":$ny,"dx":$deltaX,"dy":$deltaY,"deltaX":$deltaX,"deltaY":$deltaY}""")
+    }
 
     fun sendKey(
         key: String,

@@ -144,7 +144,7 @@ func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerViewPolicy(w, r) {
 		return
 	}
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	if isRemoteDesktopTarget(target) {
 		if s.pebbleClient == nil || hasDesktopProxyHop(r) {
 			writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
@@ -298,7 +298,7 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 	defer s.bgWG.Done()
 
 	ctx, cancel := context.WithCancel(r.Context())
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	normTarget := target
 	if normTarget == "" {
 		normTarget = "local"
@@ -410,7 +410,7 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 		unmarshalErr = io.EOF
 	}
 
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	if target == "" && unmarshalErr == nil {
 		target = strings.TrimSpace(inputReq.Target)
 	}
@@ -479,9 +479,9 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseMaxWidthParam(r *http.Request, defaultVal int) int {
-	raw := strings.TrimSpace(r.URL.Query().Get("maxWidth"))
+	raw := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "maxWidth"))
 	if raw == "" {
-		raw = strings.TrimSpace(r.URL.Query().Get("maxDim"))
+		raw = trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "maxDim"))
 	}
 	if raw == "" {
 		return defaultVal
@@ -691,9 +691,9 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerViewPolicy(w, r) {
 		return
 	}
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	maxWidth := parseMaxWidthParam(r, 1440)
-	quality := parseQualityParam(r.URL.Query().Get("quality"), 75)
+	quality := parseQualityParam(queryParamFast(r.URL.RawQuery, "quality"), 75)
 	hasHop := hasDesktopProxyHop(r)
 
 	normTarget := target
@@ -702,7 +702,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	}
 	windowID := ""
 	if !isRemoteDesktopTarget(target) {
-		if d := strings.TrimSpace(r.URL.Query().Get("display")); d != "" && d != "main" && d != "primary" && d != "0" {
+		if d := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "display")); d != "" && d != "main" && d != "primary" && d != "0" {
 			windowID = d
 		}
 	}
@@ -882,7 +882,7 @@ func normalizePermissionsResponse(resp *desktop.PermissionsResponse, target stri
 }
 
 func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	if target == "" {
 		target = "local"
 	}
@@ -1055,7 +1055,7 @@ func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) proxyDesktopFilesIfNeeded(w http.ResponseWriter, r *http.Request) bool {
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	if isRemoteDesktopTarget(target) {
 		if s.pebbleClient == nil || hasDesktopProxyHop(r) {
 			writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")

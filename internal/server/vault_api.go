@@ -95,6 +95,10 @@ func (s *Server) proxyVaultToPebble(w http.ResponseWriter, r *http.Request) bool
 	return s.pebbleClient.ProxyVaultRequest(w, r) == nil
 }
 
+type vaultItemsListResponse struct {
+	Items []VaultItemDTO `json:"items"`
+}
+
 func (s *Server) handleVaultListItems(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
 		return
@@ -103,20 +107,18 @@ func (s *Server) handleVaultListItems(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "vault service is not configured")
 		return
 	}
-	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	kind := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "kind"))
+	query := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "q"))
 	items, err := s.vault.ListItems(kind, query, "")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := make([]VaultItemDTO, 0, len(items))
-	for _, it := range items {
-		out = append(out, toVaultItemDTO(it))
+	out := make([]VaultItemDTO, len(items))
+	for i, it := range items {
+		out[i] = toVaultItemDTO(it)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items": out,
-	})
+	writeJSON(w, http.StatusOK, vaultItemsListResponse{Items: out})
 }
 
 func (s *Server) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
@@ -253,7 +255,7 @@ func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bootstrapCache.Store(nil)
 	s.broadcastEvent("vault_changed", map[string]any{"action": "deleted", "id": id})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writePreEncodedJSON(w, http.StatusOK, desktopOKJSON)
 }
 
 func (s *Server) handleVaultRevealItem(w http.ResponseWriter, r *http.Request) {

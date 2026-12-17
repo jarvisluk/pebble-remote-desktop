@@ -359,9 +359,10 @@ enum MacLocalPebbleDetector {
         ]
         var apiToken = ProcessInfo.processInfo.environment["PEBBLE_API_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         var configuredNodeName = ""
+        let decoder = JSONDecoder()
         for path in configCandidates {
             guard let data = fm.contents(atPath: path),
-                  let cfg = try? JSONDecoder().decode(BotHubConfigPartial.self, from: data) else {
+                  let cfg = try? decoder.decode(BotHubConfigPartial.self, from: data) else {
                 continue
             }
             if apiToken.isEmpty, let tok = cfg.http?.apiToken?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty {
@@ -401,7 +402,7 @@ enum MacLocalPebbleDetector {
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                let http = resp as? HTTPURLResponse,
                (200..<300).contains(http.statusCode),
-               let status = try? JSONDecoder().decode(MeshStatusResponse.self, from: data),
+               let status = try? decoder.decode(MeshStatusResponse.self, from: data),
                status.enabled == true {
                 let peerID = status.peerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let shortID = peerID.isEmpty ? nil : String(peerID.prefix(8))

@@ -12,6 +12,11 @@ import (
 
 const defaultSSEHeartbeatInterval = 20 * time.Second
 
+var (
+	sseConnectedBytes = []byte(": connected\n\n")
+	sseKeepaliveBytes = []byte(": keepalive\n\n")
+)
+
 type sseEvent struct {
 	Event      string
 	Data       []byte
@@ -147,7 +152,7 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	// Send initial comment so clients observe open stream immediately.
-	_, _ = fmt.Fprint(w, ": connected\n\n")
+	_, _ = w.Write(sseConnectedBytes)
 	flusher.Flush()
 
 	ch, unsub := s.events.subscribe()
@@ -180,7 +185,7 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ticker.C:
-			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			_, _ = w.Write(sseKeepaliveBytes)
 			flusher.Flush()
 		}
 	}

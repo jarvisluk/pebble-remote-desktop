@@ -95,6 +95,8 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(0);
   const coldStartLoggedRef = useRef(false);
+  const bootstrapInFlightRef = useRef(false);
+  const bootstrapQueuedRef = useRef(false);
 
   // Record cold start telemetry once on initial app mount
   useEffect(() => {
@@ -172,51 +174,64 @@ export function App() {
   }, []);
 
   const loadBootstrap = useCallback(async () => {
-    const start = performance.now();
+    if (bootstrapInFlightRef.current) {
+      bootstrapQueuedRef.current = true;
+      return;
+    }
+    bootstrapInFlightRef.current = true;
     try {
-      const data = await apiJson<BootstrapResponse>('/api/bootstrap');
-      const durMs = Math.round(performance.now() - start);
-      setAuthRequired(false);
-      diagLogger.setUploadEnabled(true);
-      if (data.info) {
-        setInfo(data.info);
-        if (Array.isArray(data.info.displays)) {
-          setDisplays(data.info.displays);
+      do {
+        bootstrapQueuedRef.current = false;
+        const start = performance.now();
+        try {
+          const data = await apiJson<BootstrapResponse>('/api/bootstrap');
+          const durMs = Math.round(performance.now() - start);
+          setAuthRequired(false);
+          diagLogger.setUploadEnabled(true);
+          if (data.info) {
+            setInfo(data.info);
+            if (Array.isArray(data.info.displays)) {
+              setDisplays(data.info.displays);
+            }
+            setDesktopLabel((cur) =>
+              cur === 'Local Device' ? cleanPeerName(data.info.hostname, 'Local Device') : cur
+            );
+          }
+          if (data.capabilities) setCapabilities(data.capabilities);
+          if (data.permissions) setPermissions(data.permissions);
+          if (Array.isArray(data.peers)) setPeers(data.peers);
+          if (data.settings) setSettings(normalizeHostSettings(data.settings));
+          if (typeof data.vaultStatus?.totalItems === 'number') {
+            setVaultItemCount(data.vaultStatus.totalItems);
+          }
+          diagLogger.log(
+            durMs >= 1000 ? 'warn' : 'info',
+            'perf',
+            `host_connect_perf bootstrap ok (${durMs}ms)`,
+            {
+              durMs: String(durMs),
+              status: 'ok',
+              peers: String(Array.isArray(data.peers) ? data.peers.length : 0),
+              host: data.info?.hostname || 'local',
+            }
+          );
+        } catch (err) {
+          const durMs = Math.round(performance.now() - start);
+          if (err instanceof ApiError && err.status === 401) {
+            diagLogger.setUploadEnabled(false);
+            setAuthRequired(true);
+            bootstrapQueuedRef.current = false;
+          } else {
+            diagLogger.log('warn', 'perf', `host_connect_perf bootstrap failed (${durMs}ms)`, {
+              durMs: String(durMs),
+              status: 'error',
+              err: err instanceof Error ? err.message : 'bootstrap failed',
+            });
+          }
         }
-        setDesktopLabel((cur) =>
-          cur === 'Local Device' ? cleanPeerName(data.info.hostname, 'Local Device') : cur
-        );
-      }
-      if (data.capabilities) setCapabilities(data.capabilities);
-      if (data.permissions) setPermissions(data.permissions);
-      if (Array.isArray(data.peers)) setPeers(data.peers);
-      if (data.settings) setSettings(normalizeHostSettings(data.settings));
-      if (typeof data.vaultStatus?.totalItems === 'number') {
-        setVaultItemCount(data.vaultStatus.totalItems);
-      }
-      diagLogger.log(
-        durMs >= 1000 ? 'warn' : 'info',
-        'perf',
-        `host_connect_perf bootstrap ok (${durMs}ms)`,
-        {
-          durMs: String(durMs),
-          status: 'ok',
-          peers: String(Array.isArray(data.peers) ? data.peers.length : 0),
-          host: data.info?.hostname || 'local',
-        }
-      );
-    } catch (err) {
-      const durMs = Math.round(performance.now() - start);
-      if (err instanceof ApiError && err.status === 401) {
-        diagLogger.setUploadEnabled(false);
-        setAuthRequired(true);
-      } else {
-        diagLogger.log('warn', 'perf', `host_connect_perf bootstrap failed (${durMs}ms)`, {
-          durMs: String(durMs),
-          status: 'error',
-          err: err instanceof Error ? err.message : 'bootstrap failed',
-        });
-      }
+      } while (bootstrapQueuedRef.current);
+    } finally {
+      bootstrapInFlightRef.current = false;
     }
   }, []);
 

@@ -1106,7 +1106,7 @@ final class RemoteClient: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = try JSONEncoder().encode(payload)
+        req.httpBody = try Self.sharedJSONEncoder.encode(payload)
 
         pendingPairingSASCode = nil
         defer { pendingPairingSASCode = nil }

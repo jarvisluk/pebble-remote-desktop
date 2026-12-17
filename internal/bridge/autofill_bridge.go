@@ -131,17 +131,28 @@ func applySnapshotToFocus(fc *autofill.FocusContext, snap *desktop.AXSnapshotRes
 		return
 	}
 	for _, ref := range snap.Refs {
-		roleLower := strings.ToLower(strings.TrimSpace(ref.Role))
-		nameLower := strings.ToLower(strings.TrimSpace(ref.Name))
-		val := strings.TrimSpace(ref.Value)
+		needURL := includeURL && fc.URL == ""
+		needAX := includeAX && !fc.IsSecureField
+		if !needURL && !needAX {
+			break
+		}
 
-		if includeURL && fc.URL == "" {
-			if looksLikeURL(val) || ((strings.Contains(nameLower, "address") || strings.Contains(nameLower, "url")) && val != "") {
-				fc.URL = val
+		if needURL {
+			val := strings.TrimSpace(ref.Value)
+			if val != "" {
+				if looksLikeURL(val) {
+					fc.URL = val
+				} else {
+					nameLower := strings.ToLower(strings.TrimSpace(ref.Name))
+					if strings.Contains(nameLower, "address") || strings.Contains(nameLower, "url") {
+						fc.URL = val
+					}
+				}
 			}
 		}
 
-		if includeAX {
+		if needAX {
+			roleLower := strings.ToLower(strings.TrimSpace(ref.Role))
 			if strings.Contains(roleLower, "securetextfield") || strings.Contains(roleLower, "password") {
 				fc.FocusedRole = ref.Role
 				fc.FocusedLabel = ref.Name
@@ -155,8 +166,9 @@ func applySnapshotToFocus(fc *autofill.FocusContext, snap *desktop.AXSnapshotRes
 }
 
 func looksLikeURL(s string) bool {
-	ls := strings.ToLower(strings.TrimSpace(s))
-	return strings.HasPrefix(ls, "https://") || strings.HasPrefix(ls, "http://")
+	s = strings.TrimSpace(s)
+	return (len(s) >= 8 && strings.EqualFold(s[:8], "https://")) ||
+		(len(s) >= 7 && strings.EqualFold(s[:7], "http://"))
 }
 
 // DesktopKeystrokeInjector implements autofill.KeystrokeInjector via pebble-kit/desktop
@@ -244,11 +256,14 @@ func (p *VaultSecretProvider) ResolveSecret(_ context.Context, itemID string, _ 
 	return sv, nil
 }
 
-// RingAuditSink is a bounded, thread-safe in-memory AuditSink that retains the most recent events.
+// RingAuditSink is a bounded, thread-safe in-memory AuditSink that retains the most recent events
+// using an O(1) circular ring buffer.
 type RingAuditSink struct {
 	mu     sync.RWMutex
 	max    int
 	events []autofill.AuditEvent
+	head   int
+	count  int
 }
 
 var _ autofill.AuditSink = (*RingAuditSink)(nil)
@@ -260,21 +275,22 @@ func NewRingAuditSink(capacity int) *RingAuditSink {
 	}
 	return &RingAuditSink{
 		max:    capacity,
-		events: make([]autofill.AuditEvent, 0, capacity),
+		events: make([]autofill.AuditEvent, capacity),
 	}
 }
 
-// RecordAudit appends an audit event, evicting the oldest event when full.
+// RecordAudit appends an audit event in O(1) time, evicting the oldest event when full.
 func (r *RingAuditSink) RecordAudit(_ context.Context, event autofill.AuditEvent) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if len(r.events) >= r.max {
-		copy(r.events, r.events[1:])
-		r.events[len(r.events)-1] = event
-	} else {
-		r.events = append(r.events, event)
+	r.events[r.head] = event
+	r.head++
+	if r.head >= r.max {
+		r.head = 0
 	}
+	if r.count < r.max {
+		r.count++
+	}
+	r.mu.Unlock()
 	return nil
 }
 
@@ -284,7 +300,7 @@ func (r *RingAuditSink) Len() int {
 		return 0
 	}
 	r.mu.RLock()
-	n := len(r.events)
+	n := r.count
 	r.mu.RUnlock()
 	return n
 }
@@ -292,24 +308,35 @@ func (r *RingAuditSink) Len() int {
 // Events returns a snapshot of recorded audit events ordered newest-first.
 func (r *RingAuditSink) Events() []autofill.AuditEvent {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	n := len(r.events)
+	n := r.count
 	out := make([]autofill.AuditEvent, n)
+	idx := r.head - 1
 	for i := 0; i < n; i++ {
-		out[i] = r.events[n-1-i]
+		if idx < 0 {
+			idx = r.max - 1
+		}
+		out[i] = r.events[idx]
+		idx--
 	}
+	r.mu.RUnlock()
 	return out
 }
 
 // VaultItemsToDescriptors converts redacted vault.ItemSummary values to autofill.CredentialDescriptor.
 func VaultItemsToDescriptors(items []vault.ItemSummary) []autofill.CredentialDescriptor {
 	out := make([]autofill.CredentialDescriptor, 0, len(items))
-	for _, it := range items {
-		hosts := make([]string, len(it.Hosts))
-		copy(hosts, it.Hosts)
-		tags := make([]string, len(it.Tags))
-		copy(tags, it.Tags)
+	for i := range items {
+		it := &items[i]
+		var hosts []string
+		if len(it.Hosts) > 0 {
+			hosts = make([]string, len(it.Hosts))
+			copy(hosts, it.Hosts)
+		}
+		var tags []string
+		if len(it.Tags) > 0 {
+			tags = make([]string, len(it.Tags))
+			copy(tags, it.Tags)
+		}
 		out = append(out, autofill.CredentialDescriptor{
 			ID:           it.ID,
 			Kind:         it.Kind,

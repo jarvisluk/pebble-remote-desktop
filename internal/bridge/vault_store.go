@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jarvisluk/pebble-kit/vault"
 )
@@ -21,12 +22,19 @@ type fileVaultState struct {
 	NextSeq int64                         `json:"nextSeq"`
 }
 
+type vaultRecordsSnapshot struct {
+	active []vault.StoredRecord
+	all    []vault.StoredRecord
+}
+
 // FileVaultStore is a thread-safe, JSON file-backed implementation of vault.StorageBackend.
 // Only encrypted ciphertexts and redacted metadata are stored on disk.
 type FileVaultStore struct {
-	mu    sync.RWMutex
-	path  string
-	state fileVaultState
+	mu         sync.RWMutex
+	path       string
+	dirEnsured bool
+	state      fileVaultState
+	snap       atomic.Pointer[vaultRecordsSnapshot]
 }
 
 var _ vault.StorageBackend = (*FileVaultStore)(nil)
@@ -70,10 +78,13 @@ func (s *FileVaultStore) persistLocked() error {
 	if s.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
+	if !s.dirEnsured {
+		if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+			return err
+		}
+		s.dirEnsured = true
 	}
-	data, err := json.MarshalIndent(s.state, "", "  ")
+	data, err := json.Marshal(s.state)
 	if err != nil {
 		return err
 	}
@@ -84,23 +95,48 @@ func (s *FileVaultStore) persistLocked() error {
 	return os.Rename(tmp, s.path)
 }
 
-func (s *FileVaultStore) ListVaultRecords(includeDeleted bool) ([]vault.StoredRecord, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	out := make([]vault.StoredRecord, 0, len(s.state.Records))
+func (s *FileVaultStore) buildSnapshotLocked() *vaultRecordsSnapshot {
+	all := make([]vault.StoredRecord, 0, len(s.state.Records))
 	for _, rec := range s.state.Records {
-		if !includeDeleted && rec.DeletedAt != "" {
-			continue
-		}
-		out = append(out, rec)
+		all = append(all, rec)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].UpdatedAt != out[j].UpdatedAt {
-			return out[i].UpdatedAt > out[j].UpdatedAt
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].UpdatedAt != all[j].UpdatedAt {
+			return all[i].UpdatedAt > all[j].UpdatedAt
 		}
-		return out[i].ID < out[j].ID
+		return all[i].ID < all[j].ID
 	})
+	active := make([]vault.StoredRecord, 0, len(all))
+	for _, rec := range all {
+		if rec.DeletedAt == "" {
+			active = append(active, rec)
+		}
+	}
+	snap := &vaultRecordsSnapshot{
+		active: active,
+		all:    all,
+	}
+	s.snap.Store(snap)
+	return snap
+}
+
+func (s *FileVaultStore) ListVaultRecords(includeDeleted bool) ([]vault.StoredRecord, error) {
+	snap := s.snap.Load()
+	if snap == nil {
+		s.mu.Lock()
+		snap = s.snap.Load()
+		if snap == nil {
+			snap = s.buildSnapshotLocked()
+		}
+		s.mu.Unlock()
+	}
+
+	src := snap.active
+	if includeDeleted {
+		src = snap.all
+	}
+	out := make([]vault.StoredRecord, len(src))
+	copy(out, src)
 	return out, nil
 }
 
@@ -120,6 +156,7 @@ func (s *FileVaultStore) UpsertVaultRecord(rec vault.StoredRecord) error {
 	defer s.mu.Unlock()
 
 	s.state.Records[rec.ID] = rec
+	s.snap.Store(nil)
 	return s.persistLocked()
 }
 
@@ -135,6 +172,7 @@ func (s *FileVaultStore) TouchVaultUsage(id, actor, usedAt string) error {
 	rec.LastUsedBy = actor
 	rec.UsageCount++
 	s.state.Records[id] = rec
+	s.snap.Store(nil)
 	return s.persistLocked()
 }
 

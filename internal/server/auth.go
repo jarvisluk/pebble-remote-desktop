@@ -402,14 +402,14 @@ func allowsQueryToken(r *http.Request) bool {
 }
 
 func extractRequestToken(r *http.Request) string {
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	auth := trimASCIIWhitespace(r.Header.Get("Authorization"))
 	if len(auth) > len("bearer ") && strings.EqualFold(auth[:len("bearer ")], "bearer ") {
-		if tok := strings.TrimSpace(auth[len("bearer "):]); tok != "" {
+		if tok := trimASCIIWhitespace(auth[len("bearer "):]); tok != "" {
 			return tok
 		}
 	}
-	if allowsQueryToken(r) {
-		if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
+	if allowsQueryToken(r) && r.URL.RawQuery != "" {
+		if tok := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "token")); tok != "" {
 			return tok
 		}
 	}
@@ -417,11 +417,16 @@ func extractRequestToken(r *http.Request) string {
 }
 
 func (s *Server) matchesLocalSessionToken(candidate string) bool {
-	candidate = strings.TrimSpace(candidate)
-	if candidate == "" || s.localSessionToken == "" {
+	candidate = trimASCIIWhitespace(candidate)
+	if candidate == "" || len(s.localSessionTokenBytes) == 0 {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(candidate), []byte(s.localSessionToken)) == 1
+	var stackBuf [128]byte
+	if len(candidate) <= len(stackBuf) {
+		n := copy(stackBuf[:], candidate)
+		return subtle.ConstantTimeCompare(stackBuf[:n], s.localSessionTokenBytes) == 1
+	}
+	return subtle.ConstantTimeCompare([]byte(candidate), s.localSessionTokenBytes) == 1
 }
 
 func (s *Server) authenticateLocalSession(r *http.Request) bool {
@@ -463,6 +468,8 @@ func isStrictAuthRequest(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == "/api/mesh/leave"
 }
 
+var unauthorizedJSON = []byte("{\"code\":\"unauthorized\",\"error\":\"unauthorized\"}\n")
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isAuthWhitelistedRequest(r) {
@@ -483,10 +490,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
-		writeJSON(w, http.StatusUnauthorized, map[string]any{
-			"error": "unauthorized",
-			"code":  "unauthorized",
-		})
+		writePreEncodedJSON(w, http.StatusUnauthorized, unauthorizedJSON)
 	})
 }
 

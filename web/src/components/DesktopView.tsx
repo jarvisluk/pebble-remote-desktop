@@ -83,6 +83,9 @@ export function DesktopView({
   const inputSeqRef = useRef(0);
   const mouseRafRef = useRef(0);
   const pendingMoveRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const lastSentMoveRef = useRef<{ nx: number; ny: number } | null>(null);
+  const wheelRafRef = useRef(0);
+  const pendingWheelRef = useRef<{ clientX: number; clientY: number; deltaX: number; deltaY: number } | null>(null);
   const canvasRectRef = useRef<DOMRect | null>(null);
   const v2HeaderRef = useRef<V2FrameHeader>(createV2FrameHeader());
   const frameCounterRef = useRef({ count: 0, lastTick: performance.now() });
@@ -304,7 +307,13 @@ export function DesktopView({
       cancelAnimationFrame(mouseRafRef.current);
       mouseRafRef.current = 0;
     }
+    if (wheelRafRef.current) {
+      cancelAnimationFrame(wheelRafRef.current);
+      wheelRafRef.current = 0;
+    }
     pendingMoveRef.current = null;
+    lastSentMoveRef.current = null;
+    pendingWheelRef.current = null;
     pendingJpegRef.current = null;
     stopHttpFallback();
 
@@ -759,7 +768,11 @@ export function DesktopView({
           pendingMoveRef.current = null;
           const coords = getNormCoords(p.clientX, p.clientY);
           if (coords) {
-            sendControl({ type: 'mouse_move', nx: coords.x, ny: coords.y });
+            const prev = lastSentMoveRef.current;
+            if (!prev || prev.nx !== coords.x || prev.ny !== coords.y) {
+              lastSentMoveRef.current = { nx: coords.x, ny: coords.y };
+              sendControl({ type: 'mouse_move', nx: coords.x, ny: coords.y });
+            }
           }
         }
       });
@@ -782,15 +795,40 @@ export function DesktopView({
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    const coords = getNormCoords(e.clientX, e.clientY);
-    sendControl({
-      type: 'mouse_wheel',
-      nx: coords?.x,
-      ny: coords?.y,
-      deltaX: Math.round(e.deltaX),
-      deltaY: Math.round(e.deltaY),
-      scrollUnit: 'pixel',
-    });
+    const cur = pendingWheelRef.current;
+    if (cur) {
+      cur.clientX = e.clientX;
+      cur.clientY = e.clientY;
+      cur.deltaX += e.deltaX;
+      cur.deltaY += e.deltaY;
+    } else {
+      pendingWheelRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+      };
+    }
+    if (!wheelRafRef.current) {
+      wheelRafRef.current = requestAnimationFrame(() => {
+        wheelRafRef.current = 0;
+        const w = pendingWheelRef.current;
+        if (!w) return;
+        pendingWheelRef.current = null;
+        const dx = Math.round(w.deltaX);
+        const dy = Math.round(w.deltaY);
+        if (dx === 0 && dy === 0) return;
+        const coords = getNormCoords(w.clientX, w.clientY);
+        sendControl({
+          type: 'mouse_wheel',
+          nx: coords?.x,
+          ny: coords?.y,
+          deltaX: dx,
+          deltaY: dy,
+          scrollUnit: 'pixel',
+        });
+      });
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
