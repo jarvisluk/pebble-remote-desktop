@@ -332,7 +332,7 @@
     transparent 100%
   );
   transform: translateX(-120%);
-  animation: connect-sheen 1.15s linear infinite;
+  animation: pebble-connect-shimmer 1.15s linear infinite;
 }
 
 .connect-phase-ready .connect-progress-fill::after {
@@ -391,24 +391,6 @@
 .connect-progress-pct {
   color: var(--stage-mute);
   flex-shrink: 0;
-}
-
-@keyframes connect-sheen {
-  0% {
-    transform: translateX(-120%);
-  }
-  100% {
-    transform: translateX(320%);
-  }
-}
-
-@keyframes pebble-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 .desktop-overlay-title {
@@ -1117,18 +1099,6 @@ html.win-app .autofill-drawer {
   animation: pebble-copy-pop var(--dur-fast) var(--ease-out);
 }
 
-@keyframes pebble-copy-pop {
-  0% {
-    transform: scale(0.95);
-  }
-  60% {
-    transform: scale(1.04);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
 /* ---- Pairing SAS Digit Entrance ---- */
 .pairing-approval-sas-code {
   display: inline-flex;
@@ -1152,17 +1122,6 @@ html.win-app .autofill-drawer {
 .pairing-sas-digit:nth-child(5) { animation-delay: 115ms; }
 .pairing-sas-digit:nth-child(6) { animation-delay: 150ms; }
 .pairing-sas-digit:nth-child(7) { animation-delay: 185ms; }
-
-@keyframes pebble-sas-enter {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.92);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .desktop-canvas {

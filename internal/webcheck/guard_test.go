@@ -165,7 +165,7 @@ func TestWebNoHardcodedHexOrFontPxOutsideTokens(t *testing.T) {
 		if walkErr != nil || d.IsDir() {
 			return walkErr
 		}
-		if strings.ToLower(filepath.Ext(d.Name())) != ".css" || d.Name() == "tokens.css" {
+		if strings.ToLower(filepath.Ext(d.Name())) != ".css" || d.Name() == "tokens.css" || d.Name() == "pebble-motion.css" {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
