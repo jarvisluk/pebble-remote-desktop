@@ -71,8 +71,12 @@ func main() {
 	pebbleDir := flag.String("pebble-dir", "", "Optional path to local Pebble-Bot state directory")
 	pebbleURL := flag.String("pebble-url", "", "Optional local Pebble host-daemon URL")
 	linkPebble := flag.Bool("link-pebble", false, "Auto-detect local Pebble state for shared Mesh identity and Vault sync")
+	background := flag.Bool("background", false, "Start hidden in the system tray without opening the main window")
+	hidden := flag.Bool("hidden", false, "Alias for --background")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
+
+	startHidden := *background || *hidden || os.Getenv("PEBBLE_START_HIDDEN") == "1"
 
 	if *showVersion {
 		fmt.Printf("pebble-remote-desktop-wails %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
@@ -202,7 +206,9 @@ func main() {
 	})
 
 	isWin := runtime.GOOS == "windows"
-	win := app.Window.NewWithOptions(buildWindowOptions(uiURL, runtime.GOOS))
+	winOpts := buildWindowOptions(uiURL, runtime.GOOS)
+	winOpts.Hidden = startHidden
+	win := app.Window.NewWithOptions(winOpts)
 
 	if runtime.GOOS == "darwin" {
 		win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {
@@ -264,6 +270,31 @@ func main() {
 	})
 	menu.Add("Open Data Folder").OnClick(func(*application.Context) {
 		_ = app.Browser.OpenFile(stateDir)
+	})
+	menu.AddSeparator()
+	autoPrefs := loadAutostartPrefs(stateDir)
+	autoEnabled := isAutostartEnabled()
+	var launchItem, hiddenItem *application.MenuItem
+	launchItem = menu.AddCheckbox("Launch at Login", autoEnabled)
+	hiddenItem = menu.AddCheckbox("Start Without Window", autoPrefs.StartWithoutWindow)
+	launchItem.OnClick(func(*application.Context) {
+		next := launchItem.Checked()
+		if err := setAutostartEnabled(next, autoPrefs.StartWithoutWindow); err != nil {
+			log.Printf("[autostart] update failed: %v", err)
+			launchItem.SetChecked(isAutostartEnabled())
+			return
+		}
+		autoEnabled = isAutostartEnabled()
+		launchItem.SetChecked(autoEnabled)
+	})
+	hiddenItem.OnClick(func(*application.Context) {
+		autoPrefs.StartWithoutWindow = hiddenItem.Checked()
+		_ = saveAutostartPrefs(stateDir, autoPrefs)
+		if isAutostartEnabled() {
+			if err := setAutostartEnabled(true, autoPrefs.StartWithoutWindow); err != nil {
+				log.Printf("[autostart] update hidden failed: %v", err)
+			}
+		}
 	})
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) {

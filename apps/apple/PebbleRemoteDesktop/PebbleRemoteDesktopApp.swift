@@ -108,9 +108,12 @@ private struct MacWindowHostView: View {
 
     var body: some View {
         RootView()
+            .background(MacBackgroundLaunchWindowSuppressor())
             .onAppear {
                 appDelegate.onReopenWindow = {
-                    openWindow(id: "main")
+                    MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: {
+                        openWindow(id: "main")
+                    })
                 }
                 MacStatusBarController.shared.configure(
                     client: client,
