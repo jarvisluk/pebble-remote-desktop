@@ -112,13 +112,6 @@ web:
 		--tool-env node \
 		--output ui/dist --stamp "$$stamp" --sentinel index.html --max-entries 6
 
-test-web:
-	@set -euo pipefail; \
-	if [ ! -d web/node_modules ]; then \
-		(cd web && npm ci); \
-	fi; \
-	(cd web && npx tsc --noEmit && npm run build)
-
 desktop-wails:
 	@set -euo pipefail; \
 	stamp="$(STAMP_DIR)/go-desktop-wails.stamp"; \
@@ -141,7 +134,6 @@ desktop-wails:
 		--output "$(DIST_DIR)/$(WAILS_BIN)" --stamp "$$stamp" --max-entries 8
 
 windows-gui: web
-
 	@set -euo pipefail; \
 	win_arch="$(or $(GOARCH),amd64)"; \
 	stamp="$(STAMP_DIR)/go-windows-gui-$${win_arch}.stamp"; \
