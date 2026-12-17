@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/desktop"
@@ -141,12 +142,22 @@ var frameReadBufPool = sync.Pool{
 }
 
 func newTunedTransport() *http.Transport {
+	baseDialer := &net.Dialer{
+		Timeout:   3 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	return &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   3 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := baseDialer.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if tc, ok := conn.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+			}
+			return conn, nil
+		},
 		MaxIdleConns:          256,
 		MaxIdleConnsPerHost:   128,
 		IdleConnTimeout:       90 * time.Second,
@@ -240,6 +251,7 @@ type PebbleDaemonClient struct {
 	parsedBaseURL     *url.URL
 	token             string
 	httpClient        *http.Client
+	wsHTTPClient      *http.Client
 	desktopProxy      *httputil.ReverseProxy
 	remoteDesktopPort string
 
@@ -247,9 +259,10 @@ type PebbleDaemonClient struct {
 	permsCache  map[string]cachedPermsEntry
 	permsFlight flightGroup[*desktop.PermissionsResponse]
 
-	peersMu     sync.RWMutex
-	peersCache  *cachedPeersEntry
-	peersFlight flightGroup[[]PebbleMeshPeer]
+	peersMu         sync.RWMutex
+	peersCache      *cachedPeersEntry
+	peersFlight     flightGroup[[]PebbleMeshPeer]
+	peersRefreshing atomic.Bool
 
 	vaultMu     sync.RWMutex
 	vaultCache  map[string]cachedVaultResponse
@@ -300,6 +313,7 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 		baseURL:           base,
 		token:             token,
 		httpClient:        httpClient,
+		wsHTTPClient:      &http.Client{Transport: transport},
 		remoteDesktopPort: port,
 	}
 
@@ -654,9 +668,12 @@ func (c *PebbleDaemonClient) FetchMeshPeers(ctx context.Context) ([]PebbleMeshPe
 		if now < c.peersCache.staleUntil {
 			out := append([]PebbleMeshPeer(nil), c.peersCache.peers...)
 			c.peersMu.RUnlock()
-			go func() {
-				_, _ = c.refreshMeshPeers(context.Background())
-			}()
+			if c.peersRefreshing.CompareAndSwap(false, true) {
+				go func() {
+					defer c.peersRefreshing.Store(false)
+					_, _ = c.refreshMeshPeers(context.Background())
+				}()
+			}
 			return out, nil
 		}
 	}
@@ -1079,6 +1096,10 @@ func (c *PebbleDaemonClient) ProxyDesktopRequest(w http.ResponseWriter, r *http.
 		path = r.URL.Path
 	} else if !strings.HasPrefix(path, "/") {
 		path = "/" + path
+	}
+
+	if isWebSocketUpgrade(r) {
+		return c.proxyDesktopWebSocket(w, r, path)
 	}
 
 	call := &desktopProxyCall{
