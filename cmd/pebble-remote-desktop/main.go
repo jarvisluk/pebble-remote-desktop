@@ -182,6 +182,7 @@ func main() {
 		PebbleClient: pebbleClient,
 		UI:           ui.Assets,
 	})
+	defer srv.Close()
 
 	httpServer := &http.Server{
 		Handler:           srv.Handler(),

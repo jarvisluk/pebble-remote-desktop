@@ -10,13 +10,16 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
 
 const (
-	localSessionCookieName = "pebble_local_session"
-	localTokenHeaderName   = "X-Pebble-Local-Token"
+	localSessionCookieName    = "pebble_local_session"
+	localTokenHeaderName      = "X-Pebble-Local-Token"
+	localSessionTokenFileName = "local-session.token"
 )
 
 type verifiedTokenHashCtxKey struct{}
@@ -65,6 +68,61 @@ func generateLocalSessionToken() string {
 		panic("failed to generate local session token: " + err.Error())
 	}
 	return hex.EncodeToString(buf)
+}
+
+func writeLocalSessionTokenFile(dataDir, token string) error {
+	dataDir = strings.TrimSpace(dataDir)
+	token = strings.TrimSpace(token)
+	if dataDir == "" || token == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dataDir, ".local-session.token.*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(token + "\n"); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	dst := filepath.Join(dataDir, localSessionTokenFileName)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func removeLocalSessionTokenFile(dataDir, expectedToken string) {
+	dataDir = strings.TrimSpace(dataDir)
+	expectedToken = strings.TrimSpace(expectedToken)
+	if dataDir == "" || expectedToken == "" {
+		return
+	}
+	dst := filepath.Join(dataDir, localSessionTokenFileName)
+	raw, err := os.ReadFile(dst)
+	if err != nil {
+		return
+	}
+	if strings.TrimSpace(string(raw)) == expectedToken {
+		_ = os.Remove(dst)
+	}
 }
 
 func hashSessionTokenBytes(token string) ([32]byte, bool) {

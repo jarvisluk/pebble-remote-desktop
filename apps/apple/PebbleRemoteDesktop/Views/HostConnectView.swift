@@ -261,22 +261,52 @@ struct HostConnectView: View {
                     .foregroundStyle(PebbleTheme.textPrimary)
                 Spacer()
             }
-            Text("Your saved host list is intact, but this device needs a fresh pairing token. Scan your computer's QR code to reconnect.")
-                .font(PebbleTheme.captionFont())
-                .foregroundStyle(.secondary)
-            Button {
-                if let onRePairScan {
-                    onRePairScan()
-                } else {
-                    onOpenAddDevice?()
+            if client.isLocalHostLoopback {
+                Text("The local Pebble host restarted or its session token changed. Reconnect to refresh your local session.")
+                    .font(PebbleTheme.captionFont())
+                    .foregroundStyle(.secondary)
+                Button {
+                    Task {
+                        await client.reconnectLocalHost()
+                    }
+                } label: {
+                    Label("Reconnect Local Host", systemImage: "arrow.clockwise")
+                        .foregroundStyle(PebbleTheme.onAccent)
                 }
-            } label: {
-                Label("Scan QR to Re-Pair", systemImage: "qrcode.viewfinder")
-                    .foregroundStyle(PebbleTheme.onAccent)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(PebbleTheme.accent)
+            } else if platformSupportsQRScanner {
+                Text("Your saved host list is intact, but this device needs a fresh pairing token. Scan your computer's QR code to reconnect.")
+                    .font(PebbleTheme.captionFont())
+                    .foregroundStyle(.secondary)
+                Button {
+                    if let onRePairScan {
+                        onRePairScan()
+                    } else {
+                        onOpenAddDevice?()
+                    }
+                } label: {
+                    Label("Scan QR to Re-Pair", systemImage: "qrcode.viewfinder")
+                        .foregroundStyle(PebbleTheme.onAccent)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(PebbleTheme.accent)
+            } else {
+                Text("Your saved host list is intact, but this device needs a fresh pairing token. Re-pair with your computer on your local network to reconnect.")
+                    .font(PebbleTheme.captionFont())
+                    .foregroundStyle(.secondary)
+                Button {
+                    onOpenAddDevice?()
+                } label: {
+                    Label("Re-Pair Device", systemImage: "link.badge.plus")
+                        .foregroundStyle(PebbleTheme.onAccent)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(PebbleTheme.accent)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .tint(PebbleTheme.accent)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

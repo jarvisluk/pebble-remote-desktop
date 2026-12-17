@@ -555,7 +555,7 @@ final class RemoteClient: ObservableObject {
         connectionError = nil
         connectionState = isConnected ? .connected : .connecting
 
-        let token = keychain.sessionToken(for: normalized)
+        let token = resolvedSessionToken(for: normalized)
         let effectiveTarget: String? = {
             let trimmed = activeDesktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if trimmed.isEmpty || trimmed.lowercased() == "local" {
@@ -1232,7 +1232,7 @@ final class RemoteClient: ObservableObject {
             )
         }
         let normalized = Self.normalizeBaseURL(url)
-        setHostURL(normalized, displayName: Self.localDeviceName())
+        setHostURL(normalized, displayName: Self.localDeviceName(), token: result.token)
         await refreshInfo()
         await refreshMeshPeers()
         await refreshVault()
@@ -1250,12 +1250,21 @@ final class RemoteClient: ObservableObject {
             )
         }
         let normalized = Self.normalizeBaseURL(url)
-        setHostURL(normalized, displayName: Self.localDeviceName())
+        setHostURL(normalized, displayName: Self.localDeviceName(), token: result.token)
         await refreshInfo()
         await refreshMeshPeers()
         await refreshVault()
         await refreshSettings()
         connect()
+    }
+
+    /// Refreshes the local loopback host daemon session token and reconnects without requiring QR re-pairing.
+    func reconnectLocalHost() async {
+        do {
+            try await connectToLocalHostDaemon()
+        } catch {
+            connectionError = error.localizedDescription
+        }
     }
 
     /// Verifies a manually provided host URL + session token before saving and entering the main UI.
@@ -1280,9 +1289,13 @@ final class RemoteClient: ObservableObject {
         }
     }
 
-    var isLocalHostLoopback: Bool {
-        guard let host = URL(string: hostURLString)?.host?.lowercased() else { return false }
+    static func isLoopbackURLString(_ raw: String) -> Bool {
+        guard let host = URL(string: normalizeBaseURL(raw))?.host?.lowercased() else { return false }
         return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    var isLocalHostLoopback: Bool {
+        Self.isLoopbackURLString(hostURLString)
     }
 
     func refreshPendingHostJoinRequests() async {
@@ -1435,11 +1448,15 @@ final class RemoteClient: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         applyAuthHeader(to: &req)
         do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse else { return nil }
+            var (data, response) = try await session.data(for: req)
+            guard var http = response as? HTTPURLResponse else { return nil }
+            if http.statusCode == 401, tryRefreshLoopbackRequestToken(&req) {
+                (data, response) = try await session.data(for: req)
+                guard let retryHTTP = response as? HTTPURLResponse else { return nil }
+                http = retryHTTP
+            }
             if http.statusCode == 401 {
-                isUnauthorized = true
-                connectionError = "Session expired or unauthorized. Scan your computer's QR code to re-pair."
+                markUnauthorized()
                 return nil
             }
             guard (200..<300).contains(http.statusCode) else { return nil }
@@ -1916,23 +1933,76 @@ final class RemoteClient: ObservableObject {
         return try await executeRequest(req)
     }
 
+    private func resolvedSessionToken(for hostURL: String) -> String? {
+        let normalized = Self.normalizeBaseURL(hostURL)
+        guard !normalized.isEmpty else { return nil }
+        if Self.isLoopbackURLString(normalized),
+           let liveToken = platformReadLocalHostSessionToken(),
+           !liveToken.isEmpty {
+            if keychain.sessionToken(for: normalized) != liveToken {
+                keychain.saveSessionToken(liveToken, for: normalized)
+            }
+            return liveToken
+        }
+        if let saved = keychain.sessionToken(for: normalized), !saved.isEmpty {
+            return saved
+        }
+        return nil
+    }
+
     private func applyAuthHeader(to req: inout URLRequest, forHostURL: String? = nil) {
         let targetHost = forHostURL ?? hostURLString
-        if let token = keychain.sessionToken(for: targetHost), !token.isEmpty {
+        if let token = resolvedSessionToken(for: targetHost), !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
     }
 
+    private func tryRefreshLoopbackRequestToken(_ req: inout URLRequest) -> Bool {
+        guard isLocalHostLoopback,
+              let fresh = platformReadLocalHostSessionToken(),
+              !fresh.isEmpty else {
+            return false
+        }
+        let expectedHeader = "Bearer \(fresh)"
+        if req.value(forHTTPHeaderField: "Authorization") == expectedHeader {
+            return false
+        }
+        let normalized = Self.normalizeBaseURL(hostURLString)
+        if !normalized.isEmpty {
+            keychain.saveSessionToken(fresh, for: normalized)
+        }
+        req.setValue(expectedHeader, forHTTPHeaderField: "Authorization")
+        return true
+    }
+
+    private func markUnauthorized() {
+        isUnauthorized = true
+        if isLocalHostLoopback {
+            connectionError = "Local host session expired. Reconnect to refresh the local session token."
+        } else if platformSupportsQRScanner {
+            connectionError = "Session expired or unauthorized. Scan your computer's QR code to re-pair."
+        } else {
+            connectionError = "Session expired or unauthorized. Re-pair with this computer on your local network."
+        }
+    }
+
     private func executeRequest<Response: Decodable>(_ req: URLRequest) async throws -> Response {
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
+        var activeReq = req
+        var (data, response) = try await session.data(for: activeReq)
+        guard var http = response as? HTTPURLResponse else {
             throw RemoteClientError.invalidResponse
+        }
+        if http.statusCode == 401, tryRefreshLoopbackRequestToken(&activeReq) {
+            (data, response) = try await session.data(for: activeReq)
+            guard let retryHTTP = response as? HTTPURLResponse else {
+                throw RemoteClientError.invalidResponse
+            }
+            http = retryHTTP
         }
         guard (200..<300).contains(http.statusCode) else {
             let msg = Self.extractErrorMessage(from: data)
             if http.statusCode == 401 {
-                isUnauthorized = true
-                connectionError = "Session expired or unauthorized. Scan your computer's QR code to re-pair."
+                markUnauthorized()
             }
             throw RemoteClientError.serverError(statusCode: http.statusCode, message: msg)
         }

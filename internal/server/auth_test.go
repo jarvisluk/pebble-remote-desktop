@@ -144,6 +144,67 @@ func TestAuthMiddlewareLoopbackRequiresSessionTokenAndCookieBootstrap(t *testing
 	}
 }
 
+func TestLocalSessionTokenFilePersistenceAndSafeCleanup(t *testing.T) {
+	dir := t.TempDir()
+	srv1 := New(Config{
+		Version:     "0.1.0",
+		NodeID:      "node-token-1",
+		Hostname:    "mac.local",
+		DataDir:     dir,
+		OwnerAuthFn: allowTestOwnerAuth,
+	})
+	tokenPath := filepath.Join(dir, localSessionTokenFileName)
+	info, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatalf("expected %s to exist: %v", tokenPath, err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("token file mode = %o, want 0600", mode)
+	}
+	raw, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatalf("read token file: %v", err)
+	}
+	fileToken := strings.TrimSpace(string(raw))
+	if fileToken != srv1.LocalSessionToken() || len(fileToken) != 64 {
+		t.Fatalf("token file mismatch: got %q, want %q", fileToken, srv1.LocalSessionToken())
+	}
+
+	// Loopback Bearer request with the persisted token succeeds.
+	rec := doRemoteJSON(t, srv1.Handler(), http.MethodGet, "/api/info", "127.0.0.1:54321", fileToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("loopback bearer GET /api/info status = %d, want 200", rec.Code)
+	}
+	// Remote Bearer request with the local session token MUST still be rejected.
+	remoteRec := doRemoteJSON(t, srv1.Handler(), http.MethodGet, "/api/info", "192.168.1.88:54321", fileToken, nil)
+	if remoteRec.Code != http.StatusUnauthorized {
+		t.Fatalf("remote bearer with local token status = %d, want 401", remoteRec.Code)
+	}
+
+	// A replacement server overwrites the token file; closing the older server MUST NOT delete the newer token.
+	srv2 := New(Config{
+		Version:     "0.1.0",
+		NodeID:      "node-token-2",
+		Hostname:    "mac.local",
+		DataDir:     dir,
+		OwnerAuthFn: allowTestOwnerAuth,
+	})
+	srv1.Close()
+	rawAfterOldClose, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatalf("closing old server should not remove newer token file: %v", err)
+	}
+	if strings.TrimSpace(string(rawAfterOldClose)) != srv2.LocalSessionToken() {
+		t.Fatalf("token file after old close = %q, want %q", strings.TrimSpace(string(rawAfterOldClose)), srv2.LocalSessionToken())
+	}
+
+	// Closing the active server removes its own token file.
+	srv2.Close()
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("expected token file to be removed on active server close, got err=%v", err)
+	}
+}
+
 func TestAuthSessionTokenLifecyclePersistenceAndRevocation(t *testing.T) {
 	dataDir := t.TempDir()
 	now := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)

@@ -168,19 +168,76 @@ final class MacDaemonManager: ObservableObject {
         startIfNeeded()
     }
 
+    func stopAndWait() async {
+        let runningProc = process
+        let wasManaged = isManagedProcess
+        stop()
+        if let runningProc {
+            for _ in 0..<25 {
+                if !runningProc.isRunning {
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+        if wasManaged {
+            for _ in 0..<15 {
+                if !(await probeLocalHealth()) {
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+    }
+
     func enablePebbleLinkAndRestart() {
         isLinkedToPebble = true
         UserDefaults.standard.set(true, forKey: Self.linkPebbleKey)
         restart()
     }
 
+    func enablePebbleLinkAndRestartAsync() async {
+        isLinkedToPebble = true
+        UserDefaults.standard.set(true, forKey: Self.linkPebbleKey)
+        await stopAndWait()
+        startIfNeeded()
+    }
+
+    nonisolated static func readLocalSessionToken() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let path = "\(home)/.pebble-remote-desktop/local-session.token"
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     func probeLocalHealth() async -> Bool {
-        guard let url = URL(string: "\(listenAddress)/api/info") else { return false }
+        guard let url = URL(string: "\(listenAddress)/api/health") else { return false }
         var req = URLRequest(url: url)
         req.timeoutInterval = 1.5
         do {
             let (_, resp) = try await URLSession.shared.data(for: req)
-            if let http = resp as? HTTPURLResponse, (200..<500).contains(http.statusCode) {
+            if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                return true
+            }
+        } catch {
+            return false
+        }
+        return false
+    }
+
+    func verifyLocalSessionToken(_ token: String) async -> Bool {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let url = URL(string: "\(listenAddress)/api/info") else { return false }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.5
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(clean)", forHTTPHeaderField: "Authorization")
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
                 return true
             }
         } catch {

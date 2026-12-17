@@ -134,37 +134,49 @@ func platformDetectLocalPebbleMesh() async -> LocalSiblingMeshInfo? {
     #endif
 }
 
-@MainActor
-func platformLinkLocalPebbleMesh() async -> (url: String?, error: String?) {
+func platformReadLocalHostSessionToken() -> String? {
     #if os(macOS)
-    let daemon = MacDaemonManager.shared
-    daemon.enablePebbleLinkAndRestart()
-    for _ in 0..<25 {
-        if await daemon.probeLocalHealth() {
-            return (daemon.listenAddress, nil)
-        }
-        try? await Task.sleep(nanoseconds: 200_000_000)
-    }
-    return (nil, daemon.lastError ?? "Local host daemon is not responding.")
+    return MacDaemonManager.readLocalSessionToken()
     #else
-    return (nil, "Same-computer Pebble Mesh linking is only available on macOS.")
+    return nil
     #endif
 }
 
 @MainActor
-func platformEnsureLocalDaemonRunning() async -> (url: String?, error: String?) {
+func platformLinkLocalPebbleMesh() async -> (url: String?, token: String?, error: String?) {
     #if os(macOS)
     let daemon = MacDaemonManager.shared
-    daemon.startIfNeeded()
-    for _ in 0..<25 {
-        if await daemon.probeLocalHealth() {
-            return (daemon.listenAddress, nil)
+    await daemon.enablePebbleLinkAndRestartAsync()
+    for _ in 0..<35 {
+        if await daemon.probeLocalHealth(),
+           let token = MacDaemonManager.readLocalSessionToken(),
+           await daemon.verifyLocalSessionToken(token) {
+            return (daemon.listenAddress, token, nil)
         }
         try? await Task.sleep(nanoseconds: 200_000_000)
     }
-    return (nil, daemon.lastError ?? "Local host daemon is not responding.")
+    return (nil, nil, daemon.lastError ?? "Local host daemon is not responding or session token is unavailable.")
     #else
-    return (nil, "Local host daemon is only available on macOS.")
+    return (nil, nil, "Same-computer Pebble Mesh linking is only available on macOS.")
+    #endif
+}
+
+@MainActor
+func platformEnsureLocalDaemonRunning() async -> (url: String?, token: String?, error: String?) {
+    #if os(macOS)
+    let daemon = MacDaemonManager.shared
+    daemon.startIfNeeded()
+    for _ in 0..<35 {
+        if await daemon.probeLocalHealth(),
+           let token = MacDaemonManager.readLocalSessionToken(),
+           await daemon.verifyLocalSessionToken(token) {
+            return (daemon.listenAddress, token, nil)
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+    }
+    return (nil, nil, daemon.lastError ?? "Local host daemon is not responding or session token is unavailable.")
+    #else
+    return (nil, nil, "Local host daemon is only available on macOS.")
     #endif
 }
 

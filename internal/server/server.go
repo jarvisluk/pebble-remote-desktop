@@ -191,6 +191,7 @@ type Server struct {
 	version              string
 	nodeID               string
 	hostname             string
+	dataDir              string
 	listenAddr           string
 	startedAt            time.Time
 	localSessionToken    string
@@ -276,6 +277,7 @@ func New(cfg Config) *Server {
 		version:              version,
 		nodeID:               nodeID,
 		hostname:             hostname,
+		dataDir:              strings.TrimSpace(cfg.DataDir),
 		listenAddr:           strings.TrimSpace(cfg.ListenAddr),
 		startedAt:            time.Now().UTC(),
 		localSessionToken:    generateLocalSessionToken(),
@@ -356,6 +358,7 @@ func New(cfg Config) *Server {
 	v2Opts.OnTelemetry = s.logDiag
 	s.desktopV2 = v2.NewHandler(v2Opts)
 	s.registerRoutes()
+	_ = writeLocalSessionTokenFile(s.dataDir, s.localSessionToken)
 	return s
 }
 
@@ -389,6 +392,7 @@ func (s *Server) Close() {
 	}
 	s.disconnectActiveStreams()
 	s.bgWG.Wait()
+	removeLocalSessionTokenFile(s.dataDir, s.localSessionToken)
 }
 
 // Handler returns the root http.Handler wrapped with strict same-origin CORS, session token auth, and slow API telemetry.
