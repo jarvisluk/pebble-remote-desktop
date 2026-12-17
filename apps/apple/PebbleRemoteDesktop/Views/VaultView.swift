@@ -973,6 +973,8 @@ struct VaultItemDetailView: View {
                         Button("Load Live TOTP Code") {
                             Task { await refreshLiveTOTP() }
                         }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(PebbleTheme.accent)
                         .listRowBackground(PebbleTheme.surfaceCard)
                     }
                 }

@@ -174,7 +174,10 @@ private struct DiagnosticsContentView: View {
                                 : diagLocalized("diagSpeedtestRun", fallback: "Run Speedtest")
                         )
                     }
+                    .foregroundStyle(PebbleTheme.accent)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
                 .disabled(isRunningSpeedtest || !client.hasConfiguredHost)
 
                 if let res = speedtestResult {
