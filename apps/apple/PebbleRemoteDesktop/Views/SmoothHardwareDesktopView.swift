@@ -4,7 +4,7 @@ import CoreGraphics
 import PebbleDesktopKit
 import SwiftUI
 
-#if os(macOS)
+#if canImport(AppKit)
 import AppKit
 #elseif canImport(UIKit)
 import UIKit
@@ -59,7 +59,7 @@ struct SmoothHardwareDesktopView: View {
             }
 
             // Live hardware-decoded AVSampleBufferDisplayLayer + native input canvas
-            #if os(macOS)
+            #if canImport(AppKit)
             SmoothMacDesktopRepresentable(
                 displayLayer: session.displayLayer,
                 session: session,
@@ -146,7 +146,7 @@ struct SmoothHardwareDesktopView: View {
 
                 if pointerMode == .trackpad && virtualCursor.isVisible && hasLiveVideoFrame {
                     Image(systemName: "cursorarrow")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
                         .position(x: cursorX, y: cursorY)
@@ -159,7 +159,7 @@ struct SmoothHardwareDesktopView: View {
 
     @ViewBuilder
     private func platformImageView(_ img: PebblePlatformImage) -> some View {
-        #if os(macOS)
+        #if canImport(AppKit)
         Image(nsImage: img)
             .resizable()
         #elseif canImport(UIKit)
@@ -187,7 +187,7 @@ struct SmoothHardwareDesktopView: View {
 
 // MARK: - macOS Native Canvas (Zero-Churn NSView + Shortcuts + IME + Cursor Restore)
 
-#if os(macOS)
+#if canImport(AppKit)
 private struct SmoothMacDesktopRepresentable: NSViewRepresentable {
     let displayLayer: AVSampleBufferDisplayLayer
     let session: SmoothDesktopSession
@@ -905,7 +905,7 @@ struct SmoothMobileKeyBar: View {
                 HStack(spacing: 8) {
                     TextField("Type text to send…", text: $inputText)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 14))
+                        .font(.subheadline)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -946,7 +946,7 @@ struct SmoothMobileKeyBar: View {
                         Button(item.label) {
                             session.sendKey(key: item.key)
                         }
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.caption.monospaced().weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -969,7 +969,7 @@ struct SmoothMobileKeyBar: View {
 
     private func modifierChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(.system(size: 12, weight: .semibold))
+            .font(.caption.weight(.semibold))
             .foregroundStyle(active ? Color.black : Color.white)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
