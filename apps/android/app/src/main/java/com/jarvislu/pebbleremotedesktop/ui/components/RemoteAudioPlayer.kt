@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import com.jarvislu.pebbleremotedesktop.data.ClientDiagnosticsLogger
+import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -24,7 +25,8 @@ class RemoteAudioPlayer {
 
     private val running = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
-    private val queue = ArrayBlockingQueue<ByteArray>(32)
+    // Cap queued PCM packets at 10 (~200ms at 20ms/packet) to bound jitter latency and avoid stale audio buildup.
+    private val queue = ArrayBlockingQueue<ByteBuffer>(10)
     private val droppedFrames = AtomicLong(0L)
     private val lastDropLogMs = AtomicLong(0L)
     private var startedAtMs: Long = 0L
@@ -92,11 +94,16 @@ class RemoteAudioPlayer {
     }
 
     fun enqueuePcmFrame(pcmBytes: ByteArray) {
-        if (!running.get() || muted.get() || pcmBytes.isEmpty()) return
+        if (pcmBytes.isEmpty()) return
+        enqueuePcmFrame(ByteBuffer.wrap(pcmBytes))
+    }
+
+    fun enqueuePcmFrame(pcmBuffer: ByteBuffer) {
+        if (!running.get() || muted.get() || !pcmBuffer.hasRemaining()) return
         // Drop oldest queued packet if consumer falls behind to keep glass-to-glass audio latency low.
-        if (!queue.offer(pcmBytes)) {
+        if (!queue.offer(pcmBuffer)) {
             queue.poll()
-            queue.offer(pcmBytes)
+            queue.offer(pcmBuffer)
             val drops = droppedFrames.incrementAndGet()
             val nowMs = System.currentTimeMillis()
             val prev = lastDropLogMs.get()
@@ -167,7 +174,7 @@ class RemoteAudioPlayer {
                 }
                 if (muted.get() || !running.get()) continue
                 runCatching {
-                    track.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
+                    track.write(chunk, chunk.remaining(), AudioTrack.WRITE_BLOCKING)
                 }
             }
         } finally {

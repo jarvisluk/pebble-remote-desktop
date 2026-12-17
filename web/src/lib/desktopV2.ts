@@ -219,7 +219,7 @@ export function encodeKeyControl(
   return `{"id":${id},"type":"${type}","key":${escapeJsonStringFast(key)},"code":${escapeJsonStringFast(code)},"shift":${shift},"ctrl":${ctrl},"alt":${alt},"meta":${meta}}`;
 }
 
-export function parseV2CodecConfig(payload: Uint8Array): V2CodecConfig | null {
+export function parseV2CodecConfigView(payload: Uint8Array): V2CodecConfig | null {
   if (payload.byteLength < 4) return null;
   let off = 0;
   const codecStrLen = payload[off++];
@@ -232,8 +232,17 @@ export function parseV2CodecConfig(payload: Uint8Array): V2CodecConfig | null {
   off += 2;
   if (off + descLen > payload.byteLength) return null;
 
-  const description = payload.slice(off, off + descLen);
+  const description = payload.subarray(off, off + descLen);
   return { codecStr, description };
+}
+
+export function parseV2CodecConfig(payload: Uint8Array): V2CodecConfig | null {
+  const view = parseV2CodecConfigView(payload);
+  if (!view) return null;
+  return {
+    codecStr: view.codecStr,
+    description: view.description.slice(),
+  };
 }
 
 const webCodecProbeCache = new Map<boolean, Promise<PreferredCodec>>();
@@ -373,7 +382,7 @@ export class V2WebCodecsDecoder {
 
   async configure(header: V2FrameHeader, payload: Uint8Array): Promise<boolean> {
     if (this.closed) return false;
-    const cfg = parseV2CodecConfig(payload);
+    const cfg = parseV2CodecConfigView(payload);
     if (!cfg) {
       this.callbacks.onError('Malformed V2 codec config payload');
       return false;
@@ -382,8 +391,8 @@ export class V2WebCodecsDecoder {
     const decoder = this.ensureDecoder();
     if (!decoder) return false;
 
-    // Fast path: skip redundant isConfigSupported() IPC and hardware decoder reset
-    // when the incoming codec config matches the already-active configuration.
+    // Fast path: skip redundant description copy, isConfigSupported() IPC, and hardware
+    // decoder reset when the incoming codec config matches the already-active configuration.
     if (
       this.configured &&
       decoder.state === 'configured' &&
@@ -399,6 +408,7 @@ export class V2WebCodecsDecoder {
       return true;
     }
 
+    const ownedDescription = cfg.description.slice();
     const baseConfig: VideoDecoderConfig = {
       codec: cfg.codecStr,
       codedWidth: header.width,
@@ -406,8 +416,8 @@ export class V2WebCodecsDecoder {
       optimizeForLatency: true,
       hardwareAcceleration: 'prefer-hardware',
     };
-    if (cfg.description.byteLength > 0) {
-      baseConfig.description = cfg.description;
+    if (ownedDescription.byteLength > 0) {
+      baseConfig.description = ownedDescription;
     }
 
     try {
@@ -432,7 +442,7 @@ export class V2WebCodecsDecoder {
       this.activeCodecStr = cfg.codecStr;
       this.activeWidth = header.width;
       this.activeHeight = header.height;
-      this.activeDescription = cfg.description;
+      this.activeDescription = ownedDescription;
       this.waitingForKey = true;
       this.lastEpoch = header.streamEpoch;
       return true;

@@ -134,8 +134,12 @@ struct BoundedPingTracker: Sendable {
 
     mutating func prune(now: TimeInterval) {
         let cutoff = now - Self.maxAgeSeconds
-        if pending.contains(where: { $0.value < cutoff }) {
-            pending = pending.filter { $0.value >= cutoff }
+        var expired: [UInt64] = []
+        for (seq, sentAt) in pending where sentAt < cutoff {
+            expired.append(seq)
+        }
+        for seq in expired {
+            pending.removeValue(forKey: seq)
         }
     }
 
@@ -174,14 +178,44 @@ final class SmoothDesktopPreviewCache: @unchecked Sendable {
         return base.isEmpty ? "default.jpg" : "\(base).jpg"
     }
 
-    func load(forKey key: String) -> PebblePlatformImage? {
+    func loadMemory(forKey key: String) -> PebblePlatformImage? {
         guard !key.isEmpty else { return nil }
         lock.lock()
-        if let hit = memoryCache[key] {
-            lock.unlock()
+        let hit = memoryCache[key]
+        lock.unlock()
+        return hit
+    }
+
+    func loadAsync(forKey key: String, completion: @escaping @Sendable (PebblePlatformImage?) -> Void) {
+        guard !key.isEmpty else {
+            completion(nil)
+            return
+        }
+        if let hit = loadMemory(forKey: key) {
+            completion(hit)
+            return
+        }
+        ioQueue.async { [weak self] in
+            guard let self, let dir = self.cacheDirectory else {
+                completion(nil)
+                return
+            }
+            let fileURL = dir.appendingPathComponent(self.sanitizedFileName(for: key))
+            guard let data = try? Data(contentsOf: fileURL),
+                  let image = pebbleDecodePlatformImageSync(from: data) else {
+                completion(nil)
+                return
+            }
+            self.storeInMemory(image, forKey: key)
+            completion(image)
+        }
+    }
+
+    func load(forKey key: String) -> PebblePlatformImage? {
+        guard !key.isEmpty else { return nil }
+        if let hit = loadMemory(forKey: key) {
             return hit
         }
-        lock.unlock()
 
         guard let dir = cacheDirectory else { return nil }
         let fileURL = dir.appendingPathComponent(sanitizedFileName(for: key))
@@ -1219,10 +1253,24 @@ final class SmoothDesktopSession: ObservableObject {
         self.hasLiveVideoFrame = false
         self.stillImage = nil
 
-        // Load instant cached preview for millisecond progressive first paint
+        // Load instant cached preview from memory immediately; fall back to async disk I/O
+        // off the MainActor so connect() never stalls the UI thread.
         let cacheKey = "\(config.hostURL.absoluteString)|\(config.target ?? "local")"
         self.activeCacheKey = cacheKey
-        self.previewImage = SmoothDesktopPreviewCache.shared.load(forKey: cacheKey)
+        if let memPreview = SmoothDesktopPreviewCache.shared.loadMemory(forKey: cacheKey) {
+            self.previewImage = memPreview
+        } else {
+            self.previewImage = nil
+            SmoothDesktopPreviewCache.shared.loadAsync(forKey: cacheKey) { [weak self] diskPreview in
+                guard let diskPreview else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == gen, !self.hasLiveVideoFrame, self.previewImage == nil else {
+                        return
+                    }
+                    self.previewImage = diskPreview
+                }
+            }
+        }
 
         self.tier = .v2HEVC
         self.codecLabel = "HEVC"

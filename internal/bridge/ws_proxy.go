@@ -412,25 +412,21 @@ func (q *wsProxyQueue) enqueuePriorityLocked(msgType websocket.MessageType, buf 
 
 func (q *wsProxyQueue) popOneLocked() (wsQueuedFrame, bool) {
 	if item, ok := q.priority.pop(); ok {
-		q.framesForwarded.Add(1)
 		return item, true
 	}
 	if q.hasPendingConfig {
 		item := q.pendingConfig
 		q.pendingConfig = wsQueuedFrame{}
 		q.hasPendingConfig = false
-		q.framesForwarded.Add(1)
 		return item, true
 	}
 	if q.hasPendingKey {
 		item := q.pendingKey
 		q.pendingKey = wsQueuedFrame{}
 		q.hasPendingKey = false
-		q.framesForwarded.Add(1)
 		return item, true
 	}
 	if item, ok := q.deltas.pop(); ok {
-		q.framesForwarded.Add(1)
 		return item, true
 	}
 	return wsQueuedFrame{}, false
@@ -440,6 +436,9 @@ func (q *wsProxyQueue) PopNext() (wsQueuedFrame, bool) {
 	q.mu.Lock()
 	item, ok := q.popOneLocked()
 	q.mu.Unlock()
+	if ok {
+		q.framesForwarded.Add(1)
+	}
 	return item, ok
 }
 
@@ -458,6 +457,9 @@ func (q *wsProxyQueue) PopBatch(dst []wsQueuedFrame) (int, bool) {
 	}
 	eof := n == 0 && (q.eof || q.closed)
 	q.mu.Unlock()
+	if n > 0 {
+		q.framesForwarded.Add(uint64(n))
+	}
 	return n, eof
 }
 
@@ -751,14 +753,14 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 					}
 					break
 				}
+				downDeadline.arm(writeTimeout)
 				for i := 0; i < n; i++ {
 					item := batch[i]
 					batch[i] = wsQueuedFrame{}
-					downDeadline.arm(writeTimeout)
 					err := clientConn.Write(sessionCtx, item.msgType, item.buf.Bytes())
-					downDeadline.disarm()
 					releaseWSFrameBuf(item.buf)
 					if err != nil {
+						downDeadline.disarm()
 						for j := i + 1; j < n; j++ {
 							releaseWSFrameBuf(batch[j].buf)
 							batch[j] = wsQueuedFrame{}
@@ -766,6 +768,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 						return
 					}
 				}
+				downDeadline.disarm()
 			}
 			select {
 			case <-sessionCtx.Done():
@@ -804,14 +807,14 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 					}
 					break
 				}
+				upDeadline.arm(wsProxyControlWriteTimeout)
 				for i := 0; i < n; i++ {
 					item := batch[i]
 					batch[i] = wsQueuedFrame{}
-					upDeadline.arm(wsProxyControlWriteTimeout)
 					err := upstreamConn.Write(sessionCtx, item.msgType, item.buf.Bytes())
-					upDeadline.disarm()
 					releaseWSFrameBuf(item.buf)
 					if err != nil {
+						upDeadline.disarm()
 						for j := i + 1; j < n; j++ {
 							releaseWSFrameBuf(batch[j].buf)
 							batch[j] = wsQueuedFrame{}
@@ -819,6 +822,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 						return
 					}
 				}
+				upDeadline.disarm()
 			}
 			select {
 			case <-sessionCtx.Done():

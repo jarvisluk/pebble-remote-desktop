@@ -13,8 +13,12 @@ import (
 const defaultSSEHeartbeatInterval = 20 * time.Second
 
 var (
-	sseConnectedBytes = []byte(": connected\n\n")
-	sseKeepaliveBytes = []byte(": keepalive\n\n")
+	sseConnectedBytes       = []byte(": connected\n\n")
+	sseKeepaliveBytes       = []byte(": keepalive\n\n")
+	sseContentTypeHeader    = []string{"text/event-stream"}
+	sseCacheControlHeader   = []string{"no-cache"}
+	sseConnectionHeader     = []string{"keep-alive"}
+	sseAccelBufferingHeader = []string{"no"}
 )
 
 type sseEvent struct {
@@ -25,8 +29,9 @@ type sseEvent struct {
 }
 
 type eventBroker struct {
-	mu          sync.RWMutex
+	mu          sync.Mutex
 	subscribers map[chan sseEvent]struct{}
+	snap        atomic.Pointer[[]chan sseEvent]
 	subCount    atomic.Int64
 }
 
@@ -36,10 +41,23 @@ func newEventBroker() *eventBroker {
 	}
 }
 
+func (b *eventBroker) rebuildSnapLocked() {
+	if len(b.subscribers) == 0 {
+		b.snap.Store(nil)
+		return
+	}
+	list := make([]chan sseEvent, 0, len(b.subscribers))
+	for ch := range b.subscribers {
+		list = append(list, ch)
+	}
+	b.snap.Store(&list)
+}
+
 func (b *eventBroker) subscribe() (chan sseEvent, func()) {
 	ch := make(chan sseEvent, 16)
 	b.mu.Lock()
 	b.subscribers[ch] = struct{}{}
+	b.rebuildSnapLocked()
 	b.subCount.Add(1)
 	b.mu.Unlock()
 
@@ -49,6 +67,7 @@ func (b *eventBroker) subscribe() (chan sseEvent, func()) {
 			b.mu.Lock()
 			if _, ok := b.subscribers[ch]; ok {
 				delete(b.subscribers, ch)
+				b.rebuildSnapLocked()
 				b.subCount.Add(-1)
 			}
 			b.mu.Unlock()
@@ -76,7 +95,15 @@ func buildSSEFrame(eventType string, data []byte) []byte {
 }
 
 func (b *eventBroker) publishRawInternal(eventType string, data []byte, disconnect bool) int {
-	if b == nil || b.subCount.Load() == 0 {
+	if b == nil {
+		return 0
+	}
+	snapPtr := b.snap.Load()
+	if snapPtr == nil {
+		return 0
+	}
+	subs := *snapPtr
+	if len(subs) == 0 {
 		return 0
 	}
 	ev := sseEvent{
@@ -86,17 +113,14 @@ func (b *eventBroker) publishRawInternal(eventType string, data []byte, disconne
 		Disconnect: disconnect,
 	}
 
-	b.mu.RLock()
-	count := len(b.subscribers)
-	for ch := range b.subscribers {
+	for _, ch := range subs {
 		select {
 		case ch <- ev:
 		default:
 			// Drop for slow consumers so publishers never block.
 		}
 	}
-	b.mu.RUnlock()
-	return count
+	return len(subs)
 }
 
 func (b *eventBroker) publishInternal(eventType string, payload any, disconnect bool) int {
@@ -145,10 +169,11 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	h := w.Header()
+	h["Content-Type"] = sseContentTypeHeader
+	h["Cache-Control"] = sseCacheControlHeader
+	h["Connection"] = sseConnectionHeader
+	h["X-Accel-Buffering"] = sseAccelBufferingHeader
 	w.WriteHeader(http.StatusOK)
 
 	// Send initial comment so clients observe open stream immediately.

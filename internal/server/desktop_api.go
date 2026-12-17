@@ -639,6 +639,11 @@ func (s *Server) requestLocalPermission(ctx context.Context, opts desktop.Permis
 	return desktop.RequestSystemPermissionWithOptions(ctx, opts)
 }
 
+type lastFrameCacheEntry struct {
+	key   frameCacheKey
+	entry *cachedFrameEntry
+}
+
 func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	now := time.Now()
 	nowNano := now.UnixNano()
@@ -663,6 +668,7 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	}
 	s.frameCache[key] = entry
 	s.frameCacheMu.Unlock()
+	s.lastFrame.Store(&lastFrameCacheEntry{key: key, entry: entry})
 }
 
 func (s *Server) lookupAnyTargetFrameCacheLocked(normTarget string, frameFnPtr uintptr, now int64, maxAge time.Duration) *cachedFrameEntry {
@@ -752,12 +758,17 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	activeForTarget := s.hasActiveVideoStreamForTarget(normTarget)
 	anyActiveVideo := activeForTarget || s.hasAnyActiveVideoStream()
 
-	s.frameCacheMu.RLock()
-	entry := s.frameCache[key]
-	if entry == nil && activeForTarget {
-		entry = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, now, activeStreamFrameMaxAge)
+	var entry *cachedFrameEntry
+	if last := s.lastFrame.Load(); last != nil && last.key == key {
+		entry = last.entry
+	} else {
+		s.frameCacheMu.RLock()
+		entry = s.frameCache[key]
+		if entry == nil && activeForTarget {
+			entry = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, now, activeStreamFrameMaxAge)
+		}
+		s.frameCacheMu.RUnlock()
 	}
-	s.frameCacheMu.RUnlock()
 
 	// Pause background /api/desktop/frame polling for any target with an active live V2 video
 	// stream so thumbnail captures never contend with the live hardware encoder or QUIC stream.

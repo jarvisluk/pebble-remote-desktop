@@ -30,6 +30,35 @@ func (s *Server) proxyAutofillIfNeeded(w http.ResponseWriter, r *http.Request) b
 	return false
 }
 
+type autofillProbeResponse struct {
+	Focus         autofill.FocusContext `json:"focus"`
+	IsSecureField bool                  `json:"isSecureField"`
+	FocusHash     string                `json:"focusHash"`
+}
+
+type autofillMatchResponse struct {
+	Focus         autofill.FocusContext `json:"focus"`
+	IsSecureField bool                  `json:"isSecureField"`
+	Match         autofill.MatchResult  `json:"match"`
+}
+
+type autofillChallengeResponse struct {
+	Challenge autofill.FillChallenge `json:"challenge"`
+}
+
+type autofillExecuteResponse struct {
+	Result autofill.FillExecuteResult `json:"result"`
+}
+
+type autofillAuditResponse struct {
+	Events []autofill.AuditEvent `json:"events"`
+}
+
+type autofillPolicyErrorResponse struct {
+	Error string `json:"error"`
+	Code  string `json:"code"`
+}
+
 func (s *Server) handleAutofillProbe(w http.ResponseWriter, r *http.Request) {
 	if s.proxyAutofillIfNeeded(w, r) {
 		return
@@ -49,10 +78,10 @@ func (s *Server) handleAutofillProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	isSecure := autofill.IsSecureField(focus)
 	focus.IsSecureField = isSecure
-	writeJSON(w, http.StatusOK, map[string]any{
-		"focus":         focus,
-		"isSecureField": isSecure,
-		"focusHash":     focus.FocusHash(),
+	writeJSON(w, http.StatusOK, autofillProbeResponse{
+		Focus:         focus,
+		IsSecureField: isSecure,
+		FocusHash:     focus.FocusHash(),
 	})
 }
 
@@ -116,10 +145,10 @@ func (s *Server) handleAutofillMatch(w http.ResponseWriter, r *http.Request) {
 	isSecure := autofill.IsSecureField(focus)
 	focus.IsSecureField = isSecure
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"focus":         focus,
-		"isSecureField": isSecure,
-		"match":         match,
+	writeJSON(w, http.StatusOK, autofillMatchResponse{
+		Focus:         focus,
+		IsSecureField: isSecure,
+		Match:         match,
 	})
 }
 
@@ -166,8 +195,8 @@ func (s *Server) handleAutofillChallenge(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"challenge": ch,
+	writeJSON(w, http.StatusOK, autofillChallengeResponse{
+		Challenge: ch,
 	})
 }
 
@@ -200,9 +229,9 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.RequireSecureField != nil && !*req.RequireSecureField {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "client cannot override requireSecureField host policy",
-			"code":  "secure_field_policy_violation",
+		writeJSON(w, http.StatusForbidden, autofillPolicyErrorResponse{
+			Error: "client cannot override requireSecureField host policy",
+			Code:  "secure_field_policy_violation",
 		})
 		return
 	}
@@ -230,8 +259,8 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, _ := s.autofill.ExecuteFill(r.Context(), execReq)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"result": res,
+	writeJSON(w, http.StatusOK, autofillExecuteResponse{
+		Result: res,
 	})
 }
 
@@ -246,7 +275,7 @@ func (s *Server) handleAutofillAudit(w http.ResponseWriter, r *http.Request) {
 			events = []autofill.AuditEvent{}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"events": events,
+	writeJSON(w, http.StatusOK, autofillAuditResponse{
+		Events: events,
 	})
 }

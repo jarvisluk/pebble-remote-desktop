@@ -28,6 +28,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.io.IOException
 import java.net.URLEncoder
+import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -53,7 +54,7 @@ data class V2StreamCallbacks(
 data class AudioStreamCallbacks(
     val onOpen: () -> Unit = {},
     val onFormat: (sampleRate: Int, channels: Int) -> Unit = { _, _ -> },
-    val onPcmFrame: (ByteArray) -> Unit = {},
+    val onPcmFrame: (ByteBuffer) -> Unit = {},
     val onClosed: () -> Unit = {},
     val onError: (String) -> Unit = {},
 )
@@ -972,7 +973,7 @@ class RemoteClient(
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                         if (audioConnectionGen.get() != gen) return
-                        callbacks.onPcmFrame(bytes.toByteArray())
+                        callbacks.onPcmFrame(bytes.asByteBuffer())
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -1017,6 +1018,8 @@ class RemoteClient(
     }
 
     private fun handleV2TextMessage(text: String, callbacks: V2StreamCallbacks) {
+        // Fast-path: ignore high-frequency HID input acknowledgments without allocating a JSON DOM tree.
+        if (text.contains("\"input_ack\"")) return
         runCatching {
             val obj = json.parseToJsonElement(text).jsonObject
             when (obj["type"]?.jsonPrimitive?.content?.lowercase().orEmpty()) {

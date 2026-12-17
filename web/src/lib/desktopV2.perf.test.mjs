@@ -16,6 +16,7 @@ import {
   normalizeCanvasCoords,
   normalizeCanvasCoordsInto,
   parseV2CodecConfig,
+  parseV2CodecConfigView,
   parseV2Frame,
   parseV2FrameInto,
 } from './desktopV2.ts';
@@ -332,4 +333,49 @@ test('R8: encodeMouseButtonControl and encodeKeyControl match JSON.stringify and
     `[WEB BENCH R8] encodeKeyControl (${N}): before=${legacyMs.toFixed(2)}ms after=${fastMs.toFixed(2)}ms speedup=${(legacyMs / fastMs).toFixed(2)}x`
   );
   assert.ok(fastMs < legacyMs, 'fast key control encoder should beat object spread + JSON.stringify');
+});
+
+test('R9: parseV2CodecConfigView avoids description copy and outperforms parseV2CodecConfig', () => {
+  const codec = new TextEncoder().encode('hvc1.1.6.L120.90');
+  const desc = new Uint8Array(256);
+  for (let i = 0; i < desc.length; i++) desc[i] = i & 0xff;
+  const payload = new Uint8Array(1 + codec.length + 2 + desc.length);
+  payload[0] = codec.length;
+  payload.set(codec, 1);
+  payload[1 + codec.length] = (desc.length >> 8) & 0xff;
+  payload[2 + codec.length] = desc.length & 0xff;
+  payload.set(desc, 3 + codec.length);
+
+  const view = parseV2CodecConfigView(payload);
+  const owned = parseV2CodecConfig(payload);
+  assert.ok(view && owned);
+  assert.equal(view.codecStr, owned.codecStr);
+  assert.equal(view.description.buffer, payload.buffer);
+  assert.notEqual(owned.description.buffer, payload.buffer);
+  assert.deepEqual(Array.from(view.description), Array.from(owned.description));
+
+  const N = 200_000;
+  let sink = 0;
+  for (let i = 0; i < 10_000; i++) {
+    sink += parseV2CodecConfig(payload).description.byteLength;
+    sink += parseV2CodecConfigView(payload).description.byteLength;
+  }
+
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++) {
+    sink += parseV2CodecConfig(payload).description[0];
+  }
+  const legacyMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  for (let i = 0; i < N; i++) {
+    sink += parseV2CodecConfigView(payload).description[0];
+  }
+  const fastMs = performance.now() - t1;
+
+  assert.ok(sink >= 0);
+  console.log(
+    `[WEB BENCH R9] parseV2CodecConfigView (${N}): before=${legacyMs.toFixed(2)}ms after=${fastMs.toFixed(2)}ms speedup=${(legacyMs / fastMs).toFixed(2)}x`
+  );
+  assert.ok(fastMs < legacyMs, 'zero-copy parseV2CodecConfigView should beat slice-copying parseV2CodecConfig');
 });

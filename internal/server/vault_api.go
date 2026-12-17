@@ -31,20 +31,12 @@ type VaultItemDTO struct {
 	UpdatedAt    string   `json:"updatedAt"`
 }
 
+var emptyStringSlice = []string{}
+
 func toVaultItemDTO(it vault.ItemSummary) VaultItemDTO {
 	hosts := it.Hosts
 	if hosts == nil {
-		hosts = []string{}
-	}
-	var tags []string
-	if len(it.Tags) > 0 {
-		tags = make([]string, len(it.Tags))
-		copy(tags, it.Tags)
-	}
-	var envKeys []string
-	if len(it.EnvKeys) > 0 {
-		envKeys = make([]string, len(it.EnvKeys))
-		copy(envKeys, it.EnvKeys)
+		hosts = emptyStringSlice
 	}
 	return VaultItemDTO{
 		ID:           it.ID,
@@ -58,10 +50,10 @@ func toVaultItemDTO(it vault.ItemSummary) VaultItemDTO {
 		TargetNodeID: it.TargetNodeID,
 		HasTOTP:      it.HasTOTP,
 		HasNote:      it.HasNote,
-		Tags:         tags,
+		Tags:         it.Tags,
 		SSHHost:      it.SSHHost,
 		SSHPort:      it.SSHPort,
-		EnvKeys:      envKeys,
+		EnvKeys:      it.EnvKeys,
 		UpdatedAt:    it.UpdatedAt,
 	}
 }
@@ -407,6 +399,12 @@ func (s *Server) handleVaultItemTOTP(w http.ResponseWriter, r *http.Request) {
 	writeTOTPResponse(w, totpRaw)
 }
 
+type totpResponse struct {
+	Code         string `json:"code"`
+	RemainingSec int    `json:"remainingSec"`
+	Period       int    `json:"period"`
+}
+
 func writeTOTPResponse(w http.ResponseWriter, totpRaw string) {
 	cfg, err := vault.ParseTOTPSecret(totpRaw)
 	if err != nil {
@@ -418,9 +416,9 @@ func writeTOTPResponse(w http.ResponseWriter, totpRaw string) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"code":         code,
-		"remainingSec": rem,
-		"period":       cfg.Period,
+	writeJSON(w, http.StatusOK, totpResponse{
+		Code:         code,
+		RemainingSec: rem,
+		Period:       cfg.Period,
 	})
 }

@@ -340,6 +340,7 @@ type Server struct {
 
 	frameCacheMu sync.RWMutex
 	frameCache   map[frameCacheKey]*cachedFrameEntry
+	lastFrame    atomic.Pointer[lastFrameCacheEntry]
 	frameFlight  flightGroup[[]byte]
 
 	closeCtx    context.Context
@@ -704,6 +705,7 @@ func (s *Server) disconnectActiveStreams() int {
 }
 
 func (s *Server) clearFrameCache() {
+	s.lastFrame.Store(nil)
 	s.frameCacheMu.RLock()
 	empty := len(s.frameCache) == 0
 	s.frameCacheMu.RUnlock()
@@ -967,6 +969,11 @@ func (s *Server) slowAPIMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+type cachedOriginHeader struct {
+	origin string
+	slice  []string
+}
+
 var (
 	corsAllowCredentialsHeader = []string{"true"}
 	corsVaryOriginHeader       = []string{"Origin"}
@@ -975,11 +982,19 @@ var (
 )
 
 func lanCORSMiddleware(next http.Handler) http.Handler {
+	var originCache atomic.Pointer[cachedOriginHeader]
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := trimASCIIWhitespace(headerFirstFast(r.Header, "Origin"))
 		if origin != "" && isSameOrigin(origin, r) {
+			var originSlice []string
+			if cached := originCache.Load(); cached != nil && cached.origin == origin {
+				originSlice = cached.slice
+			} else {
+				originSlice = []string{origin}
+				originCache.Store(&cachedOriginHeader{origin: origin, slice: originSlice})
+			}
 			h := w.Header()
-			h["Access-Control-Allow-Origin"] = []string{origin}
+			h["Access-Control-Allow-Origin"] = originSlice
 			h["Access-Control-Allow-Credentials"] = corsAllowCredentialsHeader
 			h["Vary"] = corsVaryOriginHeader
 			h["Access-Control-Allow-Methods"] = corsAllowMethodsHeader
@@ -1111,6 +1126,15 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, errorResponse{Error: msg})
 }
 
+const maxJSONBodyBytes = 2 << 20
+
+var jsonReadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 512)
+		return &b
+	},
+}
+
 func decodeJSON(r *http.Request, dst any, allowEmpty bool) error {
 	if r.Body == nil {
 		if allowEmpty {
@@ -1119,12 +1143,43 @@ func decodeJSON(r *http.Request, dst any, allowEmpty bool) error {
 		return errors.New("request body is required")
 	}
 	defer r.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
-	if err := dec.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) && allowEmpty {
+
+	// Fast path: read typical small JSON bodies into a pooled 512B scratch slice
+	// to avoid allocating json.Decoder's internal buffer and scanner state per request.
+	bp := jsonReadBufPool.Get().(*[]byte)
+	buf := *bp
+	defer jsonReadBufPool.Put(bp)
+
+	var data []byte
+	total := 0
+	for {
+		n, err := r.Body.Read(buf[total:])
+		total += n
+		if err == io.EOF {
+			data = buf[:total]
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if total == len(buf) {
+			rest, readErr := io.ReadAll(io.LimitReader(r.Body, int64(maxJSONBodyBytes-total)))
+			if readErr != nil {
+				return readErr
+			}
+			data = make([]byte, total+len(rest))
+			copy(data, buf[:total])
+			copy(data[total:], rest)
+			break
+		}
+	}
+
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		if allowEmpty {
 			return nil
 		}
-		return err
+		return io.EOF
 	}
-	return nil
+	return json.Unmarshal(trimmed, dst)
 }

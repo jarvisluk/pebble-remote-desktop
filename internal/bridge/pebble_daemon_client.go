@@ -250,6 +250,10 @@ type cachedVaultResponse struct {
 	contentType        string
 	contentDisposition string
 	cacheControl       string
+	contentTypeSlice   []string
+	contentDispSlice   []string
+	cacheControlSlice  []string
+	contentLengthSlice []string
 	body               []byte
 	expiresAt          int64
 }
@@ -264,6 +268,19 @@ type cachedDaemonFrame struct {
 	jpeg      []byte
 	expiresAt int64
 }
+
+type lastDaemonFrameEntry struct {
+	key   daemonFrameKey
+	entry cachedDaemonFrame
+}
+
+var (
+	defaultVaultContentTypeHeader = []string{"application/json; charset=utf-8"}
+	jpegAcceptHeader              = []string{"image/jpeg"}
+	desktopProxyCallPool          = sync.Pool{
+		New: func() any { return &desktopProxyCall{} },
+	}
+)
 
 // PebbleDaemonClient communicates with a linked local Pebble host-daemon over HTTP.
 // Its API token is unexported and never logged or serialized.
@@ -301,6 +318,7 @@ type PebbleDaemonClient struct {
 
 	frameMu     sync.RWMutex
 	frameCache  map[daemonFrameKey]cachedDaemonFrame
+	lastFrame   atomic.Pointer[lastDaemonFrameEntry]
 	frameFlight flightGroup[[]byte]
 }
 
@@ -1074,18 +1092,29 @@ func isCacheableVaultRead(r *http.Request) bool {
 }
 
 func writeCachedVaultResponse(w http.ResponseWriter, entry cachedVaultResponse) {
-	if entry.contentType != "" {
-		w.Header().Set("Content-Type", entry.contentType)
+	h := w.Header()
+	if len(entry.contentTypeSlice) > 0 {
+		h["Content-Type"] = entry.contentTypeSlice
+	} else if entry.contentType != "" {
+		h["Content-Type"] = []string{entry.contentType}
 	} else {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		h["Content-Type"] = defaultVaultContentTypeHeader
 	}
-	if entry.contentDisposition != "" {
-		w.Header().Set("Content-Disposition", entry.contentDisposition)
+	if len(entry.contentDispSlice) > 0 {
+		h["Content-Disposition"] = entry.contentDispSlice
+	} else if entry.contentDisposition != "" {
+		h["Content-Disposition"] = []string{entry.contentDisposition}
 	}
-	if entry.cacheControl != "" {
-		w.Header().Set("Cache-Control", entry.cacheControl)
+	if len(entry.cacheControlSlice) > 0 {
+		h["Cache-Control"] = entry.cacheControlSlice
+	} else if entry.cacheControl != "" {
+		h["Cache-Control"] = []string{entry.cacheControl}
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(entry.body)))
+	if len(entry.contentLengthSlice) > 0 {
+		h["Content-Length"] = entry.contentLengthSlice
+	} else {
+		h["Content-Length"] = []string{strconv.Itoa(len(entry.body))}
+	}
 	w.WriteHeader(entry.statusCode)
 	_, _ = w.Write(entry.body)
 }
@@ -1148,11 +1177,30 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 			if readErr != nil {
 				return cachedVaultResponse{}, fmt.Errorf("bridge: read vault response: %w", readErr)
 			}
+			ct := resp.Header.Get("Content-Type")
+			cd := resp.Header.Get("Content-Disposition")
+			cc := resp.Header.Get("Cache-Control")
+			var ctSlice, cdSlice, ccSlice []string
+			if ct != "" {
+				ctSlice = []string{ct}
+			} else {
+				ctSlice = defaultVaultContentTypeHeader
+			}
+			if cd != "" {
+				cdSlice = []string{cd}
+			}
+			if cc != "" {
+				ccSlice = []string{cc}
+			}
 			res := cachedVaultResponse{
 				statusCode:         resp.StatusCode,
-				contentType:        resp.Header.Get("Content-Type"),
-				contentDisposition: resp.Header.Get("Content-Disposition"),
-				cacheControl:       resp.Header.Get("Cache-Control"),
+				contentType:        ct,
+				contentDisposition: cd,
+				cacheControl:       cc,
+				contentTypeSlice:   ctSlice,
+				contentDispSlice:   cdSlice,
+				cacheControlSlice:  ccSlice,
+				contentLengthSlice: []string{strconv.Itoa(len(body))},
 				body:               body,
 				expiresAt:          time.Now().Add(vaultReadCacheTTL).UnixNano(),
 			}
@@ -1290,18 +1338,25 @@ func (c *PebbleDaemonClient) ProxyDesktopRequest(w http.ResponseWriter, r *http.
 		return c.proxyDesktopWebSocket(w, r, path)
 	}
 
-	call := &desktopProxyCall{
-		upstreamPath: path,
-		hasCORS:      w.Header().Get("Access-Control-Allow-Origin") != "",
-	}
+	call := desktopProxyCallPool.Get().(*desktopProxyCall)
+	call.upstreamPath = path
+	call.hasCORS = len(w.Header()["Access-Control-Allow-Origin"]) > 0
+	call.err = nil
+
 	req := r.WithContext(context.WithValue(r.Context(), desktopProxyCtxKey{}, call))
 	c.desktopProxy.ServeHTTP(w, req)
 
-	if call.err != nil {
-		if errors.Is(call.err, context.Canceled) {
-			return call.err
+	callErr := call.err
+	call.upstreamPath = ""
+	call.hasCORS = false
+	call.err = nil
+	desktopProxyCallPool.Put(call)
+
+	if callErr != nil {
+		if errors.Is(callErr, context.Canceled) {
+			return callErr
 		}
-		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, call.err)
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, callErr)
 	}
 	return nil
 }
@@ -1353,6 +1408,9 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 		quality:  quality,
 	}
 	now := time.Now().UnixNano()
+	if last := c.lastFrame.Load(); last != nil && last.key == key && now < last.entry.expiresAt {
+		return last.entry.jpeg, nil
+	}
 	c.frameMu.RLock()
 	if entry, ok := c.frameCache[key]; ok && now < entry.expiresAt {
 		c.frameMu.RUnlock()
@@ -1369,6 +1427,10 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 		if err != nil {
 			return nil, err
 		}
+		entry := cachedDaemonFrame{
+			jpeg:      imgBytes,
+			expiresAt: time.Now().Add(daemonFrameCacheTTL).UnixNano(),
+		}
 		c.frameMu.Lock()
 		if c.frameCache == nil {
 			c.frameCache = make(map[daemonFrameKey]cachedDaemonFrame, 8)
@@ -1383,11 +1445,9 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 				clear(c.frameCache)
 			}
 		}
-		c.frameCache[key] = cachedDaemonFrame{
-			jpeg:      imgBytes,
-			expiresAt: time.Now().Add(daemonFrameCacheTTL).UnixNano(),
-		}
+		c.frameCache[key] = entry
 		c.frameMu.Unlock()
+		c.lastFrame.Store(&lastDaemonFrameEntry{key: key, entry: entry})
 		return imgBytes, nil
 	})
 }
@@ -1412,7 +1472,7 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
-	req.Header["Accept"] = []string{"image/jpeg"}
+	req.Header["Accept"] = jpegAcceptHeader
 	if len(c.hopHeaderSlice) > 0 {
 		req.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
 	} else {
