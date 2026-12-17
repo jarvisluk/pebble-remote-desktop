@@ -302,3 +302,48 @@ func TestAndroidNoHardcodedFontSpInScreens(t *testing.T) {
 		t.Fatalf("hardcoded fontSize = N.sp found in Android screens:\n%s", strings.Join(violations, "\n"))
 	}
 }
+
+func TestComputersListExcludesLocalHostSelf(t *testing.T) {
+	root := repoRoot(t)
+
+	appleHostViewPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views", "HostConnectView.swift")
+	appleHostViewRaw, err := os.ReadFile(appleHostViewPath)
+	if err != nil {
+		t.Fatalf("read HostConnectView.swift: %v", err)
+	}
+	appleHostView := string(appleHostViewRaw)
+	for _, want := range []string{
+		"platformHasLocalHostDaemon && client.isLocalHostLoopback",
+		"excludeLocalHostSelf",
+		"if !excludeLocalHostSelf",
+		"noRemoteComputersEmptyState",
+	} {
+		if !strings.Contains(appleHostView, want) {
+			t.Errorf("HostConnectView.swift missing local-self exclusion guard %q", want)
+		}
+	}
+
+	remoteClientPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Core", "RemoteClient.swift")
+	remoteClientRaw, err := os.ReadFile(remoteClientPath)
+	if err != nil {
+		t.Fatalf("read RemoteClient.swift: %v", err)
+	}
+	if !strings.Contains(string(remoteClientRaw), "!(platformHasLocalHostDaemon && isLocalHostLoopback)") {
+		t.Errorf("RemoteClient.swift refreshMeshThumbnails must skip local host capture when running on local daemon loopback")
+	}
+
+	webHostsViewPath := filepath.Join(root, "web", "src", "components", "HostsView.tsx")
+	webHostsViewRaw, err := os.ReadFile(webHostsViewPath)
+	if err != nil {
+		t.Fatalf("read HostsView.tsx: %v", err)
+	}
+	webHostsView := string(webHostsViewRaw)
+	for _, want := range []string{
+		"isLocalHostLoopback",
+		"peers.filter((p) => !isSelfPeer(p))",
+	} {
+		if !strings.Contains(webHostsView, want) {
+			t.Errorf("HostsView.tsx missing local-self exclusion guard %q", want)
+		}
+	}
+}
