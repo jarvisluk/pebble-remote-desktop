@@ -94,4 +94,29 @@ class HostSettingsAndDiagnosticsTest {
         assertEquals(QualityPreset.Ultra, QualityPreset.fromWire("ultra"))
         assertEquals(QualityPreset.Auto, QualityPreset.fromWire(null))
     }
+
+    @Test
+    fun streamSettingsDefaultTo60FpsAndAudioEnabled() {
+        val remote = RemoteSettings()
+        assertEquals(60, remote.defaultFps)
+        assertTrue(remote.audioEnabled)
+
+        val local = LocalAppSettings()
+        assertEquals(60, local.defaultFps)
+        assertTrue(local.audioEnabled)
+
+        val decoded = json.decodeFromString<RemoteSettings>("{}")
+        assertEquals(60, decoded.defaultFps)
+        assertTrue(decoded.audioEnabled)
+    }
+
+    @Test
+    fun hostInfoIdentifiesMacOSHostsOnly() {
+        assertTrue(HostInfoResponse(os = "darwin").isMacOSHost)
+        assertTrue(HostInfoResponse(os = "macOS").isMacOSHost)
+        assertTrue(HostInfoResponse(os = "osx").isMacOSHost)
+        assertFalse(HostInfoResponse(os = "windows").isMacOSHost)
+        assertFalse(HostInfoResponse(os = "linux").isMacOSHost)
+        assertFalse(HostInfoResponse(os = "").isMacOSHost)
+    }
 }

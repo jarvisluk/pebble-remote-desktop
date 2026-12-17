@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
-import { apiJson, cleanPeerName, formatOSLabel } from '../lib/api';
+import { apiJson, cleanPeerName, formatOSLabel, hasMissingMacOSPermissions } from '../lib/api';
 import type { HostInfo, MeshInvite, MeshPeer, PermissionsSummary } from '../types/api';
 import {
   IconClose,
@@ -20,7 +20,7 @@ interface HostsViewProps {
   permissions: PermissionsSummary;
   peers: MeshPeer[];
   onRefresh: () => void;
-  onConnectPeer: (target: string, label: string) => void;
+  onConnectPeer: (target: string, label: string, os?: string) => void;
   onRequestPermissions: () => void;
   onToast: (title: string, body?: string, variant?: 'ok' | 'error' | 'info') => void;
 }
@@ -114,8 +114,7 @@ export function HostsView({
     }
   };
 
-  const isDarwin = (info?.os || '').toLowerCase() === 'darwin';
-  const missingPerm = isDarwin && (!permissions.screenRecording || !permissions.accessibility);
+  const missingPerm = hasMissingMacOSPermissions(info?.os, permissions);
 
   // Build unified peer list: always ensure current device is represented cleanly as a peer
   const hasSelfInPeers = peers.some((p) => p.isSelf);
@@ -257,7 +256,7 @@ export function HostsView({
                       type="button"
                       className="btn btn-sm btn-primary"
                       disabled={!isOnline}
-                      onClick={() => onConnectPeer(target, displayName)}
+                      onClick={() => onConnectPeer(target, displayName, peer.os)}
                     >
                       {t('connect')}
                     </button>

@@ -230,6 +230,9 @@ func (s *Server) shouldProxyDesktopToPebble(r *http.Request, target string, requ
 	if err != nil || snap == nil {
 		return true
 	}
+	if !snap.summary.Required {
+		return false
+	}
 	if requireAccessibility {
 		return !snap.summary.Accessibility || !snap.summary.ScreenRecording
 	}
@@ -600,6 +603,51 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	writeJPEGFrame(w, imgBytes)
 }
 
+type desktopPermissionsResponse struct {
+	*desktop.PermissionsResponse
+	Required bool `json:"required"`
+}
+
+type desktopPermissionRequestResponse struct {
+	*desktop.PermissionRequestResult
+	Platform    string `json:"platform,omitempty"`
+	Required    bool   `json:"required"`
+	NotRequired bool   `json:"notRequired,omitempty"`
+}
+
+func normalizePermissionsResponse(resp *desktop.PermissionsResponse, target string) desktopPermissionsResponse {
+	if resp == nil {
+		resp = &desktop.PermissionsResponse{
+			Platform: runtime.GOOS,
+			Items:    []desktop.PermissionItem{},
+		}
+	}
+	cp := cloneLocalPermissionsResponse(resp)
+	if strings.TrimSpace(cp.Platform) == "" {
+		cp.Platform = runtime.GOOS
+	} else {
+		cp.Platform = strings.ToLower(strings.TrimSpace(cp.Platform))
+	}
+	cp.Target = target
+	required := isDarwinPlatform(cp.Platform)
+	if !required {
+		for i := range cp.Items {
+			st := strings.ToLower(strings.TrimSpace(cp.Items[i].Status))
+			if st == "" || st == "unsupported" || st == "not_determined" {
+				cp.Items[i].Status = "not_required"
+			}
+			cp.Items[i].CanPrompt = false
+			cp.Items[i].CanOpenSettings = false
+			cp.Items[i].NeedsRestart = false
+		}
+		cp.NeedsRestart = false
+	}
+	return desktopPermissionsResponse{
+		PermissionsResponse: cp,
+		Required:            required,
+	}
+}
+
 func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request) {
 	target := strings.TrimSpace(r.URL.Query().Get("target"))
 	if target == "" {
@@ -616,21 +664,13 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 			writeError(w, pebbleDaemonErrorStatus(err), err.Error())
 			return
 		}
-		resp.Target = target
-		if resp.Items == nil {
-			resp.Items = []desktop.PermissionItem{}
-		}
-		writeJSON(w, http.StatusOK, resp)
+		writeJSON(w, http.StatusOK, normalizePermissionsResponse(resp, target))
 		return
 	}
 
 	if s.pebbleClient != nil {
 		if resp, err := s.pebbleClient.FetchDesktopPermissions(r.Context(), "local"); err == nil && resp != nil {
-			resp.Target = target
-			if resp.Items == nil {
-				resp.Items = []desktop.PermissionItem{}
-			}
-			writeJSON(w, http.StatusOK, resp)
+			writeJSON(w, http.StatusOK, normalizePermissionsResponse(resp, target))
 			return
 		}
 	}
@@ -640,17 +680,7 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if resp == nil {
-		resp = &desktop.PermissionsResponse{
-			Platform: runtime.GOOS,
-			Items:    []desktop.PermissionItem{},
-		}
-	}
-	resp.Target = target
-	if resp.Items == nil {
-		resp.Items = []desktop.PermissionItem{}
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, normalizePermissionsResponse(resp, target))
 }
 
 func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.Request) {
@@ -682,6 +712,13 @@ func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.R
 		target = "local"
 	}
 
+	// Snapshot cached local platform before invalidating so we avoid an extra
+	// inspectLocalPermissions call on macOS while still honoring mocked platforms in tests.
+	var cachedLocalResp *desktop.PermissionsResponse
+	if snap := s.localPermsCache.Load(); snap != nil && snap.resp != nil {
+		cachedLocalResp = cloneLocalPermissionsResponse(snap.resp)
+	}
+
 	// Immediately invalidate cached permissions & /api/info snapshots on permission request.
 	s.invalidatePermissionsCache()
 	defer s.invalidatePermissionsCache()
@@ -700,10 +737,57 @@ func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	localResp := cachedLocalResp
+	if localResp == nil && (!isDarwinPlatform(runtime.GOOS) || s.listPermissionsFn != nil) {
+		localResp, _ = s.inspectLocalPermissions(r.Context())
+	}
+	localPlatform := runtime.GOOS
+	if localResp != nil && strings.TrimSpace(localResp.Platform) != "" {
+		localPlatform = strings.ToLower(strings.TrimSpace(localResp.Platform))
+	}
+	if !isDarwinPlatform(localPlatform) {
+		norm := normalizePermissionsResponse(localResp, target)
+		var matched desktop.PermissionItem
+		found := strings.EqualFold(permID, "all")
+		for _, it := range norm.Items {
+			if strings.EqualFold(it.ID, permID) {
+				matched = it
+				found = true
+				break
+			}
+		}
+		if !found && len(norm.Items) > 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "unknown permission id " + strconv.Quote(permID),
+				"code":  "unknown_permission",
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, desktopPermissionRequestResponse{
+			PermissionRequestResult: &desktop.PermissionRequestResult{
+				OK:             true,
+				Prompted:       false,
+				OpenedSettings: false,
+				Reset:          false,
+				NeedsRestart:   false,
+				Item:           matched,
+				Items:          norm.Items,
+			},
+			Platform:    localPlatform,
+			Required:    false,
+			NotRequired: true,
+		})
+		return
+	}
+
 	if s.pebbleClient != nil {
 		res, err := s.pebbleClient.RequestDesktopPermission(r.Context(), "local", permID, body.OpenSettings, body.Reset)
 		if err == nil && res != nil {
-			writeJSON(w, http.StatusOK, res)
+			writeJSON(w, http.StatusOK, desktopPermissionRequestResponse{
+				PermissionRequestResult: res,
+				Platform:                localPlatform,
+				Required:                true,
+			})
 			return
 		}
 		if !errors.Is(err, bridge.ErrPebbleDaemonUnreachable) {
@@ -730,7 +814,11 @@ func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.R
 	if res.Items == nil {
 		res.Items = []desktop.PermissionItem{}
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, desktopPermissionRequestResponse{
+		PermissionRequestResult: res,
+		Platform:                localPlatform,
+		Required:                true,
+	})
 }
 
 func (s *Server) proxyDesktopFilesIfNeeded(w http.ResponseWriter, r *http.Request) bool {

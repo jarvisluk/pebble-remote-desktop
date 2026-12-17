@@ -139,8 +139,14 @@ type infoResponse struct {
 
 // PermissionsSummary reports OS privacy permissions needed for capture and input.
 type PermissionsSummary struct {
-	ScreenRecording bool `json:"screenRecording"`
-	Accessibility   bool `json:"accessibility"`
+	Platform        string `json:"platform,omitempty"`
+	Required        bool   `json:"required"`
+	ScreenRecording bool   `json:"screenRecording"`
+	Accessibility   bool   `json:"accessibility"`
+}
+
+func isDarwinPlatform(platform string) bool {
+	return strings.EqualFold(strings.TrimSpace(platform), "darwin")
 }
 
 // DisplayInfo describes a physical or virtual display available for streaming.
@@ -281,6 +287,12 @@ func New(cfg Config) *Server {
 		},
 		Permissions: func(ctx context.Context) v2.PermissionsState {
 			p := s.getPermissions(ctx)
+			if !p.Required {
+				return v2.PermissionsState{
+					ScreenRecording: "not_required",
+					Accessibility:   "not_required",
+				}
+			}
 			status := func(granted bool) string {
 				if granted {
 					return "granted"
@@ -528,15 +540,22 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
 	if s.permissionsFn != nil {
-		return s.permissionsFn(ctx)
+		out := s.permissionsFn(ctx)
+		if strings.TrimSpace(out.Platform) == "" {
+			out.Platform = runtime.GOOS
+			out.Required = isDarwinPlatform(out.Platform)
+		}
+		return out
 	}
 	var out PermissionsSummary
 	if resp, err := s.inspectLocalPermissions(ctx); err == nil && resp != nil {
 		out = permissionsSummaryFromResponse(resp)
+	} else {
+		out = permissionsSummaryFromResponse(nil)
 	}
-	// When linked to a local Pebble host-daemon, frames can be proxied through it
+	// When linked to a local Pebble host-daemon on macOS, frames can be proxied through it
 	// even if this standalone CLI binary lacks macOS TCC grants.
-	if s.pebbleClient != nil && (!out.ScreenRecording || !out.Accessibility) {
+	if s.pebbleClient != nil && out.Required && (!out.ScreenRecording || !out.Accessibility) {
 		if daemonResp, err := s.pebbleClient.FetchDesktopPermissions(ctx, "local"); err == nil && daemonResp != nil {
 			daemonPerms := permissionsSummaryFromResponse(daemonResp)
 			out.ScreenRecording = out.ScreenRecording || daemonPerms.ScreenRecording
@@ -547,12 +566,29 @@ func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
 }
 
 func permissionsSummaryFromResponse(resp *desktop.PermissionsResponse) PermissionsSummary {
-	var out PermissionsSummary
+	platform := runtime.GOOS
+	if resp != nil && strings.TrimSpace(resp.Platform) != "" {
+		platform = strings.ToLower(strings.TrimSpace(resp.Platform))
+	}
+	required := isDarwinPlatform(platform)
+	if !required {
+		return PermissionsSummary{
+			Platform:        platform,
+			Required:        false,
+			ScreenRecording: true,
+			Accessibility:   true,
+		}
+	}
+	out := PermissionsSummary{
+		Platform: platform,
+		Required: true,
+	}
 	if resp == nil {
 		return out
 	}
 	for _, it := range resp.Items {
-		granted := strings.EqualFold(strings.TrimSpace(it.Status), "granted")
+		status := strings.ToLower(strings.TrimSpace(it.Status))
+		granted := status == "granted" || status == "not_required"
 		switch it.ID {
 		case "screen_recording":
 			out.ScreenRecording = granted

@@ -2,9 +2,17 @@ export type NavRoute = 'hosts' | 'desktop' | 'vault' | 'settings';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type Locale = 'en' | 'zh-CN';
 
+export interface PermissionItem {
+  id: string;
+  status: 'granted' | 'denied' | 'unsupported' | 'not_required' | string;
+}
+
 export interface PermissionsSummary {
   screenRecording: boolean;
   accessibility: boolean;
+  required?: boolean;
+  platform?: string;
+  items?: PermissionItem[];
 }
 
 export interface DisplayInfo {

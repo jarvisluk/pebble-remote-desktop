@@ -205,7 +205,7 @@ struct SettingsView: View {
                 }
             }
 
-            if let info = client.hostInfo {
+            if let info = client.hostInfo, info.isMacOSHost {
                 hostPermissionRow(
                     title: "Screen Recording",
                     permissionKey: "screen_recording",

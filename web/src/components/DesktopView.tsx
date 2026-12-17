@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
-import { apiJson, buildWsUrl, getSessionToken } from '../lib/api';
+import { apiJson, buildWsUrl, getSessionToken, isMacOSPlatform } from '../lib/api';
 import {
   CODEC_JPEG,
   MSG_CODEC_CONFIG,
@@ -32,6 +32,7 @@ interface DesktopViewProps {
   t: (k: MessageKey) => string;
   target: string;
   targetLabel: string;
+  targetOs?: string;
   displays: DisplayInfo[];
   capabilities: HostCapabilities | null;
   settings: HostSettings | null;
@@ -45,6 +46,7 @@ export function DesktopView({
   t,
   target,
   targetLabel,
+  targetOs,
   displays,
   capabilities,
   settings,
@@ -68,8 +70,10 @@ export function DesktopView({
     const primary = displays.find((d) => d.primary) || displays[0];
     return primary?.id || '';
   });
-  const [fps, setFps] = useState<number>(settings?.defaultFps || 30);
+  const [fps, setFps] = useState<number>(settings?.defaultFps || 60);
   const [preset, setPreset] = useState<string>(settings?.defaultPreset || 'auto');
+  const userOverrodeFpsRef = useRef(false);
+  const userOverrodePresetRef = useRef(false);
   const [activeCodec, setActiveCodec] = useState<PreferredCodec>('h264');
   const [forcedJpeg, setForcedJpeg] = useState(false);
   const [status, setStatus] = useState<StreamStatus>('connecting');
@@ -102,6 +106,16 @@ export function DesktopView({
       setSelectedDisplay(primary.id);
     }
   }, [displays, selectedDisplay]);
+
+  useEffect(() => {
+    if (!settings) return;
+    if (!userOverrodeFpsRef.current && settings.defaultFps) {
+      setFps(settings.defaultFps);
+    }
+    if (!userOverrodePresetRef.current && settings.defaultPreset) {
+      setPreset(settings.defaultPreset);
+    }
+  }, [settings]);
 
   const drawSourceToCanvas = useCallback((source: CanvasImageSource, width: number, height: number) => {
     const canvas = canvasRef.current;
@@ -656,7 +670,10 @@ export function DesktopView({
           className="stage-select"
           aria-label={t('deskQuality')}
           value={preset}
-          onChange={(e) => setPreset(e.target.value)}
+          onChange={(e) => {
+            userOverrodePresetRef.current = true;
+            setPreset(e.target.value);
+          }}
         >
           <option value="auto">Auto</option>
           <option value="low">Low</option>
@@ -669,7 +686,10 @@ export function DesktopView({
           className="stage-select"
           aria-label={t('deskFps')}
           value={fps}
-          onChange={(e) => setFps(Number(e.target.value))}
+          onChange={(e) => {
+            userOverrodeFpsRef.current = true;
+            setFps(Number(e.target.value));
+          }}
         >
           <option value={15}>15 fps</option>
           <option value={30}>30 fps</option>
@@ -743,15 +763,31 @@ export function DesktopView({
             <button type="button" className="btn btn-sm" onClick={() => sendShortcut('Tab')}>
               Tab
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => sendShortcut('c', { meta: true })}>
-              Cmd+C
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => sendShortcut('v', { meta: true })}>
-              Cmd+V
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => sendShortcut('Space', { meta: true })}>
-              Spotlight
-            </button>
+            {isMacOSPlatform(targetOs) ? (
+              <>
+                <button type="button" className="btn btn-sm" onClick={() => sendShortcut('c', { meta: true })}>
+                  Cmd+C
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => sendShortcut('v', { meta: true })}>
+                  Cmd+V
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => sendShortcut('Space', { meta: true })}>
+                  Spotlight
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="btn btn-sm" onClick={() => sendShortcut('c', { ctrl: true })}>
+                  Ctrl+C
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => sendShortcut('v', { ctrl: true })}>
+                  Ctrl+V
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => sendShortcut('Tab', { alt: true })}>
+                  Alt+Tab
+                </button>
+              </>
+            )}
             <button type="button" className="btn btn-sm" onClick={() => sendControl({ type: 'lock_screen' })}>
               Lock
             </button>

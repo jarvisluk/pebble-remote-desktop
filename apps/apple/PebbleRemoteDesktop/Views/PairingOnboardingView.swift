@@ -325,7 +325,7 @@ struct PairingOnboardingView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
                     )
-                Text("Match this code and approve with Touch ID or password on your computer.")
+                Text("Match this code and approve on your computer.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

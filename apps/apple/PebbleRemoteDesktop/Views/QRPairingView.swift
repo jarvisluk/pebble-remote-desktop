@@ -519,7 +519,7 @@ struct PebbleQRScannerSheet: View {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
                         )
-                    Text("Match this code and approve with Touch ID or password on your computer.")
+                    Text("Match this code and approve on your computer.")
                         .font(PebbleTheme.captionFont())
                         .foregroundStyle(PebbleTheme.textSecondary)
                         .multilineTextAlignment(.center)

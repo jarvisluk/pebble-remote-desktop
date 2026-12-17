@@ -152,7 +152,7 @@ private struct DiagnosticsContentView: View {
             }
 
             // MARK: - Host Permissions
-            if let info = client.hostInfo {
+            if let info = client.hostInfo, info.isMacOSHost {
                 Section("Host Permissions") {
                     permissionRow("Screen Recording", granted: info.permissions.screenRecording)
                     permissionRow("Accessibility", granted: info.permissions.accessibility)
@@ -268,7 +268,7 @@ private struct DiagnosticsContentView: View {
             ])
         }
 
-        if let info = client.hostInfo {
+        if let info = client.hostInfo, info.isMacOSHost {
             lines.append(contentsOf: [
                 "",
                 "[Host Permissions]",

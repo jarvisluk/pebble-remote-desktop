@@ -39,8 +39,8 @@ type HostSettingsPatch struct {
 func defaultHostSettings() HostSettings {
 	return HostSettings{
 		DefaultPreset:            "auto",
-		DefaultFPS:               30,
-		AudioEnabled:             false,
+		DefaultFPS:               60,
+		AudioEnabled:             true,
 		CurtainEnabled:           false,
 		AllowPeerView:            true,
 		AllowPeerControl:         true,
