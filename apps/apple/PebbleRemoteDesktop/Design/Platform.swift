@@ -1026,8 +1026,11 @@ private final class PebbleMacDesktopWindowFitView: NSView {
     private var savedState: SavedWindowState?
     private var lastAppliedResolution: (Int, Int)?
     private var currentResolution: (Int, Int) = (0, 0)
+    private var willEnterFullScreenObserver: NSObjectProtocol?
     private var enterFullScreenObserver: NSObjectProtocol?
+    private var willExitFullScreenObserver: NSObjectProtocol?
     private var exitFullScreenObserver: NSObjectProtocol?
+    private var isTransitioningFullScreen = false
     private var didRestore = false
     var onFullScreenChanged: ((Bool) -> Void)?
 
@@ -1046,9 +1049,14 @@ private final class PebbleMacDesktopWindowFitView: NSView {
     }
 
     func update(videoWidth: Int, videoHeight: Int) {
+        let resolutionChanged = currentResolution.0 != videoWidth || currentResolution.1 != videoHeight
         currentResolution = (videoWidth, videoHeight)
         guard let window else { return }
-        attach(to: window)
+        let needsAttach = managedWindow !== window
+        if needsAttach {
+            attach(to: window)
+        }
+        guard needsAttach || resolutionChanged else { return }
         applyChromeAndAspect(videoWidth: videoWidth, videoHeight: videoHeight)
     }
 
@@ -1057,6 +1065,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         restoreWindowIfNeeded()
         removeObservers()
         didRestore = false
+        isTransitioningFullScreen = false
         managedWindow = window
         savedState = SavedWindowState(
             frame: window.frame,
@@ -1068,14 +1077,34 @@ private final class PebbleMacDesktopWindowFitView: NSView {
             hadFullSizeContentView: window.styleMask.contains(.fullSizeContentView)
         )
 
+        willEnterFullScreenObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willEnterFullScreenNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, let win = self.managedWindow else { return }
+            self.isTransitioningFullScreen = true
+            win.contentAspectRatio = .zero
+            win.contentMinSize = self.savedState?.contentMinSize ?? NSSize(width: 420, height: 280)
+        }
+
         enterFullScreenObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didEnterFullScreenNotification,
             object: window,
             queue: .main
         ) { [weak self] _ in
-            guard let self, let win = self.managedWindow else { return }
-            self.applyImmersiveChrome(to: win)
+            guard let self, self.managedWindow != nil else { return }
+            self.isTransitioningFullScreen = false
             self.onFullScreenChanged?(true)
+        }
+
+        willExitFullScreenObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willExitFullScreenNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.managedWindow != nil else { return }
+            self.isTransitioningFullScreen = true
         }
 
         exitFullScreenObserver = NotificationCenter.default.addObserver(
@@ -1084,9 +1113,10 @@ private final class PebbleMacDesktopWindowFitView: NSView {
             queue: .main
         ) { [weak self] _ in
             guard let self, let win = self.managedWindow else { return }
+            self.isTransitioningFullScreen = false
+            self.lastAppliedResolution = nil
             self.applyImmersiveChrome(to: win)
             self.onFullScreenChanged?(false)
-            self.lastAppliedResolution = nil
             self.applyAspectFit(
                 to: win,
                 videoWidth: self.currentResolution.0,
@@ -1102,9 +1132,17 @@ private final class PebbleMacDesktopWindowFitView: NSView {
     }
 
     private func removeObservers() {
+        if let willEnterFullScreenObserver {
+            NotificationCenter.default.removeObserver(willEnterFullScreenObserver)
+            self.willEnterFullScreenObserver = nil
+        }
         if let enterFullScreenObserver {
             NotificationCenter.default.removeObserver(enterFullScreenObserver)
             self.enterFullScreenObserver = nil
+        }
+        if let willExitFullScreenObserver {
+            NotificationCenter.default.removeObserver(willExitFullScreenObserver)
+            self.willExitFullScreenObserver = nil
         }
         if let exitFullScreenObserver {
             NotificationCenter.default.removeObserver(exitFullScreenObserver)
@@ -1113,15 +1151,17 @@ private final class PebbleMacDesktopWindowFitView: NSView {
     }
 
     private func applyChromeAndAspect(videoWidth: Int, videoHeight: Int) {
-        guard let window = managedWindow else { return }
+        guard let window = managedWindow, !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window, self.managedWindow === window, !self.didRestore else { return }
+            guard !self.isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
             self.applyImmersiveChrome(to: window)
             self.applyAspectFit(to: window, videoWidth: videoWidth, videoHeight: videoHeight, animate: true)
         }
     }
 
     private func applyImmersiveChrome(to window: NSWindow) {
+        guard !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
         if window.toolbar?.isVisible == true {
             window.toolbar?.isVisible = false
         }
@@ -1137,6 +1177,8 @@ private final class PebbleMacDesktopWindowFitView: NSView {
     }
 
     private func applyAspectFit(to window: NSWindow, videoWidth: Int, videoHeight: Int, animate: Bool) {
+        // Do not attempt to resize a native fullscreen Space window or mid-transition; re-apply on exit.
+        guard !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
         guard videoWidth > 0, videoHeight > 0 else { return }
         if let last = lastAppliedResolution, last.0 == videoWidth && last.1 == videoHeight {
             return
@@ -1144,9 +1186,6 @@ private final class PebbleMacDesktopWindowFitView: NSView {
 
         let rawAspect = CGFloat(videoWidth) / CGFloat(videoHeight)
         guard rawAspect.isFinite, rawAspect >= 0.25, rawAspect <= 6.0 else { return }
-
-        // Do not attempt to resize a native fullscreen Space window; re-apply on exit.
-        guard !window.styleMask.contains(.fullScreen) else { return }
 
         lastAppliedResolution = (videoWidth, videoHeight)
 
@@ -1202,6 +1241,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
     func restoreWindowIfNeeded() {
         guard !didRestore, let window = managedWindow, let saved = savedState else { return }
         didRestore = true
+        isTransitioningFullScreen = false
         removeObservers()
         managedWindow = nil
         savedState = nil
