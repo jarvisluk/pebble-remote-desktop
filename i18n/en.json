@@ -1,7 +1,7 @@
 {
   "shared": {
     "app_name": "Pebble Remote Desktop",
-    "nav_hosts": "Hosts",
+    "nav_hosts": "Devices",
     "nav_vault": "Vault",
     "nav_pairing": "Pairing",
     "nav_settings": "Settings",
@@ -26,11 +26,11 @@
     "status_connected": "Connected",
     "status_reconnecting": "Reconnecting",
     "status_paused": "Paused",
-    "hosts_title": "Hosts",
+    "hosts_title": "Devices",
     "hosts_search_placeholder": "Search devices",
     "hosts_empty_title": "No devices yet",
     "hosts_empty_subtitle": "Pair a computer or discover devices on your local network.",
-    "hosts_add_host": "Add Host",
+    "hosts_add_host": "Add Device",
     "hosts_local_device": "Current Device",
     "hosts_open_desktop": "Open Remote Desktop",
     "hosts_last_seen": "Last seen",

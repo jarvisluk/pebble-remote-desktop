@@ -1,7 +1,7 @@
 {
   "shared": {
     "app_name": "Pebble Remote Desktop",
-    "nav_hosts": "主机",
+    "nav_hosts": "设备",
     "nav_vault": "密码库",
     "nav_pairing": "配对",
     "nav_settings": "设置",
@@ -26,11 +26,11 @@
     "status_connected": "已连接",
     "status_reconnecting": "重连中",
     "status_paused": "已暂停",
-    "hosts_title": "主机",
+    "hosts_title": "设备",
     "hosts_search_placeholder": "搜索设备",
     "hosts_empty_title": "暂无设备",
     "hosts_empty_subtitle": "配对一台电脑或在局域网中发现可用设备。",
-    "hosts_add_host": "添加主机",
+    "hosts_add_host": "添加设备",
     "hosts_local_device": "当前设备",
     "hosts_open_desktop": "打开远程桌面",
     "hosts_last_seen": "最近在线",

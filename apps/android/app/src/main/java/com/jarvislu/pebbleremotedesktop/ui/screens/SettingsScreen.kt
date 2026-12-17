@@ -94,6 +94,7 @@ fun SettingsScreen(
     val lanError by state.lanDiscovery.error.collectAsState()
 
     var showAddHostDialog by remember { mutableStateOf(false) }
+    var showAdvancedConnection by remember { mutableStateOf(false) }
     var pendingDeleteHost by remember { mutableStateOf<SavedHost?>(null) }
     var pendingRevokePeer by remember { mutableStateOf<MeshPeer?>(null) }
     var showLeaveNetworkDialog by remember { mutableStateOf(false) }
@@ -162,121 +163,13 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // =================================================================
-            // Group 1: Host & Connection
+            // Group 1: System Permissions (macOS Host TCC only)
             // =================================================================
-            item(key = "group-host") {
-                SettingsSectionHeader(
-                    title = "Host & Connection",
-                    actionLabel = "Add Host",
-                    onAction = { showAddHostDialog = true },
-                )
-                SettingsCard {
-                    if (state.savedHosts.isEmpty()) {
-                        ListItem(
-                            headlineContent = { Text("No saved hosts") },
-                            supportingContent = {
-                                Text("Add a host endpoint manually, scan a QR code, or discover hosts on your LAN.")
-                            },
-                            leadingContent = {
-                                PebbleIcon(
-                                    iconRes = PebbleIcons.Computer,
-                                    contentDescription = null,
-                                    tint = cs.onSurfaceVariant,
-                                )
-                            },
-                            trailingContent = {
-                                FilledTonalButton(onClick = { showAddHostDialog = true }) {
-                                    Text("Add")
-                                }
-                            },
-                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
-                        )
-                    } else {
-                        val activeNorm = normalizeMeshHostUrl(state.hostUrl).lowercase()
-                        state.savedHosts.forEachIndexed { idx, host ->
-                            if (idx > 0) HorizontalDivider(color = cs.outlineVariant)
-                            val isActive = normalizeMeshHostUrl(host.url).lowercase() == activeNorm
-                            var hostMenuOpen by remember(host.id) { mutableStateOf(false) }
-
-                            ListItem(
-                                modifier = Modifier.clickable { state.selectSavedHost(host) },
-                                headlineContent = {
-                                    Text(
-                                        text = host.name.ifBlank { hostDisplayLabel(host.url) },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                },
-                                supportingContent = {
-                                    Text(
-                                        text = host.url,
-                                        fontFamily = MonoFont,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                leadingContent = {
-                                    PebbleIcon(
-                                        iconRes = if (isActive) PebbleIcons.CheckCircle else PebbleIcons.Computer,
-                                        contentDescription = null,
-                                        tint = if (isActive) cs.primary else cs.onSurfaceVariant,
-                                    )
-                                },
-                                trailingContent = {
-                                    Box {
-                                        IconButton(onClick = { hostMenuOpen = true }) {
-                                            PebbleIcon(
-                                                iconRes = PebbleIcons.MoreVert,
-                                                contentDescription = "Host options",
-                                                tint = cs.onSurfaceVariant,
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = hostMenuOpen,
-                                            onDismissRequest = { hostMenuOpen = false },
-                                        ) {
-                                            if (!isActive) {
-                                                DropdownMenuItem(
-                                                    text = { Text("Connect") },
-                                                    onClick = {
-                                                        hostMenuOpen = false
-                                                        state.selectSavedHost(host)
-                                                    },
-                                                )
-                                            }
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = "Remove Host",
-                                                        color = cs.error,
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    PebbleIcon(
-                                                        iconRes = PebbleIcons.DeleteOutline,
-                                                        contentDescription = null,
-                                                        tint = cs.error,
-                                                        size = 18.dp,
-                                                    )
-                                                },
-                                                onClick = {
-                                                    hostMenuOpen = false
-                                                    pendingDeleteHost = host
-                                                },
-                                            )
-                                        }
-                                    }
-                                },
-                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
-                            )
-                        }
-                    }
-
-                    // Host Permissions (macOS TCC only)
-                    val currentHost = state.hostInfo
-                    if (currentHost != null && currentHost.isMacOSHost) {
-                        HorizontalDivider(color = cs.outlineVariant)
+            val currentHost = state.hostInfo
+            if (currentHost != null && currentHost.isMacOSHost) {
+                item(key = "group-permissions") {
+                    SettingsSectionHeader(title = "System Permissions")
+                    SettingsCard {
                         HostPermissionListItem(
                             title = "Screen Recording",
                             subtitle = "Required for remote desktop capture",
@@ -289,70 +182,6 @@ fun SettingsScreen(
                             subtitle = "Required for HID control & Smart Autofill",
                             granted = currentHost.permissions.accessibility,
                             onRequest = { state.requestHostPermission("accessibility") },
-                        )
-                    }
-
-                    HorizontalDivider(color = cs.outlineVariant)
-
-                    // LAN mDNS Discovery
-                    ListItem(
-                        headlineContent = { Text("LAN Discovery (mDNS)") },
-                        supportingContent = {
-                            Text(
-                                text = when {
-                                    lanError != null -> lanError!!
-                                    isScanningLan -> "Scanning local network for Pebble hosts…"
-                                    discoveredLanHosts.isNotEmpty() -> "${discoveredLanHosts.size} host(s) found on local network"
-                                    else -> "Find nearby Pebble hosts without typing IP addresses"
-                                },
-                            )
-                        },
-                        leadingContent = {
-                            PebbleIcon(
-                                iconRes = PebbleIcons.Search,
-                                contentDescription = null,
-                                tint = cs.primary,
-                            )
-                        },
-                        trailingContent = {
-                            FilledTonalButton(
-                                onClick = {
-                                    if (isScanningLan) state.lanDiscovery.stopScan() else state.lanDiscovery.startScan()
-                                },
-                            ) {
-                                Text(if (isScanningLan) "Stop" else "Scan")
-                            }
-                        },
-                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
-                    )
-
-                    discoveredLanHosts.forEach { found ->
-                        HorizontalDivider(color = cs.outlineVariant)
-                        ListItem(
-                            modifier = Modifier.clickable {
-                                state.addAndSelectHost(found.displayName, found.url)
-                                state.lanDiscovery.stopScan()
-                            },
-                            headlineContent = { Text(found.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text(found.url, fontFamily = MonoFont) },
-                            leadingContent = {
-                                PebbleIcon(
-                                    iconRes = PebbleIcons.Hub,
-                                    contentDescription = null,
-                                    tint = p.sageInk,
-                                )
-                            },
-                            trailingContent = {
-                                TextButton(
-                                    onClick = {
-                                        state.addAndSelectHost(found.displayName, found.url)
-                                        state.lanDiscovery.stopScan()
-                                    },
-                                ) {
-                                    Text("Connect")
-                                }
-                            },
-                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
                         )
                     }
                 }
@@ -677,11 +506,224 @@ fun SettingsScreen(
             }
 
             // =================================================================
-            // Group 6: Network & Membership (Danger Action + Two-Step AlertDialog)
+            // Group 6: Network & Membership (Advanced Connection + Leave Network)
             // =================================================================
             item(key = "group-network-membership") {
                 SettingsSectionHeader(title = "Network & Membership")
                 SettingsCard {
+                    ListItem(
+                        modifier = Modifier.clickable { showAdvancedConnection = !showAdvancedConnection },
+                        headlineContent = { Text("Advanced Connection") },
+                        supportingContent = {
+                            Text(
+                                if (state.savedHosts.isEmpty()) {
+                                    "Manual host endpoints and LAN discovery"
+                                } else {
+                                    "${state.savedHosts.size} saved endpoint(s) · LAN discovery"
+                                },
+                            )
+                        },
+                        leadingContent = {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.Public,
+                                contentDescription = null,
+                                tint = cs.onSurfaceVariant,
+                            )
+                        },
+                        trailingContent = {
+                            PebbleIcon(
+                                iconRes = if (showAdvancedConnection) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore,
+                                contentDescription = if (showAdvancedConnection) "Collapse" else "Expand",
+                                tint = cs.onSurfaceVariant,
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+
+                    if (showAdvancedConnection) {
+                        HorizontalDivider(color = cs.outlineVariant)
+                        if (state.savedHosts.isEmpty()) {
+                            ListItem(
+                                headlineContent = { Text("No saved hosts") },
+                                supportingContent = {
+                                    Text("Add a host endpoint manually, scan a QR code, or discover hosts on your LAN.")
+                                },
+                                leadingContent = {
+                                    PebbleIcon(
+                                        iconRes = PebbleIcons.Computer,
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                            )
+                        } else {
+                            val activeNorm = normalizeMeshHostUrl(state.hostUrl).lowercase()
+                            state.savedHosts.forEachIndexed { idx, host ->
+                                if (idx > 0) HorizontalDivider(color = cs.outlineVariant)
+                                val isActive = normalizeMeshHostUrl(host.url).lowercase() == activeNorm
+                                var hostMenuOpen by remember(host.id) { mutableStateOf(false) }
+
+                                ListItem(
+                                    modifier = Modifier.clickable { state.selectSavedHost(host) },
+                                    headlineContent = {
+                                        Text(
+                                            text = host.name.ifBlank { hostDisplayLabel(host.url) },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    supportingContent = {
+                                        Text(
+                                            text = host.url,
+                                            fontFamily = MonoFont,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    leadingContent = {
+                                        PebbleIcon(
+                                            iconRes = if (isActive) PebbleIcons.CheckCircle else PebbleIcons.Computer,
+                                            contentDescription = null,
+                                            tint = if (isActive) cs.primary else cs.onSurfaceVariant,
+                                        )
+                                    },
+                                    trailingContent = {
+                                        Box {
+                                            IconButton(onClick = { hostMenuOpen = true }) {
+                                                PebbleIcon(
+                                                    iconRes = PebbleIcons.MoreVert,
+                                                    contentDescription = "Host options",
+                                                    tint = cs.onSurfaceVariant,
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = hostMenuOpen,
+                                                onDismissRequest = { hostMenuOpen = false },
+                                            ) {
+                                                if (!isActive) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Connect") },
+                                                        onClick = {
+                                                            hostMenuOpen = false
+                                                            state.selectSavedHost(host)
+                                                        },
+                                                    )
+                                                }
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = "Remove Host",
+                                                            color = cs.error,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        PebbleIcon(
+                                                            iconRes = PebbleIcons.DeleteOutline,
+                                                            contentDescription = null,
+                                                            tint = cs.error,
+                                                            size = 18.dp,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        hostMenuOpen = false
+                                                        pendingDeleteHost = host
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = cs.outlineVariant)
+                        ListItem(
+                            modifier = Modifier.clickable { showAddHostDialog = true },
+                            headlineContent = {
+                                Text(
+                                    text = "Add Host",
+                                    color = cs.primary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            },
+                            leadingContent = {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.Add,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                        )
+
+                        HorizontalDivider(color = cs.outlineVariant)
+                        ListItem(
+                            headlineContent = { Text("LAN Discovery (mDNS)") },
+                            supportingContent = {
+                                Text(
+                                    text = when {
+                                        lanError != null -> lanError!!
+                                        isScanningLan -> "Scanning local network for Pebble hosts…"
+                                        discoveredLanHosts.isNotEmpty() -> "${discoveredLanHosts.size} host(s) found on local network"
+                                        else -> "Find nearby Pebble hosts without typing IP addresses"
+                                    },
+                                )
+                            },
+                            leadingContent = {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.Search,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                )
+                            },
+                            trailingContent = {
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (isScanningLan) state.lanDiscovery.stopScan() else state.lanDiscovery.startScan()
+                                    },
+                                ) {
+                                    Text(if (isScanningLan) "Stop" else "Scan")
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                        )
+
+                        discoveredLanHosts.forEach { found ->
+                            HorizontalDivider(color = cs.outlineVariant)
+                            ListItem(
+                                modifier = Modifier.clickable {
+                                    state.addAndSelectHost(found.displayName, found.url)
+                                    state.lanDiscovery.stopScan()
+                                },
+                                headlineContent = { Text(found.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = { Text(found.url, fontFamily = MonoFont) },
+                                leadingContent = {
+                                    PebbleIcon(
+                                        iconRes = PebbleIcons.Hub,
+                                        contentDescription = null,
+                                        tint = p.sageInk,
+                                    )
+                                },
+                                trailingContent = {
+                                    TextButton(
+                                        onClick = {
+                                            state.addAndSelectHost(found.displayName, found.url)
+                                            state.lanDiscovery.stopScan()
+                                        },
+                                    ) {
+                                        Text("Connect")
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant)
+
                     ListItem(
                         headlineContent = {
                             Text(
