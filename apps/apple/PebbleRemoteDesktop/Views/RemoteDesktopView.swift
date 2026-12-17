@@ -55,6 +55,10 @@ private struct RemoteDesktopStageContent: View {
     @State private var stageResolution: StageResolution
     @State private var showKeyboardBar = ProcessInfo.processInfo.arguments.contains("--show-keybar")
     @State private var isControlsCollapsed = false
+    @State private var isWindowFullScreen = false
+    @State private var isFullScreenChromeHidden = false
+    @State private var isHoveringChrome = false
+    @State private var fullScreenAutoHideTask: Task<Void, Never>? = nil
     @State private var showDiagnosticsSheet = false
 
     private let hudInk = Color(hex: "#f3f1ee")
@@ -110,12 +114,58 @@ private struct RemoteDesktopStageContent: View {
     }
 
     private func handleExit() {
+        fullScreenAutoHideTask?.cancel()
+        fullScreenAutoHideTask = nil
         // Close any presented child sheet first so fullScreenCover dismissal is never blocked.
         showDiagnosticsSheet = false
         if let onExitSession {
             onExitSession()
         } else {
             dismiss()
+        }
+    }
+
+    private func handleWindowFullScreenChanged(_ fullScreen: Bool) {
+        isWindowFullScreen = fullScreen
+        fullScreenAutoHideTask?.cancel()
+        fullScreenAutoHideTask = nil
+        if fullScreen {
+            if isStageActive && !showKeyboardBar {
+                isFullScreenChromeHidden = true
+                isControlsCollapsed = true
+            }
+        } else {
+            isFullScreenChromeHidden = false
+            isControlsCollapsed = false
+        }
+    }
+
+    private func revealFullScreenChrome() {
+        guard isWindowFullScreen else { return }
+        fullScreenAutoHideTask?.cancel()
+        fullScreenAutoHideTask = nil
+        isFullScreenChromeHidden = false
+        isControlsCollapsed = false
+        scheduleFullScreenAutoHide()
+    }
+
+    private func scheduleFullScreenAutoHide(delaySeconds: Double = 2.0) {
+        fullScreenAutoHideTask?.cancel()
+        guard isWindowFullScreen, isStageActive, !isHoveringChrome, !showKeyboardBar, !showDiagnosticsSheet else {
+            return
+        }
+        fullScreenAutoHideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            guard !Task.isCancelled,
+                  isWindowFullScreen,
+                  isStageActive,
+                  !isHoveringChrome,
+                  !showKeyboardBar,
+                  !showDiagnosticsSheet else {
+                return
+            }
+            isFullScreenChromeHidden = true
+            isControlsCollapsed = true
         }
     }
 
@@ -153,6 +203,33 @@ private struct RemoteDesktopStageContent: View {
                     session.resetZoom()
                 },
                 isControlsCollapsed: $isControlsCollapsed,
+                isFullScreenChromeHidden: isWindowFullScreen && isStageActive && isFullScreenChromeHidden,
+                onHoverTopEdge: { hovering in
+                    if hovering {
+                        revealFullScreenChrome()
+                    }
+                },
+                onHoverChrome: { hovering in
+                    isHoveringChrome = hovering
+                    if hovering {
+                        fullScreenAutoHideTask?.cancel()
+                        fullScreenAutoHideTask = nil
+                    } else if isWindowFullScreen {
+                        scheduleFullScreenAutoHide()
+                    }
+                },
+                onCollapseTap: {
+                    if isWindowFullScreen && isStageActive {
+                        fullScreenAutoHideTask?.cancel()
+                        fullScreenAutoHideTask = nil
+                        isFullScreenChromeHidden = true
+                        isControlsCollapsed = true
+                    } else {
+                        PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
+                            isControlsCollapsed.toggle()
+                        }
+                    }
+                },
                 accentColor: stageAccent,
                 inkColor: hudInk,
                 topLeading: { isCompact in
@@ -163,7 +240,7 @@ private struct RemoteDesktopStageContent: View {
                             action: handleExit
                         )
                     } else {
-                        Color.clear.frame(width: 44, height: 44)
+                        Color.clear.frame(width: platformStageControlSize, height: platformStageControlSize)
                     }
                 },
                 topCenter: { isCompact in
@@ -207,7 +284,26 @@ private struct RemoteDesktopStageContent: View {
             )
         }
         .pebbleHideSystemOverlays()
-        .pebbleDesktopWindowFit(videoWidth: stageResolution.width, videoHeight: stageResolution.height)
+        .pebbleDesktopWindowFit(
+            videoWidth: stageResolution.width,
+            videoHeight: stageResolution.height,
+            onFullScreenChanged: handleWindowFullScreenChanged
+        )
+        .onChange(of: isStageActive) { _, active in
+            if !active {
+                fullScreenAutoHideTask?.cancel()
+                fullScreenAutoHideTask = nil
+                isFullScreenChromeHidden = false
+                isControlsCollapsed = false
+            } else if isWindowFullScreen && !showKeyboardBar {
+                isFullScreenChromeHidden = true
+                isControlsCollapsed = true
+            }
+        }
+        .onDisappear {
+            fullScreenAutoHideTask?.cancel()
+            fullScreenAutoHideTask = nil
+        }
         .onReceive(session.$state.map(Self.stageActive(for:)).removeDuplicates()) { active in
             isStageActive = active
         }
@@ -322,21 +418,21 @@ private struct StageExitButton: View {
         Button(action: action) {
             if isCompact {
                 Image(systemName: "chevron.left")
-                    .font(.callout.weight(.semibold))
+                    .font(AppFont.font(.secondary, weight: .semibold))
                     .foregroundStyle(hudInk)
-                    .frame(width: 44, height: 44)
+                    .frame(width: platformStageControlSize, height: platformStageControlSize)
                     .pebbleStageGlassCircle()
                     .contentShape(Circle())
             } else {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
-                        .font(.footnote.weight(.semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                     Text("Computers")
                         .font(PebbleTheme.captionFont(.semibold))
                 }
                 .foregroundStyle(hudInk)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
+                .padding(.horizontal, 10)
+                .frame(height: platformStageControlSize)
                 .pebbleStageGlassCapsule()
                 .contentShape(Capsule())
             }
@@ -389,10 +485,10 @@ private struct StageTelemetryPillButton: View {
 
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Circle()
                     .fill(isConnected ? PebbleTheme.success : PebbleTheme.warning)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 6, height: 6)
                 Text(hostName)
                     .font(PebbleTheme.captionFont(.semibold))
                     .foregroundStyle(hudInk)
@@ -408,12 +504,12 @@ private struct StageTelemetryPillButton: View {
                 }
                 if viewOnly {
                     Image(systemName: "eye")
-                        .font(.caption2.weight(.semibold))
+                        .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(PebbleTheme.warning)
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
+            .padding(.horizontal, 10)
+            .frame(height: platformStageControlSize)
             .pebbleStageGlassCapsule()
             .contentShape(Capsule())
         }
@@ -499,7 +595,7 @@ private struct StageBottomControls: View {
                     accentColor: stageAccent,
                     inkColor: hudInk
                 )
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(width: platformStageControlSize, height: platformStageControlSize)
                 .contentShape(Circle())
             }
             .buttonStyle(PebblePressButtonStyle())
@@ -515,7 +611,7 @@ private struct StageBottomControls: View {
                     accentColor: stageAccent,
                     inkColor: hudInk
                 )
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(width: platformStageControlSize, height: platformStageControlSize)
                 .contentShape(Circle())
             }
             .buttonStyle(PebblePressButtonStyle())
@@ -533,7 +629,7 @@ private struct StageBottomControls: View {
                     accentColor: stageAccent,
                     inkColor: hudInk
                 )
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(width: platformStageControlSize, height: platformStageControlSize)
                 .contentShape(Circle())
             }
             .buttonStyle(PebblePressButtonStyle())
@@ -546,23 +642,23 @@ private struct StageBottomControls: View {
             Button(action: onOpenAutofill) {
                 if isCompact {
                     Image(systemName: "lock.shield.fill")
-                        .font(.callout.weight(.semibold))
+                        .font(AppFont.font(.secondary, weight: .semibold))
                         .foregroundStyle(Color(hex: "#111110"))
-                        .frame(width: 44, height: 44)
+                        .frame(width: platformStageControlSize, height: platformStageControlSize)
                         .background(stageAccent, in: Circle())
                         .contentShape(Circle())
                 } else {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "lock.shield.fill")
-                            .font(.caption.weight(.bold))
+                            .font(AppFont.font(.caption, weight: .bold))
                         Text("Autofill")
                             .font(PebbleTheme.captionFont(.bold))
                             .lineLimit(1)
                     }
                     .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(Color(hex: "#111110"))
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
+                    .padding(.horizontal, 10)
+                    .frame(height: max(24, platformStageControlSize - 2))
                     .background(stageAccent, in: Capsule())
                     .contentShape(Capsule())
                 }
@@ -684,9 +780,10 @@ private struct StageBottomControls: View {
                 accentColor: stageAccent,
                 inkColor: hudInk
             )
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(width: platformStageControlSize, height: platformStageControlSize)
             .contentShape(Circle())
         }
+        .pebbleStageBorderlessMenu()
         .accessibilityLabel("More Session Controls")
     }
 }
