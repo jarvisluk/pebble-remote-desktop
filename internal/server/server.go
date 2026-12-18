@@ -346,6 +346,9 @@ type Server struct {
 	meshMigrator           *upgrade.Migrator
 	peerCardStore          *upgrade.PeerCardStore
 	meshUpgradeInitErr     error
+	meshLocalCardCache     upgrade.LocalCardCache
+	meshLocalPeerID        atomic.Pointer[string]
+	meshUpgradeStatusCache atomic.Pointer[cachedMeshUpgradeStatusPayload]
 	settings               *settingsStore
 	events                 *eventBroker
 	diagLogs               *diaglog.Store

@@ -76,4 +76,43 @@ func TestMeshUpgradeStatusAndPeerCardEndpoints(t *testing.T) {
 	if recReplay.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for replayed peer card, got %d body=%s", recReplay.Code, recReplay.Body.String())
 	}
+
+	// 4. GET /api/mesh/upgrade-status immediately reflects newly applied PeerCard (cache invalidated on POST).
+	recAfterCard := doJSON(t, h, http.MethodGet, "/api/mesh/upgrade-status", nil)
+	if recAfterCard.Code != http.StatusOK {
+		t.Fatalf("GET /api/mesh/upgrade-status after peer-card status=%d body=%s", recAfterCard.Code, recAfterCard.Body.String())
+	}
+	var reportAfterCard upgrade.UpgradeStatusReport
+	if err := json.Unmarshal(recAfterCard.Body.Bytes(), &reportAfterCard); err != nil {
+		t.Fatalf("decode reportAfterCard: %v", err)
+	}
+	if len(reportAfterCard.PeerCards) != 1 || reportAfterCard.PeerCards[0].PeerID != localID.PeerID.String() {
+		t.Fatalf("expected 1 PeerCard after POST invalidation, got %+v", reportAfterCard.PeerCards)
+	}
+
+	// 5. Mutating meshPairing peers bumps peersVersion and immediately invalidates upgrade-status cache.
+	srv.meshPairing.mu.Lock()
+	srv.meshPairing.putPeerLocked(&MeshPeer{
+		ID:         "peer_legacy",
+		PeerID:     "pid_legacy",
+		DeviceName: "Legacy Peer",
+		HostURL:    "http://192.168.1.99:7890",
+		OS:         "ios",
+		Arch:       "arm64",
+		JoinedAt:   "2026-12-18T00:00:00Z",
+		LastSeenAt: "2026-12-18T00:00:00Z",
+	})
+	srv.meshPairing.mu.Unlock()
+
+	recAfterPeer := doJSON(t, h, http.MethodGet, "/api/mesh/upgrade-status", nil)
+	if recAfterPeer.Code != http.StatusOK {
+		t.Fatalf("GET /api/mesh/upgrade-status after peer add status=%d body=%s", recAfterPeer.Code, recAfterPeer.Body.String())
+	}
+	var reportAfterPeer upgrade.UpgradeStatusReport
+	if err := json.Unmarshal(recAfterPeer.Body.Bytes(), &reportAfterPeer); err != nil {
+		t.Fatalf("decode reportAfterPeer: %v", err)
+	}
+	if len(reportAfterPeer.PeerURLAudits) != 1 {
+		t.Fatalf("expected 1 PeerURLAudit after peersVersion bump, got %+v", reportAfterPeer.PeerURLAudits)
+	}
 }
