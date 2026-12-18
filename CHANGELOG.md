@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.1.25] - 2026-12-18
+
+### Features
+- **clients**: delegate fatal WS classification, 401/loopback checks, and connect phase to pebble-kit SSOT (`596e7e3`)
+- **bridge**: integrate pebble-kit mediaqueue and multi-protocol mesh transport diagnostics (`81a10ad`)
+- **android**: migrate HardwareVideoSurface to async PebbleAsyncVideoDecoder, DesktopV2WireCore, and trailing mouse-move flush (`d4afd7c`)
+- adopt pebble-kit ms-sync primitives, fix WS proxy PLI & daemon token expansion (`858b243`)
+- **mesh**: wire canonical Pebble dir resolution, schema migration, signed PeerCard store, and upgrade-status API (`fb0bcfd`)
+- **apple**: wire PebbleDesktopKit adaptive input, safe cursor, zoom, and clipboard sync (`d038faf`)
+- **web**: wire off-main-thread desktop video worker and 1Hz qos_feedback (`ee86318`)
+- **apple**: wire PebbleDesktopKit prewarm, QoS feedback, lag guard, and thumbnail pause (`a437164`)
+
+### Bug Fixes
+- **autofill**: remediate all P0-P3 autofill and vault security audit findings (`a7f1b3a`)
+- **mesh**: read exact cluster meshId from /api/cluster/status in CachedMeshID (`98668d0`)
+- **mesh**: mount T3/T4 fallback listeners, wire transport diagnostics, and align linked mDNS mesh ID (`1c0b3c1`)
+- **security**: require host owner auth when toggling requireBiometricAutofill (`fbb3631`)
+- **vault**: require biometric/passcode confirmation when toggling Vault lock (`4f96293`)
+- **apple**: decode mesh join-request approve/reject responses with Codable struct (`f99a4e2`)
+- **auth**: harden local session token refresh and daemon permission fallback diagnostics (`db4f98e`)
+- **native**: fail fast on fatal WS errors and stop misleading Decoding 78% loop (`c08b59e`)
+- **hooks**: unset GIT_DIR when checking sibling pebble-kit in worktrees (`212548e`)
+- **apple**: use SmoothDesktopControlClient.parseVideoErrorFast in SmoothDesktopSession (`b38aa7a`)
+- **permissions**: prioritize local TCC over Pebble fallback and clean up monitor (`7bfc343`)
+- **apple,server**: fix LAN peer join probing, external daemon recovery, and IPv4-mapped loopback check (`042f484`)
+- **computers**: derive sidebar badge count from visible remote computers (`8aa11d4`)
+
+### Performance
+- **desktop**: add fast ProxyDesktopInput path, skip doomed local capture, and fix non-darwin permission fallback (`8747b71`)
+- **sse-bridge**: forward all bot-hub events with zero-alloc hot path and 403 token refresh (`90edb0c`)
+- **r18**: zero-reflection vault/autofill/mesh codecs and Web/Apple/Android dispatch fast paths (`95683af`)
+- **r17**: zero-reflection server/bridge codecs, zero-copy JPEG JSON decode, and Web/Apple/Android fast paths (`0cfb365`)
+- **r16**: cache mesh identity/upgrade-status, zero-reflection codecs, and Web/Apple/Android fast paths (`e9891ee`)
+- **mesh**: cache upgrade-status JSON and local PeerCard for 133x speedup (`c323e4a`)
+- **r15**: zero-reflection input/diagnostics/vault codecs, O(1) audit ring, and Web/Apple/Android fast paths (`0de694c`)
+- **server,bridge**: hot-path caching and cleanup (daily audit 2026-12-18) (`0ad9f5d`)
+- **r14**: zero-reflection server/bridge JSON & URL paths, fast web/apple/android V2 wire codecs (`523d6e4`)
+
+### Refactoring
+- **apple**: deduplicate SmoothDesktopControlClient and BoundedPingTracker onto PebbleDesktopKit.DesktopControlClient (`64dd367`)
+- **web**: delegate desktopV2 to synced pebble-kit desktopVideoClientCore (`c5a819b`)
+- **android-audio**: switch RemoteAudioPlayer to canonical PebbleDesktopAudioClient (`1dd40b3`)
+- **desktop**: unify Apple PebbleVideoDecoderWorker and Android low-latency MediaCodec tuning from pebble-kit (`671e3a8`)
+- **dedup-wave7**: sync pebble-kit theme/tooling and deduplicate web & android tokens (`c3b5bf3`)
+
+### Documentation
+- **site**: sync multi-protocol mesh copy across EN/zh-CN README and promo site (`483f4f1`)
+
+### Maintenance
+- **deps**: sync go.mod/go.sum with latest pebble-kit (`5ace352`)
+- **deps**: bump pebble-kit for Apple normalized nx/ny pointer fix (v1.1.25) (`a00fe3a`)
+- **hooks**: align pre-push-check with CI, worktrees, and Linux hosts (`642f100`)
+- **deps**: bump pebble-kit to 4b6b8b3 (2s FFmpeg GOP) (`dbf37b8`)
+- **ci**: add path-aware local pre-push verification script (`190749d`)
+- **deps**: bump pebble-kit NVENC VBV IDR cap (`3047719`)
+- **pebble-kit**: sync PebbleThemeCore colorFromHex token format (`b9ef279`)
+- **pebble-kit**: sync R18 shared Apple/Android/Web SDK optimizations (`e45e1f0`)
+- **deps**: bump pebble-kit to fix Predator Linux NVENC & 664KB IDR EOF loop (`29aa05d`)
+- **deps**: pin pebble-kit v0.0.0-20261218114035-8c9e4618087e (`bf74d8a`)
+- **pebble-kit**: sync R17 crash-safe diaglog & Apple audio/wire SDK updates (`aa9f6ac`)
+- **pebble-kit**: sync R17 shared Android/Web/diaglog SDK optimizations (`912c9e6`)
+- **deps**: bump pebble-kit for APFS canonical path deduplication (`b53118b`)
+- **sync**: re-sync site/pebble-core.js via sync-avatar.sh and bump pebble-kit pin (`e9ec05c`)
+- **release**: sync pebble-kit f617298 and bump version (`2775768`)
+
 ## [v1.1.17] - 2026-12-18
 
 ### Bug Fixes
