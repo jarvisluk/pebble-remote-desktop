@@ -204,17 +204,42 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		vaultItemCount  int
 	)
 	if pebbleLinked {
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			pebbleReachable = s.pebbleClient.Ping(ctx)
-		}()
-		go func() {
-			defer wg.Done()
+		pingVal, pingHit := s.pebbleClient.TryCachedPing()
+		vaultCount, vaultValid, vaultHit := s.pebbleClient.TryCachedVaultItemCount()
+		if pingHit && vaultHit {
+			pebbleReachable = pingVal
+			if vaultValid {
+				vaultItemCount = vaultCount
+			} else if s.vault != nil {
+				if st, err := s.vault.Status(); err == nil {
+					vaultItemCount = st.TotalItems
+				}
+			}
+		} else if pingHit {
+			pebbleReachable = pingVal
 			vaultItemCount = s.countVaultItems(ctx)
-		}()
-		wg.Wait()
+		} else if vaultHit {
+			if vaultValid {
+				vaultItemCount = vaultCount
+			} else if s.vault != nil {
+				if st, err := s.vault.Status(); err == nil {
+					vaultItemCount = st.TotalItems
+				}
+			}
+			pebbleReachable = s.pebbleClient.Ping(ctx)
+		} else {
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				pebbleReachable = s.pebbleClient.Ping(ctx)
+			}()
+			go func() {
+				defer wg.Done()
+				vaultItemCount = s.countVaultItems(ctx)
+			}()
+			wg.Wait()
+		}
 	} else {
 		vaultItemCount = s.countVaultItems(ctx)
 	}

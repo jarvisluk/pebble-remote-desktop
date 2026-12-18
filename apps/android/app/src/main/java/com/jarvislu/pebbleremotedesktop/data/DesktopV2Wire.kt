@@ -101,6 +101,70 @@ object DesktopV2Wire {
     }
 
     /**
+     * Zero-DOM fast parser for periodic `{"type":"pong","ts":1734500000000}` messages on
+     * the control/video WebSocket, avoiding `kotlinx.serialization` JSON tree allocation.
+     * Returns `null` if the message is not a simple pong or cannot be parsed cleanly.
+     */
+    fun parsePongTsFast(raw: String): Long? {
+        if (!raw.contains("\"pong\"")) return null
+        val typeIdx = raw.indexOf("\"type\"")
+        if (typeIdx < 0) return null
+        var i = typeIdx + 6
+        val n = raw.length
+        while (i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == ':')) i++
+        if (i + 6 > n || !raw.regionMatches(i, "\"pong\"", 0, 6)) return null
+        val tsIdx = raw.indexOf("\"ts\"")
+        if (tsIdx < 0) return null
+        var j = tsIdx + 4
+        while (j < n && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == ':')) j++
+        if (j >= n || raw[j] !in '0'..'9') return null
+        var ts = 0L
+        while (j < n) {
+            val c = raw[j]
+            if (c !in '0'..'9') break
+            ts = ts * 10L + (c - '0')
+            j++
+        }
+        return if (ts > 0L) ts else null
+    }
+
+    /**
+     * Fast JSON encoder for simple ASCII key taps / hotkeys, bypassing `buildList` +
+     * `HidEventPayload` + `kotlinx.serialization` encoder overhead.
+     * Returns `null` if [key] requires JSON string escaping so callers fall back to `json.encodeToString`.
+     */
+    fun encodeKeyTapFast(
+        key: String,
+        shift: Boolean = false,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        meta: Boolean = false,
+    ): String? {
+        if (key.isEmpty()) return null
+        for (i in key.indices) {
+            val c = key[i]
+            if (c < ' ' || c == '"' || c == '\\' || c > '~') return null
+        }
+        if (!shift && !ctrl && !alt && !meta) {
+            return """{"type":"key_tap","key":"$key"}"""
+        }
+        val sb = StringBuilder(64 + key.length)
+        sb.append("""{"type":"hotkey","key":"""").append(key).append("""","modifiers":[""")
+        var first = true
+        if (shift) { sb.append("\"shift\""); first = false }
+        if (ctrl) { if (!first) sb.append(','); sb.append("\"ctrl\""); first = false }
+        if (alt) { if (!first) sb.append(','); sb.append("\"alt\""); first = false }
+        if (meta) { if (!first) sb.append(','); sb.append("\"meta\"") }
+        sb.append(']')
+        if (shift) sb.append(""","shift":true""")
+        if (ctrl) sb.append(""","ctrl":true""")
+        if (alt) sb.append(""","alt":true""")
+        if (meta) sb.append(""","meta":true""")
+        sb.append('}')
+        return sb.toString()
+    }
+
+    /**
      * Builds Android MediaCodec `csd-0` (and optional `csd-1` for H.264) in Annex-B format.
      * - HEVC: VPS (32) + SPS (33) + PPS (34) concatenated into `csd-0`.
      * - H.264: SPS (7) in `csd-0`, PPS (8) in `csd-1`.

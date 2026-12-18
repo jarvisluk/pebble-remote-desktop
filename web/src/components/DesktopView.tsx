@@ -11,6 +11,7 @@ import {
   encodeMouseMoveControl,
   encodeMouseWheelControl,
   getCachedWebCodec,
+  isRelevantVideoTextMessage,
   MSG_CODEC_CONFIG,
   MSG_STILL_JPEG,
   MSG_VIDEO_FRAME,
@@ -494,31 +495,31 @@ export function DesktopView({
         });
         const cws = new WebSocket(ctrlUrl);
         controlWsRef.current = cws;
+        const recordAckRtt = (ackId: number) => {
+          const sent = pendingInputSentRef.current.get(ackId);
+          if (!sent) return;
+          pendingInputSentRef.current.delete(ackId);
+          const now = performance.now();
+          const rttMs = Math.round(now - sent.ts);
+          const isSlow = rttMs >= 120;
+          const minInterval = isSlow ? 500 : 2500;
+          if (now - lastInputRttLogRef.current >= minInterval) {
+            lastInputRttLogRef.current = now;
+            diagLogger.log(
+              isSlow ? 'warn' : 'info',
+              'desktop',
+              `desktop_input_rtt target=${target} type=${sent.type} (${rttMs}ms)`,
+              {
+                target,
+                type: sent.type,
+                rttMs: String(rttMs),
+                transport: 'ws',
+              }
+            );
+          }
+        };
         cws.onmessage = (ev) => {
           if (cancelled || disconnectedRef.current || typeof ev.data !== 'string') return;
-          const recordAckRtt = (ackId: number) => {
-            const sent = pendingInputSentRef.current.get(ackId);
-            if (!sent) return;
-            pendingInputSentRef.current.delete(ackId);
-            const now = performance.now();
-            const rttMs = Math.round(now - sent.ts);
-            const isSlow = rttMs >= 120;
-            const minInterval = isSlow ? 500 : 2500;
-            if (now - lastInputRttLogRef.current >= minInterval) {
-              lastInputRttLogRef.current = now;
-              diagLogger.log(
-                isSlow ? 'warn' : 'info',
-                'desktop',
-                `desktop_input_rtt target=${target} type=${sent.type} (${rttMs}ms)`,
-                {
-                  target,
-                  type: sent.type,
-                  rttMs: String(rttMs),
-                  transport: 'ws',
-                }
-              );
-            }
-          };
           // Zero-alloc fast path: handle high-frequency input_ack frames without JSON.parse.
           const fastAckId = parseInputAckIdFast(ev.data);
           if (fastAckId !== undefined) {
@@ -656,6 +657,7 @@ export function DesktopView({
           return;
         }
         if (typeof data === 'string') {
+          if (!isRelevantVideoTextMessage(data)) return;
           try {
             const msg = JSON.parse(data) as {
               type?: string;
@@ -776,14 +778,17 @@ export function DesktopView({
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     // Skip per-frame RTT map churn on high-frequency mouse_move when inside the
     // 2.5s RTT logging cooldown window.
+    let now = 0;
     const trackRtt =
-      msgType !== 'mouse_move' ||
-      pendingInputSentRef.current.size === 0 && performance.now() - lastInputRttLogRef.current >= 2000;
+      msgType !== 'mouse_move'
+        ? ((now = performance.now()), true)
+        : pendingInputSentRef.current.size === 0 &&
+          ((now = performance.now()), now - lastInputRttLogRef.current >= 2000);
     if (trackRtt) {
       if (pendingInputSentRef.current.size > 64) {
         pendingInputSentRef.current.clear();
       }
-      pendingInputSentRef.current.set(seqId, { ts: performance.now(), type: msgType });
+      pendingInputSentRef.current.set(seqId, { ts: now, type: msgType });
     }
     try {
       ws.send(payload);

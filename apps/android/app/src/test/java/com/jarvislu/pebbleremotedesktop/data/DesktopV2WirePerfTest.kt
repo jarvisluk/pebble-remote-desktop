@@ -218,4 +218,26 @@ class DesktopV2WirePerfTest {
         val mutatedFrame = DesktopV2Wire.encodeFrame(header, mutated).toByteString()
         assertEquals(false, DesktopV2Wire.matchesRawCodecConfig(mutatedFrame, payload.size, lastPayload))
     }
+
+    @Test
+    fun r12FastPongParserAndKeyTapEncoderParity() {
+        assertEquals(1734500000123L, DesktopV2Wire.parsePongTsFast("""{"type":"pong","ts":1734500000123}"""))
+        assertEquals(1734500000999L, DesktopV2Wire.parsePongTsFast("""{"type": "pong", "ts": 1734500000999}"""))
+        assertEquals(null, DesktopV2Wire.parsePongTsFast("""{"type":"pong","ts":0}"""))
+        assertEquals(null, DesktopV2Wire.parsePongTsFast("""{"type":"video_qos","fps":60}"""))
+        assertEquals(null, DesktopV2Wire.parsePongTsFast("""{"type":"error","error":"pong timeout"}"""))
+
+        assertEquals("""{"type":"key_tap","key":"a"}""", DesktopV2Wire.encodeKeyTapFast("a"))
+        assertEquals(
+            """{"type":"hotkey","key":"c","modifiers":["ctrl"],"ctrl":true}""",
+            DesktopV2Wire.encodeKeyTapFast("c", ctrl = true),
+        )
+        assertEquals(
+            """{"type":"hotkey","key":"Tab","modifiers":["shift","alt"],"shift":true,"alt":true}""",
+            DesktopV2Wire.encodeKeyTapFast("Tab", shift = true, alt = true),
+        )
+        assertEquals(null, DesktopV2Wire.encodeKeyTapFast(""))
+        assertEquals(null, DesktopV2Wire.encodeKeyTapFast("\""))
+        assertEquals(null, DesktopV2Wire.encodeKeyTapFast("\\"))
+    }
 }

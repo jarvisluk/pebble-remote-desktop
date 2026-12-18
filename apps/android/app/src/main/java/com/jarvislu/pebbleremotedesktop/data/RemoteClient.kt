@@ -1039,6 +1039,24 @@ class RemoteClient(
     private fun handleV2TextMessage(text: String, callbacks: V2StreamCallbacks) {
         // Fast-path: ignore high-frequency HID input acknowledgments without allocating a JSON DOM tree.
         if (text.contains("\"input_ack\"")) return
+        // Fast-path: parse periodic pong messages without allocating a JSON DOM tree.
+        DesktopV2Wire.parsePongTsFast(text)?.let { ts ->
+            val nowMs = System.currentTimeMillis()
+            val rtt = (nowMs - ts).coerceIn(0L, 10_000L).toInt()
+            callbacks.onRttMs(rtt)
+            val isHigh = rtt >= 150
+            val minInterval = if (isHigh) 5_000L else 15_000L
+            val prev = lastInputRttLogMs.get()
+            if (nowMs - prev >= minInterval && lastInputRttLogMs.compareAndSet(prev, nowMs)) {
+                ClientDiagnosticsLogger.log(
+                    level = if (isHigh) "warn" else "info",
+                    category = "desktop",
+                    message = "desktop_input_rtt (${rtt}ms)",
+                    fields = mapOf("rttMs" to rtt.toString()),
+                )
+            }
+            return
+        }
         runCatching {
             val obj = json.parseToJsonElement(text).jsonObject
             when (obj["type"]?.jsonPrimitive?.content?.lowercase().orEmpty()) {
@@ -1240,6 +1258,9 @@ class RemoteClient(
         alt: Boolean = false,
         meta: Boolean = false,
     ): Boolean {
+        DesktopV2Wire.encodeKeyTapFast(key, shift, ctrl, alt, meta)?.let { fastPayload ->
+            return controlWebSocket.get()?.send(fastPayload) == true
+        }
         val mods = buildList {
             if (shift) add("shift")
             if (ctrl) add("ctrl")

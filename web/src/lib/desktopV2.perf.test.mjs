@@ -13,6 +13,7 @@ import {
   encodeMouseButtonControl,
   encodeMouseMoveControl,
   encodeMouseWheelControl,
+  isRelevantVideoTextMessage,
   normalizeCanvasCoords,
   normalizeCanvasCoordsInto,
   parseInputAckIdFast,
@@ -511,4 +512,49 @@ test('R11: parseInputAckIdFast matches JSON.parse and outperforms it on high-fre
     `[WEB BENCH R11] parseInputAckIdFast (${N}): before=${beforeMs.toFixed(2)}ms after=${afterMs.toFixed(2)}ms speedup=${(beforeMs / afterMs).toFixed(2)}x`
   );
   assert.ok(afterMs < beforeMs, 'parseInputAckIdFast should beat JSON.parse on input_ack frames');
+});
+
+test('R12: isRelevantVideoTextMessage skips JSON.parse on periodic pong/qos/meta video text frames', () => {
+  assert.equal(isRelevantVideoTextMessage('{"type":"ready","codec":"hevc"}'), true);
+  assert.equal(isRelevantVideoTextMessage('{"type":"error","error":"capture stalled"}'), true);
+  assert.equal(isRelevantVideoTextMessage('{"type":"pong","ts":1734500000000}'), false);
+  assert.equal(isRelevantVideoTextMessage('{"type":"video_qos","fps":60,"bitrateKbps":4200}'), false);
+  assert.equal(isRelevantVideoTextMessage('{"type":"meta","pixelWidth":2560,"pixelHeight":1440}'), false);
+  assert.equal(isRelevantVideoTextMessage('{}'), false);
+
+  const samples = [
+    '{"type":"pong","ts":1734500000000}',
+    '{"type":"video_qos","fps":60,"bitrateKbps":4200}',
+    '{"type":"meta","pixelWidth":2560,"pixelHeight":1440}',
+  ];
+  const N = 200_000;
+  let sink = 0;
+  for (let i = 0; i < 10_000; i++) {
+    const s = samples[i % samples.length];
+    const m = JSON.parse(s);
+    if (m.type === 'ready' || m.type === 'error') sink++;
+    if (isRelevantVideoTextMessage(s)) sink++;
+  }
+
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const m = JSON.parse(samples[i % samples.length]);
+    if (m.type === 'ready' || m.type === 'error') sink++;
+  }
+  const beforeMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const s = samples[i % samples.length];
+    if (isRelevantVideoTextMessage(s)) {
+      const m = JSON.parse(s);
+      if (m.type === 'ready' || m.type === 'error') sink++;
+    }
+  }
+  const afterMs = performance.now() - t1;
+
+  assert.equal(sink, 0);
+  console.log(
+    `[WEB BENCH R12] isRelevantVideoTextMessage (${N}): before=${beforeMs.toFixed(2)}ms after=${afterMs.toFixed(2)}ms speedup=${(beforeMs / Math.max(afterMs, 0.001)).toFixed(2)}x`
+  );
 });

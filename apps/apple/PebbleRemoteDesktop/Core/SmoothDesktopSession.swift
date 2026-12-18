@@ -133,13 +133,20 @@ struct BoundedPingTracker: Sendable {
     }
 
     mutating func prune(now: TimeInterval) {
+        guard !pending.isEmpty else { return }
         let cutoff = now - Self.maxAgeSeconds
-        var expired: [UInt64] = []
+        var expired: [UInt64]? = nil
         for (seq, sentAt) in pending where sentAt < cutoff {
-            expired.append(seq)
+            if expired == nil {
+                expired = [seq]
+            } else {
+                expired!.append(seq)
+            }
         }
-        for seq in expired {
-            pending.removeValue(forKey: seq)
+        if let expired {
+            for seq in expired {
+                pending.removeValue(forKey: seq)
+            }
         }
     }
 
@@ -169,13 +176,25 @@ final class SmoothDesktopPreviewCache: @unchecked Sendable {
         return dir
     }()
 
-    private static let allowedFileNameChars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-
     private func sanitizedFileName(for key: String) -> String {
-        let allowed = Self.allowedFileNameChars
-        let cleaned = key.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
-        let base = String(cleaned.prefix(80))
-        return base.isEmpty ? "default.jpg" : "\(base).jpg"
+        guard !key.isEmpty else { return "default.jpg" }
+        var out = [UInt8]()
+        out.reserveCapacity(min(key.utf8.count, 80) + 4)
+        var scalarCount = 0
+        for scalar in key.unicodeScalars {
+            if scalarCount >= 80 { break }
+            let v = scalar.value
+            let isSafeASCII =
+                (v >= 0x30 && v <= 0x39) || // 0-9
+                (v >= 0x41 && v <= 0x5A) || // A-Z
+                (v >= 0x61 && v <= 0x7A) || // a-z
+                v == 0x2D || v == 0x5F      // '-', '_'
+            out.append(isSafeASCII ? UInt8(v) : 0x5F)
+            scalarCount += 1
+        }
+        guard !out.isEmpty else { return "default.jpg" }
+        out.append(contentsOf: [0x2E, 0x6A, 0x70, 0x67]) // ".jpg"
+        return String(decoding: out, as: UTF8.self)
     }
 
     func loadMemory(forKey key: String) -> PebblePlatformImage? {

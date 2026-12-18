@@ -481,16 +481,17 @@ func (c *PebbleDaemonClient) InvalidatePingCache() {
 	c.pingCache.Store(nil)
 }
 
-// Ping checks whether the linked Pebble host-daemon is reachable via GET /api/health.
-// Uses stale-while-revalidate caching (2s fresh, 10s stale) with singleflight coalescing.
-func (c *PebbleDaemonClient) Ping(ctx context.Context) bool {
+// TryCachedPing checks the lock-free ping cache without blocking on network I/O.
+// Returns (ok, true) when a fresh or stale-while-revalidate entry is available,
+// triggering an async refresh when in the stale window.
+func (c *PebbleDaemonClient) TryCachedPing() (bool, bool) {
 	if c == nil || c.baseURL == "" {
-		return false
+		return false, true
 	}
 	now := time.Now().UnixNano()
 	if snap := c.pingCache.Load(); snap != nil {
 		if now < snap.expiresAt {
-			return snap.ok
+			return snap.ok, true
 		}
 		if now < snap.staleUntil {
 			if snap.refreshing.CompareAndSwap(false, true) {
@@ -499,8 +500,17 @@ func (c *PebbleDaemonClient) Ping(ctx context.Context) bool {
 					_, _ = c.refreshPing(context.Background())
 				}(snap)
 			}
-			return snap.ok
+			return snap.ok, true
 		}
+	}
+	return false, false
+}
+
+// Ping checks whether the linked Pebble host-daemon is reachable via GET /api/health.
+// Uses stale-while-revalidate caching (2s fresh, 10s stale) with singleflight coalescing.
+func (c *PebbleDaemonClient) Ping(ctx context.Context) bool {
+	if ok, hit := c.TryCachedPing(); hit {
+		return ok
 	}
 	ok, _ := c.refreshPing(ctx)
 	return ok
@@ -623,9 +633,37 @@ func (c *PebbleDaemonClient) FetchVaultStatus(ctx context.Context) (map[string]a
 	return cloneShallowMap(entry.status), nil
 }
 
+// TryCachedVaultItemCount checks the lock-free vault status cache without blocking on network I/O.
+// Returns (count, true, true) on a valid cache hit, (0, false, true) when the client is unconfigured,
+// or (0, false, false) when a live daemon refresh is required.
+func (c *PebbleDaemonClient) TryCachedVaultItemCount() (count int, valid bool, hit bool) {
+	if c == nil || c.baseURL == "" {
+		return 0, false, true
+	}
+	now := time.Now().UnixNano()
+	if snap := c.vaultStatusCache.Load(); snap != nil {
+		if now < snap.expiresAt {
+			return snap.totalItems, snap.status != nil, true
+		}
+		if now < snap.staleUntil {
+			if snap.refreshing.CompareAndSwap(false, true) {
+				go func(e *cachedVaultStatusEntry) {
+					defer e.refreshing.Store(false)
+					_, _ = c.refreshVaultStatus(context.Background())
+				}(snap)
+			}
+			return snap.totalItems, snap.status != nil, true
+		}
+	}
+	return 0, false, false
+}
+
 // FetchVaultItemCount returns the cached totalItems count from GET /api/vault/status
 // without allocating a cloned status map.
 func (c *PebbleDaemonClient) FetchVaultItemCount(ctx context.Context) (int, bool) {
+	if count, valid, hit := c.TryCachedVaultItemCount(); hit {
+		return count, valid
+	}
 	entry, err := c.fetchVaultStatusCached(ctx)
 	if err != nil || entry == nil || entry.status == nil {
 		return 0, false
@@ -669,12 +707,20 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 	}
 	if ctVals := r.Header["Content-Type"]; len(ctVals) > 0 {
 		if ct := trimASCIIWhitespaceBridge(ctVals[0]); ct != "" {
-			upReq.Header["Content-Type"] = []string{ct}
+			if ct == ctVals[0] {
+				upReq.Header["Content-Type"] = ctVals[:1]
+			} else {
+				upReq.Header["Content-Type"] = []string{ct}
+			}
 		}
 	}
 	if acceptVals := r.Header["Accept"]; len(acceptVals) > 0 {
 		if accept := trimASCIIWhitespaceBridge(acceptVals[0]); accept != "" {
-			upReq.Header["Accept"] = []string{accept}
+			if accept == acceptVals[0] {
+				upReq.Header["Accept"] = acceptVals[:1]
+			} else {
+				upReq.Header["Accept"] = []string{accept}
+			}
 		}
 	}
 	if len(c.hopHeaderSlice) > 0 {
@@ -1307,12 +1353,20 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 	}
 	if ctVals := r.Header["Content-Type"]; len(ctVals) > 0 {
 		if ct := trimASCIIWhitespaceBridge(ctVals[0]); ct != "" {
-			upReq.Header["Content-Type"] = []string{ct}
+			if ct == ctVals[0] {
+				upReq.Header["Content-Type"] = ctVals[:1]
+			} else {
+				upReq.Header["Content-Type"] = []string{ct}
+			}
 		}
 	}
 	if acceptVals := r.Header["Accept"]; len(acceptVals) > 0 {
 		if accept := trimASCIIWhitespaceBridge(acceptVals[0]); accept != "" {
-			upReq.Header["Accept"] = []string{accept}
+			if accept == acceptVals[0] {
+				upReq.Header["Accept"] = acceptVals[:1]
+			} else {
+				upReq.Header["Accept"] = []string{accept}
+			}
 		}
 	}
 	if len(c.authHeaderSlice) > 0 {
@@ -1498,6 +1552,21 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 	})
 }
 
+func isJPEGContentTypeHeader(h http.Header) bool {
+	if h == nil {
+		return false
+	}
+	vals := h["Content-Type"]
+	if len(vals) == 0 {
+		return false
+	}
+	ct := trimASCIIWhitespaceBridge(vals[0])
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = trimASCIIWhitespaceBridge(ct[:semi])
+	}
+	return strings.EqualFold(ct, "image/jpeg") || strings.EqualFold(ct, "image/jpg")
+}
+
 func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, target string, maxWidth, quality int) ([]byte, error) {
 	var urlBuf [192]byte
 	ub := append(urlBuf[:0], c.baseURL...)
@@ -1551,8 +1620,7 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 		return nil, parseDaemonHTTPError(resp.StatusCode, body)
 	}
 
-	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
-	if strings.HasPrefix(ct, "image/jpeg") || strings.HasPrefix(ct, "image/jpg") {
+	if isJPEGContentTypeHeader(resp.Header) {
 		if len(body) == 0 {
 			return nil, errors.New("bridge: pebble daemon returned empty jpeg frame")
 		}
@@ -1567,9 +1635,9 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("bridge: decode desktop frame json: %w", err)
 	}
-	rawB64 := strings.TrimSpace(payload.JPEGBase64)
-	if idx := strings.Index(rawB64, ","); idx > 0 && strings.HasPrefix(strings.ToLower(rawB64[:idx]), "data:") {
-		rawB64 = strings.TrimSpace(rawB64[idx+1:])
+	rawB64 := trimASCIIWhitespaceBridge(payload.JPEGBase64)
+	if idx := strings.IndexByte(rawB64, ','); idx >= 5 && strings.EqualFold(rawB64[:5], "data:") {
+		rawB64 = trimASCIIWhitespaceBridge(rawB64[idx+1:])
 	}
 	if rawB64 == "" {
 		return nil, errors.New("bridge: pebble daemon returned empty jpegBase64")
@@ -1665,15 +1733,32 @@ func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target
 		}
 		defer resp.Body.Close()
 
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
+		buf := jsonReadBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		_, err = buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
 		if err != nil {
+			if buf.Cap() <= 256*1024 {
+				buf.Reset()
+				jsonReadBufPool.Put(buf)
+			}
 			return nil, fmt.Errorf("bridge: read desktop permissions response: %w", err)
 		}
+		body := buf.Bytes()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, parseDaemonHTTPError(resp.StatusCode, body)
+			httpErr := parseDaemonHTTPError(resp.StatusCode, body)
+			if buf.Cap() <= 256*1024 {
+				buf.Reset()
+				jsonReadBufPool.Put(buf)
+			}
+			return nil, httpErr
 		}
 		var out desktop.PermissionsResponse
-		if err := json.Unmarshal(body, &out); err != nil {
+		err = json.Unmarshal(body, &out)
+		if buf.Cap() <= 256*1024 {
+			buf.Reset()
+			jsonReadBufPool.Put(buf)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("bridge: decode desktop permissions response: %w", err)
 		}
 		if out.Target == "" {
@@ -1714,15 +1799,18 @@ func (c *PebbleDaemonClient) RequestDesktopPermission(ctx context.Context, targe
 	}
 	c.InvalidateDesktopPermissionsCache("")
 
-	reqPayload := map[string]any{
-		"target":       target,
-		"permission":   strings.TrimSpace(permission),
-		"openSettings": openSettings,
+	type desktopPermissionRequestPayload struct {
+		Target       string `json:"target"`
+		Permission   string `json:"permission"`
+		OpenSettings bool   `json:"openSettings"`
+		Reset        bool   `json:"reset,omitempty"`
 	}
-	if reset {
-		reqPayload["reset"] = true
-	}
-	rawReq, err := json.Marshal(reqPayload)
+	rawReq, err := json.Marshal(desktopPermissionRequestPayload{
+		Target:       target,
+		Permission:   strings.TrimSpace(permission),
+		OpenSettings: openSettings,
+		Reset:        reset,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1744,15 +1832,32 @@ func (c *PebbleDaemonClient) RequestDesktopPermission(ctx context.Context, targe
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
+	buf := jsonReadBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_, err = buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
 	if err != nil {
+		if buf.Cap() <= 256*1024 {
+			buf.Reset()
+			jsonReadBufPool.Put(buf)
+		}
 		return nil, fmt.Errorf("bridge: read desktop permission request response: %w", err)
 	}
+	body := buf.Bytes()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, parseDaemonHTTPError(resp.StatusCode, body)
+		httpErr := parseDaemonHTTPError(resp.StatusCode, body)
+		if buf.Cap() <= 256*1024 {
+			buf.Reset()
+			jsonReadBufPool.Put(buf)
+		}
+		return nil, httpErr
 	}
 	var out desktop.PermissionRequestResult
-	if err := json.Unmarshal(body, &out); err != nil {
+	err = json.Unmarshal(body, &out)
+	if buf.Cap() <= 256*1024 {
+		buf.Reset()
+		jsonReadBufPool.Put(buf)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("bridge: decode desktop permission request response: %w", err)
 	}
 	if out.Items == nil {

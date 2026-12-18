@@ -589,3 +589,14 @@ export class V2WebCodecsDecoder {
     }
   }
 }
+
+/**
+ * Zero-alloc fast check for string messages arriving on the video WebSocket.
+ * DesktopView only handles `"ready"` and `"error"` text messages on the video socket;
+ * high-frequency periodic `"pong"`, `"video_qos"`, and `"meta"` messages can be skipped
+ * without calling `JSON.parse`.
+ */
+export function isRelevantVideoTextMessage(raw: string): boolean {
+  if (raw.length < 10) return false;
+  return raw.indexOf('"ready"') !== -1 || raw.indexOf('"error"') !== -1;
+}

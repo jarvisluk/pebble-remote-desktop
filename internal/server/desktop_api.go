@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
@@ -179,7 +180,7 @@ const (
 )
 
 func parseQualityParam(raw string, defaultVal int) int {
-	raw = strings.TrimSpace(raw)
+	raw = trimASCIIWhitespace(raw)
 	if raw == "" {
 		return defaultVal
 	}
@@ -222,7 +223,7 @@ func (s *Server) dispatchInput(ctx context.Context, ev desktop.UnifiedInput) err
 }
 
 func isRemoteDesktopTarget(target string) bool {
-	t := strings.TrimSpace(target)
+	t := trimASCIIWhitespace(target)
 	return t != "" && !strings.EqualFold(t, "local")
 }
 
@@ -709,7 +710,7 @@ func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID
 	if s.hasDesktopBackend() {
 		jpegBase64, err := s.captureFrameBase64(ctx, windowID, maxWidth, quality)
 		if err == nil {
-			imgBytes, decErr := base64.StdEncoding.DecodeString(jpegBase64)
+			imgBytes, decErr := decodeBase64FrameFast(jpegBase64)
 			if decErr == nil && len(imgBytes) > 0 {
 				return imgBytes, nil
 			}
@@ -1278,10 +1279,58 @@ func (s *Server) handleDesktopV2Files(w http.ResponseWriter, r *http.Request) {
 	s.desktopV2.ServeFiles(w, r)
 }
 
+func decodeBase64FrameFast(raw string) ([]byte, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	src := unsafe.Slice(unsafe.StringData(raw), len(raw))
+	dst := make([]byte, base64.StdEncoding.DecodedLen(len(src)))
+	n, err := base64.StdEncoding.Decode(dst, src)
+	if err != nil {
+		return nil, err
+	}
+	return dst[:n], nil
+}
+
+func setQueryParamFast(rawQuery, key, val string) string {
+	escaped := url.QueryEscape(val)
+	if rawQuery == "" {
+		return key + "=" + escaped
+	}
+	rem := rawQuery
+	found := false
+	for len(rem) > 0 {
+		part := rem
+		if amp := strings.IndexByte(rem, '&'); amp >= 0 {
+			part = rem[:amp]
+			rem = rem[amp+1:]
+		} else {
+			rem = ""
+		}
+		k := part
+		if eq := strings.IndexByte(part, '='); eq >= 0 {
+			k = part[:eq]
+		}
+		if k == key {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return rawQuery + "&" + key + "=" + escaped
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return key + "=" + escaped
+	}
+	q.Set(key, val)
+	return q.Encode()
+}
+
 // handleDesktopV2FilesPath bridges `/api/desktop/v2/files/{name}` to `pebble-kit/desktop/v2`'s
 // ServeFiles router while also supporting direct `GET /api/desktop/v2/files/{name}` downloads.
 func (s *Server) handleDesktopV2FilesPath(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimSpace(r.PathValue("name"))
+	name := trimASCIIWhitespace(r.PathValue("name"))
 	if r.Method != http.MethodGet && r.Method != http.MethodHead || strings.EqualFold(name, "upload") {
 		if !s.requirePeerControlPolicy(w, r) {
 			return
@@ -1292,8 +1341,7 @@ func (s *Server) handleDesktopV2FilesPath(w http.ResponseWriter, r *http.Request
 	if s.proxyDesktopFilesIfNeeded(w, r) {
 		return
 	}
-	switch strings.ToLower(name) {
-	case "", "upload", "download", "list":
+	if name == "" || strings.EqualFold(name, "upload") || strings.EqualFold(name, "download") || strings.EqualFold(name, "list") {
 		s.desktopV2.ServeFiles(w, r)
 		return
 	}
@@ -1301,9 +1349,9 @@ func (s *Server) handleDesktopV2FilesPath(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	r2 := r.Clone(r.Context())
-	q := r2.URL.Query()
-	q.Set("name", name)
-	r2.URL.RawQuery = q.Encode()
-	s.desktopV2.ServeFileDownload(w, r2)
+	r2 := *r
+	u2 := *r.URL
+	u2.RawQuery = setQueryParamFast(u2.RawQuery, "name", name)
+	r2.URL = &u2
+	s.desktopV2.ServeFileDownload(w, &r2)
 }

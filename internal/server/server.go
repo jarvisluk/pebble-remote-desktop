@@ -182,11 +182,20 @@ type frameCacheKey struct {
 }
 
 func (k frameCacheKey) flightKey() string {
-	hop := "0"
+	var buf [96]byte
+	b := append(buf[:0], k.target...)
+	b = append(b, '|')
+	b = append(b, k.windowID...)
+	b = append(b, '|')
+	b = strconv.AppendInt(b, int64(k.maxWidth), 10)
+	b = append(b, '|')
+	b = strconv.AppendInt(b, int64(k.quality), 10)
 	if k.hasHop {
-		hop = "1"
+		b = append(b, "|1"...)
+	} else {
+		b = append(b, "|0"...)
 	}
-	return k.target + "|" + k.windowID + "|" + strconv.Itoa(k.maxWidth) + "|" + strconv.Itoa(k.quality) + "|" + hop
+	return string(b)
 }
 
 type cachedFrameEntry struct {
@@ -804,10 +813,32 @@ func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
 	return out
 }
 
+func normalizePlatformFast(raw string) string {
+	p := trimASCIIWhitespace(raw)
+	if p == "" {
+		return runtime.GOOS
+	}
+	switch {
+	case strings.EqualFold(p, "darwin"):
+		return "darwin"
+	case strings.EqualFold(p, "linux"):
+		return "linux"
+	case strings.EqualFold(p, "windows"):
+		return "windows"
+	default:
+		return strings.ToLower(p)
+	}
+}
+
+func isPermissionStatusGranted(raw string) bool {
+	s := trimASCIIWhitespace(raw)
+	return strings.EqualFold(s, "granted") || strings.EqualFold(s, "not_required")
+}
+
 func permissionsSummaryFromResponse(resp *desktop.PermissionsResponse) PermissionsSummary {
 	platform := runtime.GOOS
-	if resp != nil && strings.TrimSpace(resp.Platform) != "" {
-		platform = strings.ToLower(strings.TrimSpace(resp.Platform))
+	if resp != nil {
+		platform = normalizePlatformFast(resp.Platform)
 	}
 	required := isDarwinPlatform(platform)
 	if !required {
@@ -826,8 +857,7 @@ func permissionsSummaryFromResponse(resp *desktop.PermissionsResponse) Permissio
 		return out
 	}
 	for _, it := range resp.Items {
-		status := strings.ToLower(strings.TrimSpace(it.Status))
-		granted := status == "granted" || status == "not_required"
+		granted := isPermissionStatusGranted(it.Status)
 		switch it.ID {
 		case "screen_recording":
 			out.ScreenRecording = granted

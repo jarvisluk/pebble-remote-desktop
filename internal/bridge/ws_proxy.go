@@ -591,6 +591,49 @@ func normalizeOriginHostPort(scheme, hostPort string) string {
 	return net.JoinHostPort(host, port)
 }
 
+func hasOriginSpecialByteBridge(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '/', '?', '#', '@':
+			return true
+		}
+	}
+	return false
+}
+
+func splitHostPortFastBridge(raw, defPort string) (host, port string, ok bool) {
+	raw = trimASCIIWhitespaceBridge(raw)
+	if raw == "" {
+		return "", "", false
+	}
+	if raw[0] == '[' {
+		end := strings.IndexByte(raw, ']')
+		if end <= 1 {
+			return "", "", false
+		}
+		host = raw[1:end]
+		rest := raw[end+1:]
+		if rest == "" {
+			return host, defPort, true
+		}
+		if rest[0] == ':' && len(rest) > 1 {
+			return host, rest[1:], true
+		}
+		return "", "", false
+	}
+	colon := strings.LastIndexByte(raw, ':')
+	if colon < 0 {
+		return raw, defPort, true
+	}
+	if strings.IndexByte(raw[:colon], ':') >= 0 {
+		return raw, defPort, true
+	}
+	if colon == 0 || colon == len(raw)-1 {
+		return "", "", false
+	}
+	return raw[:colon], raw[colon+1:], true
+}
+
 // isSameOriginWSRequest allows native clients without an Origin header, and strictly
 // enforces exact same-origin scheme+host:port matching against r.Host whenever an
 // Origin header is present (matching internal/server/auth.go isSameOriginRequest).
@@ -609,16 +652,43 @@ func isSameOriginWSRequest(r *http.Request) bool {
 	if reqHost == "" {
 		return false
 	}
-	// Zero-alloc fast path for exact same-origin match (e.g. "http://127.0.0.1:18790" == r.Host).
-	if r.TLS == nil {
-		if len(rawOrigin) == 7+len(reqHost) && strings.HasPrefix(rawOrigin, "http://") && rawOrigin[7:] == reqHost {
+
+	var originAuthority, defPort string
+	if r.TLS != nil {
+		if len(rawOrigin) <= len("https://") {
+			return false
+		}
+		if rawOrigin[:len("https://")] != "https://" && !strings.EqualFold(rawOrigin[:len("https://")], "https://") {
+			return false
+		}
+		originAuthority = rawOrigin[len("https://"):]
+		defPort = "443"
+	} else {
+		if len(rawOrigin) <= len("http://") {
+			return false
+		}
+		if rawOrigin[:len("http://")] != "http://" && !strings.EqualFold(rawOrigin[:len("http://")], "http://") {
+			return false
+		}
+		originAuthority = rawOrigin[len("http://"):]
+		defPort = "80"
+	}
+
+	// Zero-alloc fast path for standard Origin headers (handles default ports, case folding, and IPv6).
+	if !hasOriginSpecialByteBridge(originAuthority) {
+		if originAuthority == "" {
+			return false
+		}
+		if originAuthority == reqHost || strings.EqualFold(originAuthority, reqHost) {
 			return true
 		}
-	} else {
-		if len(rawOrigin) == 8+len(reqHost) && strings.HasPrefix(rawOrigin, "https://") && rawOrigin[8:] == reqHost {
-			return true
+		oh, op, ok1 := splitHostPortFastBridge(originAuthority, defPort)
+		rh, rp, ok2 := splitHostPortFastBridge(reqHost, defPort)
+		if ok1 && ok2 {
+			return op == rp && (oh == rh || strings.EqualFold(oh, rh))
 		}
 	}
+
 	u, err := url.Parse(rawOrigin)
 	if err != nil {
 		return false
@@ -640,6 +710,62 @@ func isSameOriginWSRequest(r *http.Request) bool {
 	return normalizeOriginHostPort(originScheme, u.Host) == normalizeOriginHostPort(reqScheme, reqHost)
 }
 
+var proxyForwardWSHeaderKeys = [4]string{
+	"X-Pebble-Client",
+	"X-Pebble-Client-Id",
+	"X-Pebble-Protocol",
+	"User-Agent",
+}
+
+func (c *PebbleDaemonClient) buildProxyWSHeaders(r *http.Request) http.Header {
+	upHeaders := make(http.Header, 8)
+	if len(c.authHeaderSlice) > 0 {
+		upHeaders["Authorization"] = c.authHeaderSlice
+	}
+	upHeaders[DesktopProxyHopHeader] = c.hopHeaderSlice
+	upHeaders["Origin"] = c.originHeaderSlice
+	for _, hdr := range proxyForwardWSHeaderKeys {
+		vals := r.Header[hdr]
+		if len(vals) == 0 {
+			continue
+		}
+		trimmed := trimASCIIWhitespaceBridge(vals[0])
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == vals[0] {
+			upHeaders[hdr] = vals[:1]
+		} else {
+			upHeaders[hdr] = []string{trimmed}
+		}
+	}
+	return upHeaders
+}
+
+func parseWSSubprotocolsFast(h http.Header) []string {
+	vals := h["Sec-Websocket-Protocol"]
+	if len(vals) == 0 {
+		return nil
+	}
+	var subprotocols []string
+	for _, raw := range vals {
+		for len(raw) > 0 {
+			var part string
+			if comma := strings.IndexByte(raw, ','); comma >= 0 {
+				part = raw[:comma]
+				raw = raw[comma+1:]
+			} else {
+				part = raw
+				raw = ""
+			}
+			if part = trimASCIIWhitespaceBridge(part); part != "" {
+				subprotocols = append(subprotocols, part)
+			}
+		}
+	}
+	return subprotocols
+}
+
 // proxyDesktopWebSocket performs a zero-copy / pooled, V2-frame-aware WebSocket
 // proxy between a client connected to pebble-remote-desktop and the linked local
 // Pebble host-daemon.
@@ -655,26 +781,8 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		return err
 	}
 
-	upHeaders := make(http.Header, 8)
-	if len(c.authHeaderSlice) > 0 {
-		upHeaders["Authorization"] = c.authHeaderSlice
-	}
-	upHeaders[DesktopProxyHopHeader] = c.hopHeaderSlice
-	upHeaders["Origin"] = c.originHeaderSlice
-	for _, hdr := range []string{"X-Pebble-Client", "X-Pebble-Client-Id", "X-Pebble-Protocol", "User-Agent"} {
-		if val := strings.TrimSpace(r.Header.Get(hdr)); val != "" {
-			upHeaders.Set(hdr, val)
-		}
-	}
-
-	var subprotocols []string
-	for _, raw := range r.Header.Values("Sec-WebSocket-Protocol") {
-		for _, p := range strings.Split(raw, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				subprotocols = append(subprotocols, p)
-			}
-		}
-	}
+	upHeaders := c.buildProxyWSHeaders(r)
+	subprotocols := parseWSSubprotocolsFast(r.Header)
 
 	dialCtx, dialCancel := context.WithTimeout(r.Context(), wsProxyDialTimeout)
 	upstreamConn, upResp, dialErr := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{

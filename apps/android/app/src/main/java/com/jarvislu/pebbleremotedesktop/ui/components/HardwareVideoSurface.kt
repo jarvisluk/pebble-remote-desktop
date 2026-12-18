@@ -130,11 +130,11 @@ internal class HardwareDesktopNativeView(
 ) : FrameLayout(context), TextureView.SurfaceTextureListener {
 
     private class PendingVideoFrame(
-        val header: DesktopV2FrameHeader,
-        val raw: ByteArray?,
-        val buffer: ByteBuffer?,
-        val offset: Int,
-        val length: Int,
+        var header: DesktopV2FrameHeader,
+        var raw: ByteArray?,
+        var buffer: ByteBuffer?,
+        var offset: Int,
+        var length: Int,
     )
 
     private data class PendingStillJpeg(
@@ -171,6 +171,7 @@ internal class HardwareDesktopNativeView(
     private var pendingKeyFrame: PendingVideoFrame? = null
     private val videoQueueLock = Any()
     private val pendingFrames = ArrayDeque<PendingVideoFrame>(16)
+    private val pendingFramePool = ArrayDeque<PendingVideoFrame>(16)
     private var videoDrainScheduled: Boolean = false
     private val drainVideoRunnable = Runnable { drainPendingFramesLoop() }
     private val bufferInfo = MediaCodec.BufferInfo()
@@ -371,36 +372,78 @@ internal class HardwareDesktopNativeView(
         }
     }
 
+    private fun obtainPendingFrameLocked(
+        header: DesktopV2FrameHeader,
+        raw: ByteArray?,
+        buffer: ByteBuffer?,
+        offset: Int,
+        length: Int,
+    ): PendingVideoFrame {
+        val pooled = pendingFramePool.removeLastOrNull()
+        if (pooled != null) {
+            pooled.header = header
+            pooled.raw = raw
+            pooled.buffer = buffer
+            pooled.offset = offset
+            pooled.length = length
+            return pooled
+        }
+        return PendingVideoFrame(header, raw = raw, buffer = buffer, offset = offset, length = length)
+    }
+
+    private fun recyclePendingFrameLocked(frame: PendingVideoFrame) {
+        if (frame === pendingKeyFrame) return
+        frame.raw = null
+        frame.buffer = null
+        frame.offset = 0
+        frame.length = 0
+        if (pendingFramePool.size < 16) {
+            pendingFramePool.addLast(frame)
+        }
+    }
+
+    private fun clearPendingFramesLocked() {
+        while (pendingFrames.isNotEmpty()) {
+            recyclePendingFrameLocked(pendingFrames.removeFirst())
+        }
+    }
+
     fun enqueueVideoFrame(header: DesktopV2FrameHeader, raw: ByteArray, offset: Int, length: Int) {
-        enqueuePendingVideoFrame(PendingVideoFrame(header, raw = raw, buffer = null, offset = offset, length = length))
+        enqueuePendingVideoFrame(header, raw = raw, buffer = null, offset = offset, length = length)
     }
 
     fun enqueueVideoFrameBuffer(header: DesktopV2FrameHeader, buffer: ByteBuffer, offset: Int, length: Int) {
-        enqueuePendingVideoFrame(PendingVideoFrame(header, raw = null, buffer = buffer, offset = offset, length = length))
+        enqueuePendingVideoFrame(header, raw = null, buffer = buffer, offset = offset, length = length)
     }
 
     @Volatile private var shedUntilKeyframe = false
 
-    private fun enqueuePendingVideoFrame(frame: PendingVideoFrame) {
+    private fun enqueuePendingVideoFrame(
+        header: DesktopV2FrameHeader,
+        raw: ByteArray?,
+        buffer: ByteBuffer?,
+        offset: Int,
+        length: Int,
+    ) {
         if (isDetached) return
         val shouldSchedule: Boolean
         synchronized(videoQueueLock) {
-            if (frame.header.isKey) {
+            if (header.isKey) {
                 // Fresh IDR arrived: clear any stale backlog and resume cleanly.
                 shedUntilKeyframe = false
                 if (pendingFrames.isNotEmpty()) {
-                    pendingFrames.clear()
+                    clearPendingFramesLocked()
                 }
             } else if (shedUntilKeyframe) {
                 // Shed orphan P-frames until the next IDR to avoid corrupting MediaCodec.
                 return
             } else if (pendingFrames.size >= 8) {
                 // Severe decode backlog: drop queued stale frames and await next IDR.
-                pendingFrames.clear()
+                clearPendingFramesLocked()
                 shedUntilKeyframe = true
                 return
             }
-            pendingFrames.addLast(frame)
+            pendingFrames.addLast(obtainPendingFrameLocked(header, raw, buffer, offset, length))
             shouldSchedule = !videoDrainScheduled
             if (shouldSchedule) videoDrainScheduled = true
         }
@@ -515,10 +558,21 @@ internal class HardwareDesktopNativeView(
                 }
                 pendingFrames.removeFirst()
             }
+            var prevKeyFrame: PendingVideoFrame? = null
             if (frame.header.isKey) {
+                prevKeyFrame = pendingKeyFrame
                 pendingKeyFrame = frame
             }
             decodeVideoFrameLocked(frame)
+            if (prevKeyFrame != null && prevKeyFrame !== frame) {
+                synchronized(videoQueueLock) {
+                    recyclePendingFrameLocked(prevKeyFrame)
+                }
+            } else if (!frame.header.isKey) {
+                synchronized(videoQueueLock) {
+                    recyclePendingFrameLocked(frame)
+                }
+            }
         }
     }
 
