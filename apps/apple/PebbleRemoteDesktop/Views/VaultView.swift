@@ -10,6 +10,7 @@ enum VaultSegment: String, CaseIterable, Hashable {
 private enum VaultCategoryFilter: String, CaseIterable, Identifiable {
     case all = "All"
     case website = "Website"
+    case passkey = "Passkey"
     case osPassword = "OS Password"
     case ssh = "SSH"
     case apiEnv = "API Env"
@@ -20,6 +21,7 @@ private enum VaultCategoryFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: return "square.grid.2x2"
         case .website: return "globe"
+        case .passkey: return "person.badge.key"
         case .osPassword: return "macbook"
         case .ssh: return "terminal"
         case .apiEnv: return "chevron.left.forwardslash.chevron.right"
@@ -34,9 +36,11 @@ private enum VaultCategoryFilter: String, CaseIterable, Identifiable {
             return true
         case .website:
             return (kind == "login" || kind == "website_login") && sub != "os_password" && sub != "os" && sub != "sudo"
+        case .passkey:
+            return kind == "passkey" || !item.passkeyRpId.isEmpty
         case .osPassword:
-            return kind == "os_password" || sub == "os_password" || sub == "sudo"
-                || ((kind == "system" || kind == "system_key") && sub != "api_env" && item.envKeys.isEmpty)
+            return kind == "os_password" || sub == "os_password" || sub != "api_env" && (sub == "sudo"
+                || ((kind == "system" || kind == "system_key") && item.envKeys.isEmpty))
         case .ssh:
             return kind == "ssh" || kind == "ssh_key" || sub == "ssh"
         case .apiEnv:

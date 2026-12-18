@@ -113,6 +113,7 @@ private enum class VaultSubTab(val label: String) {
 private enum class VaultCategoryFilter(val label: String) {
     All("All"),
     Website("Website"),
+    Passkey("Passkey"),
     OsPassword("OS Password"),
     Ssh("SSH"),
     ApiEnv("API Env");
@@ -123,6 +124,7 @@ private enum class VaultCategoryFilter(val label: String) {
         return when (this) {
             All -> true
             Website -> (kind == "login" || kind == "website_login") && sub != "os_password" && sub != "os" && sub != "sudo"
+            Passkey -> kind == "passkey" || item.passkeyRpId.isNotBlank()
             OsPassword -> kind == "os_password" || sub == "os_password" || sub == "sudo" ||
                 ((kind == "system" || kind == "system_key") && sub != "api_env" && item.envKeys.isEmpty())
             Ssh -> kind == "ssh" || kind == "ssh_key" || sub == "ssh"

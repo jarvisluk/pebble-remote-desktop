@@ -93,6 +93,10 @@ data class VaultItem(
     val sshAlgorithm: String = "",
     val sshHost: String = "",
     val sshPort: Int = 0,
+    val otpType: String = "",
+    val hasRecoveryCodes: Boolean = false,
+    val passkeyRpId: String = "",
+    val passkeyCredentialId: String = "",
 ) {
     val resolvedSubtype: String get() = subtype.ifBlank { subkind }
 }
@@ -104,6 +108,7 @@ data class VaultSecretPayload(
     val privateKey: String = "",
     val passphrase: String = "",
     val totpSecret: String = "",
+    val recoveryCodes: List<String> = emptyList(),
     val customFields: Map<String, String> = emptyMap(),
     val note: String = "",
 )

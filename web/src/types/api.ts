@@ -152,7 +152,7 @@ export interface DiagnosticsResponse {
 
 export interface VaultItemDTO {
   id: string;
-  kind: 'website_login' | 'ssh_key' | 'system_key' | string;
+  kind: 'website_login' | 'ssh_key' | 'system_key' | 'passkey' | string;
   subtype?: string;
   subkind?: string;
   title: string;
@@ -185,6 +185,7 @@ export interface VaultRevealedResponse {
     passphrase?: string;
     note?: string;
     env?: Record<string, string>;
+    recoveryCodes?: string[];
   };
   password?: string;
   note?: string;
@@ -194,6 +195,8 @@ export interface TOTPResponse {
   code: string;
   remainingSec: number;
   period: number;
+  otpType?: string;
+  counter?: number;
 }
 
 export interface AutofillFocus {

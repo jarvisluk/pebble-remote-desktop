@@ -29,6 +29,9 @@ interface EditorState {
   url: string;
   hosts: string;
   totpSecret: string;
+  otpType: string;
+  passkeyRpId: string;
+  recoveryCodes: string;
   note: string;
 }
 
@@ -40,6 +43,9 @@ const emptyEditor = (): EditorState => ({
   url: '',
   hosts: '',
   totpSecret: '',
+  otpType: 'totp',
+  passkeyRpId: '',
+  recoveryCodes: '',
   note: '',
 });
 
@@ -48,13 +54,18 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState('');
   const [selectedId, setSelectedId] = useState<string>('');
-  const [revealed, setRevealed] = useState<{ itemId: string; password?: string; note?: string } | null>(null);
-  const [totp, setTotp] = useState<{ itemId: string; code: string; remainingSec: number; period: number } | null>(null);
+  const [revealed, setRevealed] = useState<{ itemId: string; password?: string; note?: string; recoveryCodes?: string[] } | null>(null);
+  const [totp, setTotp] = useState<{ itemId: string; code: string; remainingSec: number; period: number; otpType: string } | null>(null);
   const [openMenu, setOpenMenu] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<VaultItemDTO | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFormat, setImportFormat] = useState<'cxf' | 'csv' | 'dotenv'>('cxf');
+  const [importData, setImportData] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const clipClearTimerRef = useRef<number | null>(null);
@@ -117,18 +128,33 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
     };
   }, []);
 
-  // Fetch & tick TOTP for selected item
-  const fetchTotp = useCallback(async (itemId: string) => {
+  // Fetch & tick OTP (TOTP / HOTP / Steam) for selected item
+  const fetchTotp = useCallback(async (itemId: string, advanceCounter = false) => {
     try {
-      const res = await apiJson<TOTPResponse>(`/api/vault/items/${encodeURIComponent(itemId)}/totp`);
+      const res = await apiJson<TOTPResponse>('/api/vault/otp', {
+        method: 'POST',
+        body: JSON.stringify({ itemId, advanceCounter }),
+      });
       setTotp({
         itemId,
         code: res.code,
-        remainingSec: res.remainingSec,
+        remainingSec: res.remainingSec ?? 0,
         period: res.period || 30,
+        otpType: (res.otpType || 'totp').toLowerCase(),
       });
     } catch {
-      setTotp(null);
+      try {
+        const res = await apiJson<TOTPResponse>(`/api/vault/items/${encodeURIComponent(itemId)}/totp`);
+        setTotp({
+          itemId,
+          code: res.code,
+          remainingSec: res.remainingSec,
+          period: res.period || 30,
+          otpType: 'totp',
+        });
+      } catch {
+        setTotp(null);
+      }
     }
   }, []);
 
@@ -138,10 +164,13 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
       return;
     }
     fetchTotp(selectedItem.id);
+    if ((selectedItem.otpType || '').toLowerCase() === 'hotp') {
+      return;
+    }
     const timer = window.setInterval(() => {
       if (document.hidden) return;
       setTotp((cur) => {
-        if (!cur || cur.itemId !== selectedItem.id) return cur;
+        if (!cur || cur.itemId !== selectedItem.id || cur.otpType === 'hotp') return cur;
         if (cur.remainingSec <= 1) {
           fetchTotp(selectedItem.id);
           return { ...cur, remainingSec: cur.period };
@@ -159,7 +188,7 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisChange);
     };
-  }, [fetchTotp, selectedItem?.hasTotp, selectedItem?.id]);
+  }, [fetchTotp, selectedItem?.hasTotp, selectedItem?.id, selectedItem?.otpType]);
 
   const handleReveal = async (item: VaultItemDTO) => {
     if (revealed?.itemId === item.id) {
@@ -175,6 +204,7 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
         itemId: item.id,
         password: res.secret?.password ?? res.password ?? '',
         note: res.secret?.note ?? res.note ?? '',
+        recoveryCodes: Array.isArray(res.secret?.recoveryCodes) ? res.secret.recoveryCodes : undefined,
       });
     } catch (err) {
       onToast(t('vaultReveal'), err instanceof Error ? err.message : 'Failed', 'error');
@@ -237,7 +267,16 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
           .filter(Boolean),
       };
       if (editor.password) payload.password = editor.password;
-      if (editor.totpSecret.trim()) payload.totpSecret = editor.totpSecret.trim();
+      if (editor.totpSecret.trim()) {
+        payload.totpSecret = editor.totpSecret.trim();
+        payload.otpType = editor.otpType || 'totp';
+      }
+      if (editor.passkeyRpId.trim()) payload.passkeyRpId = editor.passkeyRpId.trim();
+      const codes = editor.recoveryCodes
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (codes.length > 0) payload.recoveryCodes = codes;
       if (editor.note.trim()) payload.note = editor.note.trim();
 
       if (editor.id) {
@@ -279,8 +318,54 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
     }
   };
 
+  const handleExportCxf = async () => {
+    setExporting(true);
+    try {
+      const res = await apiJson<{ data?: string; filename?: string }>('/api/vault/export', {
+        method: 'POST',
+        body: JSON.stringify({ format: 'cxf' }),
+      });
+      const content = typeof res.data === 'string' ? res.data : JSON.stringify(res, null, 2);
+      const blob = new Blob([content], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.filename || 'pebble-vault-export.cxf.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      onToast(t('vaultExportCxf'), a.download, 'ok');
+    } catch (err) {
+      onToast(t('vaultExportCxf'), err instanceof Error ? err.message : 'Failed', 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleImportSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!importData.trim()) return;
+    setImporting(true);
+    try {
+      const res = await apiJson<{ imported?: number; updated?: number }>('/api/vault/import', {
+        method: 'POST',
+        body: JSON.stringify({ format: importFormat, data: importData }),
+      });
+      setImportOpen(false);
+      setImportData('');
+      onToast(t('vaultImport'), `${res.imported ?? 0} imported`, 'ok');
+      await loadItems();
+    } catch (err) {
+      onToast(t('vaultImport'), err instanceof Error ? err.message : 'Failed', 'error');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const kindBadgeLabel = (kind: string) => {
     if (kind === 'website_login') return t('vaultFilterWebsite');
+    if (kind === 'passkey') return t('vaultFilterPasskey');
     if (kind === 'ssh_key') return t('vaultFilterSsh');
     if (kind === 'system_key') return t('vaultFilterSystem');
     return kind;
@@ -295,6 +380,21 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
             <p className="page-subtitle">{t('vaultSubtitle')}</p>
           </div>
           <div className="page-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setImportOpen(true)}
+            >
+              <span>{t('vaultImport')}</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={exporting}
+              onClick={handleExportCxf}
+            >
+              <span>{t('vaultExportCxf')}</span>
+            </button>
             <button
               type="button"
               className="btn btn-primary"
@@ -322,6 +422,7 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
             {[
               { id: '', label: t('vaultFilterAll') },
               { id: 'website_login', label: t('vaultFilterWebsite') },
+              { id: 'passkey', label: t('vaultFilterPasskey') },
               { id: 'ssh_key', label: t('vaultFilterSsh') },
               { id: 'system_key', label: t('vaultFilterSystem') },
             ].map((f) => (
@@ -407,6 +508,9 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                               url: selectedItem.url || '',
                               hosts: (selectedItem.hosts || []).join(', '),
                               totpSecret: '',
+                              otpType: selectedItem.otpType || 'totp',
+                              passkeyRpId: selectedItem.passkeyRpId || '',
+                              recoveryCodes: '',
                               note: selectedItem.note || '',
                             });
                           }}
@@ -484,7 +588,8 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                         <div className="vault-kv-info">
                           <span className="vault-kv-label">
-                            {t('vaultTotp')} · {totp.remainingSec}s
+                            {t('vaultTotp')} ({totp.otpType.toUpperCase()})
+                            {totp.otpType !== 'hotp' ? ` · ${totp.remainingSec}s` : ''}
                           </span>
                           <span className="totp-code mono">
                             {totp.code.length === 6
@@ -492,20 +597,51 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                               : totp.code}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          className={copiedKey === 'totp' ? 'btn btn-sm btn-copied' : 'btn btn-sm'}
-                          onClick={() => handleCopy(totp.code, t('vaultTotp'), 'totp')}
-                        >
-                          {copiedKey === 'totp' ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                          <span>{copiedKey === 'totp' ? t('copied') : t('copy')}</span>
-                        </button>
+                        <div className="page-actions">
+                          {totp.otpType === 'hotp' && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => fetchTotp(selectedItem.id, true)}
+                            >
+                              <span>{t('vaultOtpNext')}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={copiedKey === 'totp' ? 'btn btn-sm btn-copied' : 'btn btn-sm'}
+                            onClick={() => handleCopy(totp.code, t('vaultTotp'), 'totp')}
+                          >
+                            {copiedKey === 'totp' ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                            <span>{copiedKey === 'totp' ? t('copied') : t('copy')}</span>
+                          </button>
+                        </div>
                       </div>
-                      <div className="totp-bar-track">
-                        <div
-                          className="totp-bar-fill"
-                          style={{ width: `${Math.max(0, Math.min(100, (totp.remainingSec / totp.period) * 100))}%` }}
-                        />
+                      {totp.otpType !== 'hotp' && (
+                        <div className="totp-bar-track">
+                          <div
+                            className="totp-bar-fill"
+                            style={{ width: `${Math.max(0, Math.min(100, (totp.remainingSec / totp.period) * 100))}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {selectedItem.passkeyRpId && (
+                    <div className="vault-kv-row">
+                      <div className="vault-kv-info">
+                        <span className="vault-kv-label">{t('vaultPasskeyRpId')}</span>
+                        <span className="vault-kv-value mono">{selectedItem.passkeyRpId}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedItem.passkeyCredentialId && (
+                    <div className="vault-kv-row">
+                      <div className="vault-kv-info">
+                        <span className="vault-kv-label">{t('vaultPasskeyCredId')}</span>
+                        <span className="vault-kv-value mono">{selectedItem.passkeyCredentialId}</span>
                       </div>
                     </div>
                   )}
@@ -533,6 +669,23 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                         <span className="vault-kv-label">{t('vaultHosts')}</span>
                         <span className="vault-kv-value mono">{selectedItem.hosts.join(', ')}</span>
                       </div>
+                    </div>
+                  )}
+
+                  {revealed?.itemId === selectedItem.id && revealed.recoveryCodes && revealed.recoveryCodes.length > 0 && (
+                    <div className="vault-kv-row">
+                      <div className="vault-kv-info">
+                        <span className="vault-kv-label">{t('vaultRecoveryCodes')}</span>
+                        <span className="vault-kv-value mono">{revealed.recoveryCodes.join('  ')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className={copiedKey === 'recovery' ? 'btn btn-sm btn-copied' : 'btn btn-sm'}
+                        onClick={() => handleCopy(revealed.recoveryCodes?.join('\n') || '', t('vaultRecoveryCodes'), 'recovery')}
+                      >
+                        {copiedKey === 'recovery' ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                        <span>{copiedKey === 'recovery' ? t('copied') : t('copy')}</span>
+                      </button>
                     </div>
                   )}
 
@@ -586,6 +739,7 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                 onChange={(e) => setEditor({ ...editor, kind: e.target.value })}
               >
                 <option value="website_login">{t('vaultFilterWebsite')}</option>
+                <option value="passkey">{t('vaultFilterPasskey')}</option>
                 <option value="ssh_key">{t('vaultFilterSsh')}</option>
                 <option value="system_key">{t('vaultFilterSystem')}</option>
               </select>
@@ -611,6 +765,18 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                 onChange={(e) => setEditor({ ...editor, username: e.target.value })}
               />
             </label>
+
+            {editor.kind === 'passkey' && (
+              <label className="field">
+                <span className="field-label">{t('vaultFieldPasskeyRpId')}</span>
+                <input
+                  type="text"
+                  className="input mono"
+                  value={editor.passkeyRpId}
+                  onChange={(e) => setEditor({ ...editor, passkeyRpId: e.target.value })}
+                />
+              </label>
+            )}
 
             <label className="field">
               <span className="field-label">{t('vaultFieldPassword')}</span>
@@ -643,12 +809,35 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
             </label>
 
             <label className="field">
+              <span className="field-label">{t('vaultFieldOtpType')}</span>
+              <select
+                className="select"
+                value={editor.otpType}
+                onChange={(e) => setEditor({ ...editor, otpType: e.target.value })}
+              >
+                <option value="totp">TOTP</option>
+                <option value="hotp">HOTP</option>
+                <option value="steam">Steam Guard</option>
+              </select>
+            </label>
+
+            <label className="field">
               <span className="field-label">{t('vaultFieldTotp')}</span>
               <input
                 type="text"
                 className="input mono"
                 value={editor.totpSecret}
                 onChange={(e) => setEditor({ ...editor, totpSecret: e.target.value })}
+              />
+            </label>
+
+            <label className="field">
+              <span className="field-label">{t('vaultFieldRecoveryCodes')}</span>
+              <textarea
+                className="textarea mono"
+                rows={2}
+                value={editor.recoveryCodes}
+                onChange={(e) => setEditor({ ...editor, recoveryCodes: e.target.value })}
               />
             </label>
 
@@ -668,6 +857,65 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving}>
                 {t('save')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Import Modal (CXF / CSV / .env) */}
+      {importOpen && (
+        <div className="modal-backdrop" onClick={() => setImportOpen(false)}>
+          <form
+            className="modal-panel"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleImportSubmit}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('vaultImportTitle')}
+          >
+            <div className="modal-header">
+              <h2 className="modal-title">{t('vaultImportTitle')}</h2>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon btn-sm"
+                aria-label={t('close')}
+                onClick={() => setImportOpen(false)}
+              >
+                <IconClose size={16} />
+              </button>
+            </div>
+
+            <label className="field">
+              <span className="field-label">{t('vaultImportFormat')}</span>
+              <select
+                className="select"
+                value={importFormat}
+                onChange={(e) => setImportFormat(e.target.value as 'cxf' | 'csv' | 'dotenv')}
+              >
+                <option value="cxf">FIDO CXF (JSON)</option>
+                <option value="csv">CSV</option>
+                <option value="dotenv">.env</option>
+              </select>
+            </label>
+
+            <label className="field">
+              <span className="field-label">{t('vaultImportData')}</span>
+              <textarea
+                className="textarea mono"
+                rows={6}
+                required
+                value={importData}
+                onChange={(e) => setImportData(e.target.value)}
+              />
+            </label>
+
+            <div className="modal-footer">
+              <button type="button" className="btn" onClick={() => setImportOpen(false)}>
+                {t('cancel')}
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={importing}>
+                {t('vaultImportSubmit')}
               </button>
             </div>
           </form>

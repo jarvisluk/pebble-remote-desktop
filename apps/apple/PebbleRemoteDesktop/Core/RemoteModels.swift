@@ -103,10 +103,15 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
     var sshAlgorithm: String
     var sshHost: String
     var sshPort: Int
+    var otpType: String
+    var hasRecoveryCodes: Bool
+    var passkeyRpId: String
+    var passkeyCredentialId: String
 
     enum CodingKeys: String, CodingKey {
         case id, kind, subtype, subkind, title, subtitle, username, url, hosts, envKeys, targetNodeId, hasTotp, updatedAt
         case sshPublicKey, sshFingerprint, sshAlgorithm, sshHost, sshPort
+        case otpType, hasRecoveryCodes, passkeyRpId, passkeyCredentialId
     }
 
     init(
@@ -126,7 +131,11 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         sshFingerprint: String = "",
         sshAlgorithm: String = "",
         sshHost: String = "",
-        sshPort: Int = 0
+        sshPort: Int = 0,
+        otpType: String = "",
+        hasRecoveryCodes: Bool = false,
+        passkeyRpId: String = "",
+        passkeyCredentialId: String = ""
     ) {
         self.id = id
         self.kind = kind
@@ -145,6 +154,10 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         self.sshAlgorithm = sshAlgorithm
         self.sshHost = sshHost
         self.sshPort = sshPort
+        self.otpType = otpType
+        self.hasRecoveryCodes = hasRecoveryCodes
+        self.passkeyRpId = passkeyRpId
+        self.passkeyCredentialId = passkeyCredentialId
     }
 
     init(from decoder: Decoder) throws {
@@ -168,6 +181,10 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         sshAlgorithm = try c.decodeIfPresent(String.self, forKey: .sshAlgorithm) ?? ""
         sshHost = try c.decodeIfPresent(String.self, forKey: .sshHost) ?? ""
         sshPort = try c.decodeIfPresent(Int.self, forKey: .sshPort) ?? 0
+        otpType = try c.decodeIfPresent(String.self, forKey: .otpType) ?? ""
+        hasRecoveryCodes = try c.decodeIfPresent(Bool.self, forKey: .hasRecoveryCodes) ?? false
+        passkeyRpId = try c.decodeIfPresent(String.self, forKey: .passkeyRpId) ?? ""
+        passkeyCredentialId = try c.decodeIfPresent(String.self, forKey: .passkeyCredentialId) ?? ""
     }
 
     func encode(to encoder: Encoder) throws {
