@@ -138,6 +138,9 @@
   },
   "apple": {
     "apple_biometric_reason": "Authenticate to unlock Vault credentials.",
+    "apple_biometric_toggle_enable_reason": "Verify your identity to enable Vault lock.",
+    "apple_biometric_toggle_disable_reason": "Verify your identity to disable Vault lock.",
+    "apple_biometric_verification_cancelled": "Biometric verification cancelled.",
     "apple_camera_permission_denied": "Camera access is required to scan pairing QR codes.",
     "apple_menu_show_window": "Show Window",
     "apple_menu_quit": "Quit Pebble Remote Desktop"
@@ -145,6 +148,9 @@
   "android": {
     "android_biometric_title": "Unlock Vault",
     "android_biometric_subtitle": "Verify your identity to access saved credentials.",
+    "android_biometric_toggle_title": "Confirm Biometric Lock",
+    "android_biometric_toggle_enable_subtitle": "Verify your identity to enable Vault lock.",
+    "android_biometric_toggle_disable_subtitle": "Verify your identity to disable Vault lock.",
     "android_lan_scanning": "Scanning local network for hosts",
     "android_hardware_decoder_active": "Hardware MediaCodec active"
   },

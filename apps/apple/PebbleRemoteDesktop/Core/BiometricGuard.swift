@@ -105,11 +105,13 @@ enum BiometricGuard {
     }
 
     /// Evaluates `.deviceOwnerAuthentication` (biometrics with automatic passcode fallback).
+    /// When `forcePrompt` is `true`, bypasses the 5-minute session unlock cache so security
+    /// setting changes (such as toggling Vault biometric lock) always invoke interactive OS auth.
     /// Returns `true` when authenticated, or `false` when cancelled, failed, or unavailable (fail-closed).
     @MainActor
-    static func authenticate(reason: String) async -> Bool {
+    static func authenticate(reason: String, forcePrompt: Bool = false) async -> Bool {
         installLifecycleObserversIfNeeded()
-        if isSessionUnlocked {
+        if !forcePrompt && isSessionUnlocked {
             return true
         }
 

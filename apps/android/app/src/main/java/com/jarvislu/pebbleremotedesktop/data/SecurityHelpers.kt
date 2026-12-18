@@ -47,6 +47,40 @@ object BiometricSessionCache {
 }
 
 /**
+ * Serializes biometric / device-credential confirmation before persisting a security toggle.
+ * Never mutates state until authentication succeeds, ignores no-op writes, and drops overlapping
+ * requests while a system prompt is already active.
+ */
+class BiometricToggleGuard {
+    var isAuthenticating: Boolean = false
+        private set
+
+    fun requestToggle(
+        currentValue: Boolean,
+        targetValue: Boolean,
+        authenticate: (onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
+        onCommit: (Boolean) -> Unit,
+        onCancelled: (String) -> Unit,
+    ): Boolean {
+        if (targetValue == currentValue || isAuthenticating) {
+            return false
+        }
+        isAuthenticating = true
+        authenticate(
+            {
+                isAuthenticating = false
+                onCommit(targetValue)
+            },
+            { err ->
+                isAuthenticating = false
+                onCancelled(err)
+            },
+        )
+        return true
+    }
+}
+
+/**
  * Native Android BiometricPrompt helper (API 28+) with zero extra Gradle dependencies.
  */
 object BiometricAuthHelper {

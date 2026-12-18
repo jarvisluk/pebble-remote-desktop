@@ -12,6 +12,9 @@ struct SettingsView: View {
     @State private var showLeaveNetworkConfirm: Bool = false
     @State private var isLeavingNetwork: Bool = false
     @State private var actionError: String? = nil
+    @State private var biometricToggleGate = PebbleBiometricToggleGate()
+    @State private var isAuthenticatingBiometricLock: Bool = false
+    @State private var biometricToggleError: String? = nil
 
     private let presetOptions: [(id: String, label: String)] = [
         ("auto", "Auto"),
@@ -389,10 +392,11 @@ struct SettingsView: View {
     private var securityAndPrivacySection: some View {
         Section {
             let biometry = BiometricGuard.availableBiometry
-            Toggle(isOn: $client.biometricLockEnabled) {
+            Toggle(isOn: biometricLockBinding) {
                 Label("Lock Vault Secrets with \(biometry.displayName)", systemImage: biometry.systemImage)
             }
             .tint(PebbleTheme.success)
+            .disabled(isAuthenticatingBiometricLock)
 
             Picker("Auto-Clear Clipboard", selection: settingBinding(\.clipboardClearSeconds)) {
                 ForEach(clipboardClearOptions, id: \.seconds) { opt in
@@ -402,7 +406,12 @@ struct SettingsView: View {
         } header: {
             Text("Security & Privacy")
         } footer: {
-            Text("Applies to this device only. Once unlocked, access remains valid for 5 minutes until you leave the app. Copied secrets stay local-only and expire automatically.")
+            if let biometricToggleError, !biometricToggleError.isEmpty {
+                Text(biometricToggleError)
+                    .foregroundStyle(PebbleTheme.danger)
+            } else {
+                Text("Applies to this device only. Once unlocked, access remains valid for 5 minutes until you leave the app. Copied secrets stay local-only and expire automatically.")
+            }
         }
     }
 
@@ -463,6 +472,47 @@ struct SettingsView: View {
     }
 
     // MARK: - Bindings & Actions
+
+    private var biometricLockBinding: Binding<Bool> {
+        Binding(
+            get: { client.biometricLockEnabled },
+            set: { nextValue in
+                requestBiometricLockChange(to: nextValue)
+            }
+        )
+    }
+
+    private func requestBiometricLockChange(to nextValue: Bool) {
+        let currentValue = client.biometricLockEnabled
+        guard nextValue != currentValue, !isAuthenticatingBiometricLock else { return }
+
+        biometricToggleError = nil
+        isAuthenticatingBiometricLock = true
+        let reason = nextValue
+            ? diagLocalized("apple_biometric_toggle_enable_reason", fallback: "Verify your identity to enable Vault lock.")
+            : diagLocalized("apple_biometric_toggle_disable_reason", fallback: "Verify your identity to disable Vault lock.")
+
+        Task { @MainActor in
+            defer { isAuthenticatingBiometricLock = false }
+            let result = await biometricToggleGate.requestToggle(
+                currentValue: currentValue,
+                targetValue: nextValue,
+                reason: reason,
+                authenticate: { authReason in
+                    await BiometricGuard.authenticate(reason: authReason, forcePrompt: true)
+                },
+                commit: { confirmed in
+                    client.biometricLockEnabled = confirmed
+                }
+            )
+            if case .cancelled = result {
+                biometricToggleError = diagLocalized(
+                    "apple_biometric_verification_cancelled",
+                    fallback: "\(BiometricGuard.availableBiometry.displayName) verification cancelled."
+                )
+            }
+        }
+    }
 
     private func settingBinding<T: Equatable>(_ keyPath: WritableKeyPath<RemoteSettings, T>) -> Binding<T> {
         Binding(

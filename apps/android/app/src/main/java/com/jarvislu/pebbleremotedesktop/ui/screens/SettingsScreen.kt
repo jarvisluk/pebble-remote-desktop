@@ -52,11 +52,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jarvislu.pebbleremotedesktop.BuildConfig
+import com.jarvislu.pebbleremotedesktop.data.BiometricAuthHelper
 import com.jarvislu.pebbleremotedesktop.data.BiometricSessionCache
+import com.jarvislu.pebbleremotedesktop.data.BiometricToggleGuard
 import com.jarvislu.pebbleremotedesktop.data.MeshPeer
 import com.jarvislu.pebbleremotedesktop.data.QualityPreset
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
@@ -89,6 +92,9 @@ fun SettingsScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val p = LocalPalette.current
+    val context = LocalContext.current
+    val biometricToggleGuard = remember { BiometricToggleGuard() }
+    var biometricAuthInProgress by remember { mutableStateOf(false) }
 
     val discoveredLanHosts by state.lanDiscovery.discoveredHosts.collectAsState()
     val isScanningLan by state.lanDiscovery.isScanning.collectAsState()
@@ -417,9 +423,39 @@ fun SettingsScreen(
                         trailingContent = {
                             Switch(
                                 checked = state.requireBiometricLock,
-                                onCheckedChange = { enabled ->
-                                    BiometricSessionCache.invalidate()
-                                    state.updateSettings(syncToHost = false) { it.copy(requireBiometricLock = enabled) }
+                                enabled = !biometricAuthInProgress,
+                                onCheckedChange = { nextEnabled ->
+                                    val started = biometricToggleGuard.requestToggle(
+                                        currentValue = state.requireBiometricLock,
+                                        targetValue = nextEnabled,
+                                        authenticate = { onSuccess, onError ->
+                                            BiometricAuthHelper.authenticate(
+                                                context = context,
+                                                title = "Confirm Biometric Lock",
+                                                subtitle = if (nextEnabled) {
+                                                    "Verify your identity to enable Vault lock."
+                                                } else {
+                                                    "Verify your identity to disable Vault lock."
+                                                },
+                                                onSuccess = onSuccess,
+                                                onError = onError,
+                                            )
+                                        },
+                                        onCommit = { confirmed ->
+                                            biometricAuthInProgress = false
+                                            if (!confirmed) {
+                                                BiometricSessionCache.invalidate()
+                                            }
+                                            state.updateSettings(syncToHost = false) { it.copy(requireBiometricLock = confirmed) }
+                                        },
+                                        onCancelled = { err ->
+                                            biometricAuthInProgress = false
+                                            state.showToast(err)
+                                        },
+                                    )
+                                    if (started) {
+                                        biometricAuthInProgress = true
+                                    }
                                 },
                                 colors = pebbleSwitchColors(),
                             )

@@ -138,6 +138,9 @@
   },
   "apple": {
     "apple_biometric_reason": "请验证身份以解锁密码库凭据。",
+    "apple_biometric_toggle_enable_reason": "请验证身份以开启密码库锁定。",
+    "apple_biometric_toggle_disable_reason": "请验证身份以关闭密码库锁定。",
+    "apple_biometric_verification_cancelled": "身份验证已取消。",
     "apple_camera_permission_denied": "需要相机权限以扫描配对二维码。",
     "apple_menu_show_window": "显示窗口",
     "apple_menu_quit": "退出 Pebble Remote Desktop"
@@ -145,6 +148,9 @@
   "android": {
     "android_biometric_title": "解锁密码库",
     "android_biometric_subtitle": "验证身份以访问已保存的凭据。",
+    "android_biometric_toggle_title": "确认生物识别锁定",
+    "android_biometric_toggle_enable_subtitle": "请验证身份以开启密码库锁定。",
+    "android_biometric_toggle_disable_subtitle": "请验证身份以关闭密码库锁定。",
     "android_lan_scanning": "正在扫描局域网中的主机",
     "android_hardware_decoder_active": "MediaCodec 硬件解码已启用"
   },
