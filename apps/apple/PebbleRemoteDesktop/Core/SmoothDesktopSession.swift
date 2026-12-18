@@ -29,6 +29,192 @@ private func smoothCancelWebSocketAsync(_ ws: URLSessionWebSocketTask?, delegate
 typealias SmoothDesktopPreviewCache = PebbleDesktopPreviewCache
 typealias SmoothVideoDecoderWorker = PebbleVideoDecoderWorker
 
+// MARK: - Fatal Video Error Classifier
+
+struct SmoothDesktopParsedVideoError: Equatable, Sendable {
+    let code: String
+    let message: String
+    let isFatal: Bool
+}
+
+enum SmoothDesktopSessionErrorClassifier {
+    static let fatalErrorCodes: Set<String> = [
+        "screen_recording_denied",
+        "permission_denied",
+        "unsupported_slot",
+        "unauthorized",
+        "forbidden",
+        "fatal_error",
+        "target_offline",
+        "too_many_viewers",
+        "peer_view_disabled",
+        "self_control_blocked",
+    ]
+
+    static func parseServerTextMessage(_ text: String) -> SmoothDesktopParsedVideoError? {
+        guard text.contains("\"error\"")
+            || text.contains("\"connect_stage\"")
+            || text.contains("\"target_state\"")
+            || text.contains("\"fatal_error\"")
+            || text.contains("\"permissionRequired\"")
+            || text.contains("\"screen_recording_denied\"") else {
+            return nil
+        }
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let msgType = (obj["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return nil
+        }
+
+        switch msgType {
+        case "error":
+            let rawCode = ((obj["code"] as? String) ?? (obj["errorCode"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let retryable = obj["retryable"] as? Bool
+            let permissionRequired = (obj["permissionRequired"] as? Bool) == true
+            let effectiveCode = rawCode.isEmpty && permissionRequired ? "screen_recording_denied" : rawCode
+            let fatal = permissionRequired
+                || retryable == false
+                || isFatalCodeOrMessage(code: effectiveCode, message: rawMessage)
+            let display = humanReadableMessage(rawMessage: rawMessage, code: effectiveCode)
+            return SmoothDesktopParsedVideoError(code: effectiveCode, message: display, isFatal: fatal)
+
+        case "connect_stage":
+            let stage = ((obj["stage"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard stage == "fatal_error" else { return nil }
+            let rawCode = ((obj["errorCode"] as? String) ?? (obj["code"] as? String) ?? "fatal_error")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let display = humanReadableMessage(rawMessage: rawMessage, code: rawCode)
+            return SmoothDesktopParsedVideoError(code: rawCode, message: display, isFatal: true)
+
+        case "target_state":
+            let stateStr = ((obj["state"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let rawCode = ((obj["code"] as? String) ?? (obj["errorCode"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let permissionRequired = (obj["permissionRequired"] as? Bool) == true || stateStr == "permission_denied"
+            let isOffline = stateStr == "offline"
+            guard permissionRequired || isOffline || !rawCode.isEmpty || !rawMessage.isEmpty else {
+                return nil
+            }
+            let effectiveCode: String = {
+                if !rawCode.isEmpty { return rawCode }
+                if permissionRequired { return "screen_recording_denied" }
+                if isOffline { return "target_offline" }
+                return ""
+            }()
+            let retryable = obj["retryable"] as? Bool
+            let fatal = permissionRequired
+                || isOffline
+                || retryable == false
+                || isFatalCodeOrMessage(code: effectiveCode, message: rawMessage)
+            let display = humanReadableMessage(rawMessage: rawMessage, code: effectiveCode)
+            return SmoothDesktopParsedVideoError(code: effectiveCode, message: display, isFatal: fatal)
+
+        default:
+            return nil
+        }
+    }
+
+    static func classifyClose(
+        closeCode: URLSessionWebSocketTask.CloseCode,
+        reason: Data?,
+        existingErrorMessage: String?
+    ) -> SmoothDesktopParsedVideoError? {
+        let reasonStr = reason
+            .flatMap { String(data: $0, encoding: .utf8) }?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reasonLower = reasonStr.lowercased()
+        let existingTrimmed = existingErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        let isPolicyViolation = (closeCode == .policyViolation)
+        let reasonIsFatal = isFatalCodeOrMessage(code: reasonLower, message: reasonStr)
+        let existingIsFatal = !existingTrimmed.isEmpty && isFatalCodeOrMessage(code: "", message: existingTrimmed)
+
+        guard isPolicyViolation || reasonIsFatal || existingIsFatal else {
+            return nil
+        }
+
+        let effectiveCode: String = {
+            if !reasonLower.isEmpty { return reasonLower }
+            if isPolicyViolation { return "policy_violation" }
+            return ""
+        }()
+
+        let message: String = {
+            if !existingTrimmed.isEmpty && existingTrimmed.lowercased() != effectiveCode {
+                return existingTrimmed
+            }
+            return humanReadableMessage(rawMessage: reasonStr, code: effectiveCode)
+        }()
+
+        return SmoothDesktopParsedVideoError(code: effectiveCode, message: message, isFatal: true)
+    }
+
+    static func isFatalCodeOrMessage(code: String, message: String) -> Bool {
+        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !normalizedCode.isEmpty && fatalErrorCodes.contains(normalizedCode) {
+            return true
+        }
+        let lowerMsg = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowerMsg.contains("fatal_error") || lowerMsg.contains("unsupported_slot") {
+            return true
+        }
+        if case .fatal = DesktopSessionFSM.classifyError(message, code: normalizedCode.isEmpty ? nil : normalizedCode) {
+            return true
+        }
+        return false
+    }
+
+    static func humanReadableMessage(rawMessage: String, code: String) -> String {
+        let trimmedMsg = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !trimmedMsg.isEmpty && trimmedMsg.lowercased() != normalizedCode {
+            return trimmedMsg
+        }
+        switch normalizedCode {
+        case "screen_recording_denied":
+            return "Screen Recording permission is required on the remote host."
+        case "permission_denied":
+            return "Permission denied by the remote host."
+        case "unsupported_slot":
+            return "Requested desktop display slot is not supported by the remote host."
+        case "unauthorized":
+            return "Authentication failed or pairing expired. Please re-pair with the remote host."
+        case "forbidden":
+            return "Access forbidden by the remote host."
+        case "target_offline":
+            return "Target desktop is offline."
+        case "too_many_viewers":
+            return "Too many active viewers connected to the remote host."
+        case "peer_view_disabled":
+            return "Remote desktop viewing is disabled on this host."
+        case "self_control_blocked":
+            return "Cannot connect a host to itself."
+        case "fatal_error":
+            return "Remote desktop stream failed with a fatal error."
+        case "policy_violation":
+            return "Connection rejected by remote host (policy violation)."
+        default:
+            if !trimmedMsg.isEmpty { return trimmedMsg }
+            if !normalizedCode.isEmpty { return normalizedCode }
+            return "Desktop stream error"
+        }
+    }
+}
+
 // MARK: - SmoothDesktopSession (Zero-Stutter Drop-In Replacement for PebbleDesktopSession)
 
 @MainActor
@@ -471,10 +657,18 @@ final class SmoothDesktopSession: ObservableObject {
                     self.armFirstFrameTimeout(for: nextTier, config: config, generation: gen)
                 }
             },
-            onClose: { [weak self] _, _ in
+            onClose: { [weak self] closeCode, reason in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == gen, self.videoTask === ws else { return }
-                    self.scheduleVideoReconnect(config: config, generation: gen, reason: "Video socket closed")
+                    if let fatal = SmoothDesktopSessionErrorClassifier.classifyClose(
+                        closeCode: closeCode,
+                        reason: reason,
+                        existingErrorMessage: self.errorMessage
+                    ) {
+                        self.failSession(message: fatal.message, generation: gen)
+                    } else {
+                        self.scheduleVideoReconnect(config: config, generation: gen, reason: "Video socket closed")
+                    }
                 }
             }
         )
@@ -541,20 +735,27 @@ final class SmoothDesktopSession: ObservableObject {
                             }
                         }
                     case .string(let text):
-                        if text.contains("\"error\"") {
-                            if let fastDetail = DesktopControlClient.parseVideoErrorFast(text) {
+                        if let parsed = SmoothDesktopSessionErrorClassifier.parseServerTextMessage(text) {
+                            if parsed.isFatal {
                                 await MainActor.run { [weak self] in
                                     guard let self, self.generation == gen else { return }
-                                    self.errorMessage = fastDetail
+                                    self.failSession(message: parsed.message, generation: gen)
                                 }
-                            } else if let data = text.data(using: .utf8),
-                                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                                      let msgType = obj["type"] as? String,
-                                      msgType == "error",
-                                      let detail = obj["error"] as? String {
+                                break
+                            } else {
                                 await MainActor.run { [weak self] in
                                     guard let self, self.generation == gen else { return }
-                                    self.errorMessage = detail
+                                    self.errorMessage = parsed.message
+                                }
+                            }
+                        } else if text.contains("\"error\""),
+                                  let fastDetail = DesktopControlClient.parseVideoErrorFast(text) {
+                            await MainActor.run { [weak self] in
+                                guard let self, self.generation == gen else { return }
+                                if SmoothDesktopSessionErrorClassifier.isFatalCodeOrMessage(code: "", message: fastDetail) {
+                                    self.failSession(message: fastDetail, generation: gen)
+                                } else {
+                                    self.errorMessage = fastDetail
                                 }
                             }
                         }
@@ -564,9 +765,22 @@ final class SmoothDesktopSession: ObservableObject {
                 } catch {
                     if Task.isCancelled { break }
                     let msg = error.localizedDescription
+                    let closeCode = ws.closeCode
+                    let closeReason = ws.closeReason
                     await MainActor.run { [weak self] in
                         guard let self, self.generation == gen, self.videoTask === ws else { return }
-                        self.scheduleVideoReconnect(config: config, generation: gen, reason: msg)
+                        if let fatal = SmoothDesktopSessionErrorClassifier.classifyClose(
+                            closeCode: closeCode,
+                            reason: closeReason,
+                            existingErrorMessage: self.errorMessage
+                        ) {
+                            self.failSession(message: fatal.message, generation: gen)
+                        } else if SmoothDesktopSessionErrorClassifier.isFatalCodeOrMessage(code: "", message: msg) {
+                            let resolved = (self.errorMessage?.isEmpty == false) ? self.errorMessage! : msg
+                            self.failSession(message: resolved, generation: gen)
+                        } else {
+                            self.scheduleVideoReconnect(config: config, generation: gen, reason: msg)
+                        }
                     }
                     break
                 }
@@ -622,8 +836,54 @@ final class SmoothDesktopSession: ObservableObject {
         }
     }
 
+    private func failSession(message: String, generation gen: Int) {
+        guard self.generation == gen else { return }
+        generation &+= 1
+        videoReceiveLoop?.cancel()
+        videoReceiveLoop = nil
+        videoPingLoop?.cancel()
+        videoPingLoop = nil
+        firstFrameTimeoutTask?.cancel()
+        firstFrameTimeoutTask = nil
+        pollingTask?.cancel()
+        pollingTask = nil
+        telemetryTask?.cancel()
+        telemetryTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+
+        let wsToCancel = videoTask
+        let delToRelease = videoDelegate
+        videoTask = nil
+        videoDelegate = nil
+        smoothCancelWebSocketAsync(wsToCancel, delegate: delToRelease)
+
+        controlClient.disconnect()
+        stillCoalescer.reset()
+        if audioEnabled {
+            audioClient.stop()
+            audioEnabled = false
+        }
+
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: String = {
+            if !trimmed.isEmpty { return trimmed }
+            if let existing = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+                return existing
+            }
+            return "Desktop stream error"
+        }()
+        isConnected = false
+        errorMessage = resolved
+        state = .failed(message: resolved)
+    }
+
     private func scheduleVideoReconnect(config: PebbleDesktopConnectionConfig, generation gen: Int, reason: String) {
         guard self.generation == gen else { return }
+        if SmoothDesktopSessionErrorClassifier.isFatalCodeOrMessage(code: "", message: reason) {
+            failSession(message: reason, generation: gen)
+            return
+        }
         videoReceiveLoop?.cancel()
         videoReceiveLoop = nil
         videoPingLoop?.cancel()
@@ -660,24 +920,33 @@ final class SmoothDesktopSession: ObservableObject {
                         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                     }
                     if let (data, resp) = try? await PebbleWebSocketSession.probe.data(for: req),
-                       let http = resp as? HTTPURLResponse,
-                       (200...299).contains(http.statusCode),
-                       !data.isEmpty {
-                        let bytes = Int64(data.count)
-                        coalescer.submit(data) { [weak self] img in
-                            if !capturedCacheKey.isEmpty {
-                                SmoothDesktopPreviewCache.shared.store(image: img, imageData: data, forKey: capturedCacheKey)
-                            }
-                            Task { @MainActor [weak self] in
-                                guard let self, self.generation == gen else { return }
-                                self.stillImage = img
-                                self.jpegWindowFrames += 1
-                                self.jpegWindowBytes += bytes
-                                if !self.isConnected {
-                                    self.isConnected = true
-                                    self.hasLiveVideoFrame = true
-                                    self.state = .streaming(tier: self.tier)
-                                    self.errorMessage = nil
+                       let http = resp as? HTTPURLResponse {
+                        if http.statusCode == 401 || http.statusCode == 403 {
+                            let bodyText = String(data: data, encoding: .utf8) ?? ""
+                            let parsed = SmoothDesktopSessionErrorClassifier.parseServerTextMessage(bodyText)
+                            let fallbackMsg = http.statusCode == 401
+                                ? SmoothDesktopSessionErrorClassifier.humanReadableMessage(rawMessage: "", code: "unauthorized")
+                                : SmoothDesktopSessionErrorClassifier.humanReadableMessage(rawMessage: "", code: "forbidden")
+                            self.failSession(message: parsed?.message ?? fallbackMsg, generation: gen)
+                            break
+                        }
+                        if (200...299).contains(http.statusCode), !data.isEmpty {
+                            let bytes = Int64(data.count)
+                            coalescer.submit(data) { [weak self] img in
+                                if !capturedCacheKey.isEmpty {
+                                    SmoothDesktopPreviewCache.shared.store(image: img, imageData: data, forKey: capturedCacheKey)
+                                }
+                                Task { @MainActor [weak self] in
+                                    guard let self, self.generation == gen else { return }
+                                    self.stillImage = img
+                                    self.jpegWindowFrames += 1
+                                    self.jpegWindowBytes += bytes
+                                    if !self.isConnected {
+                                        self.isConnected = true
+                                        self.hasLiveVideoFrame = true
+                                        self.state = .streaming(tier: self.tier)
+                                        self.errorMessage = nil
+                                    }
                                 }
                             }
                         }

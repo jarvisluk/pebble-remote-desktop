@@ -929,7 +929,7 @@ class RemoteClient(
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         if (connectionGen.get() != gen) return
-                        callbacks.onClosed()
+                        dispatchV2VideoSocketClosed(code, reason, callbacks)
                     }
                 },
             )
@@ -1182,6 +1182,10 @@ class RemoteClient(
                     }
                 }
 
+                "connect_stage" -> {
+                    dispatchV2ConnectStageMessage(obj, callbacks)
+                }
+
                 "error" -> {
                     val code = obj["code"]?.jsonPrimitive?.content?.lowercase().orEmpty()
                     val err = obj["error"]?.jsonPrimitive?.content.orEmpty()
@@ -1190,6 +1194,8 @@ class RemoteClient(
                         callbacks.onPermissionDenied(err.ifBlank { "Screen Recording permission required on host." })
                     } else if (err.isNotBlank()) {
                         callbacks.onError(err)
+                    } else if (code.isNotBlank()) {
+                        callbacks.onError(code)
                     }
                 }
 
@@ -1385,4 +1391,56 @@ class RemoteClient(
     }
 
     fun sendReleaseAll(): Boolean = controlWebSocket.get()?.send("""{"type":"release_all"}""") == true
+}
+
+
+internal fun dispatchV2ConnectStageMessage(
+    obj: JsonObject,
+    callbacks: V2StreamCallbacks,
+): Boolean {
+    val stage = obj["stage"]?.jsonPrimitive?.content?.lowercase(Locale.ROOT).orEmpty()
+    if (stage != "fatal_error") return false
+    val code = (obj["errorCode"]?.jsonPrimitive?.content
+        ?: obj["code"]?.jsonPrimitive?.content).orEmpty().lowercase(Locale.ROOT)
+    val err = (obj["error"]?.jsonPrimitive?.content
+        ?: obj["message"]?.jsonPrimitive?.content
+        ?: obj["detail"]?.jsonPrimitive?.content).orEmpty()
+    if (code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED || code == "permission_denied") {
+        callbacks.onPermissionDenied(err.ifBlank { "Screen Recording permission required on host." })
+    } else {
+        callbacks.onError(err.ifBlank { code.ifBlank { "Remote desktop stream failed with a fatal error." } })
+    }
+    return true
+}
+
+internal fun dispatchV2VideoSocketClosed(
+    code: Int,
+    reason: String,
+    callbacks: V2StreamCallbacks,
+) {
+    val trimmed = reason.trim()
+    val lower = trimmed.lowercase(Locale.ROOT)
+    if (lower.contains(DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) || lower.contains("permission_denied")) {
+        callbacks.onPermissionDenied(
+            if (trimmed.isNotBlank() && lower != DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED && lower != "permission_denied") {
+                trimmed
+            } else {
+                "Screen Recording permission required on host."
+            },
+        )
+        return
+    }
+    val isFatalReason = lower.contains(DesktopV2WireCore.ERR_UNSUPPORTED_SLOT) ||
+        lower.contains("unauthorized") ||
+        lower.contains("forbidden") ||
+        lower.contains("fatal_error") ||
+        lower.contains("target_offline") ||
+        lower.contains("too_many_viewers") ||
+        lower.contains("peer_view_disabled") ||
+        lower.contains("self_control_blocked")
+    if (code == 1008 || isFatalReason) {
+        callbacks.onError(trimmed.ifBlank { "Connection rejected by remote host ($code)" })
+        return
+    }
+    callbacks.onClosed()
 }

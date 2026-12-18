@@ -818,22 +818,20 @@ private struct StageConnectingBanner: View {
     let hudInk: Color
 
     @State private var codecLabel: String
-    @State private var phase: PebbleConnectPhase
+    @State private var sessionState: DesktopSessionState
 
     init(session: SmoothDesktopSession, stageAccent: Color, hudInk: Color) {
         self.session = session
         self.stageAccent = stageAccent
         self.hudInk = hudInk
         self._codecLabel = State(initialValue: session.codecLabel)
-        self._phase = State(initialValue: Self.phase(for: session.state))
+        self._sessionState = State(initialValue: session.state)
     }
 
     private static func phase(for state: DesktopSessionState) -> PebbleConnectPhase {
         switch state {
-        case .connecting:
+        case .connecting, .reconnecting:
             return .handshake
-        case .reconnecting:
-            return .decoding
         case .streaming:
             return .ready
         case .idle, .failed:
@@ -841,14 +839,20 @@ private struct StageConnectingBanner: View {
         }
     }
 
+    private var phase: PebbleConnectPhase {
+        Self.phase(for: sessionState)
+    }
+
     private var statusLabel: String {
-        switch phase {
-        case .handshake:
+        switch sessionState {
+        case .connecting:
             return "Connecting \(codecLabel)…"
-        case .decoding:
-            return "Decoding \(codecLabel)…"
-        case .ready:
+        case .reconnecting(_, let attempt):
+            return attempt > 1 ? "Reconnecting \(codecLabel) (\(attempt))…" : "Reconnecting \(codecLabel)…"
+        case .streaming:
             return "Streaming \(codecLabel)"
+        case .idle, .failed:
+            return "Connecting \(codecLabel)…"
         }
     }
 
@@ -864,6 +868,6 @@ private struct StageConnectingBanner: View {
         .pebbleStageGlassCapsule()
         .allowsHitTesting(false)
         .onReceive(session.$codecLabel.removeDuplicates()) { codecLabel = $0 }
-        .onReceive(session.$state.map(Self.phase(for:)).removeDuplicates()) { phase = $0 }
+        .onReceive(session.$state.removeDuplicates()) { sessionState = $0 }
     }
 }

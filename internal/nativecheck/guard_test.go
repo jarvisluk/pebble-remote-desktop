@@ -366,3 +366,49 @@ func TestComputersListExcludesLocalHostSelf(t *testing.T) {
 		t.Errorf("web/src/App.tsx must not use raw peers.length (which includes local self) for the Computers nav badge")
 	}
 }
+
+func TestAppleFatalErrorAndReconnectBannerGuards(t *testing.T) {
+	root := repoRoot(t)
+
+	remoteViewPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views", "RemoteDesktopView.swift")
+	remoteViewRaw, err := os.ReadFile(remoteViewPath)
+	if err != nil {
+		t.Fatalf("read RemoteDesktopView.swift: %v", err)
+	}
+	remoteView := string(remoteViewRaw)
+	idx := strings.Index(remoteView, "private struct StageConnectingBanner")
+	if idx < 0 {
+		t.Fatalf("StageConnectingBanner not found in RemoteDesktopView.swift")
+	}
+	bannerSrc := remoteView[idx:]
+	if strings.Contains(bannerSrc, "return .decoding") {
+		t.Errorf("StageConnectingBanner must not map .reconnecting to .decoding (causes misleading 78%% Decoding banner)")
+	}
+	if strings.Contains(bannerSrc, `"Decoding `) {
+		t.Errorf("StageConnectingBanner must not show misleading 'Decoding ...' label when no stream is decoding")
+	}
+	if !strings.Contains(bannerSrc, `"Reconnecting `) {
+		t.Errorf("StageConnectingBanner must show a distinct 'Reconnecting ...' label for .reconnecting state")
+	}
+
+	sessionPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Core", "SmoothDesktopSession.swift")
+	sessionRaw, err := os.ReadFile(sessionPath)
+	if err != nil {
+		t.Fatalf("read SmoothDesktopSession.swift: %v", err)
+	}
+	sessionSrc := string(sessionRaw)
+	for _, want := range []string{
+		"enum SmoothDesktopSessionErrorClassifier",
+		`"screen_recording_denied"`,
+		`"unsupported_slot"`,
+		`"unauthorized"`,
+		`"fatal_error"`,
+		"closeCode == .policyViolation",
+		"func failSession(",
+		"state = .failed(message:",
+	} {
+		if !strings.Contains(sessionSrc, want) {
+			t.Errorf("SmoothDesktopSession.swift missing fatal error handling guard %q", want)
+		}
+	}
+}
