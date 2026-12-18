@@ -68,4 +68,16 @@ enum SecureClipboard {
         pb.setString(text, forType: .string)
         #endif
     }
+
+    /// Reads plain text from the local system pasteboard.
+    @MainActor
+    static func readPlain() -> String? {
+        #if canImport(UIKit)
+        return UIPasteboard.general.string
+        #elseif canImport(AppKit)
+        return NSPasteboard.general.string(forType: .string)
+        #else
+        return nil
+        #endif
+    }
 }

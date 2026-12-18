@@ -485,6 +485,9 @@ func allowsQueryToken(r *http.Request) bool {
 	if strings.HasPrefix(path, "/ws/") || path == "/api/events" {
 		return true
 	}
+	if strings.HasPrefix(path, "/api/terminals/") && strings.HasSuffix(path, "/ws") {
+		return true
+	}
 	switch path {
 	case "/api/desktop/v2/video", "/api/desktop/v2/control", "/api/desktop/v2/audio":
 		return true

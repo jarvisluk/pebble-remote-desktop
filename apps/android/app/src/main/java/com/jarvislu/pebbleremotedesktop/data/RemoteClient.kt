@@ -1403,6 +1403,94 @@ class RemoteClient(
     }
 
     fun sendReleaseAll(): Boolean = controlWebSocket.get()?.send("""{"type":"release_all"}""") == true
+
+    // --- Direct Interactive Terminal API (Zero Video Stream Overhead) ---
+
+    suspend fun fetchTerminalTargets(rawBaseUrl: String = getSavedHostUrl()): List<TerminalTarget> =
+        withContext(Dispatchers.IO) {
+            val base = normalizeBaseUrl(rawBaseUrl)
+            if (base.isBlank()) return@withContext emptyList()
+            val req = Request.Builder()
+                .url("$base/api/terminal/targets")
+                .withBearerAuth(base)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw RemoteApiException(raw.ifBlank { "HTTP ${resp.code}" }, resp.code)
+                json.decodeFromString<TerminalTargetsResponse>(raw).targets
+            }
+        }
+
+    suspend fun listTerminals(rawBaseUrl: String = getSavedHostUrl()): List<TerminalSessionInfo> =
+        withContext(Dispatchers.IO) {
+            val base = normalizeBaseUrl(rawBaseUrl)
+            if (base.isBlank()) return@withContext emptyList()
+            val req = Request.Builder()
+                .url("$base/api/terminals")
+                .withBearerAuth(base)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw RemoteApiException(raw.ifBlank { "HTTP ${resp.code}" }, resp.code)
+                json.decodeFromString<TerminalListResponse>(raw).terminals
+            }
+        }
+
+    suspend fun createTerminal(
+        target: String = "local",
+        targetName: String? = null,
+        cols: Int = 120,
+        rows: Int = 36,
+        rawBaseUrl: String = getSavedHostUrl(),
+    ): TerminalSessionInfo = withContext(Dispatchers.IO) {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank()) throw RemoteApiException("No host configured", 0)
+        val payload = json.encodeToString(
+            TerminalCreateRequest(target = target, targetName = targetName, cols = cols, rows = rows),
+        )
+        val req = Request.Builder()
+            .url("$base/api/terminals")
+            .withBearerAuth(base)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw RemoteApiException(raw.ifBlank { "HTTP ${resp.code}" }, resp.code)
+            json.decodeFromString<TerminalSessionInfo>(raw)
+        }
+    }
+
+    suspend fun deleteTerminal(termId: String, rawBaseUrl: String = getSavedHostUrl()) =
+        withContext(Dispatchers.IO) {
+            val base = normalizeBaseUrl(rawBaseUrl)
+            if (base.isBlank() || termId.isBlank()) return@withContext
+            val encoded = URLEncoder.encode(termId, "UTF-8")
+            val req = Request.Builder()
+                .url("$base/api/terminals/$encoded")
+                .withBearerAuth(base)
+                .delete()
+                .build()
+            httpClient.newCall(req).execute().use { /* best-effort close */ }
+        }
+
+    fun openTerminalWebSocket(
+        termId: String,
+        listener: WebSocketListener,
+        rawBaseUrl: String = getSavedHostUrl(),
+    ): WebSocket? {
+        val base = normalizeBaseUrl(rawBaseUrl)
+        if (base.isBlank() || termId.isBlank()) return null
+        val wsBase = toWsBase(base)
+        val encoded = URLEncoder.encode(termId, "UTF-8")
+        val req = Request.Builder()
+            .url("$wsBase/api/terminals/$encoded/ws")
+            .header("Origin", base)
+            .withBearerAuth(base)
+            .build()
+        return httpClient.newWebSocket(req, listener)
+    }
 }
 
 

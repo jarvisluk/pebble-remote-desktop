@@ -42,6 +42,7 @@ private enum class MainTab(
     @DrawableRes val iconRes: Int,
 ) {
     Computers("Computers", PebbleIcons.DesktopWindows),
+    Terminal("Terminal", PebbleIcons.Terminal),
     Vault("Vault", PebbleIcons.Lock),
     Settings("Settings", PebbleIcons.Settings),
 }
@@ -93,6 +94,9 @@ fun MainScreen(state: RemoteAppState) {
         showDiagnostics = false
         returnToSessionAfterDiagnostics = false
         when (tab) {
+            MainTab.Terminal -> {
+                state.refreshTerminalTargetsAndSessions()
+            }
             MainTab.Vault -> {
                 state.loadVaultItems()
                 state.loadAuditEvents()
@@ -155,8 +159,13 @@ fun MainScreen(state: RemoteAppState) {
                                 MainTab.Computers -> HostsScreen(
                                     state = state,
                                     onOpenDesktop = { isSessionOpen = true },
+                                    onOpenTerminal = { target, name ->
+                                        activeTab = MainTab.Terminal
+                                        state.openNewTerminal(targetOverride = target, targetNameOverride = name)
+                                    },
                                     onOpenSettings = { selectTab(MainTab.Settings) },
                                 )
+                                MainTab.Terminal -> TerminalScreen(state = state)
                                 MainTab.Vault -> VaultScreen(state = state)
                                 MainTab.Settings -> SettingsScreen(
                                     state = state,

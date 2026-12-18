@@ -29,6 +29,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/mesh/pathmgr"
 	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
+	"github.com/jarvisluk/pebble-kit/terminal"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
@@ -380,6 +381,7 @@ type Server struct {
 	prober                 autofill.ContextProber
 	audit                  *bridge.RingAuditSink
 	pebbleClient           *bridge.PebbleDaemonClient
+	terminals              *terminal.Manager
 	uiFS                   fs.FS
 	meshPairing            *meshPairingStore
 	meshProfileMu          sync.RWMutex
@@ -530,6 +532,7 @@ func New(cfg Config) *Server {
 		ownerAuthFn:            cfg.OwnerAuthFn,
 		peerSessions:           newPeerSessionTracker(),
 		desktop:                cfg.Desktop,
+		terminals:              terminal.NewManager(nil),
 		vault:                  cfg.Vault,
 		autofill:               cfg.Autofill,
 		prober:                 cfg.Prober,
@@ -671,6 +674,9 @@ func (s *Server) Close() {
 	if s.events != nil {
 		s.events.close()
 	}
+	if s.terminals != nil {
+		s.terminals.Close()
+	}
 	s.disconnectActiveStreams()
 	s.closeMeshFallbacks()
 	s.bgWG.Wait()
@@ -713,6 +719,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/desktop/v2/audio", s.handleDesktopAudioWS)
 	s.mux.HandleFunc("/api/desktop/v2/files", s.handleDesktopV2Files)
 	s.mux.HandleFunc("/api/desktop/v2/files/{name}", s.handleDesktopV2FilesPath)
+
+	// Direct Interactive Terminal (Zero Video Stream Overhead)
+	s.mux.HandleFunc("GET /api/terminal/targets", s.handleTerminalTargets)
+	s.mux.HandleFunc("GET /api/terminals", s.handleTerminalsList)
+	s.mux.HandleFunc("POST /api/terminals", s.handleTerminalsCreate)
+	s.mux.HandleFunc("DELETE /api/terminals/{termId}", s.handleTerminalsDelete)
+	s.mux.HandleFunc("GET /api/terminals/{termId}/ws", s.handleTerminalWS)
+	s.mux.HandleFunc("GET /ws/terminals/{termId}", s.handleTerminalWS)
 
 	// Vault CRUD, Reveal, Checkout, Status, Export/Import & TOTP
 	s.mux.HandleFunc("GET /api/vault/items", s.handleVaultListItems)

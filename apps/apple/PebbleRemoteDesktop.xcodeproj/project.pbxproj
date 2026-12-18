@@ -34,8 +34,12 @@
 		A10000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
 		A10000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
 		A100001A2C00000100000001 /* PairingOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001A2C00000100000001 /* PairingOnboardingView.swift */; };
+		A10000292C00000100000001 /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000292C00000100000001 /* TerminalSurface.swift */; };
+		A100002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */; };
+		A100002B2C00000100000001 /* TerminalWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002B2C00000100000001 /* TerminalWorkspaceView.swift */; };
 		A100000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
+		A100002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
 		A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000012C00000100000001 /* PebbleDesktopKit */; };
 		A20000012C00000100000001 /* PebbleRemoteDesktopApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000012C00000100000001 /* PebbleRemoteDesktopApp.swift */; };
 		A20000022C00000100000001 /* PebbleTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000022C00000100000001 /* PebbleTheme.swift */; };
@@ -64,8 +68,12 @@
 		A20000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
 		A20000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
 		A200001A2C00000100000001 /* PairingOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001A2C00000100000001 /* PairingOnboardingView.swift */; };
+		A20000292C00000100000001 /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000292C00000100000001 /* TerminalSurface.swift */; };
+		A200002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */; };
+		A200002B2C00000100000001 /* TerminalWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002B2C00000100000001 /* TerminalWorkspaceView.swift */; };
 		A200000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
+		A200002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
 		A20000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000022C00000100000001 /* PebbleDesktopKit */; };
 /* End PBXBuildFile section */
 
@@ -97,6 +105,10 @@
 		B10000182C00000100000001 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
 		B10000192C00000100000001 /* MacHostRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHostRuntime.swift; sourceTree = "<group>"; };
 		B100001A2C00000100000001 /* PairingOnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingOnboardingView.swift; sourceTree = "<group>"; };
+		B10000292C00000100000001 /* TerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurface.swift; sourceTree = "<group>"; };
+		B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWorkspaceStore.swift; sourceTree = "<group>"; };
+		B100002B2C00000100000001 /* TerminalWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWorkspaceView.swift; sourceTree = "<group>"; };
+		B100002C2C00000100000001 /* terminal-embed.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = "terminal-embed.html"; path = "Resources/terminal-embed.html"; sourceTree = "<group>"; };
 		B100000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B100000D2C00000100000001 /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
 		B100000E2C00000100000001 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
@@ -154,6 +166,7 @@
 				B100000D2C00000100000001 /* Info-iOS.plist */,
 				B100000E2C00000100000001 /* Info-macOS.plist */,
 				B10000112C00000100000001 /* PrivacyInfo.xcprivacy */,
+				B100002C2C00000100000001 /* terminal-embed.html */,
 			);
 			path = PebbleRemoteDesktop;
 			sourceTree = "<group>";
@@ -183,6 +196,8 @@
 				B10000272C00000100000001 /* SmoothDesktopSession.swift */,
 				B100001B2C00000100000001 /* DiagnosticsLogger.swift */,
 				B10000252C00000100000001 /* SpeedtestClient.swift */,
+				B10000292C00000100000001 /* TerminalSurface.swift */,
+				B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -201,6 +216,7 @@
 				B10000162C00000100000001 /* SettingsView.swift */,
 				B10000262C00000100000001 /* DesktopPermissionsSectionView.swift */,
 				B10000172C00000100000001 /* DiagnosticsView.swift */,
+				B100002B2C00000100000001 /* TerminalWorkspaceView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -304,6 +320,7 @@
 			files = (
 				A100000C2C00000100000001 /* Assets.xcassets in Resources */,
 				A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */,
+				A100002C2C00000100000001 /* terminal-embed.html in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -313,6 +330,7 @@
 			files = (
 				A200000C2C00000100000001 /* Assets.xcassets in Resources */,
 				A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */,
+				A200002C2C00000100000001 /* terminal-embed.html in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -350,6 +368,9 @@
 				A10000262C00000100000001 /* DesktopPermissionsSectionView.swift in Sources */,
 				A10000172C00000100000001 /* DiagnosticsView.swift in Sources */,
 				A100001A2C00000100000001 /* PairingOnboardingView.swift in Sources */,
+				A10000292C00000100000001 /* TerminalSurface.swift in Sources */,
+				A100002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */,
+				A100002B2C00000100000001 /* TerminalWorkspaceView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -384,6 +405,9 @@
 				A20000262C00000100000001 /* DesktopPermissionsSectionView.swift in Sources */,
 				A20000172C00000100000001 /* DiagnosticsView.swift in Sources */,
 				A200001A2C00000100000001 /* PairingOnboardingView.swift in Sources */,
+				A20000292C00000100000001 /* TerminalSurface.swift in Sources */,
+				A200002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */,
+				A200002B2C00000100000001 /* TerminalWorkspaceView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -759,3 +759,56 @@ data class ParsedPairingUri(
         }
     }
 }
+
+@Serializable
+data class TerminalTarget(
+    val id: String = "local",
+    val name: String = "",
+    val local: Boolean = false,
+    val hostId: String = "",
+    val os: String = "",
+    val arch: String = "",
+    val online: Boolean = true,
+    val kind: String = "",
+    val hostUrl: String = "",
+)
+
+@Serializable
+data class TerminalTargetsResponse(
+    val targets: List<TerminalTarget> = emptyList(),
+)
+
+@Serializable
+data class TerminalSessionInfo(
+    val id: String = "",
+    val botId: String = "",
+    val title: String = "",
+    val target: String = "local",
+    val targetName: String = "",
+    val cwd: String = "",
+    val shell: String = "",
+    val status: String = "running",
+    val exitCode: Int? = null,
+    val cols: Int = 120,
+    val rows: Int = 36,
+    val createdAt: String = "",
+    val lastActivityAt: String = "",
+) {
+    val hostDisplayLabel: String
+        get() = targetName.trim().ifEmpty {
+            if (target.isNotBlank() && !target.equals("local", ignoreCase = true)) target else "This Device"
+        }
+}
+
+@Serializable
+data class TerminalListResponse(
+    val terminals: List<TerminalSessionInfo> = emptyList(),
+)
+
+@Serializable
+data class TerminalCreateRequest(
+    val target: String = "local",
+    val targetName: String? = null,
+    val cols: Int = 120,
+    val rows: Int = 36,
+)

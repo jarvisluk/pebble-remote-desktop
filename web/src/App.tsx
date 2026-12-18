@@ -7,10 +7,12 @@ import {
   IconMonitor,
   IconPebbleMark,
   IconSettings,
+  IconTerminal,
   IconVault,
 } from './components/Icons';
 import { SettingsView } from './components/SettingsView';
 import { PairingApprovalModal } from './components/PairingApprovalModal';
+import { TerminalView, type TerminalLaunchRequest } from './components/TerminalView';
 import { VaultView } from './components/VaultView';
 import { WinWindowControls } from './components/WinWindowControls';
 import { detectInitialLocale, dictionaries, type MessageKey } from './i18n/messages';
@@ -51,6 +53,7 @@ interface ToastItem {
 function routeFromPath(pathname: string): NavRoute {
   const clean = pathname.replace(/\/+$/, '') || '/';
   if (clean === '/desktop') return 'desktop';
+  if (clean === '/terminal') return 'terminal';
   if (clean === '/vault') return 'vault';
   if (clean === '/settings') return 'settings';
   return 'hosts';
@@ -91,6 +94,9 @@ export function App() {
   const [desktopTarget, setDesktopTarget] = useState('local');
   const [desktopLabel, setDesktopLabel] = useState('Local Device');
   const [desktopTargetOs, setDesktopTargetOs] = useState<string | undefined>(undefined);
+  const [terminalMounted, setTerminalMounted] = useState(() => routeFromPath(window.location.pathname) === 'terminal');
+  const [terminalLaunchReq, setTerminalLaunchReq] = useState<TerminalLaunchRequest | null>(null);
+  const terminalLaunchSeqRef = useRef(0);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(0);
@@ -428,10 +434,18 @@ export function App() {
     );
   }
 
+  const handleOpenTerminal = (target: string, label: string) => {
+    terminalLaunchSeqRef.current += 1;
+    setTerminalMounted(true);
+    setTerminalLaunchReq({ seq: terminalLaunchSeqRef.current, target, label });
+    navigate('terminal');
+  };
+
   const visibleHostCount = buildVisibleHostPeers(peers, info, t('currentDevice')).length;
   const navItems: { id: NavRoute; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'hosts', label: t('navHosts'), icon: <IconDevices size={17} />, badge: visibleHostCount || undefined },
     { id: 'desktop', label: t('navDesktop'), icon: <IconMonitor size={17} /> },
+    { id: 'terminal', label: t('navTerminal'), icon: <IconTerminal size={17} /> },
     { id: 'vault', label: t('navVault'), icon: <IconVault size={17} />, badge: vaultItemCount || undefined },
     { id: 'settings', label: t('navSettings'), icon: <IconSettings size={17} /> },
   ];
@@ -503,6 +517,7 @@ export function App() {
             peers={peers}
             onRefresh={loadBootstrap}
             onConnectPeer={handleConnectPeer}
+            onOpenTerminal={handleOpenTerminal}
             onRequestPermissions={handleRequestPermissions}
             onToast={pushToast}
           />
@@ -518,6 +533,15 @@ export function App() {
             capabilities={capabilities}
             settings={settings}
             onDisconnect={handleDisconnectDesktop}
+            onToast={pushToast}
+          />
+        )}
+
+        {(terminalMounted || route === 'terminal') && (
+          <TerminalView
+            t={t}
+            active={route === 'terminal'}
+            launchRequest={terminalLaunchReq}
             onToast={pushToast}
           />
         )}

@@ -3,6 +3,7 @@ import SwiftUI
 
 private enum RootDestination: String, CaseIterable, Hashable, Identifiable {
     case computers
+    case terminal
     case vault
     case settings
 
@@ -11,6 +12,7 @@ private enum RootDestination: String, CaseIterable, Hashable, Identifiable {
     var title: String {
         switch self {
         case .computers: return "Computers"
+        case .terminal: return "Terminal"
         case .vault: return "Vault"
         case .settings: return "Settings"
         }
@@ -19,6 +21,7 @@ private enum RootDestination: String, CaseIterable, Hashable, Identifiable {
     var systemImage: String {
         switch self {
         case .computers: return "display"
+        case .terminal: return "terminal"
         case .vault: return "key.horizontal"
         case .settings: return "gearshape"
         }
@@ -28,6 +31,7 @@ private enum RootDestination: String, CaseIterable, Hashable, Identifiable {
 struct RootView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @StateObject private var terminalStore = TerminalWorkspaceStore()
 
     @State private var isSessionPresented = false
     @State private var sessionGeneration = 0
@@ -302,6 +306,16 @@ struct RootView: View {
             }
 
             NavigationStack {
+                TerminalWorkspaceView(store: terminalStore)
+                    .navigationTitle("Terminal")
+                    .pebbleNavTitleDisplayMode(.inline)
+            }
+            .tag(RootDestination.terminal)
+            .tabItem {
+                Label(RootDestination.terminal.title, systemImage: RootDestination.terminal.systemImage)
+            }
+
+            NavigationStack {
                 VaultView(initialSegment: .credentials)
                     .navigationTitle("Vault")
                     .pebbleNavTitleDisplayMode(.large)
@@ -342,6 +356,7 @@ struct RootView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         sidebarNavButton(.computers, badgeCount: visibleComputersCount)
+                        sidebarNavButton(.terminal, badgeCount: terminalStore.tabs.count)
                         sidebarNavButton(.vault, badgeCount: client.vaultItems.count)
                     }
                     .padding(.horizontal, 12)
@@ -364,6 +379,10 @@ struct RootView: View {
                 switch sidebarSelection {
                 case .computers:
                     computersContent
+                case .terminal:
+                    TerminalWorkspaceView(store: terminalStore)
+                        .navigationTitle("Terminal")
+                        .pebbleNavTitleDisplayMode(.inline)
                 case .vault:
                     VaultView(initialSegment: .credentials)
                         .navigationTitle("Vault")
@@ -451,6 +470,17 @@ struct RootView: View {
         HostConnectView(
             onOpenDesktop: {
                 openRemoteSession()
+            },
+            onOpenTerminal: { target, label in
+                selectedTab = .terminal
+                sidebarSelection = .terminal
+                Task {
+                    await terminalStore.openNewTab(
+                        client: client,
+                        targetOverride: target,
+                        targetNameOverride: label
+                    )
+                }
             },
             onOpenAddDevice: {
                 addDeviceStartScan = false

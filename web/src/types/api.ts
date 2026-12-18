@@ -1,4 +1,4 @@
-export type NavRoute = 'hosts' | 'desktop' | 'vault' | 'settings';
+export type NavRoute = 'hosts' | 'desktop' | 'terminal' | 'vault' | 'settings';
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type Locale = 'en' | 'zh-CN';
 
@@ -69,6 +69,34 @@ export interface MeshPeer {
   source?: string;
   allowPeerView?: boolean;
   allowPeerControl?: boolean;
+}
+
+export interface TerminalTarget {
+  id: string;
+  name: string;
+  local?: boolean;
+  hostId?: string;
+  os?: string;
+  arch?: string;
+  online: boolean;
+  kind?: string;
+  hostUrl?: string;
+}
+
+export interface TerminalSessionInfo {
+  id: string;
+  botId?: string;
+  title: string;
+  target: string;
+  targetName?: string;
+  cwd?: string;
+  shell?: string;
+  status: 'running' | 'exited' | string;
+  exitCode?: number;
+  cols: number;
+  rows: number;
+  createdAt?: string;
+  lastActivityAt?: string;
 }
 
 export interface MeshInvite {

@@ -21,6 +21,7 @@ struct ComputerTileItem: Identifiable, Hashable {
 struct HostConnectView: View {
     @EnvironmentObject var client: RemoteClient
     var onOpenDesktop: (() -> Void)? = nil
+    var onOpenTerminal: ((String, String) -> Void)? = nil
     var onOpenAddDevice: (() -> Void)? = nil
     var onRePairScan: (() -> Void)? = nil
     var onOpenHostSettings: (() -> Void)? = nil
@@ -566,6 +567,30 @@ struct HostConnectView: View {
 
                 VStack {
                     HStack {
+                        if item.isOnline, let onOpenTerminal {
+                            Button {
+                                let target = item.isCurrentConfigured
+                                    ? "local"
+                                    : (item.desktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                                        ? item.desktopTarget!
+                                        : item.peerID)
+                                onOpenTerminal(target, item.title)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "terminal")
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                    Text("Terminal")
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                }
+                                .foregroundStyle(Color(hex: "#f3f1ee"))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(PebbleTheme.stageGlass, in: Capsule())
+                                .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.75))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Open Terminal on \(item.title)")
+                        }
                         Spacer()
                         HStack(spacing: 5) {
                             Circle()

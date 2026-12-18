@@ -1548,4 +1548,102 @@ class RemoteAppState(
             }
         }
     }
+
+    // --- Direct Interactive Terminal Workspace State (Zero Video Overhead) ---
+
+    var terminalTargets by mutableStateOf<List<TerminalTarget>>(emptyList())
+        private set
+    var terminalSessions by mutableStateOf<List<TerminalSessionInfo>>(emptyList())
+        private set
+    var activeTerminalId by mutableStateOf<String?>(null)
+        private set
+    var selectedTerminalTargetId by mutableStateOf("local")
+        private set
+    var isCreatingTerminal by mutableStateOf(false)
+        private set
+    var terminalError by mutableStateOf<String?>(null)
+        private set
+
+    fun selectTerminalTarget(targetId: String) {
+        selectedTerminalTargetId = targetId.trim().ifEmpty { "local" }
+    }
+
+    fun selectTerminalTab(termId: String) {
+        activeTerminalId = termId
+    }
+
+    fun clearTerminalError() {
+        terminalError = null
+    }
+
+    fun refreshTerminalTargetsAndSessions() {
+        val activeUrl = hostUrl.trim()
+        if (activeUrl.isBlank()) return
+        scope.launch {
+            try {
+                val targetsDeferred = async { client.fetchTerminalTargets(activeUrl) }
+                val sessionsDeferred = async { client.listTerminals(activeUrl) }
+                val nextTargets = targetsDeferred.await()
+                val nextSessions = sessionsDeferred.await()
+                terminalTargets = nextTargets
+                if (nextTargets.none { it.id == selectedTerminalTargetId }) {
+                    selectedTerminalTargetId = nextTargets.firstOrNull()?.id ?: "local"
+                }
+                terminalSessions = nextSessions
+                if (activeTerminalId == null || nextSessions.none { it.id == activeTerminalId }) {
+                    activeTerminalId = nextSessions.firstOrNull()?.id
+                }
+                terminalError = null
+            } catch (e: Exception) {
+                terminalError = e.message ?: "Failed to load terminals"
+            }
+        }
+    }
+
+    fun openNewTerminal(
+        targetOverride: String? = null,
+        targetNameOverride: String? = null,
+    ) {
+        val activeUrl = hostUrl.trim()
+        if (activeUrl.isBlank() || isCreatingTerminal) return
+        val targetId = (targetOverride ?: selectedTerminalTargetId).trim().ifEmpty { "local" }
+        val matched = terminalTargets.firstOrNull { it.id == targetId }
+        val targetName = targetNameOverride?.trim().takeIf { !it.isNullOrEmpty() } ?: matched?.name ?: targetId
+        scope.launch {
+            isCreatingTerminal = true
+            terminalError = null
+            try {
+                val created = client.createTerminal(
+                    target = targetId,
+                    targetName = targetName,
+                    cols = 120,
+                    rows = 36,
+                    rawBaseUrl = activeUrl,
+                )
+                if (terminalSessions.none { it.id == created.id }) {
+                    terminalSessions = terminalSessions + created
+                }
+                activeTerminalId = created.id
+                selectedTerminalTargetId = targetId
+            } catch (e: Exception) {
+                terminalError = e.message ?: "Failed to open terminal"
+            } finally {
+                isCreatingTerminal = false
+            }
+        }
+    }
+
+    fun closeTerminalTab(termId: String) {
+        val remaining = terminalSessions.filterNot { it.id == termId }
+        terminalSessions = remaining
+        if (activeTerminalId == termId) {
+            activeTerminalId = remaining.lastOrNull()?.id
+        }
+        val activeUrl = hostUrl.trim()
+        if (activeUrl.isNotBlank()) {
+            scope.launch {
+                runCatching { client.deleteTerminal(termId, activeUrl) }
+            }
+        }
+    }
 }

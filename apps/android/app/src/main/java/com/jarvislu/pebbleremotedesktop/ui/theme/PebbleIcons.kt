@@ -38,6 +38,7 @@ object PebbleIcons {
     @DrawableRes val Search: Int = R.drawable.ms_search
     @DrawableRes val Settings: Int = R.drawable.ms_settings
     @DrawableRes val SyncProblem: Int = R.drawable.ms_sync_problem
+    @DrawableRes val Terminal: Int = R.drawable.ms_terminal
     @DrawableRes val Tune: Int = R.drawable.ms_tune
     @DrawableRes val Visibility: Int = R.drawable.ms_visibility
     @DrawableRes val VisibilityOff: Int = R.drawable.ms_visibility_off

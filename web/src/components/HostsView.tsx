@@ -11,6 +11,7 @@ import {
   IconMore,
   IconQr,
   IconRefresh,
+  IconTerminal,
   IconTrash,
 } from './Icons';
 import { QrCodeSvg } from './QrCodeSvg';
@@ -22,6 +23,7 @@ interface HostsViewProps {
   peers: MeshPeer[];
   onRefresh: () => void;
   onConnectPeer: (target: string, label: string, os?: string) => void;
+  onOpenTerminal: (target: string, label: string) => void;
   onRequestPermissions: () => void;
   onToast: (title: string, body?: string, variant?: 'ok' | 'error' | 'info') => void;
 }
@@ -88,6 +90,7 @@ export function HostsView({
   peers,
   onRefresh,
   onConnectPeer,
+  onOpenTerminal,
   onRequestPermissions,
   onToast,
 }: HostsViewProps) {
@@ -293,14 +296,25 @@ export function HostsView({
                       <span>{isOnline ? t('online') : t('offline')}</span>
                     </span>
 
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={!isOnline}
-                      onClick={() => onConnectPeer(target, displayName, peer.os)}
-                    >
-                      {t('connect')}
-                    </button>
+                    <div className="page-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={!isOnline}
+                        onClick={() => onOpenTerminal(target, displayName)}
+                      >
+                        <IconTerminal size={14} />
+                        <span>{t('hostsOpenTerminal')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={!isOnline}
+                        onClick={() => onConnectPeer(target, displayName, peer.os)}
+                      >
+                        {t('connect')}
+                      </button>
+                    </div>
                   </div>
                 </div>
               );

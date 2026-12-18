@@ -99,6 +99,7 @@ private data class StagePebbleActor(
 fun HostsScreen(
     state: RemoteAppState,
     onOpenDesktop: () -> Unit,
+    onOpenTerminal: (String, String) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit = {},
 ) {
     val p = LocalPalette.current
@@ -408,6 +409,9 @@ fun HostsScreen(
                         state.selectDesktopTarget(target = null, name = primaryName)
                         onOpenDesktop()
                     },
+                    onOpenTerminal = if (state.hostInfo != null && state.hostError == null) {
+                        { onOpenTerminal("local", primaryName) }
+                    } else null,
                 )
             }
 
@@ -488,6 +492,12 @@ fun HostsScreen(
                             onClick = {
                                 state.connectToMeshPeer(peer, onOpenDesktop = onOpenDesktop)
                             },
+                            onOpenTerminal = if (peer.online) {
+                                {
+                                    val target = peer.desktopTarget?.trim().takeIf { !it.isNullOrEmpty() } ?: peer.peerId
+                                    onOpenTerminal(target, peer.displayName)
+                                }
+                            } else null,
                         )
                     }
                 }
@@ -826,6 +836,7 @@ private fun ScreenTileCard(
     stageActors: List<StagePebbleActor>,
     isLoading: Boolean = false,
     onClick: () -> Unit,
+    onOpenTerminal: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(16.dp)
@@ -911,6 +922,33 @@ private fun ScreenTileCard(
                         }
                     }
                 }
+            }
+        }
+
+        if (onOpenTerminal != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .clip(PebbleDimens.pillShape)
+                    .background(Color(0xFF1C1C1E).copy(alpha = 0.84f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.16f), PebbleDimens.pillShape)
+                    .clickable(onClick = onOpenTerminal)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                PebbleIcon(
+                    iconRes = PebbleIcons.Terminal,
+                    contentDescription = "Terminal",
+                    tint = Color(0xFFF3F1EE),
+                    size = 14.dp,
+                )
+                Text(
+                    text = "Terminal",
+                    color = Color(0xFFF3F1EE),
+                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                )
             }
         }
 
