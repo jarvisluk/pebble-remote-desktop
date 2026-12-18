@@ -207,6 +207,7 @@ final class RemoteClient: ObservableObject {
         applyLocalPreferencesToSession()
         bindDesktopSession()
         configurePermissionsCoordinator()
+        DesktopStreamPrewarmer.prewarm()
         ClientDiagnosticsLogger.shared.attach(client: self)
     }
 
@@ -362,6 +363,11 @@ final class RemoteClient: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
+        desktopSession.controlClient.onClipboardText = { [weak self] text in
+            guard let self, !self.desktopSession.viewOnly, !text.isEmpty else { return }
+            SecureClipboard.copyPlain(text)
+        }
     }
 
     // MARK: - Multi-Host Management
@@ -571,6 +577,7 @@ final class RemoteClient: ObservableObject {
         shouldStayConnected = true
         connectionError = nil
         connectionState = isConnected ? .connected : .connecting
+        DesktopStreamPrewarmer.prewarm()
 
         let token = resolvedSessionToken(for: normalized)
         let effectiveTarget: String? = {
