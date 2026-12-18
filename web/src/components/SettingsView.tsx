@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import {
+  ApiError,
   apiJson,
   formatOSLabel,
   getSessionToken,
@@ -162,7 +163,22 @@ export function SettingsView({
       });
       onSettingsUpdated(updated);
     } catch (err) {
-      onToast(t('settingsHostPrefs'), err instanceof Error ? err.message : 'Update failed', 'error');
+      let msg = err instanceof Error ? err.message : 'Update failed';
+      if (err instanceof ApiError) {
+        switch (err.code) {
+          case 'owner_auth_cancelled':
+            msg = t('pairErrOwnerAuthCancelled');
+            break;
+          case 'owner_auth_failed':
+          case 'owner_auth_locked':
+            msg = t('pairErrOwnerAuthFailed');
+            break;
+          case 'owner_auth_unavailable':
+            msg = t('pairErrOwnerAuthUnavailable');
+            break;
+        }
+      }
+      onToast(t('settingsHostPrefs'), msg, 'error');
     } finally {
       setPatching(false);
     }

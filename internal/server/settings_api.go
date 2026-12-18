@@ -254,6 +254,18 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
+	if patch.RequireBiometricAutofill != nil {
+		current := s.settings.Get()
+		if *patch.RequireBiometricAutofill != current.RequireBiometricAutofill {
+			reason := "Enable biometric autofill confirmation"
+			if !*patch.RequireBiometricAutofill {
+				reason = "Disable biometric autofill confirmation"
+			}
+			if !s.requireHostOwnerAuth(w, r, reason) {
+				return
+			}
+		}
+	}
 	if _, err := s.settings.Patch(patch); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
