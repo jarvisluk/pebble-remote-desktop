@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
+	"github.com/jarvisluk/pebble-kit/ssebroker"
 	"github.com/jarvisluk/pebble-kit/vault"
 )
 
@@ -25,10 +26,10 @@ func TestR9EventBrokerCOWPublish(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("publish count=%d, want 2", n)
 	}
-	for idx, ch := range []chan sseEvent{ch1, ch2} {
+	for idx, ch := range []<-chan *ssebroker.Frame{ch1, ch2} {
 		select {
 		case ev := <-ch:
-			if ev.Event != "settings_changed" || !bytes.Contains(ev.Frame, []byte(`{"ok":true}`)) {
+			if ev.Event != "settings_changed" || !bytes.Contains(ev.Wire, []byte(`{"ok":true}`)) {
 				t.Fatalf("sub[%d] unexpected event: %+v", idx, ev)
 			}
 		default:
@@ -138,13 +139,29 @@ func TestR9DesktopFrameLastFrameFastPath(t *testing.T) {
 }
 
 // Legacy baseline for R9 SSE broker comparison.
+type legacySSEEvent struct {
+	Event string
+	Data  []byte
+	Frame []byte
+}
+
+func legacyBuildSSEFrame(eventType string, data []byte) []byte {
+	frame := make([]byte, 0, len("event: \ndata: \n\n")+len(eventType)+len(data))
+	frame = append(frame, "event: "...)
+	frame = append(frame, eventType...)
+	frame = append(frame, "\ndata: "...)
+	frame = append(frame, data...)
+	frame = append(frame, "\n\n"...)
+	return frame
+}
+
 type legacyEventBroker struct {
 	mu          sync.RWMutex
-	subscribers map[chan sseEvent]struct{}
+	subscribers map[chan legacySSEEvent]struct{}
 }
 
 func (b *legacyEventBroker) publishRaw(eventType string, data []byte) int {
-	ev := sseEvent{Event: eventType, Data: data, Frame: buildSSEFrame(eventType, data)}
+	ev := legacySSEEvent{Event: eventType, Data: data, Frame: legacyBuildSSEFrame(eventType, data)}
 	b.mu.RLock()
 	count := len(b.subscribers)
 	for ch := range b.subscribers {
@@ -158,9 +175,9 @@ func (b *legacyEventBroker) publishRaw(eventType string, data []byte) int {
 }
 
 func BenchmarkR9EventBrokerPublish_LegacyRWMutexMap(b *testing.B) {
-	lb := &legacyEventBroker{subscribers: make(map[chan sseEvent]struct{}, 8)}
+	lb := &legacyEventBroker{subscribers: make(map[chan legacySSEEvent]struct{}, 8)}
 	for i := 0; i < 8; i++ {
-		lb.subscribers[make(chan sseEvent, 16)] = struct{}{}
+		lb.subscribers[make(chan legacySSEEvent, 16)] = struct{}{}
 	}
 	payload := []byte(`{"action":"updated","id":"item-1"}`)
 

@@ -24,6 +24,7 @@ import (
 
 	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-kit/paths"
+	"github.com/jarvisluk/pebble-kit/sseclient"
 )
 
 const (
@@ -340,6 +341,9 @@ type PebbleDaemonClient struct {
 	frameCache  map[daemonFrameKey]cachedDaemonFrame
 	lastFrame   atomic.Pointer[lastDaemonFrameEntry]
 	frameFlight flightGroup[[]byte]
+
+	sseMu     sync.Mutex
+	sseClient *sseclient.Client
 }
 
 // NewPebbleDaemonClient creates a new client for the local Pebble host-daemon.
@@ -470,6 +474,104 @@ func (c *PebbleDaemonClient) BaseURL() string {
 // HasToken reports whether a Bearer token was configured or discovered.
 func (c *PebbleDaemonClient) HasToken() bool {
 	return c != nil && c.token != ""
+}
+
+// InvalidateAllCaches clears all short-TTL daemon HTTP caches immediately.
+func (c *PebbleDaemonClient) InvalidateAllCaches() {
+	if c == nil {
+		return
+	}
+	c.InvalidatePingCache()
+	c.InvalidateMeshPeersCache()
+	c.InvalidateVaultCache()
+	c.InvalidateDesktopPermissionsCache("")
+}
+
+// StartEventSync subscribes to the linked Pebble host-daemon's /api/events SSE stream
+// using pebble-kit/sseclient. Whenever the daemon emits peer, vault, status, or pairing
+// events, cached HTTP state is invalidated immediately and onEvent is invoked so callers
+// can broadcast a 0ms downstream SSE update.
+func (c *PebbleDaemonClient) StartEventSync(ctx context.Context, onEvent func(event, id string, data []byte)) {
+	if c == nil || c.baseURL == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	c.sseMu.Lock()
+	if c.sseClient != nil {
+		c.sseMu.Unlock()
+		return
+	}
+
+	var sawDisconnect atomic.Bool
+	staticHeaders := make(http.Header, 1)
+	staticHeaders.Set(DesktopProxyHopHeader, "1")
+
+	client := sseclient.New(sseclient.Config{
+		URL:            c.baseURL + "/api/events",
+		HTTPClient:     c.wsHTTPClient,
+		StaticHeaders:  staticHeaders,
+		InitialBackoff: 100 * time.Millisecond,
+		MaxBackoff:     5 * time.Second,
+		AuthToken: func(context.Context) (string, error) {
+			return c.token, nil
+		},
+		OnConnect: func() {
+			c.InvalidateAllCaches()
+			if sawDisconnect.Swap(false) && onEvent != nil {
+				onEvent("resync_required", "", []byte(`{"reason":"daemon_reconnected"}`))
+			}
+		},
+		OnDisconnect: func(error) {
+			sawDisconnect.Store(true)
+			c.InvalidatePingCache()
+		},
+		OnEvent: func(event, id string, data []byte) {
+			c.invalidateCachesForDaemonEvent(event)
+			if onEvent != nil {
+				onEvent(event, id, data)
+			}
+		},
+	})
+	c.sseClient = client
+	c.sseMu.Unlock()
+
+	client.Start(ctx)
+}
+
+// StopEventSync stops the background /api/events SSE subscription if active.
+func (c *PebbleDaemonClient) StopEventSync() {
+	if c == nil {
+		return
+	}
+	c.sseMu.Lock()
+	client := c.sseClient
+	c.sseClient = nil
+	c.sseMu.Unlock()
+	if client != nil {
+		client.Stop()
+	}
+}
+
+func (c *PebbleDaemonClient) invalidateCachesForDaemonEvent(event string) {
+	ev := strings.ToLower(strings.TrimSpace(event))
+	switch {
+	case ev == "" || ev == "resync_required" || ev == "message":
+		c.InvalidateAllCaches()
+	case strings.Contains(ev, "vault") || strings.Contains(ev, "autofill"):
+		c.InvalidateVaultCache()
+		c.InvalidatePingCache()
+	case strings.Contains(ev, "peer") || strings.Contains(ev, "cluster") || strings.Contains(ev, "mesh") ||
+		strings.Contains(ev, "host") || strings.Contains(ev, "pair") || strings.Contains(ev, "status") ||
+		strings.Contains(ev, "device") || strings.Contains(ev, "setting") || strings.Contains(ev, "permission"):
+		c.InvalidateMeshPeersCache()
+		c.InvalidatePingCache()
+		c.InvalidateDesktopPermissionsCache("")
+	default:
+		c.InvalidatePingCache()
+	}
 }
 
 // InvalidatePingCache clears the cached daemon health probe result.
@@ -908,7 +1010,7 @@ func readCachedTokenFile(path string, parseJSON bool) string {
 	tokenFileCacheMu.RLock()
 	if entry, ok := tokenFileCache[path]; ok && entry.modTimeNano == modNano && entry.size == size && entry.parseJSON == parseJSON {
 		tokenFileCacheMu.RUnlock()
-		return entry.token
+		return expandTokenEnvRefs(entry.token, path)
 	}
 	tokenFileCacheMu.RUnlock()
 
@@ -944,7 +1046,120 @@ func readCachedTokenFile(path string, parseJSON bool) string {
 		token:       tok,
 	}
 	tokenFileCacheMu.Unlock()
-	return tok
+	return expandTokenEnvRefs(tok, path)
+}
+
+// expandTokenEnvRefs expands ${VAR} placeholders in a discovered token value
+// against process environment variables first, then sibling .env files next to
+// or one directory above tokenFilePath (e.g. config/.env or <app-dir>/.env).
+// Returns "" if any ${VAR} placeholder cannot be resolved, so unexpanded literal
+// placeholders like "${PEBBLE_API_TOKEN}" are never sent as Bearer tokens.
+func expandTokenEnvRefs(rawToken, tokenFilePath string) string {
+	tok := strings.TrimSpace(rawToken)
+	if tok == "" || !strings.Contains(tok, "${") {
+		return tok
+	}
+
+	var dotEnv map[string]string
+	dotEnvLoaded := false
+	lookupVar := func(name string) (string, bool) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return "", false
+		}
+		if val, ok := os.LookupEnv(name); ok && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val), true
+		}
+		if !dotEnvLoaded {
+			dotEnvLoaded = true
+			dotEnv = loadSiblingDotEnv(tokenFilePath)
+		}
+		if val, ok := dotEnv[name]; ok && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val), true
+		}
+		return "", false
+	}
+
+	var b strings.Builder
+	b.Grow(len(tok))
+	i := 0
+	for i < len(tok) {
+		start := strings.Index(tok[i:], "${")
+		if start < 0 {
+			b.WriteString(tok[i:])
+			break
+		}
+		start += i
+		end := strings.IndexByte(tok[start+2:], '}')
+		if end < 0 {
+			// Unterminated ${... -> treat as unresolved placeholder.
+			return ""
+		}
+		end += start + 2
+		b.WriteString(tok[i:start])
+		varName := tok[start+2 : end]
+		val, ok := lookupVar(varName)
+		if !ok {
+			return ""
+		}
+		b.WriteString(val)
+		i = end + 1
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func loadSiblingDotEnv(tokenFilePath string) map[string]string {
+	dir := filepath.Dir(tokenFilePath)
+	candidates := []string{
+		filepath.Join(dir, ".env"),
+	}
+	parent := filepath.Dir(dir)
+	if parent != "" && parent != dir {
+		candidates = append(candidates, filepath.Join(parent, ".env"))
+	}
+
+	out := make(map[string]string)
+	for _, p := range candidates {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		parseDotEnvInto(raw, out)
+	}
+	return out
+}
+
+func parseDotEnvInto(raw []byte, dst map[string]string) {
+	lines := strings.Split(string(raw), "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		if key == "" {
+			continue
+		}
+		if _, exists := dst[key]; exists {
+			continue
+		}
+		val := strings.TrimSpace(line[eq+1:])
+		if len(val) >= 2 {
+			if (val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'') {
+				val = val[1 : len(val)-1]
+			}
+		}
+		if val != "" {
+			dst[key] = val
+		}
+	}
 }
 
 type clusterStatusResponse struct {

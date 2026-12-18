@@ -97,6 +97,8 @@ export function App() {
   const coldStartLoggedRef = useRef(false);
   const bootstrapInFlightRef = useRef(false);
   const bootstrapQueuedRef = useRef(false);
+  const bootstrapLastRunRef = useRef(0);
+  const bootstrapTimerRef = useRef<number | null>(null);
 
   // Record cold start telemetry once on initial app mount
   useEffect(() => {
@@ -184,7 +186,7 @@ export function App() {
         bootstrapQueuedRef.current = false;
         const start = performance.now();
         try {
-          const data = await apiJson<BootstrapResponse>('/api/bootstrap');
+          const data = await apiJson<BootstrapResponse>('/api/bootstrap', { cache: 'no-store' });
           const durMs = Math.round(performance.now() - start);
           setAuthRequired(false);
           diagLogger.setUploadEnabled(true);
@@ -232,7 +234,40 @@ export function App() {
       } while (bootstrapQueuedRef.current);
     } finally {
       bootstrapInFlightRef.current = false;
+      bootstrapLastRunRef.current = performance.now();
     }
+  }, []);
+
+  // Leading-edge 0ms dispatch with trailing-edge burst coalescing (80ms window)
+  // so SSE event bursts trigger one immediate refresh and at most one trailing refresh.
+  const scheduleBootstrap = useCallback(() => {
+    if (bootstrapInFlightRef.current) {
+      bootstrapQueuedRef.current = true;
+      return;
+    }
+    const elapsed = performance.now() - bootstrapLastRunRef.current;
+    if (elapsed >= 80 || bootstrapLastRunRef.current === 0) {
+      if (bootstrapTimerRef.current !== null) {
+        window.clearTimeout(bootstrapTimerRef.current);
+        bootstrapTimerRef.current = null;
+      }
+      void loadBootstrap();
+      return;
+    }
+    if (bootstrapTimerRef.current !== null) return;
+    bootstrapTimerRef.current = window.setTimeout(() => {
+      bootstrapTimerRef.current = null;
+      void loadBootstrap();
+    }, Math.max(0, 80 - elapsed));
+  }, [loadBootstrap]);
+
+  useEffect(() => {
+    return () => {
+      if (bootstrapTimerRef.current !== null) {
+        window.clearTimeout(bootstrapTimerRef.current);
+        bootstrapTimerRef.current = null;
+      }
+    };
   }, []);
 
   const loadPendingJoins = useCallback(async () => {
@@ -260,7 +295,11 @@ export function App() {
     try {
       es = new EventSource(buildEventSourceUrl());
       es.addEventListener('peers_updated', () => {
-        loadBootstrap();
+        scheduleBootstrap();
+      });
+      es.addEventListener('resync_required', () => {
+        scheduleBootstrap();
+        loadPendingJoins();
       });
       es.addEventListener('pairing_request', (ev) => {
         try {
@@ -284,7 +323,7 @@ export function App() {
             setPendingJoins((prev) => prev.filter((item) => item.requestId !== resolved.requestId));
           }
           if (resolved?.status === 'approved') {
-            loadBootstrap();
+            scheduleBootstrap();
           }
         } catch {
           loadPendingJoins();
@@ -296,18 +335,18 @@ export function App() {
         setPendingJoins([]);
         setDesktopTarget('local');
         navigate('hosts');
-        loadBootstrap();
+        scheduleBootstrap();
       });
       es.addEventListener('vault_changed', () => {
         setVaultRefreshSignal((n) => n + 1);
-        loadBootstrap();
+        scheduleBootstrap();
       });
       es.addEventListener('settings_changed', (ev) => {
         try {
           const parsed = JSON.parse((ev as MessageEvent).data) as HostSettings;
           setSettings(normalizeHostSettings(parsed));
         } catch {
-          loadBootstrap();
+          scheduleBootstrap();
         }
       });
     } catch {
@@ -316,7 +355,7 @@ export function App() {
     return () => {
       es?.close();
     };
-  }, [authRequired, loadBootstrap, loadPendingJoins, navigate]);
+  }, [authRequired, loadPendingJoins, navigate, scheduleBootstrap]);
 
   const handleRequestPermissions = useCallback(async () => {
     if (!shouldShowMacOSPermissions(info?.os, permissions)) {

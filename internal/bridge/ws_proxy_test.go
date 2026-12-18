@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-kit/desktop/v2splice"
 )
 
 func makeV2TestFrame(msgType, codec, flags uint8, seq uint32, payloadSize int) *bytes.Buffer {
@@ -107,6 +108,53 @@ func TestWSProxyQueuePriorityAndDropToIDR(t *testing.T) {
 	}
 }
 
+func TestWSProxyQueueEmitsCanonicalKeyframePLIAndCongestion(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		pliFrames  []string
+		congEvents []v2splice.CongestionInfo
+	)
+	q := newWSProxyQueueWithCallbacks(
+		wsProxyKindVideo,
+		func(payload []byte) {
+			mu.Lock()
+			pliFrames = append(pliFrames, string(payload))
+			mu.Unlock()
+		},
+		func(info v2splice.CongestionInfo) {
+			mu.Lock()
+			congEvents = append(congEvents, info)
+			mu.Unlock()
+		},
+	)
+	defer q.Close()
+
+	// Overflow delta queue (DeltaCap + 1 deltas).
+	for seq := uint32(1); seq <= uint32(wsProxyVideoDeltaCap+2); seq++ {
+		q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, seq, 256))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pliFrames) == 0 {
+		t.Fatalf("expected at least 1 PLI emission on delta overflow")
+	}
+	for i, raw := range pliFrames {
+		if strings.Contains(raw, "request_keyframe") {
+			t.Fatalf("pli[%d] used broken legacy request_keyframe: %s", i, raw)
+		}
+		if raw != `{"type":"keyframe"}` {
+			t.Fatalf("pli[%d] = %q, want %q", i, raw, `{"type":"keyframe"}`)
+		}
+	}
+	if len(congEvents) == 0 {
+		t.Fatalf("expected immediate OnCongestion callback on delta overflow")
+	}
+	if congEvents[0].DroppedDeltas == 0 {
+		t.Fatalf("expected DroppedDeltas > 0 in CongestionInfo")
+	}
+}
+
 func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
 	const (
 		deltaPayloadBytes = 128 << 10
@@ -135,14 +183,22 @@ func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
 				if err != nil {
 					return
 				}
-				if mt == websocket.MessageText && strings.Contains(string(data), "request_keyframe") {
-					select {
-					case pliForUpstream <- struct{}{}:
-					default:
+				if mt == websocket.MessageText {
+					if strings.Contains(string(data), "request_keyframe") {
+						t.Errorf("proxy emitted legacy/broken request_keyframe PLI payload: %s", string(data))
 					}
-					select {
-					case pliObservedByTest <- struct{}{}:
-					default:
+					var pliMsg struct {
+						Type string `json:"type"`
+					}
+					if json.Unmarshal(data, &pliMsg) == nil && pliMsg.Type == "keyframe" {
+						select {
+						case pliForUpstream <- struct{}{}:
+						default:
+						}
+						select {
+						case pliObservedByTest <- struct{}{}:
+						default:
+						}
 					}
 				}
 			}

@@ -266,7 +266,7 @@ func TestMeshLeaveStressConcurrency(t *testing.T) {
 				select {
 				case ev := <-ch:
 					sseEventsRecv.Add(1)
-					if ev.Disconnect {
+					if ev != nil && ev.Event == "mesh_left" {
 						unsub()
 						continue
 					}

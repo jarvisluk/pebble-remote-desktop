@@ -2,6 +2,8 @@ package com.jarvislu.pebbleremotedesktop.data
 
 import android.content.Context
 import android.os.Build
+import com.jarvislu.pebbleremotedesktop.ui.components.DesktopAdaptiveMoveCoalescer
+import com.jarvislu.pebbleremotedesktop.ui.components.DesktopPointerMoveSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -65,7 +67,6 @@ class RemoteClient(
 ) {
 
     companion object {
-        private const val MOVE_COALESCE_INTERVAL_MS = 16L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val OCTET_MEDIA = "application/octet-stream".toMediaType()
     }
@@ -106,9 +107,22 @@ class RemoteClient(
         Thread(runnable, "pebble-stream-io").apply { isDaemon = true }
     }
 
+    private val moveCoalesceScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "pebble-move-coalescer").apply { isDaemon = true }
+    }
+
+    private val moveCoalescer = DesktopAdaptiveMoveCoalescer(
+        scheduleDelayed = { delayMs, action ->
+            val future = moveCoalesceScheduler.schedule(action, delayMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+            return@DesktopAdaptiveMoveCoalescer { future.cancel(false) }
+        },
+        onEmit = { sample ->
+            emitMouseMoveNow(sample.nx, sample.ny)
+        },
+    )
+
     private val connectionGen = AtomicLong(0L)
     private val audioConnectionGen = AtomicLong(0L)
-    private val lastMoveSentMs = AtomicLong(0L)
     private val lastInputRttLogMs = AtomicLong(0L)
 
     fun getSavedHostUrl(): String = storage.getActiveHostUrl()
@@ -1187,6 +1201,7 @@ class RemoteClient(
     }
 
     fun disconnectDesktopStream() {
+        moveCoalescer.reset()
         connectionGen.incrementAndGet()
         audioConnectionGen.incrementAndGet()
         val vWs = videoWebSocket.getAndSet(null)
@@ -1228,15 +1243,7 @@ class RemoteClient(
         return ws.send(encoded)
     }
 
-    fun sendMouseMove(nx: Double, ny: Double, force: Boolean = false): Boolean {
-        val now = System.currentTimeMillis()
-        if (!force) {
-            val prev = lastMoveSentMs.get()
-            if (now - prev < MOVE_COALESCE_INTERVAL_MS) return true
-            if (!lastMoveSentMs.compareAndSet(prev, now)) return true
-        } else {
-            lastMoveSentMs.set(now)
-        }
+    private fun emitMouseMoveNow(nx: Double, ny: Double): Boolean {
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
         val sx = nx.toString()
@@ -1244,9 +1251,26 @@ class RemoteClient(
         return ws.send("""{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy}""")
     }
 
+    fun sendMouseMove(nx: Double, ny: Double, force: Boolean = false, buttons: Int = 0): Boolean {
+        if (controlWebSocket.get() == null) return false
+        if (!nx.isFinite() || !ny.isFinite()) return false
+        if (force) {
+            moveCoalescer.reset()
+            return emitMouseMoveNow(nx, ny)
+        }
+        moveCoalescer.enqueue(DesktopPointerMoveSample(nx = nx, ny = ny, buttons = buttons))
+        return true
+    }
+
     fun sendMouseDown(nx: Double, ny: Double, button: String = "left"): Boolean {
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
+        val buttonMask = when (button) {
+            "right" -> 2
+            "middle" -> 4
+            else -> 1
+        }
+        moveCoalescer.onButtonTransition(buttonMask)
         if (button == "left" || button == "right" || button == "middle") {
             val sx = nx.toString()
             val sy = ny.toString()
@@ -1260,6 +1284,7 @@ class RemoteClient(
     fun sendMouseUp(nx: Double, ny: Double, button: String = "left"): Boolean {
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
+        moveCoalescer.onButtonTransition(0)
         if (button == "left" || button == "right" || button == "middle") {
             val sx = nx.toString()
             val sy = ny.toString()
@@ -1271,6 +1296,7 @@ class RemoteClient(
     }
 
     fun sendClick(nx: Double, ny: Double, button: String = "left", clickCount: Int = 1): Boolean {
+        moveCoalescer.flush()
         val type = when {
             button == "right" -> "right_click"
             clickCount >= 2 -> "double_click"

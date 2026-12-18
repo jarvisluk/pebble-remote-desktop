@@ -194,6 +194,7 @@ func main() {
 		UI:           ui.Assets,
 	})
 	defer srv.Close()
+	srv.StartDaemonEventSync()
 
 	httpServer := &http.Server{
 		Handler:           srv.Handler(),

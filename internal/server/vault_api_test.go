@@ -37,7 +37,10 @@ func newVaultTestServerWithPebble(t *testing.T, pebbleClient *bridge.PebbleDaemo
 		PebbleClient: pebbleClient,
 		OwnerAuthFn:  allowTestOwnerAuth,
 	})
-	return srv, func() { vSvc.Close() }
+	return srv, func() {
+		srv.Close()
+		vSvc.Close()
+	}
 }
 
 func TestVaultProxyToPebbleDaemon(t *testing.T) {
@@ -45,6 +48,10 @@ func TestVaultProxyToPebbleDaemon(t *testing.T) {
 	var lastMethod, lastPath, lastQuery, lastBody string
 
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/events" {
+			http.NotFound(w, r)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+wantToken {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
