@@ -25,8 +25,8 @@ struct SmoothHardwareDesktopView: View {
     @State private var remoteAspect: CGFloat
     @State private var remoteCursorShape: DesktopCursorShape
     @State private var viewOnly: Bool
-    #if canImport(UIKit)
     @State private var viewport: DesktopViewportState
+    #if canImport(UIKit)
     @State private var pointerMode: DesktopPointerMode
     @State private var virtualCursor: DesktopVirtualCursorState
     @State private var tapRipples: [DesktopTapRipple]
@@ -40,8 +40,8 @@ struct SmoothHardwareDesktopView: View {
         self._remoteAspect = State(initialValue: session.remoteAspect)
         self._remoteCursorShape = State(initialValue: session.remoteCursorShape)
         self._viewOnly = State(initialValue: session.viewOnly)
-        #if canImport(UIKit)
         self._viewport = State(initialValue: session.viewport)
+        #if canImport(UIKit)
         self._pointerMode = State(initialValue: session.pointerMode)
         self._virtualCursor = State(initialValue: session.virtualCursor)
         self._tapRipples = State(initialValue: session.tapRipples)
@@ -69,6 +69,7 @@ struct SmoothHardwareDesktopView: View {
                 session: session,
                 stillImage: stillImage,
                 remoteAspect: remoteAspect,
+                viewport: viewport,
                 remoteCursorShape: remoteCursorShape,
                 viewOnly: viewOnly
             )
@@ -117,10 +118,10 @@ struct SmoothHardwareDesktopView: View {
         .onReceive(session.$viewOnly.removeDuplicates()) { vo in
             viewOnly = vo
         }
-        #if canImport(UIKit)
         .onReceive(session.$viewport.removeDuplicates()) { vp in
             viewport = vp
         }
+        #if canImport(UIKit)
         .onReceive(session.$pointerMode.removeDuplicates()) { mode in
             pointerMode = mode
         }
@@ -136,17 +137,24 @@ struct SmoothHardwareDesktopView: View {
     #if canImport(UIKit)
     private var touchOverlayView: some View {
         GeometryReader { geo in
-            let rect = Self.fittedVideoRect(in: geo.size, aspect: remoteAspect)
-            let cursorX = rect.minX + virtualCursor.normalizedPosition.x * rect.width
-            let cursorY = rect.minY + virtualCursor.normalizedPosition.y * rect.height
+            let cursorPos = DesktopLetterboxCoordinateMapper.normalizedToViewport(
+                normalizedPoint: virtualCursor.normalizedPosition,
+                containerSize: geo.size,
+                remoteAspect: remoteAspect,
+                viewport: viewport
+            )
             ZStack {
                 ForEach(tapRipples) { ripple in
-                    let rx = rect.minX + ripple.point.x * rect.width
-                    let ry = rect.minY + ripple.point.y * rect.height
+                    let ripplePos = DesktopLetterboxCoordinateMapper.normalizedToViewport(
+                        normalizedPoint: ripple.point,
+                        containerSize: geo.size,
+                        remoteAspect: remoteAspect,
+                        viewport: viewport
+                    )
                     Circle()
                         .stroke(ripple.isRightClick ? Color.orange : Color(hex: "#7CB0E4"), lineWidth: 2)
                         .frame(width: 28, height: 28)
-                        .position(x: rx, y: ry)
+                        .position(x: ripplePos.x, y: ripplePos.y)
                         .transition(.scale.combined(with: .opacity))
                 }
 
@@ -155,7 +163,7 @@ struct SmoothHardwareDesktopView: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
-                        .position(x: cursorX, y: cursorY)
+                        .position(x: cursorPos.x, y: cursorPos.y)
                 }
             }
             .allowsHitTesting(false)
@@ -175,19 +183,7 @@ struct SmoothHardwareDesktopView: View {
     }
 
     static func fittedVideoRect(in containerSize: CGSize, aspect: CGFloat) -> CGRect {
-        guard containerSize.width > 0, containerSize.height > 0, aspect > 0 else {
-            return CGRect(origin: .zero, size: containerSize)
-        }
-        let containerAspect = containerSize.width / containerSize.height
-        if containerAspect > aspect {
-            let height = containerSize.height
-            let width = height * aspect
-            return CGRect(x: (containerSize.width - width) / 2.0, y: 0, width: width, height: height)
-        } else {
-            let width = containerSize.width
-            let height = width / aspect
-            return CGRect(x: 0, y: (containerSize.height - height) / 2.0, width: width, height: height)
-        }
+        DesktopLetterboxCoordinateMapper.fittedVideoRect(in: containerSize, aspect: aspect)
     }
 }
 
@@ -199,6 +195,7 @@ private struct SmoothMacDesktopRepresentable: NSViewRepresentable {
     let session: SmoothDesktopSession
     let stillImage: NSImage?
     let remoteAspect: CGFloat
+    let viewport: DesktopViewportState
     let remoteCursorShape: DesktopCursorShape
     let viewOnly: Bool
 
@@ -206,6 +203,7 @@ private struct SmoothMacDesktopRepresentable: NSViewRepresentable {
         let view = SmoothSampleBufferCanvasNSView(displayLayer: displayLayer, session: session)
         view.remoteAspect = remoteAspect
         view.viewOnly = viewOnly
+        view.applyViewport(viewport)
         view.updateStillImage(stillImage)
         view.updateRemoteCursor(remoteCursorShape)
         return view
@@ -218,6 +216,7 @@ private struct SmoothMacDesktopRepresentable: NSViewRepresentable {
         if nsView.viewOnly != viewOnly {
             nsView.viewOnly = viewOnly
         }
+        nsView.applyViewport(viewport)
         nsView.updateStillImage(stillImage)
         nsView.updateRemoteCursor(remoteCursorShape)
     }
@@ -228,32 +227,31 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     private weak var session: SmoothDesktopSession?
     private let stillImageView = NSImageView()
     private var trackingAreaRef: NSTrackingArea?
-    private var isPointerInside: Bool = false
-    private var currentCursorShape: DesktopCursorShape = .arrow
+    private let cursorController = DesktopSafeCursorController()
     private var activeModifierFlags: NSEvent.ModifierFlags = []
     private var markedTextStorage = NSAttributedString()
-    private var scrollAccumX: CGFloat = 0
-    private var scrollAccumY: CGFloat = 0
+    private var scrollAccumulator = DesktopMacScrollAccumulator()
+    private var moveCoalescer = DesktopAdaptiveMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
+    private var moveFlushWorkItem: DispatchWorkItem?
+    private var heldButtonsMask: Int = 0
+    private var currentViewport = DesktopViewportState()
     private var windowResignObserver: NSObjectProtocol?
-    private var cachedVideoRect: CGRect = .zero
-    private var cachedVideoRectSize: CGSize = .zero
-    private var cachedVideoRectAspect: CGFloat = 0
 
     private static let modifierPairs: [(NSEvent.ModifierFlags, String)] = [
-        (.command, "cmd"),
-        (.control, "ctrl"),
-        (.option, "alt"),
-        (.shift, "shift"),
+        (.command, "Meta"),
+        (.control, "Control"),
+        (.option, "Alt"),
+        (.shift, "Shift"),
     ]
 
-    var remoteAspect: CGFloat = 16.0 / 9.0 {
+    var remoteAspect: CGFloat = 16.0 / 9.0
+    var viewOnly: Bool = false {
         didSet {
-            if abs(oldValue - remoteAspect) > 0.0001 {
-                cachedVideoRectAspect = 0
-            }
+            guard oldValue != viewOnly else { return }
+            cursorController.isInputActive = !viewOnly
+            window?.invalidateCursorRects(for: self)
         }
     }
-    var viewOnly: Bool = false
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
@@ -266,6 +264,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         wantsLayer = true
         let rootLayer = CALayer()
         rootLayer.backgroundColor = NSColor.black.cgColor
+        rootLayer.masksToBounds = true
         layer = rootLayer
 
         displayLayer.videoGravity = .resizeAspect
@@ -276,7 +275,6 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         stillImageView.imageAlignment = .alignCenter
         stillImageView.isHidden = true
         stillImageView.frame = bounds
-        stillImageView.autoresizingMask = [.width, .height]
         addSubview(stillImageView)
 
         windowResignObserver = NotificationCenter.default.addObserver(
@@ -286,6 +284,10 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         ) { [weak self] notif in
             guard let self, let win = self.window, notif.object as? NSWindow === win else { return }
             self.releaseHeldModifiers()
+            self.cancelPendingMoveFlush()
+            self.moveCoalescer.reset()
+            self.heldButtonsMask = 0
+            self.scrollAccumulator.reset()
         }
     }
 
@@ -298,18 +300,31 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         if let obs = windowResignObserver {
             NotificationCenter.default.removeObserver(obs)
         }
-        if isPointerInside {
-            NSCursor.arrow.set()
-        }
+        moveFlushWorkItem?.cancel()
     }
 
     override func layout() {
         super.layout()
-        cachedVideoRectSize = .zero
+        layoutContentForViewport()
+    }
+
+    func applyViewport(_ vp: DesktopViewportState) {
+        guard vp != currentViewport else { return }
+        currentViewport = vp
+        layoutContentForViewport()
+    }
+
+    private func layoutContentForViewport() {
+        let w = bounds.width * currentViewport.scale
+        let h = bounds.height * currentViewport.scale
+        let x = (bounds.width - w) / 2.0 + currentViewport.offset.width
+        let y = (bounds.height - h) / 2.0 + currentViewport.offset.height
+        let contentFrame = CGRect(x: x, y: y, width: w, height: h)
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        displayLayer.frame = bounds
-        stillImageView.frame = bounds
+        displayLayer.frame = contentFrame
+        stillImageView.frame = contentFrame
         CATransaction.commit()
     }
 
@@ -320,12 +335,21 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
+            options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
         addTrackingArea(area)
         trackingAreaRef = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        cursorController.resetCursorRects(in: self)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        cursorController.cursorUpdate(with: event)
     }
 
     func updateStillImage(_ image: NSImage?) {
@@ -336,103 +360,192 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     }
 
     func updateRemoteCursor(_ shape: DesktopCursorShape) {
-        guard currentCursorShape != shape else { return }
-        currentCursorShape = shape
-        if isPointerInside {
-            Self.nsCursor(for: shape).set()
+        guard cursorController.currentShape != shape else { return }
+        cursorController.updateShape(shape)
+        window?.invalidateCursorRects(for: self)
+    }
+
+    // MARK: - Pointer, Scroll & Zoom Events
+
+    private func normalizedPoint(for event: NSEvent, clamp: Bool) -> (Double, Double)? {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let norm = DesktopLetterboxCoordinateMapper.viewportToNormalized(
+            point: pt,
+            containerSize: bounds.size,
+            remoteAspect: remoteAspect,
+            viewport: currentViewport,
+            clamp: clamp
+        ) else {
+            return nil
+        }
+        return (Double(norm.x), Double(norm.y))
+    }
+
+    private func sendCoalescedMove(x: Double, y: Double, buttons: Int) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let payload: [String: Any] = ["type": "mouse_move", "x": x, "y": y, "buttons": buttons]
+        if let immediate = moveCoalescer.enqueue(payload, now: now) {
+            cancelPendingMoveFlush()
+            emitMovePayload(immediate)
+        } else {
+            scheduleMoveFlush(now: now)
         }
     }
 
-    // MARK: - Pointer & Scroll Events
-
-    private func normalizedPoint(for event: NSEvent) -> (Double, Double)? {
-        let pt = convert(event.locationInWindow, from: nil)
-        let size = bounds.size
-        let videoRect: CGRect
-        if cachedVideoRectSize == size && cachedVideoRectAspect == remoteAspect {
-            videoRect = cachedVideoRect
-        } else {
-            videoRect = SmoothHardwareDesktopView.fittedVideoRect(in: size, aspect: remoteAspect)
-            cachedVideoRect = videoRect
-            cachedVideoRectSize = size
-            cachedVideoRectAspect = remoteAspect
+    private func scheduleMoveFlush(now: TimeInterval) {
+        guard moveFlushWorkItem == nil else { return }
+        let delay = moveCoalescer.nextFlushDelay(now: now)
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.moveFlushWorkItem = nil
+            let flushNow = ProcessInfo.processInfo.systemUptime
+            if let pending = self.moveCoalescer.flush(now: flushNow) {
+                self.emitMovePayload(pending)
+            }
         }
-        guard videoRect.width > 1, videoRect.height > 1 else { return nil }
-        let nx = min(max((pt.x - videoRect.minX) / videoRect.width, 0.0), 1.0)
-        let ny = min(max((pt.y - videoRect.minY) / videoRect.height, 0.0), 1.0)
-        return (Double(nx), Double(ny))
+        moveFlushWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func cancelPendingMoveFlush() {
+        moveFlushWorkItem?.cancel()
+        moveFlushWorkItem = nil
+    }
+
+    private func emitMovePayload(_ payload: [String: Any]) {
+        guard !viewOnly,
+              let x = payload["x"] as? Double,
+              let y = payload["y"] as? Double else { return }
+        session?.sendMouseMove(x: x, y: y)
+    }
+
+    private func flushMoveBeforeMouseUp(x: Double, y: Double) {
+        cancelPendingMoveFlush()
+        let now = ProcessInfo.processInfo.systemUptime
+        if let finalPt = moveCoalescer.flushIfMoved(to: CGPoint(x: x, y: y), now: now) {
+            session?.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+        }
     }
 
     override func mouseEntered(with event: NSEvent) {
-        isPointerInside = true
-        Self.nsCursor(for: currentCursorShape).set()
+        cursorController.mouseEntered()
     }
 
     override func mouseExited(with event: NSEvent) {
-        isPointerInside = false
-        NSCursor.arrow.set()
+        cursorController.mouseExited()
+        scrollAccumulator.reset()
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
-        session?.sendMouseMove(x: nx, y: ny)
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: false) else { return }
+        sendCoalescedMove(x: nx, y: ny, buttons: heldButtonsMask)
     }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: false) else { return }
+        heldButtonsMask |= DesktopPointerButtonMask.left
+        cancelPendingMoveFlush()
+        moveCoalescer.recordSent(
+            buttons: heldButtonsMask,
+            point: CGPoint(x: nx, y: ny),
+            now: ProcessInfo.processInfo.systemUptime
+        )
         session?.sendMouseDown(x: nx, y: ny, button: "left")
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
+        flushMoveBeforeMouseUp(x: nx, y: ny)
+        heldButtonsMask &= ~DesktopPointerButtonMask.left
         session?.sendMouseUp(x: nx, y: ny, button: "left")
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
-        session?.sendMouseMove(x: nx, y: ny)
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
+        sendCoalescedMove(x: nx, y: ny, buttons: heldButtonsMask | DesktopPointerButtonMask.left)
     }
 
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: false) else { return }
+        heldButtonsMask |= DesktopPointerButtonMask.right
+        cancelPendingMoveFlush()
+        moveCoalescer.recordSent(
+            buttons: heldButtonsMask,
+            point: CGPoint(x: nx, y: ny),
+            now: ProcessInfo.processInfo.systemUptime
+        )
         session?.sendMouseDown(x: nx, y: ny, button: "right")
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
+        flushMoveBeforeMouseUp(x: nx, y: ny)
+        heldButtonsMask &= ~DesktopPointerButtonMask.right
         session?.sendMouseUp(x: nx, y: ny, button: "right")
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
-        session?.sendMouseMove(x: nx, y: ny)
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
+        sendCoalescedMove(x: nx, y: ny, buttons: heldButtonsMask | DesktopPointerButtonMask.right)
     }
 
     override func otherMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
-        session?.sendMouseDown(x: nx, y: ny, button: "middle")
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: false) else { return }
+        let btn = DesktopMacButtonMapper.buttonName(for: event.buttonNumber)
+        heldButtonsMask |= DesktopPointerButtonMask.bit(for: btn)
+        cancelPendingMoveFlush()
+        moveCoalescer.recordSent(
+            buttons: heldButtonsMask,
+            point: CGPoint(x: nx, y: ny),
+            now: ProcessInfo.processInfo.systemUptime
+        )
+        session?.sendMouseDown(x: nx, y: ny, button: btn)
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
-        session?.sendMouseUp(x: nx, y: ny, button: "middle")
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
+        let btn = DesktopMacButtonMapper.buttonName(for: event.buttonNumber)
+        flushMoveBeforeMouseUp(x: nx, y: ny)
+        heldButtonsMask &= ~DesktopPointerButtonMask.bit(for: btn)
+        session?.sendMouseUp(x: nx, y: ny, button: btn)
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
+        let btn = DesktopMacButtonMapper.buttonName(for: event.buttonNumber)
+        sendCoalescedMove(x: nx, y: ny, buttons: heldButtonsMask | DesktopPointerButtonMask.bit(for: btn))
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event) else { return }
-        let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1.0 : 12.0
-        scrollAccumX += event.scrollingDeltaX * scale
-        scrollAccumY += event.scrollingDeltaY * scale
-        let dx = Int(scrollAccumX.rounded(.towardZero))
-        let dy = Int(scrollAccumY.rounded(.towardZero))
-        if dx != 0 || dy != 0 {
-            scrollAccumX -= CGFloat(dx)
-            scrollAccumY -= CGFloat(dy)
-            session?.sendScroll(x: nx, y: ny, dx: dx, dy: dy)
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
+        if let delta = scrollAccumulator.accumulate(
+            deltaX: Double(event.scrollingDeltaX),
+            deltaY: Double(event.scrollingDeltaY),
+            hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas
+        ) {
+            session?.sendScroll(x: nx, y: ny, dx: delta.dx, dy: delta.dy)
         }
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard let session else { return }
+        let anchor = convert(event.locationInWindow, from: nil)
+        let factor = max(0.5, 1.0 + event.magnification)
+        var next = DesktopAnchoredZoomHelper.zoomedByFactor(
+            state: currentViewport,
+            factor: factor,
+            anchor: anchor,
+            containerSize: bounds.size,
+            remoteAspect: remoteAspect
+        )
+        if (event.phase == .ended || event.phase == .cancelled) && next.scale < 1.05 {
+            next.reset()
+        }
+        applyViewport(next)
+        session.viewport = next
     }
 
     // MARK: - Keyboard, Shortcuts & IME
@@ -442,10 +555,15 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             return super.performKeyEquivalent(with: event)
         }
         let mods = Self.modifierNames(from: event.modifierFlags)
-        // Allow local macOS Cmd+Q / Cmd+H / Cmd+M to control the viewer app if desired;
+        // Allow local macOS Cmd+Q / Cmd+H to control the viewer app;
         // forward standard editing/navigation shortcuts (Cmd+C/V/X/A/Z/W/T/R/L/F/S, Ctrl+*, etc.)
-        if let key = Self.mappedKeyName(from: event) {
-            if mods.contains("cmd") && (key == "q" || key == "h") {
+        if let key = DesktopMacKeyCodeMapper.keyName(
+            for: event.keyCode,
+            characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers
+        ) {
+            let lowerKey = key.lowercased()
+            if mods.contains("Meta") && (lowerKey == "q" || lowerKey == "h") {
                 return super.performKeyEquivalent(with: event)
             }
             session?.sendKey(key: key, modifiers: mods)
@@ -457,14 +575,18 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     override func keyDown(with event: NSEvent) {
         guard !viewOnly else { return }
         let mods = Self.modifierNames(from: event.modifierFlags)
-        let hasShortcutMod = mods.contains("cmd") || mods.contains("ctrl") || mods.contains("alt")
+        let hasShortcutMod = mods.contains("Meta") || mods.contains("Control") || mods.contains("Alt")
 
-        if !hasShortcutMod && !Self.isSpecialKeyCode(event.keyCode) {
+        if !hasShortcutMod && !DesktopMacKeyCodeMapper.isSpecialKeyCode(event.keyCode) {
             interpretKeyEvents([event])
             return
         }
 
-        if let key = Self.mappedKeyName(from: event) {
+        if let key = DesktopMacKeyCodeMapper.keyName(
+            for: event.keyCode,
+            characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers
+        ) {
             session?.sendKeyDown(key: key, modifiers: mods)
         }
     }
@@ -472,7 +594,11 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     override func keyUp(with event: NSEvent) {
         guard !viewOnly else { return }
         let mods = Self.modifierNames(from: event.modifierFlags)
-        if let key = Self.mappedKeyName(from: event) {
+        if let key = DesktopMacKeyCodeMapper.keyName(
+            for: event.keyCode,
+            characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers
+        ) {
             session?.sendKeyUp(key: key, modifiers: mods)
         }
     }
@@ -515,7 +641,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         }
         guard !text.isEmpty else { return }
         if text == "\r" || text == "\n" {
-            session?.sendKey(key: "Return", modifiers: [])
+            session?.sendKey(key: "Enter", modifiers: [])
         } else if text == "\t" {
             session?.sendKey(key: "Tab", modifiers: [])
         } else {
@@ -553,25 +679,25 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         guard !viewOnly else { return }
         switch selector {
         case #selector(insertNewline(_:)):
-            session?.sendKey(key: "Return", modifiers: [])
+            session?.sendKey(key: "Enter", modifiers: [])
         case #selector(deleteBackward(_:)):
-            session?.sendKey(key: "BackSpace", modifiers: [])
+            session?.sendKey(key: "Backspace", modifiers: [])
         case #selector(deleteForward(_:)):
             session?.sendKey(key: "Delete", modifiers: [])
         case #selector(insertTab(_:)):
             session?.sendKey(key: "Tab", modifiers: [])
         case #selector(insertBacktab(_:)):
-            session?.sendKey(key: "Tab", modifiers: ["shift"])
+            session?.sendKey(key: "Tab", modifiers: ["Shift"])
         case #selector(cancelOperation(_:)):
             session?.sendKey(key: "Escape", modifiers: [])
         case #selector(moveLeft(_:)):
-            session?.sendKey(key: "Left", modifiers: [])
+            session?.sendKey(key: "ArrowLeft", modifiers: [])
         case #selector(moveRight(_:)):
-            session?.sendKey(key: "Right", modifiers: [])
+            session?.sendKey(key: "ArrowRight", modifiers: [])
         case #selector(moveUp(_:)):
-            session?.sendKey(key: "Up", modifiers: [])
+            session?.sendKey(key: "ArrowUp", modifiers: [])
         case #selector(moveDown(_:)):
-            session?.sendKey(key: "Down", modifiers: [])
+            session?.sendKey(key: "ArrowDown", modifiers: [])
         default:
             break
         }
@@ -579,70 +705,11 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     private static func modifierNames(from flags: NSEvent.ModifierFlags) -> [String] {
         var result: [String] = []
-        if flags.contains(.command) { result.append("cmd") }
-        if flags.contains(.control) { result.append("ctrl") }
-        if flags.contains(.option) { result.append("alt") }
-        if flags.contains(.shift) { result.append("shift") }
+        if flags.contains(.command) { result.append("Meta") }
+        if flags.contains(.control) { result.append("Control") }
+        if flags.contains(.option) { result.append("Alt") }
+        if flags.contains(.shift) { result.append("Shift") }
         return result
-    }
-
-    private static func isSpecialKeyCode(_ code: UInt16) -> Bool {
-        switch code {
-        case 36, 48, 51, 53, 76, 115, 116, 117, 119, 121, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 123, 124, 125, 126:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private static func mappedKeyName(from event: NSEvent) -> String? {
-        switch event.keyCode {
-        case 36, 76: return "Return"
-        case 48: return "Tab"
-        case 49: return "space"
-        case 51: return "BackSpace"
-        case 53: return "Escape"
-        case 115: return "Home"
-        case 116: return "Page_Up"
-        case 117: return "Delete"
-        case 119: return "End"
-        case 121: return "Page_Down"
-        case 123: return "Left"
-        case 124: return "Right"
-        case 125: return "Down"
-        case 126: return "Up"
-        case 122: return "F1"
-        case 120: return "F2"
-        case 99: return "F3"
-        case 118: return "F4"
-        case 96: return "F5"
-        case 97: return "F6"
-        case 98: return "F7"
-        case 100: return "F8"
-        case 101: return "F9"
-        case 109: return "F10"
-        case 103: return "F11"
-        case 111: return "F12"
-        default:
-            if let chars = event.charactersIgnoringModifiers, !chars.isEmpty {
-                return chars
-            }
-            return nil
-        }
-    }
-
-    private static func nsCursor(for shape: DesktopCursorShape) -> NSCursor {
-        switch shape {
-        case .iBeam: return .iBeam
-        case .pointingHand: return .pointingHand
-        case .crosshair: return .crosshair
-        case .openHand: return .openHand
-        case .closedHand: return .closedHand
-        case .resizeLeftRight: return .resizeLeftRight
-        case .resizeUpDown: return .resizeUpDown
-        case .notAllowed: return .operationNotAllowed
-        default: return .arrow
-        }
     }
 }
 #endif
@@ -695,9 +762,15 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     var viewOnly: Bool = false
 
     private var currentViewport = DesktopViewportState()
+    private var doubleTapTracker = DesktopDoubleTapTracker()
+    private var moveCoalescer = DesktopAdaptiveMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
+    private var moveFlushWorkItem: DispatchWorkItem?
+    private var twoFingerGesture: DesktopTwoFingerGesture = .undetermined
     private var pinchBaseScale: CGFloat = 1.0
     private var lastPanPoint: CGPoint = .zero
-    private var lastTwoFingerPoint: CGPoint = .zero
+    private var isDirectDragActive: Bool = false
+
+    override var canBecomeFirstResponder: Bool { true }
 
     init(displayLayer: AVSampleBufferDisplayLayer, session: SmoothDesktopSession) {
         self.displayLayer = displayLayer
@@ -706,6 +779,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
         backgroundColor = .black
         clipsToBounds = true
+        isMultipleTouchEnabled = true
 
         containerView.backgroundColor = .black
         containerView.frame = bounds
@@ -728,6 +802,10 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        moveFlushWorkItem?.cancel()
     }
 
     override func layoutSubviews() {
@@ -753,9 +831,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
     private func installGestures() {
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        singleTap.require(toFail: doubleTap)
+        singleTap.numberOfTouchesRequired = 1
 
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleRightClickTap(_:)))
         twoFingerTap.numberOfTouchesRequired = 2
@@ -773,7 +849,6 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         twoFingerPan.delegate = self
 
         addGestureRecognizer(singleTap)
-        addGestureRecognizer(doubleTap)
         addGestureRecognizer(twoFingerTap)
         addGestureRecognizer(pan)
         addGestureRecognizer(twoFingerPan)
@@ -781,40 +856,66 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
+        (gestureRecognizer is UIPinchGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
+            || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
     }
 
-    private func normalizedPoint(in point: CGPoint) -> (Double, Double)? {
-        let local = convert(point, to: containerView)
-        let rect = SmoothHardwareDesktopView.fittedVideoRect(in: containerView.bounds.size, aspect: remoteAspect)
-        guard rect.width > 1, rect.height > 1 else { return nil }
-        let nx = min(max((local.x - rect.minX) / rect.width, 0.0), 1.0)
-        let ny = min(max((local.y - rect.minY) / rect.height, 0.0), 1.0)
-        return (Double(nx), Double(ny))
+    private func normalizedPoint(in point: CGPoint, clamp: Bool) -> (Double, Double)? {
+        guard let norm = DesktopLetterboxCoordinateMapper.viewportToNormalized(
+            point: point,
+            containerSize: bounds.size,
+            remoteAspect: remoteAspect,
+            viewport: currentViewport,
+            clamp: clamp
+        ) else {
+            return nil
+        }
+        return (Double(norm.x), Double(norm.y))
+    }
+
+    private func sendCoalescedMove(x: Double, y: Double, buttons: Int) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let payload: [String: Any] = ["type": "mouse_move", "x": x, "y": y, "buttons": buttons]
+        if let immediate = moveCoalescer.enqueue(payload, now: now) {
+            moveFlushWorkItem?.cancel()
+            moveFlushWorkItem = nil
+            emitMovePayload(immediate)
+        } else if moveFlushWorkItem == nil {
+            let delay = moveCoalescer.nextFlushDelay(now: now)
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.moveFlushWorkItem = nil
+                let flushNow = ProcessInfo.processInfo.systemUptime
+                if let pending = self.moveCoalescer.flush(now: flushNow) {
+                    self.emitMovePayload(pending)
+                }
+            }
+            moveFlushWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    }
+
+    private func emitMovePayload(_ payload: [String: Any]) {
+        guard !viewOnly,
+              let x = payload["x"] as? Double,
+              let y = payload["y"] as? Double else { return }
+        session?.sendMouseMove(x: x, y: y)
     }
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
         guard !viewOnly, let session else { return }
-        if pointerMode == .trackpad {
-            let x = Double(session.virtualCursor.normalizedPosition.x)
-            let y = Double(session.virtualCursor.normalizedPosition.y)
-            session.sendClick(x: x, y: y, button: "left", double: false)
-            session.triggerTapRipple(at: CGPoint(x: x, y: y), isRightClick: false)
-        } else if let (nx, ny) = normalizedPoint(in: gr.location(in: self)) {
-            session.sendClick(x: nx, y: ny, button: "left", double: false)
-            session.triggerTapRipple(at: CGPoint(x: nx, y: ny), isRightClick: false)
+        if !isFirstResponder {
+            becomeFirstResponder()
         }
-    }
-
-    @objc private func handleDoubleTap(_ gr: UITapGestureRecognizer) {
-        guard !viewOnly, let session else { return }
+        let loc = gr.location(in: self)
+        let isDouble = doubleTapTracker.registerTap(at: loc)
         if pointerMode == .trackpad {
             let x = Double(session.virtualCursor.normalizedPosition.x)
             let y = Double(session.virtualCursor.normalizedPosition.y)
-            session.sendClick(x: x, y: y, button: "left", double: true)
+            session.sendClick(x: x, y: y, button: "left", double: isDouble)
             session.triggerTapRipple(at: CGPoint(x: x, y: y), isRightClick: false)
-        } else if let (nx, ny) = normalizedPoint(in: gr.location(in: self)) {
-            session.sendClick(x: nx, y: ny, button: "left", double: true)
+        } else if let (nx, ny) = normalizedPoint(in: loc, clamp: false) {
+            session.sendClick(x: nx, y: ny, button: "left", double: isDouble)
             session.triggerTapRipple(at: CGPoint(x: nx, y: ny), isRightClick: false)
         }
     }
@@ -826,7 +927,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             let y = Double(session.virtualCursor.normalizedPosition.y)
             session.sendClick(x: x, y: y, button: "right", double: false)
             session.triggerTapRipple(at: CGPoint(x: x, y: y), isRightClick: true)
-        } else if let (nx, ny) = normalizedPoint(in: gr.location(in: self)) {
+        } else if let (nx, ny) = normalizedPoint(in: gr.location(in: self), clamp: false) {
             session.sendClick(x: nx, y: ny, button: "right", double: false)
             session.triggerTapRipple(at: CGPoint(x: nx, y: ny), isRightClick: true)
         }
@@ -846,18 +947,43 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                 let nx = min(max(session.virtualCursor.normalizedPosition.x + dx, 0.0), 1.0)
                 let ny = min(max(session.virtualCursor.normalizedPosition.y + dy, 0.0), 1.0)
                 session.virtualCursor.normalizedPosition = CGPoint(x: nx, y: ny)
-                session.sendMouseMove(x: Double(nx), y: Double(ny))
+                sendCoalescedMove(x: Double(nx), y: Double(ny), buttons: 0)
             default:
                 break
             }
-        } else if let (nx, ny) = normalizedPoint(in: pt) {
+        } else {
             switch gr.state {
             case .began:
+                guard let (nx, ny) = normalizedPoint(in: pt, clamp: false) else {
+                    isDirectDragActive = false
+                    return
+                }
+                isDirectDragActive = true
+                moveFlushWorkItem?.cancel()
+                moveFlushWorkItem = nil
+                moveCoalescer.recordSent(
+                    buttons: DesktopPointerButtonMask.left,
+                    point: CGPoint(x: nx, y: ny),
+                    now: ProcessInfo.processInfo.systemUptime
+                )
                 session.sendMouseDown(x: nx, y: ny, button: "left")
             case .changed:
-                session.sendMouseMove(x: nx, y: ny)
-            case .ended, .cancelled:
-                session.sendMouseUp(x: nx, y: ny, button: "left")
+                guard isDirectDragActive, let (nx, ny) = normalizedPoint(in: pt, clamp: true) else { return }
+                sendCoalescedMove(x: nx, y: ny, buttons: DesktopPointerButtonMask.left)
+            case .ended, .cancelled, .failed:
+                guard isDirectDragActive else { return }
+                isDirectDragActive = false
+                if let (nx, ny) = normalizedPoint(in: pt, clamp: true) {
+                    moveFlushWorkItem?.cancel()
+                    moveFlushWorkItem = nil
+                    if let finalPt = moveCoalescer.flushIfMoved(
+                        to: CGPoint(x: nx, y: ny),
+                        now: ProcessInfo.processInfo.systemUptime
+                    ) {
+                        session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+                    }
+                    session.sendMouseUp(x: nx, y: ny, button: "left")
+                }
             default:
                 break
             }
@@ -865,20 +991,43 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     }
 
     @objc private func handleTwoFingerPan(_ gr: UIPanGestureRecognizer) {
-        guard !viewOnly, let session else { return }
+        guard let session else { return }
         let pt = gr.location(in: self)
+        let trans = gr.translation(in: self)
+        gr.setTranslation(.zero, in: self)
+
         switch gr.state {
         case .began:
-            lastTwoFingerPoint = pt
-        case .changed:
-            let dx = Int((pt.x - lastTwoFingerPoint.x).rounded())
-            let dy = Int((pt.y - lastTwoFingerPoint.y).rounded())
-            lastTwoFingerPoint = pt
-            if dx != 0 || dy != 0 {
-                let x = pointerMode == .trackpad ? Double(session.virtualCursor.normalizedPosition.x) : (normalizedPoint(in: pt)?.0 ?? 0.5)
-                let y = pointerMode == .trackpad ? Double(session.virtualCursor.normalizedPosition.y) : (normalizedPoint(in: pt)?.1 ?? 0.5)
-                session.sendScroll(x: x, y: y, dx: dx, dy: dy)
+            if currentViewport.isZoomed {
+                twoFingerGesture = .zoomPan
+            } else {
+                twoFingerGesture = .scroll
             }
+        case .changed:
+            if currentViewport.isZoomed && twoFingerGesture == .zoomPan {
+                let next = DesktopAnchoredZoomHelper.panned(
+                    state: currentViewport,
+                    by: CGSize(width: trans.x, height: trans.y),
+                    containerSize: bounds.size,
+                    remoteAspect: remoteAspect
+                )
+                applyViewport(next)
+                session.viewport = next
+            } else if !viewOnly {
+                let dx = Int(trans.x.rounded())
+                let dy = Int(trans.y.rounded())
+                if dx != 0 || dy != 0 {
+                    let x = pointerMode == .trackpad
+                        ? Double(session.virtualCursor.normalizedPosition.x)
+                        : (normalizedPoint(in: pt, clamp: true)?.0 ?? 0.5)
+                    let y = pointerMode == .trackpad
+                        ? Double(session.virtualCursor.normalizedPosition.y)
+                        : (normalizedPoint(in: pt, clamp: true)?.1 ?? 0.5)
+                    session.sendScroll(x: x, y: y, dx: dx, dy: dy)
+                }
+            }
+        case .ended, .cancelled, .failed:
+            twoFingerGesture = .undetermined
         default:
             break
         }
@@ -886,14 +1035,106 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
     @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
         guard let session else { return }
+        let anchor = gr.location(in: self)
         switch gr.state {
         case .began:
             pinchBaseScale = currentViewport.scale
+            twoFingerGesture = .zoomPan
         case .changed:
-            let nextScale = min(max(pinchBaseScale * gr.scale, 1.0), 4.0)
-            session.applyZoom(scale: nextScale, offset: currentViewport.offset)
+            let next = DesktopAnchoredZoomHelper.zoomed(
+                state: currentViewport,
+                toScale: pinchBaseScale * gr.scale,
+                anchor: anchor,
+                containerSize: bounds.size,
+                remoteAspect: remoteAspect
+            )
+            applyViewport(next)
+            session.viewport = next
+        case .ended, .cancelled, .failed:
+            if currentViewport.scale < 1.05 {
+                var resetVp = currentViewport
+                resetVp.reset()
+                applyViewport(resetVp)
+                session.viewport = resetVp
+            }
+            twoFingerGesture = .undetermined
         default:
             break
+        }
+    }
+
+    // MARK: - Hardware Keyboard Forwarding (iPadOS / iOS)
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard !viewOnly, let session else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+        var handled = false
+        for press in presses {
+            guard let key = press.key, let mapped = Self.mapUIKey(key) else { continue }
+            session.sendKeyDown(key: mapped.key, modifiers: mapped.modifiers)
+            handled = true
+        }
+        if !handled {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard !viewOnly, let session else {
+            super.pressesEnded(presses, with: event)
+            return
+        }
+        var handled = false
+        for press in presses {
+            guard let key = press.key, let mapped = Self.mapUIKey(key) else { continue }
+            session.sendKeyUp(key: mapped.key, modifiers: mapped.modifiers)
+            handled = true
+        }
+        if !handled {
+            super.pressesEnded(presses, with: event)
+        }
+    }
+
+    private static func mapUIKey(_ key: UIKey) -> (key: String, modifiers: [String])? {
+        var mods: [String] = []
+        if key.modifierFlags.contains(.command) { mods.append("Meta") }
+        if key.modifierFlags.contains(.control) { mods.append("Control") }
+        if key.modifierFlags.contains(.alternate) { mods.append("Alt") }
+        if key.modifierFlags.contains(.shift) { mods.append("Shift") }
+
+        switch key.keyCode {
+        case .keyboardReturnOrEnter, .keypadEnter: return ("Enter", mods)
+        case .keyboardEscape: return ("Escape", mods)
+        case .keyboardDeleteOrBackspace: return ("Backspace", mods)
+        case .keyboardDeleteForward: return ("Delete", mods)
+        case .keyboardTab: return ("Tab", mods)
+        case .keyboardSpacebar: return ("Space", mods)
+        case .keyboardUpArrow: return ("ArrowUp", mods)
+        case .keyboardDownArrow: return ("ArrowDown", mods)
+        case .keyboardLeftArrow: return ("ArrowLeft", mods)
+        case .keyboardRightArrow: return ("ArrowRight", mods)
+        case .keyboardHome: return ("Home", mods)
+        case .keyboardEnd: return ("End", mods)
+        case .keyboardPageUp: return ("PageUp", mods)
+        case .keyboardPageDown: return ("PageDown", mods)
+        case .keyboardF1: return ("F1", mods)
+        case .keyboardF2: return ("F2", mods)
+        case .keyboardF3: return ("F3", mods)
+        case .keyboardF4: return ("F4", mods)
+        case .keyboardF5: return ("F5", mods)
+        case .keyboardF6: return ("F6", mods)
+        case .keyboardF7: return ("F7", mods)
+        case .keyboardF8: return ("F8", mods)
+        case .keyboardF9: return ("F9", mods)
+        case .keyboardF10: return ("F10", mods)
+        case .keyboardF11: return ("F11", mods)
+        case .keyboardF12: return ("F12", mods)
+        default:
+            let ch = key.charactersIgnoringModifiers
+            guard !ch.isEmpty else { return nil }
+            return (ch, mods)
         }
     }
 }
@@ -911,12 +1152,12 @@ struct SmoothMobileKeyBar: View {
     private let quickKeys: [(label: String, key: String)] = [
         ("Esc", "Escape"),
         ("Tab", "Tab"),
-        ("←", "Left"),
-        ("↑", "Up"),
-        ("↓", "Down"),
-        ("→", "Right"),
-        ("⌫", "BackSpace"),
-        ("↵", "Return"),
+        ("←", "ArrowLeft"),
+        ("↑", "ArrowUp"),
+        ("↓", "ArrowDown"),
+        ("→", "ArrowRight"),
+        ("⌫", "Backspace"),
+        ("↵", "Enter"),
     ]
 
     var body: some View {
