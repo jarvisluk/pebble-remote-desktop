@@ -194,6 +194,9 @@ func main() {
 		UI:           ui.Assets,
 	})
 	defer srv.Close()
+	if err := srv.PublishLocalSessionToken(); err != nil {
+		log.Printf("warning: failed to publish local session token: %v", err)
+	}
 	srv.StartDaemonEventSync()
 
 	httpServer := &http.Server{

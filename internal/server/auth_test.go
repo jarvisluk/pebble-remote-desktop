@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func doRemoteJSON(t *testing.T, handler http.Handler, method, path, remoteAddr, bearerToken string, body any) *httptest.ResponseRecorder {
@@ -154,9 +156,16 @@ func TestLocalSessionTokenFilePersistenceAndSafeCleanup(t *testing.T) {
 		OwnerAuthFn: allowTestOwnerAuth,
 	})
 	tokenPath := filepath.Join(dir, localSessionTokenFileName)
+	// Constructing a Server MUST NOT write local-session.token before the listener binds.
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to not exist before PublishLocalSessionToken, got err=%v", tokenPath, err)
+	}
+	if err := srv1.PublishLocalSessionToken(); err != nil {
+		t.Fatalf("PublishLocalSessionToken: %v", err)
+	}
 	info, err := os.Stat(tokenPath)
 	if err != nil {
-		t.Fatalf("expected %s to exist: %v", tokenPath, err)
+		t.Fatalf("expected %s to exist after publish: %v", tokenPath, err)
 	}
 	if mode := info.Mode().Perm(); mode != 0o600 {
 		t.Fatalf("token file mode = %o, want 0600", mode)
@@ -170,6 +179,31 @@ func TestLocalSessionTokenFilePersistenceAndSafeCleanup(t *testing.T) {
 		t.Fatalf("token file mismatch: got %q, want %q", fileToken, srv1.LocalSessionToken())
 	}
 
+	// An unpublished secondary Server (e.g. a concurrent process that fails to bind :7890
+	// or falls back to an ephemeral port) MUST NOT overwrite or remove the active daemon's token.
+	srvUnpublished := New(Config{
+		Version:     "0.1.0",
+		NodeID:      "node-token-secondary",
+		Hostname:    "mac.local",
+		DataDir:     dir,
+		OwnerAuthFn: allowTestOwnerAuth,
+	})
+	rawDuringSecondary, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatalf("read token file while secondary exists: %v", err)
+	}
+	if strings.TrimSpace(string(rawDuringSecondary)) != srv1.LocalSessionToken() {
+		t.Fatalf("unpublished secondary overwrote token file: got %q, want %q", strings.TrimSpace(string(rawDuringSecondary)), srv1.LocalSessionToken())
+	}
+	srvUnpublished.Close()
+	rawAfterSecondaryClose, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatalf("closing unpublished secondary removed active token file: %v", err)
+	}
+	if strings.TrimSpace(string(rawAfterSecondaryClose)) != srv1.LocalSessionToken() {
+		t.Fatalf("token file changed after secondary close: got %q, want %q", strings.TrimSpace(string(rawAfterSecondaryClose)), srv1.LocalSessionToken())
+	}
+
 	// Loopback Bearer request with the persisted token succeeds.
 	rec := doRemoteJSON(t, srv1.Handler(), http.MethodGet, "/api/info", "127.0.0.1:54321", fileToken, nil)
 	if rec.Code != http.StatusOK {
@@ -181,7 +215,7 @@ func TestLocalSessionTokenFilePersistenceAndSafeCleanup(t *testing.T) {
 		t.Fatalf("remote bearer with local token status = %d, want 401", remoteRec.Code)
 	}
 
-	// A replacement server overwrites the token file; closing the older server MUST NOT delete the newer token.
+	// A replacement server overwrites the token file upon publish; closing the older server MUST NOT delete the newer token.
 	srv2 := New(Config{
 		Version:     "0.1.0",
 		NodeID:      "node-token-2",
@@ -189,6 +223,9 @@ func TestLocalSessionTokenFilePersistenceAndSafeCleanup(t *testing.T) {
 		DataDir:     dir,
 		OwnerAuthFn: allowTestOwnerAuth,
 	})
+	if err := srv2.PublishLocalSessionToken(); err != nil {
+		t.Fatalf("srv2 PublishLocalSessionToken: %v", err)
+	}
 	srv1.Close()
 	rawAfterOldClose, err := os.ReadFile(tokenPath)
 	if err != nil {
@@ -202,6 +239,61 @@ func TestLocalSessionTokenFilePersistenceAndSafeCleanup(t *testing.T) {
 	srv2.Close()
 	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
 		t.Fatalf("expected token file to be removed on active server close, got err=%v", err)
+	}
+}
+
+func TestServerUpstreamPebble401NeverLeaksAsLocal401(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid agent-vault token"}`))
+	}))
+	defer upstream.Close()
+
+	homeDir := t.TempDir()
+	pebbleClient := bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL: upstream.URL,
+		HomeDir: homeDir,
+		Token:   "stale-upstream-token",
+	})
+
+	srv := New(Config{
+		Version:      "0.1.0",
+		NodeID:       "node-upstream-401",
+		Hostname:     "mac.local",
+		DataDir:      t.TempDir(),
+		OwnerAuthFn:  allowTestOwnerAuth,
+		PebbleClient: pebbleClient,
+	})
+	defer srv.Close()
+
+	hostH := hostTestHandler(srv)
+
+	// 1. Remote desktop frame proxy: upstream 401 must map to 502/503, NEVER 401.
+	frameRec := doRemoteJSON(t, hostH, http.MethodGet, "/api/desktop/frame?target=peer-remote-1", "127.0.0.1:54321", "", nil)
+	if frameRec.Code == http.StatusUnauthorized {
+		t.Fatalf("upstream 401 leaked as :7890 401 on /api/desktop/frame: body=%s", frameRec.Body.String())
+	}
+	if frameRec.Code != http.StatusBadGateway && frameRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/api/desktop/frame status = %d, want 502/503 (body=%s)", frameRec.Code, frameRec.Body.String())
+	}
+	if !strings.Contains(frameRec.Body.String(), "upstream auth failed") {
+		t.Fatalf("/api/desktop/frame body missing upstream auth failed: %s", frameRec.Body.String())
+	}
+
+	// 2. Desktop v2 files proxy: upstream 401 must map to 502 Bad Gateway, NEVER 401.
+	filesRec := doRemoteJSON(t, hostH, http.MethodGet, "/api/desktop/v2/files?target=peer-remote-1", "127.0.0.1:54321", "", nil)
+	if filesRec.Code == http.StatusUnauthorized {
+		t.Fatalf("upstream 401 leaked as :7890 401 on /api/desktop/v2/files: body=%s", filesRec.Body.String())
+	}
+	if filesRec.Code != http.StatusBadGateway {
+		t.Fatalf("/api/desktop/v2/files status = %d, want 502 (body=%s)", filesRec.Code, filesRec.Body.String())
+	}
+
+	// 3. Vault items: upstream 401 must NOT return 401 (should fall back locally).
+	vaultRec := doRemoteJSON(t, hostH, http.MethodGet, "/api/vault/items", "127.0.0.1:54321", "", nil)
+	if vaultRec.Code == http.StatusUnauthorized {
+		t.Fatalf("upstream 401 leaked as :7890 401 on /api/vault/items: body=%s", vaultRec.Body.String())
 	}
 }
 

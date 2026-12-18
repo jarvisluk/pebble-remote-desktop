@@ -969,8 +969,16 @@ func pebbleDaemonErrorStatus(err error) int {
 	if errors.Is(err, bridge.ErrPebbleDaemonUnreachable) {
 		return http.StatusServiceUnavailable
 	}
+	if errors.Is(err, bridge.ErrPebbleDaemonUnauthorized) {
+		return http.StatusBadGateway
+	}
 	var httpErr *bridge.PebbleDaemonHTTPError
 	if errors.As(err, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 600 {
+		// Never forward upstream 401/407 as a :7890 session 401 — frontends treat
+		// HTTP 401 from :7890 as local session expiration.
+		if httpErr.StatusCode == http.StatusUnauthorized || httpErr.StatusCode == http.StatusProxyAuthRequired {
+			return http.StatusBadGateway
+		}
 		return httpErr.StatusCode
 	}
 	return http.StatusBadGateway
@@ -1557,6 +1565,8 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 				writeJSON(w, http.StatusOK, normalizePermissionsResponseOwned(resp, target))
 				return
 			}
+		} else if pErr != nil {
+			s.logPebblePermissionsFetchErr("desktop_permissions", pErr)
 		}
 	}
 
@@ -1675,7 +1685,7 @@ func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.R
 			})
 			return
 		}
-		if !errors.Is(err, bridge.ErrPebbleDaemonUnreachable) {
+		if !errors.Is(err, bridge.ErrPebbleDaemonUnreachable) && !errors.Is(err, bridge.ErrPebbleDaemonUnauthorized) {
 			writeError(w, pebbleDaemonErrorStatus(err), err.Error())
 			return
 		}

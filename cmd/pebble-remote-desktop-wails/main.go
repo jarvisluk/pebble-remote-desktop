@@ -143,8 +143,10 @@ func main() {
 		pebbleClient.WarmMeshPeersCache(context.Background())
 	}
 
+	boundPrimary := true
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil && *addr == defaultListenAddr {
+		boundPrimary = false
 		ln, err = net.Listen("tcp", "0.0.0.0:0")
 	}
 	if err != nil {
@@ -166,6 +168,11 @@ func main() {
 		PebbleClient: pebbleClient,
 		UI:           ui.Assets,
 	})
+	if boundPrimary {
+		if err := srv.PublishLocalSessionToken(); err != nil {
+			log.Printf("warning: failed to publish local session token: %v", err)
+		}
+	}
 	srv.StartDaemonEventSync()
 
 	httpServer := &http.Server{
@@ -212,6 +219,7 @@ func main() {
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			_ = httpServer.Shutdown(shutdownCtx)
+			srv.Close()
 		},
 	})
 

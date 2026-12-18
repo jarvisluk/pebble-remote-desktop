@@ -1639,16 +1639,22 @@ final class RemoteClient: ObservableObject {
         do {
             var (data, response) = try await session.data(for: req)
             guard var http = response as? HTTPURLResponse else { return nil }
-            if http.statusCode == 401, tryRefreshLoopbackRequestToken(&req) {
+            if http.statusCode == 401, await recoverLoopbackRequestToken(&req) {
                 (data, response) = try await session.data(for: req)
                 guard let retryHTTP = response as? HTTPURLResponse else { return nil }
                 http = retryHTTP
             }
             if http.statusCode == 401 {
-                markUnauthorized()
+                if !(isLocalHostLoopback && platformIsLocalDaemonStarting()) {
+                    markUnauthorized()
+                }
                 return nil
             }
             guard (200..<300).contains(http.statusCode) else { return nil }
+            if isUnauthorized {
+                isUnauthorized = false
+                connectionError = nil
+            }
             return try JSONSerialization.jsonObject(with: data) as? [String: Any]
         } catch {
             return nil
@@ -1852,7 +1858,12 @@ final class RemoteClient: ObservableObject {
         applyAuthHeader(to: &req)
 
         do {
-            let (data, response) = try await session.data(for: req)
+            var (data, response) = try await session.data(for: req)
+            if let http = response as? HTTPURLResponse,
+               http.statusCode == 401,
+               await recoverLoopbackRequestToken(&req) {
+                (data, response) = try await session.data(for: req)
+            }
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
                   !data.isEmpty else {
@@ -2148,10 +2159,63 @@ final class RemoteClient: ObservableObject {
         }
     }
 
+    private var loopbackTokenRecoveryTask: Task<String?, Never>?
+
     private func tryRefreshLoopbackRequestToken(_ req: inout URLRequest) -> Bool {
         guard isLocalHostLoopback,
               let fresh = platformReadLocalHostSessionToken(),
               !fresh.isEmpty else {
+            return false
+        }
+        let expectedHeader = "Bearer \(fresh)"
+        if req.value(forHTTPHeaderField: "Authorization") == expectedHeader {
+            return false
+        }
+        let normalized = Self.normalizeBaseURL(hostURLString)
+        if !normalized.isEmpty {
+            keychain.saveSessionToken(fresh, for: normalized)
+        }
+        req.setValue(expectedHeader, forHTTPHeaderField: "Authorization")
+        return true
+    }
+
+    /// Coalesced loopback 401 token recovery. Immediately swaps in an already-rotated
+    /// on-disk token, or briefly polls while the bundled local daemon finishes starting
+    /// and publishing `local-session.token` so concurrent requests don't falsely trigger
+    /// the "Session Expired or Unauthorized" banner.
+    private func recoverLoopbackRequestToken(_ req: inout URLRequest) async -> Bool {
+        guard isLocalHostLoopback else { return false }
+        if tryRefreshLoopbackRequestToken(&req) {
+            return true
+        }
+        let failedHeader = req.value(forHTTPHeaderField: "Authorization")
+        let failedToken: String = {
+            guard let failedHeader, failedHeader.hasPrefix("Bearer ") else { return "" }
+            return String(failedHeader.dropFirst("Bearer ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
+
+        let task: Task<String?, Never>
+        if let existing = loopbackTokenRecoveryTask {
+            task = existing
+        } else {
+            let created = Task<String?, Never> { @MainActor [weak self] in
+                defer { self?.loopbackTokenRecoveryTask = nil }
+                let maxAttempts = platformIsLocalDaemonStarting() ? 25 : 4
+                for _ in 0..<maxAttempts {
+                    if let live = platformReadLocalHostSessionToken(),
+                       !live.isEmpty,
+                       live != failedToken {
+                        return live
+                    }
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                }
+                return nil
+            }
+            loopbackTokenRecoveryTask = created
+            task = created
+        }
+
+        guard let fresh = await task.value, !fresh.isEmpty else {
             return false
         }
         let expectedHeader = "Bearer \(fresh)"
@@ -2183,7 +2247,7 @@ final class RemoteClient: ObservableObject {
         guard var http = response as? HTTPURLResponse else {
             throw RemoteClientError.invalidResponse
         }
-        if http.statusCode == 401, tryRefreshLoopbackRequestToken(&activeReq) {
+        if http.statusCode == 401, await recoverLoopbackRequestToken(&activeReq) {
             (data, response) = try await session.data(for: activeReq)
             guard let retryHTTP = response as? HTTPURLResponse else {
                 throw RemoteClientError.invalidResponse
@@ -2192,13 +2256,14 @@ final class RemoteClient: ObservableObject {
         }
         guard (200..<300).contains(http.statusCode) else {
             let msg = Self.extractErrorMessage(from: data)
-            if http.statusCode == 401 {
+            if http.statusCode == 401, !(isLocalHostLoopback && platformIsLocalDaemonStarting()) {
                 markUnauthorized()
             }
             throw RemoteClientError.serverError(statusCode: http.statusCode, message: msg)
         }
         if isUnauthorized {
             isUnauthorized = false
+            connectionError = nil
         }
         return try Self.sharedJSONDecoder.decode(Response.self, from: data)
     }
