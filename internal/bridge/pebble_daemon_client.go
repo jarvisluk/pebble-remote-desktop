@@ -430,6 +430,7 @@ type PebbleDaemonClient struct {
 	permsFlight flightGroup[*desktop.PermissionsResponse]
 
 	peersCache  atomic.Pointer[cachedPeersEntry]
+	lastMeshID  atomic.Pointer[string]
 	peersFlight flightGroup[[]PebbleMeshPeer]
 
 	vaultMu     sync.RWMutex
@@ -1571,18 +1572,21 @@ func (c *PebbleDaemonClient) CachedMeshID() string {
 	if c == nil {
 		return ""
 	}
-	snap := c.peersCache.Load()
-	if snap == nil {
-		return ""
-	}
-	if mid := strings.TrimSpace(snap.meshID); mid != "" {
-		return mid
-	}
-	for _, p := range snap.peers {
-		if pid := strings.TrimSpace(p.PeerID); pid != "" {
-			if mid := mesh.MeshIDFromSeed(pid); mid != "" {
-				return mid
+	if snap := c.peersCache.Load(); snap != nil {
+		if mid := strings.TrimSpace(snap.meshID); mid != "" {
+			return mid
+		}
+		for _, p := range snap.peers {
+			if pid := strings.TrimSpace(p.PeerID); pid != "" {
+				if mid := mesh.MeshIDFromSeed(pid); mid != "" {
+					return mid
+				}
 			}
+		}
+	}
+	if p := c.lastMeshID.Load(); p != nil {
+		if mid := strings.TrimSpace(*p); mid != "" {
+			return mid
 		}
 	}
 	return ""
@@ -1689,9 +1693,13 @@ func (c *PebbleDaemonClient) refreshMeshPeers(ctx context.Context) ([]PebbleMesh
 
 		out := c.normalizeMeshPeers(&status, peerIPs)
 		nowTime := time.Now()
+		meshID := strings.TrimSpace(status.MeshID)
+		if meshID != "" {
+			c.lastMeshID.Store(&meshID)
+		}
 		c.peersCache.Store(&cachedPeersEntry{
 			peers:      out,
-			meshID:     strings.TrimSpace(status.MeshID),
+			meshID:     meshID,
 			expiresAt:  nowTime.Add(meshPeersCacheTTL).UnixNano(),
 			staleUntil: nowTime.Add(meshPeersCacheStaleTTL).UnixNano(),
 		})
