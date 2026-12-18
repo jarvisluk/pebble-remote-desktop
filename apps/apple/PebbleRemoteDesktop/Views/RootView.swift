@@ -230,7 +230,7 @@ struct RootView: View {
                 Text("Verification Code")
                     .font(AppFont.font(.caption))
                     .foregroundStyle(PebbleTheme.textMuted)
-                Text(formatSASCode(req.sasCode))
+                Text(req.formattedSASCode)
                     .font(.title.weight(.bold).monospaced())
                     .tracking(4)
                     .foregroundStyle(PebbleTheme.textPrimary)
@@ -287,13 +287,6 @@ struct RootView: View {
         .padding(24)
         .frame(minWidth: 340, maxWidth: 400)
         .background(PebbleTheme.bgPrimary)
-    }
-
-    private func formatSASCode(_ raw: String) -> String {
-        let digits = raw.filter { !$0.isWhitespace }
-        guard digits.count == 6 else { return digits }
-        let idx = digits.index(digits.startIndex, offsetBy: 3)
-        return "\(digits[..<idx]) \(digits[idx...])"
     }
 
     // MARK: - Compact TabView (iPhone / Compact Width)

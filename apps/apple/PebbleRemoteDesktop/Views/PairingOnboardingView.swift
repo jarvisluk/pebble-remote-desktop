@@ -663,7 +663,7 @@ struct PairingOnboardingView: View {
                     Text("Verification Code")
                         .font(AppFont.font(.caption))
                         .foregroundStyle(PebbleTheme.textMuted)
-                    Text(formatPendingSASCode(sas))
+                    Text(PebblePairingHelpers.formatSASCode(sas))
                         .font(.system(size: 30, weight: .bold, design: .monospaced))
                         .tracking(4)
                         .foregroundStyle(PebbleTheme.textPrimary)
@@ -713,13 +713,6 @@ struct PairingOnboardingView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
         )
-    }
-
-    private func formatPendingSASCode(_ raw: String) -> String {
-        let digits = raw.filter { !$0.isWhitespace }
-        guard digits.count == 6 else { return digits }
-        let idx = digits.index(digits.startIndex, offsetBy: 3)
-        return "\(digits[..<idx]) \(digits[idx...])"
     }
 
     // MARK: - Manual Setup Native Form
