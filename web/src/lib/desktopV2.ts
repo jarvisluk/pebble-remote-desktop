@@ -1,111 +1,17 @@
 /**
  * Desktop V2 Binary Wire Protocol Parser & WebCodecs Hardware Decoder (H.264 / HEVC)
- * Byte-for-byte compatible with pebble-kit/desktop/v2/wire.go.
+ * Wire constants, parsers, and encoders are synced from pebble-kit/sdk/web/desktopV2WireCore.ts.
  */
 
-export const V2_WIRE_VERSION = 0x02;
-export const V2_HEADER_LEN = 36;
+import {
+  FLAG_DISCONTINUITY,
+  FLAG_KEY,
+  parseV2CodecConfigView,
+  type PreferredCodec,
+  type V2FrameHeader,
+} from './desktopV2WireCore.ts';
 
-export const MSG_CODEC_CONFIG = 0x01;
-export const MSG_VIDEO_FRAME = 0x02;
-export const MSG_STILL_JPEG = 0x03;
-
-export const CODEC_H264 = 0x01;
-export const CODEC_HEVC = 0x02;
-export const CODEC_JPEG = 0x03;
-
-export const FLAG_KEY = 0x01;
-export const FLAG_CONFIG_CHANGED = 0x02;
-export const FLAG_DISCONTINUITY = 0x04;
-export const FLAG_REMOTE_FALLBACK = 0x08;
-export const FLAG_IDLE_HEARTBEAT = 0x10;
-
-export type PreferredCodec = 'hevc' | 'h264' | 'jpeg';
-
-export interface V2FrameHeader {
-  version: number;
-  msgType: number;
-  codec: number;
-  flags: number;
-  streamEpoch: number;
-  ptsUs: number;
-  seq: number;
-  payloadLen: number;
-  width: number;
-  height: number;
-  logicalW: number;
-  logicalH: number;
-  logicalX: number;
-  logicalY: number;
-}
-
-export interface V2CodecConfig {
-  codecStr: string;
-  description: Uint8Array;
-}
-
-const utf8Decoder = new TextDecoder();
-
-export function createV2FrameHeader(): V2FrameHeader {
-  return {
-    version: 0,
-    msgType: 0,
-    codec: 0,
-    flags: 0,
-    streamEpoch: 0,
-    ptsUs: 0,
-    seq: 0,
-    payloadLen: 0,
-    width: 0,
-    height: 0,
-    logicalW: 0,
-    logicalH: 0,
-    logicalX: 0,
-    logicalY: 0,
-  };
-}
-
-/**
- * Zero-allocation hot-path parser for 36-byte big-endian Desktop V2 binary frames.
- * Populates `out` in place and returns a zero-copy Uint8Array subarray for the payload,
- * avoiding per-frame DataView, header object, and wrapper object allocations.
- */
-export function parseV2FrameInto(buf: ArrayBuffer, out: V2FrameHeader): Uint8Array | null {
-  const byteLength = buf.byteLength;
-  if (byteLength < V2_HEADER_LEN) return null;
-  const bytes = new Uint8Array(buf);
-  const version = bytes[0];
-  if (version !== V2_WIRE_VERSION) return null;
-
-  out.version = version;
-  out.msgType = bytes[1];
-  out.codec = bytes[2];
-  out.flags = bytes[3];
-  out.streamEpoch = (bytes[4] << 8) | bytes[5];
-  // [6..7] reserved
-  const ptsHi = ((bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11]) >>> 0;
-  const ptsLo = ((bytes[12] << 24) | (bytes[13] << 16) | (bytes[14] << 8) | bytes[15]) >>> 0;
-  out.ptsUs = ptsHi * 4294967296 + ptsLo;
-  out.seq = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
-  const payloadLen = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
-  out.payloadLen = payloadLen;
-  out.width = (bytes[24] << 8) | bytes[25];
-  out.height = (bytes[26] << 8) | bytes[27];
-  out.logicalW = (bytes[28] << 8) | bytes[29];
-  out.logicalH = (bytes[30] << 8) | bytes[31];
-  out.logicalX = (((bytes[32] << 8) | bytes[33]) << 16) >> 16;
-  out.logicalY = (((bytes[34] << 8) | bytes[35]) << 16) >> 16;
-
-  const payloadEnd = byteLength < V2_HEADER_LEN + payloadLen ? byteLength : V2_HEADER_LEN + payloadLen;
-  return bytes.subarray(V2_HEADER_LEN, payloadEnd);
-}
-
-export function parseV2Frame(buf: ArrayBuffer): { header: V2FrameHeader; payload: Uint8Array } | null {
-  const header = createV2FrameHeader();
-  const payload = parseV2FrameInto(buf, header);
-  if (!payload) return null;
-  return { header, payload };
-}
+export * from './desktopV2WireCore.ts';
 
 /**
  * Wraps JPEG bytes into a Blob without an extra intermediate full-frame Uint8Array copy.
@@ -260,32 +166,6 @@ export function parseInputAckIdFast(raw: string): number | undefined {
   const id = parseJsonUintFieldFast(raw, '"id":');
   if (id !== undefined) return id;
   return -1;
-}
-
-export function parseV2CodecConfigView(payload: Uint8Array): V2CodecConfig | null {
-  if (payload.byteLength < 4) return null;
-  let off = 0;
-  const codecStrLen = payload[off++];
-  if (codecStrLen === 0 || off + codecStrLen + 2 > payload.byteLength) return null;
-
-  const codecStr = utf8Decoder.decode(payload.subarray(off, off + codecStrLen));
-  off += codecStrLen;
-
-  const descLen = (payload[off] << 8) | payload[off + 1];
-  off += 2;
-  if (off + descLen > payload.byteLength) return null;
-
-  const description = payload.subarray(off, off + descLen);
-  return { codecStr, description };
-}
-
-export function parseV2CodecConfig(payload: Uint8Array): V2CodecConfig | null {
-  const view = parseV2CodecConfigView(payload);
-  if (!view) return null;
-  return {
-    codecStr: view.codecStr,
-    description: view.description.slice(),
-  };
 }
 
 const webCodecProbeCache = new Map<boolean, Promise<PreferredCodec>>();
