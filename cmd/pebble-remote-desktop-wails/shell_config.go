@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	desktopAppName     = "Pebble Remote Desktop"
-	defaultListenAddr  = "127.0.0.1:0"
-	defaultWindowWidth = 1160
+	desktopAppName      = "Pebble Remote Desktop"
+	defaultListenAddr   = "0.0.0.0:7890"
+	defaultWindowWidth  = 1160
 	defaultWindowHeight = 760
 	minWindowWidth     = 720
 	minWindowHeight    = 520

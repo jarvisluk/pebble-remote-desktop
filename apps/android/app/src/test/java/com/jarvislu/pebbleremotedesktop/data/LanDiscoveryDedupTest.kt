@@ -14,7 +14,7 @@ class LanDiscoveryDedupTest {
     }
 
     @Test
-    fun deduplicatesRemoteAndLegacyServicesAndExcludesBotHub() {
+    fun deduplicatesRemoteAndLegacyServicesAndIncludesPebbleMesh() {
         val hosts = listOf(
             DiscoveredLanHost(
                 serviceName = "predator",
@@ -53,17 +53,34 @@ class LanDiscoveryDedupTest {
                 port = 3789,
                 serviceType = "_pebble._tcp.",
                 hostname = "Junrongs-Mac-mini",
-                peerId = "bot-hub-node",
+                peerId = "30c02bfeee01",
+            ),
+            DiscoveredLanHost(
+                serviceName = "Luks-MacBook-Pro",
+                hostAddress = "192.168.31.88",
+                port = 63223,
+                serviceType = "_pebble._tcp.",
+                hostname = "Luks-MacBook-Pro",
+                peerId = "peer-macbook",
+            ),
+            DiscoveredLanHost(
+                serviceName = "Printer",
+                hostAddress = "192.168.31.99",
+                port = 80,
+                serviceType = "_http._tcp.",
+                hostname = "Printer",
             ),
         )
 
         val deduped = LanDiscoveryManager.deduplicateHosts(hosts)
-        assertEquals(2, deduped.size)
+        assertEquals(3, deduped.size)
         assertEquals("Junrongs-Mac-mini", deduped[0].displayName)
         assertEquals("_pebble-remote._tcp.", deduped[0].serviceType)
         assertEquals("30c02bfeee01", deduped[0].peerId)
-        assertEquals("predator", deduped[1].displayName)
-        assertEquals("_pebble-remote._tcp.", deduped[1].serviceType)
-        assertTrue(deduped.none { it.serviceType.contains("_pebble._tcp") })
+        assertEquals("Luks-MacBook-Pro", deduped[1].displayName)
+        assertEquals("_pebble._tcp.", deduped[1].serviceType)
+        assertEquals("predator", deduped[2].displayName)
+        assertEquals("_pebble-remote._tcp.", deduped[2].serviceType)
+        assertTrue(deduped.none { it.serviceType.contains("_http._tcp") })
     }
 }

@@ -1278,7 +1278,7 @@ final class RemoteClient: ObservableObject {
         }
 
         var candidates: [String] = []
-        if peer.port == 3789 && !peer.host.isEmpty {
+        if peer.port != 7890 && !peer.host.isEmpty {
             candidates.append(Self.normalizeBaseURL("http://\(peer.host):7890"))
         }
         for alt in peer.alternateURLs {

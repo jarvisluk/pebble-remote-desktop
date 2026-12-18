@@ -144,6 +144,9 @@ func main() {
 	}
 
 	ln, err := net.Listen("tcp", *addr)
+	if err != nil && *addr == defaultListenAddr {
+		ln, err = net.Listen("tcp", "0.0.0.0:0")
+	}
 	if err != nil {
 		log.Fatalf("listen %s: %v", *addr, err)
 	}
@@ -174,8 +177,14 @@ func main() {
 		}
 	}()
 
-	uiURL := "http://" + ln.Addr().String()
-	log.Printf("pebble-remote-desktop-wails %s serving %s (node=%s)", version, uiURL, nodeID)
+	uiAddr := ln.Addr().String()
+	if host, port, splitErr := net.SplitHostPort(uiAddr); splitErr == nil {
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			uiAddr = net.JoinHostPort("127.0.0.1", port)
+		}
+	}
+	uiURL := "http://" + uiAddr
+	log.Printf("pebble-remote-desktop-wails %s serving %s (listen=%s, node=%s)", version, uiURL, ln.Addr().String(), nodeID)
 
 	lanAdv, advErr := srv.StartLANAdvertiser()
 	if advErr != nil {

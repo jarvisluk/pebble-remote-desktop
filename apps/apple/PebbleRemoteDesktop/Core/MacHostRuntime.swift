@@ -122,7 +122,7 @@ final class MacDaemonManager: ObservableObject {
     private func spawnProcess(binaryPath bin: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: bin)
-        var args = ["--addr", "127.0.0.1:7890"]
+        var args = ["--addr", "0.0.0.0:7890"]
         if isLinkedToPebble {
             args.append("--link-pebble")
         }
@@ -266,7 +266,7 @@ final class MacDaemonManager: ObservableObject {
     private func terminateStaleLocalDaemons() {
         let killProc = Process()
         killProc.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        killProc.arguments = ["-TERM", "-f", "pebble-remote-desktop --addr 127.0.0.1:7890"]
+        killProc.arguments = ["-TERM", "-f", "pebble-remote-desktop --addr (127\\.0\\.0\\.1|0\\.0\\.0\\.0):7890"]
         killProc.standardOutput = FileHandle.nullDevice
         killProc.standardError = FileHandle.nullDevice
         try? killProc.run()

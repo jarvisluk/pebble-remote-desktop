@@ -84,11 +84,11 @@ data class DiscoveredLanHost(
 }
 
 /**
- * Fast, parallel LAN discovery for Pebble Remote Desktop nodes using Android's native [NsdManager].
+ * Fast, parallel LAN discovery for Pebble Remote Desktop & Pebble Mesh nodes using Android's native [NsdManager].
  * - 0ms perceived launch via SharedPreferences cache of last-seen hosts (refreshed live in background).
- * - Parallel NsdManager browsing across canonical `_pebble-remote._tcp.` and legacy `_pebble-desktop._tcp.`
- *   (strictly excluding `_pebble._tcp.` bot-hub nodes).
- * - Parallel resolution thread pool + immediate TXT record extraction (`name` / `hostname` / `peer` / `service`).
+ * - Parallel NsdManager browsing across `_pebble-remote._tcp.`, legacy `_pebble-desktop._tcp.`,
+ *   and Pebble Mesh `_pebble._tcp.` (with priority `_pebble-remote._tcp.` > `_pebble-desktop._tcp.` > `_pebble._tcp.`).
+ * - Parallel API 34+ callbacks / serialized legacy API < 34 resolution + cached local interface IP filtering.
  * - Deduplicates hosts by peerId, host:port, IP, or cleaned hostname (stripping Bonjour `(2)` suffixes).
  */
 class LanDiscoveryManager(context: Context) {
@@ -96,35 +96,65 @@ class LanDiscoveryManager(context: Context) {
         private val SERVICE_TYPES = listOf(
             "_pebble-remote._tcp.",
             "_pebble-desktop._tcp.",
+            "_pebble._tcp.",
         )
+        private val ALLOWED_TXT_SERVICES = setOf("pebble-remote-desktop", "pebble")
         private const val PREFS_NAME = "pebble_lan_discovery_cache"
         private const val KEY_CACHED_HOSTS = "cached_hosts_v1"
         private const val CACHE_SETTLE_DELAY_MS = 2500L
+        private const val LOCAL_IPS_CACHE_TTL_MS = 5000L
+
+        internal fun isSupportedServiceType(serviceType: String?): Boolean {
+            val t = serviceType.orEmpty().lowercase()
+            return t.contains("_pebble-remote.") || t.contains("_pebble-desktop.") || t.contains("_pebble.")
+        }
+
+        internal fun isAllowedTxtService(txtService: String): Boolean {
+            val s = txtService.trim().lowercase()
+            return s.isEmpty() || s in ALLOWED_TXT_SERVICES
+        }
 
         internal fun deduplicateHosts(hosts: List<DiscoveredLanHost>): List<DiscoveredLanHost> {
-            val eligible = hosts.filter { it.isRemoteDesktopService }
-            val sorted = eligible.sortedWith(
-                compareBy<DiscoveredLanHost> { it.servicePriority }
-                    .thenBy { it.displayName.lowercase() }
-                    .thenBy { it.port },
+            if (hosts.isEmpty()) return emptyList()
+            data class PreparedHost(
+                val host: DiscoveredLanHost,
+                val priority: Int,
+                val peerKey: String,
+                val hostKey: String,
+                val hostPortKey: String,
+                val nameKey: String,
             )
-            val result = mutableListOf<DiscoveredLanHost>()
-            val indexByPeerId = HashMap<String, Int>()
-            val indexByHostPort = HashMap<String, Int>()
-            val indexByHost = HashMap<String, Int>()
-            val indexByName = HashMap<String, Int>()
 
-            for (host in sorted) {
-                val peerKey = host.peerId.trim().lowercase()
-                val hostKey = host.hostAddress.trim().lowercase()
-                val hostPortKey = if (hostKey.isNotEmpty() && host.port > 0) "$hostKey:${host.port}" else ""
-                val nameKey = host.displayName.trim().lowercase()
+            val prepared = ArrayList<PreparedHost>(hosts.size)
+            for (h in hosts) {
+                if (!isSupportedServiceType(h.serviceType)) continue
+                val peerKey = h.peerId.trim().lowercase()
+                val hostKey = h.hostAddress.trim().lowercase()
+                val hostPortKey = if (hostKey.isNotEmpty() && h.port > 0) "$hostKey:${h.port}" else ""
+                val nameKey = h.displayName.trim().lowercase()
+                prepared.add(PreparedHost(h, h.servicePriority, peerKey, hostKey, hostPortKey, nameKey))
+            }
+            if (prepared.isEmpty()) return emptyList()
 
+            prepared.sortWith(
+                compareBy<PreparedHost> { it.priority }
+                    .thenBy { it.nameKey }
+                    .thenBy { it.host.port },
+            )
+            val result = ArrayList<DiscoveredLanHost>(prepared.size)
+            val resultNames = ArrayList<String>(prepared.size)
+            val indexByPeerId = HashMap<String, Int>(prepared.size)
+            val indexByHostPort = HashMap<String, Int>(prepared.size)
+            val indexByHost = HashMap<String, Int>(prepared.size)
+            val indexByName = HashMap<String, Int>(prepared.size)
+
+            for (item in prepared) {
+                val host = item.host
                 val existingIdx = when {
-                    peerKey.isNotEmpty() && indexByPeerId.containsKey(peerKey) -> indexByPeerId[peerKey]
-                    hostPortKey.isNotEmpty() && indexByHostPort.containsKey(hostPortKey) -> indexByHostPort[hostPortKey]
-                    hostKey.isNotEmpty() && indexByHost.containsKey(hostKey) -> indexByHost[hostKey]
-                    nameKey.isNotEmpty() && indexByName.containsKey(nameKey) -> indexByName[nameKey]
+                    item.peerKey.isNotEmpty() && indexByPeerId.containsKey(item.peerKey) -> indexByPeerId[item.peerKey]
+                    item.hostPortKey.isNotEmpty() && indexByHostPort.containsKey(item.hostPortKey) -> indexByHostPort[item.hostPortKey]
+                    item.hostKey.isNotEmpty() && indexByHost.containsKey(item.hostKey) -> indexByHost[item.hostKey]
+                    item.nameKey.isNotEmpty() && indexByName.containsKey(item.nameKey) -> indexByName[item.nameKey]
                     else -> null
                 }
 
@@ -139,20 +169,23 @@ class LanDiscoveryManager(context: Context) {
                         peerId = mergedPeerId,
                         alternateUrls = mergedAlts,
                     )
-                    if (peerKey.isNotEmpty()) indexByPeerId[peerKey] = existingIdx
-                    if (hostPortKey.isNotEmpty()) indexByHostPort[hostPortKey] = existingIdx
-                    if (hostKey.isNotEmpty()) indexByHost[hostKey] = existingIdx
-                    if (nameKey.isNotEmpty()) indexByName[nameKey] = existingIdx
+                    if (item.peerKey.isNotEmpty()) indexByPeerId[item.peerKey] = existingIdx
+                    if (item.hostPortKey.isNotEmpty()) indexByHostPort[item.hostPortKey] = existingIdx
+                    if (item.hostKey.isNotEmpty()) indexByHost[item.hostKey] = existingIdx
+                    if (item.nameKey.isNotEmpty()) indexByName[item.nameKey] = existingIdx
                 } else {
                     val idx = result.size
                     result.add(host)
-                    if (peerKey.isNotEmpty()) indexByPeerId[peerKey] = idx
-                    if (hostPortKey.isNotEmpty()) indexByHostPort[hostPortKey] = idx
-                    if (hostKey.isNotEmpty()) indexByHost[hostKey] = idx
-                    if (nameKey.isNotEmpty()) indexByName[nameKey] = idx
+                    resultNames.add(item.nameKey)
+                    if (item.peerKey.isNotEmpty()) indexByPeerId[item.peerKey] = idx
+                    if (item.hostPortKey.isNotEmpty()) indexByHostPort[item.hostPortKey] = idx
+                    if (item.hostKey.isNotEmpty()) indexByHost[item.hostKey] = idx
+                    if (item.nameKey.isNotEmpty()) indexByName[item.nameKey] = idx
                 }
             }
-            return result.sortedBy { it.displayName.lowercase() }
+            if (result.size <= 1) return result
+            val order = (0 until result.size).sortedBy { resultNames[it] }
+            return order.map { result[it] }
         }
     }
 
@@ -160,7 +193,10 @@ class LanDiscoveryManager(context: Context) {
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val executor = Executors.newFixedThreadPool(4)
+    private val legacyResolveExecutor = Executors.newSingleThreadExecutor()
     private val evictionScheduler = Executors.newSingleThreadScheduledExecutor()
+    @Volatile private var cachedLocalIPs: Set<String> = emptySet()
+    @Volatile private var localIPsCacheExpiresAtMs: Long = 0L
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -214,9 +250,7 @@ class LanDiscoveryManager(context: Context) {
                 override fun onDiscoveryStarted(regType: String) = Unit
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                    val typeLower = serviceInfo.serviceType.orEmpty().lowercase()
-                    val isRemoteDesktop = typeLower.contains("_pebble-remote.") || typeLower.contains("_pebble-desktop.")
-                    if (!isRemoteDesktop) return
+                    if (!isSupportedServiceType(serviceInfo.serviceType)) return
                     resolveService(manager, serviceInfo)
                 }
 
@@ -299,17 +333,22 @@ class LanDiscoveryManager(context: Context) {
             }
         } else {
             @Suppress("DEPRECATION")
-            executor.execute {
+            legacyResolveExecutor.execute {
+                val latch = java.util.concurrent.CountDownLatch(1)
                 runCatching {
                     manager.resolveService(
                         info,
                         object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
+                            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                                latch.countDown()
+                            }
                             override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                                 recordResolved(serviceInfo)
+                                latch.countDown()
                             }
                         },
                     )
+                    latch.await(1500L, TimeUnit.MILLISECONDS)
                 }
             }
         }
@@ -332,15 +371,15 @@ class LanDiscoveryManager(context: Context) {
         if (port <= 0) return
 
         val serviceType = serviceInfo.serviceType.orEmpty()
-        val typeLower = serviceType.lowercase()
-        if (!typeLower.contains("_pebble-remote.") && !typeLower.contains("_pebble-desktop.")) return
+        if (!isSupportedServiceType(serviceType)) return
 
         val txtService = extractTxtAttr(serviceInfo, "service")
-        if (txtService.isNotBlank() && !txtService.equals("pebble-remote-desktop", ignoreCase = true)) {
+        if (!isAllowedTxtService(txtService)) {
             return
         }
 
-        val address = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val txtIp = extractTxtAttr(serviceInfo, "ip", "addr")
+        val resolvedAddr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val addrs = serviceInfo.hostAddresses
             (addrs.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
                 ?: addrs.firstOrNull { !it.isLoopbackAddress })?.hostAddress
@@ -348,6 +387,7 @@ class LanDiscoveryManager(context: Context) {
             @Suppress("DEPRECATION")
             serviceInfo.host?.hostAddress
         }?.trim().orEmpty()
+        val address = resolvedAddr.ifEmpty { txtIp }
 
         if (address.isEmpty() || isLocalSelfAddress(address)) return
 
@@ -368,7 +408,12 @@ class LanDiscoveryManager(context: Context) {
         }
     }
 
-    private fun localInterfaceIPs(): Set<String> {
+    private fun localInterfaceIPs(forceRefresh: Boolean = false): Set<String> {
+        val now = System.currentTimeMillis()
+        val cached = cachedLocalIPs
+        if (!forceRefresh && now < localIPsCacheExpiresAtMs && cached.isNotEmpty()) {
+            return cached
+        }
         val ips = hashSetOf("127.0.0.1", "::1", "localhost")
         runCatching {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
@@ -385,6 +430,8 @@ class LanDiscoveryManager(context: Context) {
                 }
             }
         }
+        cachedLocalIPs = ips
+        localIPsCacheExpiresAtMs = now + LOCAL_IPS_CACHE_TTL_MS
         return ips
     }
 
@@ -397,11 +444,16 @@ class LanDiscoveryManager(context: Context) {
     private fun publishLocked(persist: Boolean = true, allowEmptyPersist: Boolean = false) {
         val localIPs = localInterfaceIPs()
         val liveFiltered = liveByKey.values.filterNot { isLocalSelfAddress(it.hostAddress, localIPs) }
-        val cachedFiltered = cachedHosts.filterNot { isLocalSelfAddress(it.hostAddress, localIPs) }
-        val deduped = deduplicateHosts(liveFiltered + cachedFiltered)
+        val cachedFiltered = if (cachedHosts.isEmpty()) {
+            emptyList()
+        } else {
+            cachedHosts.filterNot { isLocalSelfAddress(it.hostAddress, localIPs) }
+        }
+        val deduped = deduplicateHosts(if (cachedFiltered.isEmpty()) liveFiltered else liveFiltered + cachedFiltered)
         _discoveredHosts.value = deduped
         if (persist && (liveByKey.isNotEmpty() || allowEmptyPersist)) {
-            saveCachedHosts(deduplicateHosts(liveFiltered))
+            val toPersist = if (cachedFiltered.isEmpty()) deduped else deduplicateHosts(liveFiltered)
+            executor.execute { saveCachedHosts(toPersist) }
         }
     }
 

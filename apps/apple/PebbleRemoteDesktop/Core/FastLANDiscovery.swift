@@ -6,14 +6,19 @@ typealias LocalSelfHostFilter = PebbleDesktopKit.LocalNetworkIdentity
 typealias PebbleHostNameCleaner = PebbleDesktopKit.PebbleHostNameCleaner
 typealias FastLANDiscoveredPeer = PebbleDesktopKit.LANDiscoveredPeer
 
-/// Thin adapter over `PebbleDesktopKit.LANDiscoveryBrowser` preserving
-/// Pebble Remote Desktop's default remote-desktop service types, `UserDefaults`
-/// cache key, TXT filter (`service=pebble-remote-desktop`), and call signatures.
+/// Thin adapter over `PebbleDesktopKit.LANDiscoveryBrowser` discovering both
+/// dedicated Pebble Remote Desktop hosts (`_pebble-remote._tcp`, `_pebble-desktop._tcp`)
+/// and Pebble Mesh nodes (`_pebble._tcp`) so iOS/macOS clients always discover
+/// LAN Pebble networks and pair cleanly over `:7890` or `:3789`.
 @MainActor
 @Observable
 final class FastLANDiscoveryBrowser {
     @ObservationIgnored nonisolated static let cacheDefaultsKey = "pebble.remoteDesktop.cachedLANPeers.v1"
-    @ObservationIgnored nonisolated static let defaultServiceTypes = LANDiscoveryBrowser.defaultRemoteDesktopServiceTypes
+    @ObservationIgnored nonisolated static let defaultServiceTypes = LANDiscoveryBrowser.defaultAllPebbleServiceTypes
+    @ObservationIgnored nonisolated static let allowedServiceTXTs: Set<String> = [
+        "pebble-remote-desktop",
+        "pebble",
+    ]
 
     @ObservationIgnored private let inner: LANDiscoveryBrowser
 
@@ -31,8 +36,9 @@ final class FastLANDiscoveryBrowser {
             cacheDefaultsKey: Self.cacheDefaultsKey,
             userDefaults: userDefaults,
             cacheSettleDuration: cacheSettleDuration,
-            remoteDesktopOnly: true,
-            requiredServiceTXT: "pebble-remote-desktop"
+            remoteDesktopOnly: false,
+            requiredServiceTXT: nil,
+            allowedServiceTXTs: Self.allowedServiceTXTs
         )
     }
 
@@ -53,6 +59,6 @@ final class FastLANDiscoveryBrowser {
     }
 
     nonisolated static func deduplicate(_ input: [FastLANDiscoveredPeer]) -> [FastLANDiscoveredPeer] {
-        LANDiscoveryBrowser.deduplicate(input, remoteDesktopOnly: true)
+        LANDiscoveryBrowser.deduplicate(input, remoteDesktopOnly: false)
     }
 }
