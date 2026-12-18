@@ -1,171 +1,46 @@
 /**
- * Desktop V2 Binary Wire Protocol Parser & WebCodecs Hardware Decoder (H.264 / HEVC)
- * Wire constants, parsers, and encoders are synced from pebble-kit/sdk/web/desktopV2WireCore.ts.
+ * Desktop V2 Binary Wire Protocol Parser, OffscreenCanvas Web Worker Client,
+ * and Main-Thread WebCodecs Hardware Decoder Fallback (H.264 / HEVC).
+ *
+ * Wire constants/parsers and worker core/fast input encoders are synced from
+ * pebble-kit (`desktopV2WireCore.ts` and `desktopVideoWorkerCore.ts`).
  */
 
 import {
   FLAG_DISCONTINUITY,
   FLAG_KEY,
   parseV2CodecConfigView,
+  type DesktopActiveCodec,
   type PreferredCodec,
   type V2FrameHeader,
 } from './desktopV2WireCore.ts';
+import type {
+  DesktopFrameMetricsPayload,
+  DesktopWorkerCapabilities,
+  DesktopWorkerStats,
+  DesktopWorkerToMainMessage,
+  MainToDesktopWorkerMessage,
+} from './desktopVideoWorkerCore.ts';
 
 export * from './desktopV2WireCore.ts';
+export * from './desktopVideoWorkerCore.ts';
 
 /**
- * Wraps JPEG bytes into a Blob without an extra intermediate full-frame Uint8Array copy.
+ * Fast-path JSON encoder for V2 video WebSocket `qos_feedback` telemetry messages.
  */
-export function createJpegBlob(bytes: Uint8Array): Blob {
-  const part: BlobPart =
-    bytes.buffer instanceof ArrayBuffer
-      ? (bytes as Uint8Array<ArrayBuffer>)
-      : new Uint8Array(bytes);
-  return new Blob([part], { type: 'image/jpeg' });
-}
-
-/**
- * Normalizes pointer coordinates against a canvas rect to [0, 1] rounded to 5 decimals
- * into a reusable output object (zero heap allocations on 120Hz mouse_move/wheel hot paths).
- */
-export function normalizeCanvasCoordsInto(
-  clientX: number,
-  clientY: number,
-  rect: { left: number; top: number; width: number; height: number },
-  out: { x: number; y: number }
-): boolean {
-  if (!rect.width || !rect.height) return false;
-  let x = (clientX - rect.left) / rect.width;
-  let y = (clientY - rect.top) / rect.height;
-  if (x < 0) x = 0;
-  else if (x > 1) x = 1;
-  if (y < 0) y = 0;
-  else if (y > 1) y = 1;
-  out.x = Math.round(x * 100000) / 100000;
-  out.y = Math.round(y * 100000) / 100000;
-  return true;
-}
-
-/**
- * Normalizes pointer coordinates against a canvas rect to [0, 1] rounded to 5 decimals
- * using pure arithmetic (zero string allocations).
- */
-export function normalizeCanvasCoords(
-  clientX: number,
-  clientY: number,
-  rect: { left: number; top: number; width: number; height: number }
-): { x: number; y: number } | null {
-  const out = { x: 0, y: 0 };
-  return normalizeCanvasCoordsInto(clientX, clientY, rect, out) ? out : null;
-}
-
-/**
- * Fast-path JSON encoder for high-frequency mouse_move control messages without
- * intermediate object spread or JSON.stringify reflection.
- */
-export function encodeMouseMoveControl(id: number, nx: number, ny: number): string {
-  return `{"id":${id},"type":"mouse_move","nx":${nx},"ny":${ny}}`;
-}
-
-/**
- * Fast-path JSON encoder for high-frequency mouse_wheel control messages without
- * intermediate object spread or JSON.stringify reflection.
- */
-export function encodeMouseWheelControl(
-  id: number,
-  nx: number | undefined,
-  ny: number | undefined,
-  deltaX: number,
-  deltaY: number
+export function encodeQoSFeedback(
+  rttMs: number,
+  decodeMs: number,
+  decodedFps: number,
+  droppedFrames: number,
+  queueDepth: number
 ): string {
-  if (nx !== undefined && ny !== undefined) {
-    return `{"id":${id},"type":"mouse_wheel","nx":${nx},"ny":${ny},"deltaX":${deltaX},"deltaY":${deltaY},"scrollUnit":"pixel"}`;
-  }
-  return `{"id":${id},"type":"mouse_wheel","deltaX":${deltaX},"deltaY":${deltaY},"scrollUnit":"pixel"}`;
-}
-
-/**
- * Fast-path JSON encoder for mouse_down / mouse_up control messages without
- * intermediate object spread or JSON.stringify reflection.
- */
-export function encodeMouseButtonControl(
-  id: number,
-  type: 'mouse_down' | 'mouse_up',
-  nx: number,
-  ny: number,
-  button: 'left' | 'middle' | 'right'
-): string {
-  return `{"id":${id},"type":"${type}","nx":${nx},"ny":${ny},"button":"${button}"}`;
-}
-
-function escapeJsonStringFast(s: string): string {
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c === 34 || c === 92 || c < 32) {
-      return JSON.stringify(s);
-    }
-  }
-  return `"${s}"`;
-}
-
-/**
- * Fast-path JSON encoder for key_down / key_up control messages without
- * intermediate object spread or JSON.stringify reflection on common keys.
- */
-export function encodeKeyControl(
-  id: number,
-  type: 'key_down' | 'key_up',
-  key: string,
-  code: string,
-  shift: boolean,
-  ctrl: boolean,
-  alt: boolean,
-  meta: boolean
-): string {
-  return `{"id":${id},"type":"${type}","key":${escapeJsonStringFast(key)},"code":${escapeJsonStringFast(code)},"shift":${shift},"ctrl":${ctrl},"alt":${alt},"meta":${meta}}`;
-}
-
-function parseJsonUintFieldFast(raw: string, needle: string): number | undefined {
-  const idx = raw.indexOf(needle);
-  if (idx < 0) return undefined;
-  let pos = idx + needle.length;
-  const len = raw.length;
-  while (pos < len) {
-    const c = raw.charCodeAt(pos);
-    if (c === 32 || c === 9 || c === 10 || c === 13) {
-      pos++;
-      continue;
-    }
-    break;
-  }
-  if (pos >= len) return undefined;
-  const first = raw.charCodeAt(pos);
-  if (first < 48 || first > 57) return undefined;
-  let val = first - 48;
-  pos++;
-  while (pos < len) {
-    const c = raw.charCodeAt(pos);
-    if (c < 48 || c > 57) break;
-    val = val * 10 + (c - 48);
-    pos++;
-  }
-  return val;
-}
-
-/**
- * Zero-allocation fast-path parser for high-frequency control WS "input_ack" frames.
- * Returns the numeric ackId/id (or -1 if input_ack has no numeric id) when the payload
- * is a pure input_ack, or undefined when callers should fall back to JSON.parse.
- */
-export function parseInputAckIdFast(raw: string): number | undefined {
-  if (!raw.includes('"input_ack"') || raw.includes('"clipboard_data"')) {
-    return undefined;
-  }
-  const ackId = parseJsonUintFieldFast(raw, '"ackId":');
-  if (ackId !== undefined) return ackId;
-  const id = parseJsonUintFieldFast(raw, '"id":');
-  if (id !== undefined) return id;
-  return -1;
+  const safeRtt = Number.isFinite(rttMs) && rttMs > 0 ? Math.round(rttMs * 10) / 10 : 0;
+  const safeDecode = Number.isFinite(decodeMs) && decodeMs > 0 ? Math.round(decodeMs * 10) / 10 : 0;
+  const safeFps = Number.isFinite(decodedFps) && decodedFps > 0 ? Math.round(decodedFps * 10) / 10 : 0;
+  const safeDrops = Number.isFinite(droppedFrames) && droppedFrames > 0 ? Math.floor(droppedFrames) : 0;
+  const safeQueue = Number.isFinite(queueDepth) && queueDepth > 0 ? Math.floor(queueDepth) : 0;
+  return `{"type":"qos_feedback","rttMs":${safeRtt},"decodeMs":${safeDecode},"decodedFps":${safeFps},"droppedFrames":${safeDrops},"queueDepth":${safeQueue}}`;
 }
 
 const webCodecProbeCache = new Map<boolean, Promise<PreferredCodec>>();
@@ -228,6 +103,306 @@ export async function probeBestWebCodec(hostSupportsHevc: boolean): Promise<Pref
   return promise;
 }
 
+/**
+ * Checks whether the current runtime supports transferring an HTMLCanvasElement
+ * to an OffscreenCanvas Web Worker with 2D context + createImageBitmap support.
+ */
+export function supportsOffscreenVideoWorker(): boolean {
+  if (
+    typeof window === 'undefined' ||
+    typeof Worker === 'undefined' ||
+    typeof OffscreenCanvas === 'undefined' ||
+    typeof createImageBitmap !== 'function' ||
+    typeof HTMLCanvasElement === 'undefined' ||
+    typeof HTMLCanvasElement.prototype.transferControlToOffscreen !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const probe = new OffscreenCanvas(1, 1);
+    return Boolean(probe.getContext('2d'));
+  } catch {
+    return false;
+  }
+}
+
+export interface DesktopWorkerFrameRenderedInfo {
+  codec: DesktopActiveCodec;
+  streamEpoch: number;
+  isIdle: boolean;
+  decodeMs: number;
+  queueDepth: number;
+  decodedFps: number;
+  droppedFrames: number;
+  width: number;
+  height: number;
+}
+
+export interface DesktopVideoWorkerCallbacks {
+  onFrameRendered?: (info: DesktopWorkerFrameRenderedInfo) => void;
+  onMetrics?: (metrics: DesktopFrameMetricsPayload) => void;
+  onKeyframeNeeded?: (info: { congested?: boolean; dropped?: boolean; droppedFrames?: number }) => void;
+  onDecoderFailed?: (error: string) => void;
+  onProtocolError?: (error: string) => void;
+  onDrawJpegDone?: (info: { ok: boolean; width?: number; height?: number; error?: string }) => void;
+}
+
+/**
+ * Off-main-thread Desktop V2 video decoder & OffscreenCanvas renderer client.
+ * Owns a single Worker + transferred OffscreenCanvas across reconnects and exposes
+ * rolling decoded FPS, dropped frames, queue depth, and decode latency stats.
+ */
+export class DesktopVideoWorkerClient {
+  private worker: Worker | null = null;
+  private attached = false;
+  private disposed = false;
+  private sessionSeq = 0;
+  private activeSessionId = 0;
+  private drawReqSeq = 0;
+  private callbacks: DesktopVideoWorkerCallbacks | null = null;
+  private capabilities: DesktopWorkerCapabilities | null = null;
+
+  private lastWidth = 0;
+  private lastHeight = 0;
+  private lastFrameAt = 0;
+  private stats: DesktopWorkerStats = {
+    decodedFps: 0,
+    droppedFrames: 0,
+    queueDepth: 0,
+    decodeMs: 0,
+  };
+
+  attachCanvas(canvas: HTMLCanvasElement): boolean {
+    if (this.disposed) return false;
+    if (this.attached && this.worker) return true;
+    if (!supportsOffscreenVideoWorker()) return false;
+
+    let offscreen: OffscreenCanvas;
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./desktopVideoWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch {
+      return false;
+    }
+
+    try {
+      offscreen = canvas.transferControlToOffscreen();
+    } catch {
+      worker.terminate();
+      return false;
+    }
+
+    this.worker = worker;
+    this.attached = true;
+
+    worker.onmessage = (ev: MessageEvent<DesktopWorkerToMainMessage>) => {
+      this.handleWorkerMessage(ev.data);
+    };
+    worker.onerror = (ev: ErrorEvent) => {
+      this.callbacks?.onDecoderFailed?.(ev.message || 'Desktop video worker error');
+    };
+
+    const msg: MainToDesktopWorkerMessage = { type: 'attach_canvas', canvas: offscreen };
+    worker.postMessage(msg, [offscreen]);
+    return true;
+  }
+
+  isAttached(): boolean {
+    return this.attached && !this.disposed && this.worker !== null;
+  }
+
+  getCapabilities(): DesktopWorkerCapabilities | null {
+    return this.capabilities;
+  }
+
+  startSession(codec: PreferredCodec, callbacks: DesktopVideoWorkerCallbacks): number {
+    if (!this.worker || this.disposed) return 0;
+    const sessionId = ++this.sessionSeq;
+    this.activeSessionId = sessionId;
+    this.callbacks = callbacks;
+    this.lastWidth = 0;
+    this.lastHeight = 0;
+    this.lastFrameAt = 0;
+    this.stats = {
+      decodedFps: 0,
+      droppedFrames: 0,
+      queueDepth: 0,
+      decodeMs: 0,
+    };
+    const msg: MainToDesktopWorkerMessage = {
+      type: 'start_session',
+      sessionId,
+      mode: 'v2',
+      codec,
+    };
+    this.worker.postMessage(msg);
+    return sessionId;
+  }
+
+  stopSession(): void {
+    if (!this.worker || this.disposed) {
+      this.activeSessionId = 0;
+      this.callbacks = null;
+      return;
+    }
+    if (this.activeSessionId > 0) {
+      const msg: MainToDesktopWorkerMessage = {
+        type: 'stop_session',
+        sessionId: this.activeSessionId,
+      };
+      this.worker.postMessage(msg);
+    }
+    this.activeSessionId = 0;
+    this.callbacks = null;
+  }
+
+  /**
+   * Zero-copy transfers an ArrayBuffer containing a PBV2 binary packet to the worker.
+   */
+  feedV2Packet(buf: ArrayBuffer): void {
+    if (!this.worker || this.disposed || this.activeSessionId <= 0 || buf.byteLength === 0) {
+      return;
+    }
+    const msg: MainToDesktopWorkerMessage = {
+      type: 'v2_packet',
+      sessionId: this.activeSessionId,
+      buf,
+    };
+    this.worker.postMessage(msg, [buf]);
+  }
+
+  /**
+   * Zero-copy transfers an ArrayBuffer containing raw JPEG bytes (HTTP fallback or SOI)
+   * to the worker for OffscreenCanvas rendering.
+   */
+  drawJpeg(buf: ArrayBuffer): void {
+    if (!this.worker || this.disposed || buf.byteLength === 0) return;
+    const msg: MainToDesktopWorkerMessage = {
+      type: 'draw_jpeg',
+      reqId: ++this.drawReqSeq,
+      buf,
+    };
+    this.worker.postMessage(msg, [buf]);
+  }
+
+  getStats(): DesktopWorkerStats {
+    const now = performance.now();
+    const stale = this.lastFrameAt === 0 || now - this.lastFrameAt > 1500;
+    return {
+      decodedFps: stale ? 0 : this.stats.decodedFps,
+      droppedFrames: this.stats.droppedFrames,
+      queueDepth: this.stats.queueDepth,
+      decodeMs: this.stats.decodeMs,
+    };
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.activeSessionId = 0;
+    this.callbacks = null;
+    const worker = this.worker;
+    this.worker = null;
+    this.attached = false;
+    if (worker) {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.terminate();
+    }
+  }
+
+  private handleWorkerMessage(msg: DesktopWorkerToMainMessage): void {
+    if (this.disposed || !msg || typeof msg !== 'object') return;
+    switch (msg.type) {
+      case 'ready': {
+        this.capabilities = {
+          hasVideoDecoder: msg.hasVideoDecoder,
+          hasCreateImageBitmap: msg.hasCreateImageBitmap,
+          hasOffscreen2d: msg.hasOffscreen2d,
+        };
+        break;
+      }
+      case 'frame_metrics': {
+        if (msg.sessionId !== this.activeSessionId) return;
+        this.lastWidth = msg.metrics.width;
+        this.lastHeight = msg.metrics.height;
+        this.callbacks?.onMetrics?.(msg.metrics);
+        break;
+      }
+      case 'frame_rendered': {
+        if (msg.sessionId !== this.activeSessionId) return;
+        const w = msg.width ?? this.lastWidth;
+        const h = msg.height ?? this.lastHeight;
+        if (w > 0) this.lastWidth = w;
+        if (h > 0) this.lastHeight = h;
+        this.lastFrameAt = performance.now();
+        this.stats.decodedFps = msg.decodedFps;
+        this.stats.droppedFrames = msg.droppedFrames;
+        this.stats.queueDepth = msg.queueDepth;
+        this.stats.decodeMs = msg.decodeMs;
+        this.callbacks?.onFrameRendered?.({
+          codec: msg.codec,
+          streamEpoch: msg.streamEpoch,
+          isIdle: msg.isIdle,
+          decodeMs: msg.decodeMs,
+          queueDepth: msg.queueDepth,
+          decodedFps: msg.decodedFps,
+          droppedFrames: msg.droppedFrames,
+          width: this.lastWidth,
+          height: this.lastHeight,
+        });
+        break;
+      }
+      case 'request_keyframe': {
+        if (msg.sessionId !== this.activeSessionId) return;
+        if (typeof msg.droppedFrames === 'number') {
+          this.stats.droppedFrames = msg.droppedFrames;
+        }
+        this.callbacks?.onKeyframeNeeded?.({
+          congested: msg.congested,
+          dropped: msg.dropped,
+          droppedFrames: msg.droppedFrames,
+        });
+        break;
+      }
+      case 'decoder_failed': {
+        if (msg.sessionId !== this.activeSessionId) return;
+        this.callbacks?.onDecoderFailed?.(msg.error);
+        break;
+      }
+      case 'protocol_error': {
+        if (msg.sessionId !== this.activeSessionId) return;
+        this.callbacks?.onProtocolError?.(msg.error);
+        break;
+      }
+      case 'draw_jpeg_done': {
+        if (msg.ok) {
+          if (msg.width && msg.width > 0) this.lastWidth = msg.width;
+          if (msg.height && msg.height > 0) this.lastHeight = msg.height;
+          this.lastFrameAt = performance.now();
+        }
+        this.callbacks?.onDrawJpegDone?.({
+          ok: msg.ok,
+          width: msg.width,
+          height: msg.height,
+          error: msg.error,
+        });
+        break;
+      }
+      case 'stats': {
+        if (msg.sessionId !== this.activeSessionId) return;
+        this.stats.decodedFps = msg.decodedFps;
+        this.stats.droppedFrames = msg.droppedFrames;
+        this.stats.queueDepth = msg.queueDepth;
+        this.stats.decodeMs = msg.decodeMs;
+        break;
+      }
+    }
+  }
+}
+
 function bytesEqual(a: Uint8Array | null, b: Uint8Array | null): boolean {
   if (a === b) return true;
   if (!a || !b || a.byteLength !== b.byteLength) return false;
@@ -244,10 +419,15 @@ export interface WebCodecsCallbacks {
   onKeyframeNeeded?: () => void;
 }
 
+const FPS_RING_CAPACITY = 256;
+const FPS_WINDOW_MS = 1000;
+
 /**
- * Manages a WebCodecs VideoDecoder lifecycle for Desktop V2 H.264/HEVC streams.
- * Automatically awaits a keyframe after configure() or discontinuity and reports
- * any decode/configuration failure so the caller can smoothly downgrade to JPEG.
+ * Manages a main-thread WebCodecs VideoDecoder lifecycle for Desktop V2 H.264/HEVC streams
+ * (used as automatic fallback when OffscreenCanvas Web Worker is unavailable).
+ * Automatically awaits a keyframe after configure() or discontinuity, tracks rolling
+ * decode stats for QoS feedback, and reports any decode/configuration failure so the
+ * caller can smoothly downgrade to JPEG.
  */
 export class V2WebCodecsDecoder {
   private decoder: VideoDecoder | null = null;
@@ -264,8 +444,40 @@ export class V2WebCodecsDecoder {
   private lastStallReportMs = 0;
   private callbacks: WebCodecsCallbacks;
 
+  // Rolling decode stats for QoS feedback
+  private readonly fpsTimestamps = new Float64Array(FPS_RING_CAPACITY);
+  private fpsHead = 0;
+  private fpsCount = 0;
+  private droppedFrames = 0;
+  private lastDecodeMs = 0;
+  private readonly submittedAtByTs = new Map<number, number>();
+
   constructor(callbacks: WebCodecsCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  private evictStaleFpsTimestamps(now: number): void {
+    const cutoff = now - FPS_WINDOW_MS;
+    while (this.fpsCount > 0 && this.fpsTimestamps[this.fpsHead] < cutoff) {
+      this.fpsHead = (this.fpsHead + 1) % FPS_RING_CAPACITY;
+      this.fpsCount--;
+    }
+  }
+
+  private recordOutputFrame(now: number, timestamp: number): void {
+    const t0 = this.submittedAtByTs.get(timestamp);
+    if (t0 !== undefined) {
+      this.submittedAtByTs.delete(timestamp);
+      this.lastDecodeMs = Math.max(0, now - t0);
+    }
+    this.evictStaleFpsTimestamps(now);
+    if (this.fpsCount === FPS_RING_CAPACITY) {
+      this.fpsHead = (this.fpsHead + 1) % FPS_RING_CAPACITY;
+      this.fpsCount--;
+    }
+    const writeIdx = (this.fpsHead + this.fpsCount) % FPS_RING_CAPACITY;
+    this.fpsTimestamps[writeIdx] = now;
+    this.fpsCount++;
   }
 
   private ensureDecoder(): VideoDecoder | null {
@@ -281,6 +493,7 @@ export class V2WebCodecsDecoder {
             return;
           }
           const now = performance.now();
+          this.recordOutputFrame(now, frame.timestamp);
           if (this.lastOutputMs > 0) {
             const gapMs = now - this.lastOutputMs;
             if (gapMs >= 250 && now - this.lastStallReportMs >= 3000) {
@@ -417,7 +630,10 @@ export class V2WebCodecsDecoder {
     }
 
     if (this.waitingForKey) {
-      if (!isKey) return;
+      if (!isKey) {
+        this.droppedFrames += 1;
+        return;
+      }
       this.waitingForKey = false;
     }
 
@@ -425,10 +641,17 @@ export class V2WebCodecsDecoder {
     // Once a delta frame is dropped, mark waitingForKey so subsequent orphan P-frames
     // don't corrupt decode or stall until the next IDR, and signal for a keyframe.
     if (!isKey && this.decoder.decodeQueueSize > 3) {
+      this.droppedFrames += 1;
       this.waitingForKey = true;
       this.callbacks.onKeyframeNeeded?.();
       return;
     }
+
+    if (this.submittedAtByTs.size > 32) {
+      const oldest = this.submittedAtByTs.keys().next().value;
+      if (oldest !== undefined) this.submittedAtByTs.delete(oldest);
+    }
+    this.submittedAtByTs.set(header.ptsUs, performance.now());
 
     try {
       const chunk = new EncodedVideoChunk({
@@ -438,12 +661,24 @@ export class V2WebCodecsDecoder {
       });
       this.decoder.decode(chunk);
     } catch (err) {
+      this.submittedAtByTs.delete(header.ptsUs);
       this.callbacks.onError(err instanceof Error ? err.message : 'VideoDecoder decode failed');
     }
   }
 
   getQueueSize(): number {
     return this.decoder?.decodeQueueSize ?? 0;
+  }
+
+  getStats(): DesktopWorkerStats {
+    this.evictStaleFpsTimestamps(performance.now());
+    const decodedFps = Math.round(((this.fpsCount * 1000) / FPS_WINDOW_MS) * 10) / 10;
+    return {
+      decodedFps,
+      droppedFrames: this.droppedFrames,
+      queueDepth: this.decoder?.decodeQueueSize ?? 0,
+      decodeMs: this.lastDecodeMs,
+    };
   }
 
   close(): void {
@@ -454,6 +689,7 @@ export class V2WebCodecsDecoder {
     this.activeHeight = 0;
     this.activeDescription = null;
     this.lastRawConfigPayload = null;
+    this.submittedAtByTs.clear();
     const dec = this.decoder;
     this.decoder = null;
     if (dec) {
@@ -468,64 +704,4 @@ export class V2WebCodecsDecoder {
       });
     }
   }
-}
-
-/**
- * Zero-alloc fast check for string messages arriving on the video WebSocket.
- * DesktopView only handles `"ready"` and `"error"` text messages on the video socket;
- * high-frequency periodic `"pong"`, `"video_qos"`, and `"meta"` messages can be skipped
- * without calling `JSON.parse`.
- */
-export function isRelevantVideoTextMessage(raw: string): boolean {
-  if (raw.length < 10) return false;
-  return raw.indexOf('"ready"') !== -1 || raw.indexOf('"error"') !== -1;
-}
-
-/**
- * Zero-allocation fast parser for `{"type":"ready","codec":"hevc"|"h264"|"jpeg"}`
- * text messages on the video WebSocket, avoiding `JSON.parse`.
- */
-export function parseVideoReadyCodecFast(raw: string): PreferredCodec | null {
-  if (raw.indexOf('"ready"') === -1) return null;
-  const codecKeyIdx = raw.indexOf('"codec"');
-  if (codecKeyIdx < 0) return null;
-  let pos = codecKeyIdx + 7;
-  const len = raw.length;
-  while (pos < len) {
-    const c = raw.charCodeAt(pos);
-    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 58) {
-      pos++;
-      continue;
-    }
-    break;
-  }
-  if (pos >= len || raw.charCodeAt(pos) !== 34) return null;
-  const start = pos + 1;
-  const end = raw.indexOf('"', start);
-  if (end < 0) return null;
-  const valLen = end - start;
-  if (valLen !== 4) return null;
-  const rawCodec = raw.slice(start, end);
-  if (rawCodec === 'hevc' || rawCodec === 'HEVC') return 'hevc';
-  if (rawCodec === 'h264' || rawCodec === 'H264') return 'h264';
-  if (rawCodec === 'jpeg' || rawCodec === 'JPEG') return 'jpeg';
-  const lower = rawCodec.toLowerCase();
-  if (lower === 'hevc' || lower === 'h264' || lower === 'jpeg') return lower;
-  return null;
-}
-
-/**
- * Fast-path JSON encoder for zero-argument control messages (`release_all`, `clipboard_get`, `lock_screen`)
- * without intermediate object spread or `JSON.stringify`.
- */
-export function encodeSimpleControl(id: number, type: string): string {
-  return `{"id":${id},"type":${escapeJsonStringFast(type)}}`;
-}
-
-/**
- * Fast-path JSON encoder for single-text-payload control messages (`clipboard_set`, `type_text`)
- * without intermediate object spread or `JSON.stringify` reflection on common ASCII strings.
- */
-export function encodeTextControl(id: number, type: string, text: string): string {
-  return `{"id":${id},"type":${escapeJsonStringFast(type)},"text":${escapeJsonStringFast(text)}}`;
 }
