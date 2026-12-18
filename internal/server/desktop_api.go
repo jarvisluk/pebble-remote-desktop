@@ -1065,6 +1065,22 @@ func (s *Server) storeProxyPermsJSON(target string, resp *desktop.PermissionsRes
 	return encoded
 }
 
+func corePermissionsGrantedCount(resp *desktop.PermissionsResponse) int {
+	if resp == nil {
+		return 0
+	}
+	count := 0
+	for _, it := range resp.Items {
+		switch strings.ToLower(strings.TrimSpace(it.ID)) {
+		case "screen_recording", "accessibility":
+			if isPermissionStatusGranted(it.Status) {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request) {
 	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	if target == "" {
@@ -1093,22 +1109,33 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if s.pebbleClient != nil {
+	// Align with /api/info and local frame capture: inspect this host's own local TCC
+	// permissions first, and only fall back to the linked Pebble host-daemon when the
+	// linked daemon actually has more core permissions granted (e.g. unsigned CLI binary).
+	snap, err := s.inspectLocalPermissionsCached(r.Context())
+	var localResp *desktop.PermissionsResponse
+	if err == nil && snap != nil {
+		localResp = snap.resp
+	}
+	localGranted := corePermissionsGrantedCount(localResp)
+
+	if s.pebbleClient != nil && (localResp == nil || localGranted < 2) {
 		if raw, ok := s.loadProxyPermsJSON("local"); ok {
 			writePreEncodedJSON(w, http.StatusOK, raw)
 			return
 		}
-		if resp, err := s.pebbleClient.FetchDesktopPermissions(r.Context(), "local"); err == nil && resp != nil {
-			if raw := s.storeProxyPermsJSON("local", resp); len(raw) > 0 {
-				writePreEncodedJSON(w, http.StatusOK, raw)
+		if resp, pErr := s.pebbleClient.FetchDesktopPermissions(r.Context(), "local"); pErr == nil && resp != nil {
+			if localResp == nil || corePermissionsGrantedCount(resp) > localGranted {
+				if raw := s.storeProxyPermsJSON("local", resp); len(raw) > 0 {
+					writePreEncodedJSON(w, http.StatusOK, raw)
+					return
+				}
+				writeJSON(w, http.StatusOK, normalizePermissionsResponseOwned(resp, target))
 				return
 			}
-			writeJSON(w, http.StatusOK, normalizePermissionsResponseOwned(resp, target))
-			return
 		}
 	}
 
-	snap, err := s.inspectLocalPermissionsCached(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1117,11 +1144,7 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 		writePreEncodedJSON(w, http.StatusOK, snap.localJSON)
 		return
 	}
-	var resp *desktop.PermissionsResponse
-	if snap != nil {
-		resp = snap.resp
-	}
-	writeJSON(w, http.StatusOK, normalizePermissionsResponse(resp, target))
+	writeJSON(w, http.StatusOK, normalizePermissionsResponse(localResp, target))
 }
 
 func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.Request) {
@@ -1218,7 +1241,7 @@ func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if s.pebbleClient != nil {
+	if s.pebbleClient != nil && (localResp == nil || strings.TrimSpace(localResp.BundlePath) == "") {
 		res, err := s.pebbleClient.RequestDesktopPermission(r.Context(), "local", permID, body.OpenSettings, body.Reset)
 		if err == nil && res != nil {
 			writeJSON(w, http.StatusOK, desktopPermissionRequestResponse{

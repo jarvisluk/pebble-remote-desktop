@@ -582,6 +582,62 @@ func TestDesktopPermissionsAndInfoReflectRealStatus(t *testing.T) {
 	}
 }
 
+func TestDesktopPermissionsLocalPriorityWhenPebbleLinked(t *testing.T) {
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/desktop/permissions" {
+			writeJSON(w, http.StatusOK, desktop.PermissionsResponse{
+				Target:     "local",
+				Platform:   "darwin",
+				BundlePath: "/Applications/Pebble.app",
+				Items: []desktop.PermissionItem{
+					{ID: "screen_recording", Name: "Screen Recording", Status: "not_determined"},
+					{ID: "accessibility", Name: "Accessibility", Status: "granted"},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockDaemon.Close()
+
+	srv := New(Config{
+		Version:  "1.1.19",
+		NodeID:   "mbp",
+		Hostname: "mbp.local",
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL:    mockDaemon.URL,
+			Token:      "tok",
+			HTTPClient: mockDaemon.Client(),
+		}),
+	})
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Target:     "local",
+			Platform:   "darwin",
+			BundlePath: "/Applications/PebbleRemoteDesktop.app",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Name: "Screen Recording", Status: "granted"},
+				{ID: "accessibility", Name: "Accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+
+	rec := doJSON(t, hostTestHandler(srv), http.MethodGet, "/api/desktop/permissions?target=local", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/desktop/permissions?target=local status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var got desktop.PermissionsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.BundlePath != "/Applications/PebbleRemoteDesktop.app" {
+		t.Fatalf("expected local bundlePath /Applications/PebbleRemoteDesktop.app, got %q", got.BundlePath)
+	}
+	if corePermissionsGrantedCount(&got) != 2 {
+		t.Fatalf("expected both local core permissions granted, got %+v", got.Items)
+	}
+}
+
 func TestDesktopPermissionsNonDarwinPlatform(t *testing.T) {
 	for _, platform := range []string{"windows", "linux"} {
 		t.Run(platform, func(t *testing.T) {

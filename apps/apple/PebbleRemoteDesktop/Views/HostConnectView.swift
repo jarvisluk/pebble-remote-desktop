@@ -30,6 +30,7 @@ struct HostConnectView: View {
     @State private var probingTileID: String? = nil
     @State private var decodedThumbnails: [String: Image] = [:]
     @State private var decodedThumbnailData: [String: Data] = [:]
+    @State private var startedPermissionsMonitor: Bool = false
 
     private var isLocalHostSelf: Bool {
         platformHasLocalHostDaemon && client.isLocalHostLoopback
@@ -255,6 +256,10 @@ struct HostConnectView: View {
         }
         .onDisappear {
             client.lanBrowser.stop()
+            if startedPermissionsMonitor {
+                client.permissionsCoordinator.stopLiveMonitor()
+                startedPermissionsMonitor = false
+            }
         }
         .task(id: offlineTileIDs) {
             await runPebbleStageLoop(offlineIDs: offlineTileIDs)
@@ -347,6 +352,7 @@ struct HostConnectView: View {
             PebbleFlowLayout(spacing: 8) {
                 Button(coord.guidedAutoChain ? "Authorizing…" : "Enable Permissions") {
                     Task {
+                        startedPermissionsMonitor = true
                         coord.startLiveMonitor()
                         await coord.startGuidedAuth()
                     }

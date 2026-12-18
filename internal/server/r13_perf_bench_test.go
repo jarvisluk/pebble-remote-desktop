@@ -93,6 +93,17 @@ func TestR13ProxyPermsCacheAndInvalidation(t *testing.T) {
 	srv := New(Config{
 		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{BaseURL: daemon.URL, Token: "tok"}),
 	})
+	// Simulate an ungranted local CLI binary so local permissions fall back to the linked Pebble daemon.
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Target:   "local",
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Name: "Screen Recording", Status: "not_determined"},
+				{ID: "accessibility", Name: "Accessibility", Status: "not_determined"},
+			},
+		}, nil
+	}
 	defer srv.Close()
 
 	for i := 0; i < 5; i++ {
@@ -232,6 +243,17 @@ func BenchmarkR13MergePebbleMeshPeers(b *testing.B) {
 	srv := New(Config{
 		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{BaseURL: daemon.URL, Token: "tok"}),
 	})
+	// Simulate an ungranted local CLI binary so local permissions fall back to the linked Pebble daemon.
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Target:   "local",
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Name: "Screen Recording", Status: "not_determined"},
+				{ID: "accessibility", Name: "Accessibility", Status: "not_determined"},
+			},
+		}, nil
+	}
 	defer srv.Close()
 	req := httptest.NewRequest(http.MethodGet, "/api/mesh/peers", nil)
 	ctx := context.Background()
