@@ -191,6 +191,7 @@ func main() {
 		Prober:       prober,
 		Audit:        auditSink,
 		PebbleClient: pebbleClient,
+		MeshIdentity: meshID,
 		UI:           ui.Assets,
 	})
 	defer srv.Close()

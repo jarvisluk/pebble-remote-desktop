@@ -346,6 +346,7 @@ type Config struct {
 	Prober       autofill.ContextProber
 	Audit        *bridge.RingAuditSink
 	PebbleClient *bridge.PebbleDaemonClient
+	MeshIdentity *mesh.Identity
 	UI           fs.FS
 
 	// Optional overrides for deterministic testing and host owner authentication.
@@ -393,6 +394,8 @@ type Server struct {
 	meshUpgradeInitErr     error
 	meshLocalCardCache     upgrade.LocalCardCache
 	meshLocalPeerID        atomic.Pointer[string]
+	meshIdentity           *mesh.Identity
+	meshFallbacks          meshFallbackHandlers
 	meshUpgradeStatusCache atomic.Pointer[cachedMeshUpgradeStatusPayload]
 	peerCardsVersion       atomic.Uint64
 	pathManagerOnce        sync.Once
@@ -532,6 +535,7 @@ func New(cfg Config) *Server {
 		prober:                 cfg.Prober,
 		audit:                  cfg.Audit,
 		pebbleClient:           cfg.PebbleClient,
+		meshIdentity:           cfg.MeshIdentity,
 		uiFS:                   cfg.UI,
 		meshPairing:            newMeshPairingStore(cfg.DataDir),
 		defaultMeshIDVal:       computeDefaultMeshID(nodeID, hostname),
@@ -668,6 +672,7 @@ func (s *Server) Close() {
 		s.events.close()
 	}
 	s.disconnectActiveStreams()
+	s.closeMeshFallbacks()
 	s.bgWG.Wait()
 	if s.localTokenPublished.Swap(false) {
 		removeLocalSessionTokenFile(s.dataDir, s.localSessionToken)

@@ -30,6 +30,7 @@ type authPrincipal struct {
 }
 
 type authPrincipalContextKey struct{}
+type mtlsPeerPrincipalCtxKey struct{}
 
 var hostAuthPrincipalAny any = authPrincipal{IsHost: true}
 
@@ -607,6 +608,14 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		if isAuthWhitelistedRequest(r) {
 			s.maybeSetLocalSessionCookie(w, r)
 			next.ServeHTTP(w, r)
+			return
+		}
+		if p, ok := r.Context().Value(mtlsPeerPrincipalCtxKey{}).(authPrincipal); ok && p.PeerID != "" {
+			if s.isTrustedPeerID(p.PeerID) {
+				next.ServeHTTP(w, r.WithContext(withAuthPrincipal(r.Context(), p)))
+				return
+			}
+			writePreEncodedJSON(w, http.StatusUnauthorized, unauthorizedJSON)
 			return
 		}
 		localOK, token, hasToken := s.authenticateLocalSessionWithToken(r)
