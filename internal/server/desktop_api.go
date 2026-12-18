@@ -449,10 +449,13 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 	localHandler(w, r)
 }
 
+const frameErrorFallbackMaxAge = 30 * time.Second
+
 var (
 	desktopOKJSON              = []byte("{\"ok\":true}\n")
 	frameThrottledActiveHeader = []string{"active-stream"}
 	frameThrottledOtherHeader  = []string{"other-active-stream"}
+	frameStaleFallbackHeader   = []string{"1"}
 )
 
 func readSmallRequestBody(body io.ReadCloser, maxBytes int64, stackBuf []byte) ([]byte, error) {
@@ -1014,6 +1017,21 @@ func writeJPEGFrame(w http.ResponseWriter, imgBytes []byte) {
 	_, _ = w.Write(imgBytes)
 }
 
+func writeDesktopFrameOutput(w http.ResponseWriter, wantsJSON bool, imgBytes []byte) {
+	if !wantsJSON {
+		writeJPEGFrame(w, imgBytes)
+		return
+	}
+	b64Len := base64.StdEncoding.EncodedLen(len(imgBytes))
+	buf := make([]byte, 0, b64Len+20)
+	buf = append(buf, `{"jpegBase64":"`...)
+	start := len(buf)
+	buf = buf[:start+b64Len]
+	base64.StdEncoding.Encode(buf[start:], imgBytes)
+	buf = append(buf, "\"}\n"...)
+	writePreEncodedJSON(w, http.StatusOK, buf)
+}
+
 func cloneLocalPermissionsResponse(in *desktop.PermissionsResponse) *desktop.PermissionsResponse {
 	if in == nil {
 		return nil
@@ -1106,17 +1124,50 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 		freshUntil: now.Add(frameFreshTTL).UnixNano(),
 		staleUntil: now.Add(frameStaleTTL).UnixNano(),
 	}
+	anyActive := s.hasAnyActiveVideoStream()
 	s.frameCacheMu.Lock()
 	if s.frameCache == nil {
 		s.frameCache = make(map[frameCacheKey]*cachedFrameEntry, 8)
-	} else if len(s.frameCache) >= maxFrameCacheItems {
+	} else if _, exists := s.frameCache[key]; !exists && len(s.frameCache) >= maxFrameCacheItems {
 		for k, v := range s.frameCache {
-			if nowNano >= v.staleUntil && !s.hasActiveVideoStreamForTarget(k.target) {
+			if nowNano >= v.staleUntil && (!anyActive || !s.hasActiveVideoStreamForTarget(k.target)) {
 				delete(s.frameCache, k)
 			}
 		}
+		// Never clear(s.frameCache) while active streams exist: evict only the oldest
+		// non-active entry (or oldest entry overall if every entry is active).
 		if len(s.frameCache) >= maxFrameCacheItems {
-			clear(s.frameCache)
+			var (
+				oldestNonActiveKey frameCacheKey
+				oldestNonActiveAt  int64 = math.MaxInt64
+				foundNonActive     bool
+				oldestAnyKey       frameCacheKey
+				oldestAnyAt        int64 = math.MaxInt64
+				foundAny           bool
+			)
+			for k, v := range s.frameCache {
+				ts := int64(0)
+				if v != nil {
+					ts = v.storedAt
+				}
+				if !foundAny || ts < oldestAnyAt {
+					oldestAnyAt = ts
+					oldestAnyKey = k
+					foundAny = true
+				}
+				if !anyActive || !s.hasActiveVideoStreamForTarget(k.target) {
+					if !foundNonActive || ts < oldestNonActiveAt {
+						oldestNonActiveAt = ts
+						oldestNonActiveKey = k
+						foundNonActive = true
+					}
+				}
+			}
+			if foundNonActive {
+				delete(s.frameCache, oldestNonActiveKey)
+			} else if foundAny {
+				delete(s.frameCache, oldestAnyKey)
+			}
 		}
 	}
 	s.frameCache[key] = entry
@@ -1191,10 +1242,11 @@ func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID
 }
 
 type frameQueryParams struct {
-	target   string
-	maxWidth int
-	quality  int
-	display  string
+	target    string
+	maxWidth  int
+	quality   int
+	display   string
+	wantsJSON bool
 }
 
 func unescapeQueryComponent(s string) string {
@@ -1239,6 +1291,10 @@ func parseFrameQueryParams(rawQuery string, defaultMaxWidth, defaultQuality int)
 		hasMaxDim   bool
 		hasQuality  bool
 		hasDisplay  bool
+		hasRaw      bool
+		rawExplicit bool
+		hasFormat   bool
+		formatJSON  bool
 		maxDimRaw   string
 	)
 	for len(rawQuery) > 0 {
@@ -1286,12 +1342,41 @@ func parseFrameQueryParams(rawQuery string, defaultMaxWidth, defaultQuality int)
 				hasDisplay = true
 				out.display = trimASCIIWhitespace(unescapeQueryComponent(v))
 			}
+		case "raw":
+			if !hasRaw {
+				hasRaw = true
+				rv := trimASCIIWhitespace(unescapeQueryComponent(v))
+				rawExplicit = rv == "1" || strings.EqualFold(rv, "true")
+			}
+		case "format":
+			if !hasFormat {
+				hasFormat = true
+				formatJSON = strings.EqualFold(trimASCIIWhitespace(unescapeQueryComponent(v)), "json")
+			}
 		}
 	}
 	if !hasMaxWidth && maxDimRaw != "" {
 		out.maxWidth = clampMaxWidth(maxDimRaw, defaultMaxWidth)
 	}
+	out.wantsJSON = formatJSON && !rawExplicit
 	return out
+}
+
+func desktopFrameFlightKey(key frameCacheKey, activeForTarget bool) string {
+	if activeForTarget {
+		var buf [96]byte
+		b := append(buf[:0], "active|"...)
+		b = append(b, key.target...)
+		b = append(b, '|')
+		b = append(b, key.windowID...)
+		if key.hasHop {
+			b = append(b, "|1"...)
+		} else {
+			b = append(b, "|0"...)
+		}
+		return string(b)
+	}
+	return key.flightKey()
 }
 
 func (s *Server) refreshFrameAsync(entry *cachedFrameEntry, key frameCacheKey, target, windowID string, maxWidth, quality int, hasHop bool) {
@@ -1302,18 +1387,34 @@ func (s *Server) refreshFrameAsync(entry *cachedFrameEntry, key frameCacheKey, t
 		entry.refreshing.Store(false)
 		return
 	}
+	flightKey := key.flightKey()
 	go func() {
 		defer s.bgWG.Done()
 		defer entry.refreshing.Store(false)
-		parentCtx := s.closeCtx
-		if parentCtx == nil {
-			parentCtx = context.Background()
+		if s.hasActiveVideoStreamForTarget(key.target) {
+			return
 		}
-		bgCtx, cancel := context.WithTimeout(parentCtx, 2*time.Second)
-		defer cancel()
-		if imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop); err == nil && len(imgBytes) > 0 {
+		_, _ = s.frameFlight.Do(flightKey, func() ([]byte, error) {
+			if s.hasActiveVideoStreamForTarget(key.target) {
+				return entry.jpeg, nil
+			}
+			now := time.Now().UnixNano()
+			if last := s.lastFrame.Load(); last != nil && last.key == key && now < last.entry.freshUntil {
+				return last.entry.jpeg, nil
+			}
+			parentCtx := s.closeCtx
+			if parentCtx == nil {
+				parentCtx = context.Background()
+			}
+			bgCtx, cancel := context.WithTimeout(parentCtx, 2*time.Second)
+			defer cancel()
+			imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop)
+			if err != nil || len(imgBytes) == 0 {
+				return nil, err
+			}
 			s.storeFrameCache(key, imgBytes)
-		}
+			return imgBytes, nil
+		})
 	}()
 }
 
@@ -1325,7 +1426,17 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	target := params.target
 	maxWidth := params.maxWidth
 	quality := params.quality
+	wantsJSON := params.wantsJSON
 	hasHop := hasDesktopProxyHop(r)
+
+	// Reject remote proxy loops immediately before touching cache or singleflight.
+	if isRemoteDesktopTarget(target) && (s.pebbleClient == nil || hasHop) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":              "pebble host-daemon is not linked for remote target",
+			"permissionRequired": false,
+		})
+		return
+	}
 
 	normTarget := target
 	if normTarget == "" {
@@ -1352,13 +1463,21 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	anyActiveVideo := activeForTarget || s.hasAnyActiveVideoStream()
 
 	var entry *cachedFrameEntry
-	if last := s.lastFrame.Load(); last != nil && last.key == key {
-		entry = last.entry
-	} else {
+	if last := s.lastFrame.Load(); last != nil && last.entry != nil {
+		if last.key == key {
+			entry = last.entry
+		} else if activeForTarget && last.key.target == normTarget && last.key.frameFnPtr == key.frameFnPtr &&
+			now-last.entry.storedAt <= activeStreamFrameMaxAge.Nanoseconds() {
+			entry = last.entry
+		}
+	}
+	if entry == nil {
 		s.frameCacheMu.RLock()
 		entry = s.frameCache[key]
 		if entry == nil && activeForTarget {
 			entry = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, now, activeStreamFrameMaxAge)
+		} else if entry == nil && anyActiveVideo && isRemoteDesktopTarget(target) {
+			entry = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, now, otherTargetActiveStreamStaleTTL)
 		}
 		s.frameCacheMu.RUnlock()
 	}
@@ -1367,7 +1486,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	// stream so thumbnail captures never contend with the live hardware encoder or QUIC stream.
 	if activeForTarget && entry != nil && now-entry.storedAt <= activeStreamFrameMaxAge.Nanoseconds() {
 		w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledActiveHeader
-		writeJPEGFrame(w, entry.jpeg)
+		writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 		return
 	}
 
@@ -1377,12 +1496,12 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		age := now - entry.storedAt
 		if age <= otherTargetActiveStreamFreshTTL.Nanoseconds() {
 			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader
-			writeJPEGFrame(w, entry.jpeg)
+			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 			return
 		}
 		if age <= otherTargetActiveStreamStaleTTL.Nanoseconds() {
 			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader
-			writeJPEGFrame(w, entry.jpeg)
+			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 			s.refreshFrameAsync(entry, key, target, windowID, maxWidth, quality, hasHop)
 			return
 		}
@@ -1390,17 +1509,38 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 
 	if entry != nil {
 		if now < entry.freshUntil {
-			writeJPEGFrame(w, entry.jpeg)
+			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 			return
 		}
 		if now < entry.staleUntil {
-			writeJPEGFrame(w, entry.jpeg)
+			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 			s.refreshFrameAsync(entry, key, target, windowID, maxWidth, quality, hasHop)
 			return
 		}
 	}
 
-	imgBytes, err := s.frameFlight.Do(key.flightKey(), func() ([]byte, error) {
+	flightKey := desktopFrameFlightKey(key, activeForTarget)
+	imgBytes, err := s.frameFlight.Do(flightKey, func() ([]byte, error) {
+		checkNow := time.Now().UnixNano()
+		if last := s.lastFrame.Load(); last != nil && last.entry != nil {
+			if last.key == key && checkNow < last.entry.freshUntil {
+				return last.entry.jpeg, nil
+			}
+			if activeForTarget && last.key.target == normTarget && last.key.frameFnPtr == key.frameFnPtr &&
+				checkNow-last.entry.storedAt <= activeStreamFrameMaxAge.Nanoseconds() {
+				return last.entry.jpeg, nil
+			}
+		}
+		s.frameCacheMu.RLock()
+		cur := s.frameCache[key]
+		if cur == nil && activeForTarget {
+			cur = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, checkNow, activeStreamFrameMaxAge)
+		}
+		s.frameCacheMu.RUnlock()
+		if cur != nil && len(cur.jpeg) > 0 && (checkNow < cur.freshUntil || (activeForTarget && checkNow-cur.storedAt <= activeStreamFrameMaxAge.Nanoseconds())) {
+			return cur.jpeg, nil
+		}
+
 		start := time.Now()
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		defer cancel()
@@ -1427,13 +1567,27 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		return img, nil
 	})
 	if err != nil {
+		// Instant cached fallback on transient upstream timeout/error (never mask auth or TCC denials).
+		if !isPermissionDeniedError(err) && !errors.Is(err, bridge.ErrPebbleDaemonUnauthorized) {
+			fallback := entry
+			if fallback == nil {
+				s.frameCacheMu.RLock()
+				fallback = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, now, frameErrorFallbackMaxAge)
+				s.frameCacheMu.RUnlock()
+			}
+			if fallback != nil && len(fallback.jpeg) > 0 && now-fallback.storedAt <= frameErrorFallbackMaxAge.Nanoseconds() {
+				w.Header()["X-Pebble-Frame-Stale"] = frameStaleFallbackHeader
+				writeDesktopFrameOutput(w, wantsJSON, fallback.jpeg)
+				return
+			}
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error":              err.Error(),
 			"permissionRequired": isPermissionDeniedError(err),
 		})
 		return
 	}
-	writeJPEGFrame(w, imgBytes)
+	writeDesktopFrameOutput(w, wantsJSON, imgBytes)
 }
 
 type desktopPermissionsResponse struct {

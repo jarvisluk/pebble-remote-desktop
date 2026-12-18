@@ -51,8 +51,11 @@ const (
 	meshPeersCacheStaleTTL = 30 * time.Second
 	vaultReadCacheTTL      = 2 * time.Second
 	vaultStatusStaleTTL    = 10 * time.Second
-	daemonFrameCacheTTL    = 80 * time.Millisecond
-	maxDaemonFrameItems    = 64
+	daemonFrameCacheTTL       = 80 * time.Millisecond
+	daemonFrameStaleTTL       = 1200 * time.Millisecond
+	daemonFrameFallbackMaxAge = 15 * time.Second
+	daemonFrameBGRefreshLimit = 2 * time.Second
+	maxDaemonFrameItems       = 64
 	maxVaultCacheItems     = 64
 )
 
@@ -370,8 +373,11 @@ type daemonFrameKey struct {
 }
 
 type cachedDaemonFrame struct {
-	jpeg      []byte
-	expiresAt int64
+	jpeg       []byte
+	storedAt   int64
+	expiresAt  int64
+	staleUntil int64
+	refreshing *atomic.Bool
 }
 
 type lastDaemonFrameEntry struct {
@@ -2458,11 +2464,68 @@ func formatFrameFlightKey(target string, maxWidth, quality int) string {
 	return string(b)
 }
 
+func isDaemonFrameNoFallbackError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrPebbleDaemonUnauthorized) {
+		return true
+	}
+	var httpErr *PebbleDaemonHTTPError
+	return errors.As(err, &httpErr) && strings.EqualFold(httpErr.Code, "screen_recording_denied")
+}
+
+func (c *PebbleDaemonClient) storeDaemonFrame(key daemonFrameKey, imgBytes []byte) cachedDaemonFrame {
+	now := time.Now()
+	nowNano := now.UnixNano()
+	entry := cachedDaemonFrame{
+		jpeg:       imgBytes,
+		storedAt:   nowNano,
+		expiresAt:  now.Add(daemonFrameCacheTTL).UnixNano(),
+		staleUntil: now.Add(daemonFrameStaleTTL).UnixNano(),
+		refreshing: &atomic.Bool{},
+	}
+	c.frameMu.Lock()
+	putBoundedTTLCache(&c.frameCache, 8, maxDaemonFrameItems, key, entry, func(v cachedDaemonFrame) int64 {
+		if v.staleUntil > v.expiresAt {
+			return v.staleUntil
+		}
+		return v.expiresAt
+	})
+	c.frameMu.Unlock()
+	c.lastFrame.Store(&lastDaemonFrameEntry{key: key, entry: entry})
+	return entry
+}
+
+func (c *PebbleDaemonClient) refreshDaemonFrameAsync(entry cachedDaemonFrame, key daemonFrameKey, flightKey, target string, maxWidth, quality int) {
+	if entry.refreshing == nil || !entry.refreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer entry.refreshing.Store(false)
+		_, _ = c.frameFlight.Do(flightKey, func() ([]byte, error) {
+			now := time.Now().UnixNano()
+			if last := c.lastFrame.Load(); last != nil && last.key == key && now < last.entry.expiresAt {
+				return last.entry.jpeg, nil
+			}
+			fetchCtx, cancel := context.WithTimeout(context.Background(), daemonFrameBGRefreshLimit)
+			defer cancel()
+			imgBytes, err := c.fetchDesktopFrameJPEGUncached(fetchCtx, target, maxWidth, quality)
+			if err != nil || len(imgBytes) == 0 {
+				return nil, err
+			}
+			c.storeDaemonFrame(key, imgBytes)
+			return imgBytes, nil
+		})
+	}()
+}
+
 // FetchDesktopFrameJPEG fetches a single desktop preview JPEG frame for target
 // (e.g. "local" or "host:predator-a0c1") from the linked Pebble host-daemon.
 // It requests raw image/jpeg (raw=1) for zero-base64 fast-path when supported,
-// gracefully falls back to JSON {"jpegBase64":"..."} responses, and coalesces
-// concurrent calls with an 80ms short-TTL cache.
+// gracefully falls back to JSON {"jpegBase64":"..."} responses, coalesces
+// concurrent calls with an 80ms fresh / 1200ms SWR cache, and returns the last
+// cached frame on transient upstream timeouts.
 func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target string, maxWidth, quality int) ([]byte, error) {
 	if c == nil || c.baseURL == "" {
 		return nil, ErrPebbleDaemonUnreachable
@@ -2479,35 +2542,52 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 		quality:  quality,
 	}
 	now := time.Now().UnixNano()
-	if last := c.lastFrame.Load(); last != nil && last.key == key && now < last.entry.expiresAt {
-		return last.entry.jpeg, nil
-	}
-	c.frameMu.RLock()
-	if entry, ok := c.frameCache[key]; ok && now < entry.expiresAt {
+	var cached cachedDaemonFrame
+	var hasCached bool
+	if last := c.lastFrame.Load(); last != nil && last.key == key {
+		cached = last.entry
+		hasCached = true
+	} else {
+		c.frameMu.RLock()
+		cached, hasCached = c.frameCache[key]
 		c.frameMu.RUnlock()
-		return entry.jpeg, nil
 	}
-	c.frameMu.RUnlock()
+
+	if hasCached && len(cached.jpeg) > 0 {
+		if now < cached.expiresAt {
+			return cached.jpeg, nil
+		}
+		if now < cached.staleUntil {
+			c.refreshDaemonFrameAsync(cached, key, formatFrameFlightKey(target, maxWidth, quality), target, maxWidth, quality)
+			return cached.jpeg, nil
+		}
+	}
 
 	flightKey := formatFrameFlightKey(target, maxWidth, quality)
-	return c.frameFlight.Do(flightKey, func() ([]byte, error) {
+	imgBytes, err := c.frameFlight.Do(flightKey, func() ([]byte, error) {
+		checkNow := time.Now().UnixNano()
+		if last := c.lastFrame.Load(); last != nil && last.key == key && checkNow < last.entry.expiresAt {
+			return last.entry.jpeg, nil
+		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
 
-		imgBytes, err := c.fetchDesktopFrameJPEGUncached(fetchCtx, target, maxWidth, quality)
-		if err != nil {
-			return nil, err
+		img, fetchErr := c.fetchDesktopFrameJPEGUncached(fetchCtx, target, maxWidth, quality)
+		if fetchErr != nil {
+			return nil, fetchErr
 		}
-		entry := cachedDaemonFrame{
-			jpeg:      imgBytes,
-			expiresAt: time.Now().Add(daemonFrameCacheTTL).UnixNano(),
-		}
-		c.frameMu.Lock()
-		putBoundedTTLCache(&c.frameCache, 8, maxDaemonFrameItems, key, entry, func(v cachedDaemonFrame) int64 { return v.expiresAt })
-		c.frameMu.Unlock()
-		c.lastFrame.Store(&lastDaemonFrameEntry{key: key, entry: entry})
-		return imgBytes, nil
+		c.storeDaemonFrame(key, img)
+		return img, nil
 	})
+	if err != nil {
+		if hasCached && len(cached.jpeg) > 0 && cached.storedAt > 0 &&
+			now-cached.storedAt <= daemonFrameFallbackMaxAge.Nanoseconds() &&
+			!isDaemonFrameNoFallbackError(err) {
+			return cached.jpeg, nil
+		}
+		return nil, err
+	}
+	return imgBytes, nil
 }
 
 func isJPEGContentTypeHeader(h http.Header) bool {
@@ -2571,6 +2651,18 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 	if resp.StatusCode == http.StatusUnauthorized {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, ErrPebbleDaemonUnauthorized
+	}
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && isJPEGContentTypeHeader(resp.Header) {
+		// Zero-copy fast path: when Content-Length is known, read directly into the
+		// exact output slice instead of buffering in frameReadBufPool and copying twice.
+		if resp.ContentLength > 0 && resp.ContentLength <= maxDesktopFrameBodyBytes {
+			out := make([]byte, int(resp.ContentLength))
+			if _, err := io.ReadFull(resp.Body, out); err != nil {
+				return nil, fmt.Errorf("bridge: read desktop frame response: %w", err)
+			}
+			return out, nil
+		}
 	}
 
 	buf := frameReadBufPool.Get().(*bytes.Buffer)
