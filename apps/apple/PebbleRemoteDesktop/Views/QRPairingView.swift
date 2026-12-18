@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import PebbleDesktopKit
 import SwiftUI
 
 // MARK: - CoreImage QR Code Generator
@@ -537,7 +538,7 @@ struct PebbleQRScannerSheet: View {
                     Text("Confirm on Computer")
                         .font(PebbleTheme.headlineFont(.semibold))
                         .foregroundStyle(PebbleTheme.textPrimary)
-                    Text(formatPairingSASCode(sas))
+                    Text(PebblePairingHelpers.formatSASCode(sas))
                         .font(.system(size: 30, weight: .bold, design: .monospaced))
                         .tracking(4)
                         .foregroundStyle(PebbleTheme.textPrimary)
@@ -563,13 +564,6 @@ struct PebbleQRScannerSheet: View {
             .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PebbleTheme.borderSubtle, lineWidth: 1))
         }
-    }
-
-    private func formatPairingSASCode(_ raw: String) -> String {
-        let digits = raw.filter { !$0.isWhitespace }
-        guard digits.count == 6 else { return digits }
-        let idx = digits.index(digits.startIndex, offsetBy: 3)
-        return "\(digits[..<idx]) \(digits[idx...])"
     }
 
     private var fallbackSubtitle: String {
