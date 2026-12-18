@@ -429,6 +429,9 @@ class RemoteAppState(
                 ),
             )
         }
+        videoController.onRequestKeyframe = {
+            client.sendVideoKeyframeRequest()
+        }
         videoController.onHardwareDecodeFailed = { reason ->
             scope.launch(Dispatchers.Main.immediate) {
                 if (isInDesktopSession && !steppedDownToJpeg && codecPreference != "jpeg") {

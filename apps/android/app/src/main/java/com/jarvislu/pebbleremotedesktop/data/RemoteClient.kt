@@ -1183,6 +1183,10 @@ class RemoteClient(
         return videoWebSocket.get()?.send(payload) == true
     }
 
+    fun sendVideoKeyframeRequest(): Boolean {
+        return videoWebSocket.get()?.send("""{"type":"keyframe"}""") == true
+    }
+
     fun sendRefreshStream(): Boolean {
         val sentKey = videoWebSocket.get()?.send("""{"type":"keyframe"}""") == true
         val sentRefresh = controlWebSocket.get()?.send("""{"type":"refresh_stream"}""") == true

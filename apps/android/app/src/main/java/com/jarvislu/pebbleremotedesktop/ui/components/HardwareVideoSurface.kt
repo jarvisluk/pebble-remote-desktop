@@ -38,6 +38,7 @@ class DesktopVideoDecoderController {
     var onFrameRendered: ((width: Int, height: Int, codec: String, isIdleHeartbeat: Boolean) -> Unit)? = null
     var onHardwareDecodeFailed: ((reason: String) -> Unit)? = null
     var onDecodeStall: ((gapMs: Long, codec: String) -> Unit)? = null
+    var onRequestKeyframe: (() -> Unit)? = null
 
     internal fun attach(view: HardwareDesktopNativeView) {
         attachedView = view
@@ -70,41 +71,11 @@ class DesktopVideoDecoderController {
     }
 
     companion object {
-        val supportsHardwareHevc: Boolean by lazy {
-            runCatching {
-                val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-                list.codecInfos.any { info ->
-                    !info.isEncoder && info.supportedTypes.any {
-                        it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
-                    }
-                }
-            }.getOrDefault(false)
-        }
+        val supportsHardwareHevc: Boolean
+            get() = PebbleMediaCodecTuning.supportsHardwareHevc
 
-        private val hardwareDecoderCache = ConcurrentHashMap<String, String>()
-
-        internal fun selectHardwareDecoderName(mime: String): String? {
-            hardwareDecoderCache[mime]?.let { return it.ifEmpty { null } }
-            val resolved = runCatching {
-                val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-                var fallback: String? = null
-                for (info in list.codecInfos) {
-                    if (info.isEncoder) continue
-                    if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
-                    val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        info.isHardwareAccelerated && !info.isSoftwareOnly
-                    } else {
-                        val lower = info.name.lowercase()
-                        !lower.startsWith("omx.google.") && !lower.startsWith("c2.android.")
-                    }
-                    if (isHw) return@runCatching info.name
-                    if (fallback == null) fallback = info.name
-                }
-                fallback
-            }.getOrNull()
-            hardwareDecoderCache[mime] = resolved ?: ""
-            return resolved
-        }
+        internal fun selectHardwareDecoderName(mime: String): String? =
+            PebbleMediaCodecTuning.selectHardwareDecoderName(mime)
     }
 }
 
@@ -438,9 +409,10 @@ internal class HardwareDesktopNativeView(
                 // Shed orphan P-frames until the next IDR to avoid corrupting MediaCodec.
                 return
             } else if (pendingFrames.size >= 8) {
-                // Severe decode backlog: drop queued stale frames and await next IDR.
+                // Severe decode backlog: drop queued stale frames and request immediate IDR.
                 clearPendingFramesLocked()
                 shedUntilKeyframe = true
+                controller.onRequestKeyframe?.invoke()
                 return
             }
             pendingFrames.addLast(obtainPendingFrameLocked(header, raw, buffer, offset, length))
@@ -516,14 +488,14 @@ internal class HardwareDesktopNativeView(
             } else {
                 MediaCodec.createDecoderByType(mime)
             }
-            val fmt = MediaFormat.createVideoFormat(mime, w, h).apply {
-                setByteBuffer("csd-0", ByteBuffer.wrap(localCsd0))
-                csd1?.let { setByteBuffer("csd-1", ByteBuffer.wrap(it)) }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                }
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (w * h).coerceAtLeast(2 * 1024 * 1024))
-            }
+            val fmt = PebbleMediaCodecTuning.createLowLatencyVideoFormat(
+                mime = mime,
+                width = w,
+                height = h,
+                csd0 = localCsd0,
+                csd1 = csd1,
+                maxInputSize = PebbleMediaCodecTuning.computeMaxInputSize(w, h).coerceAtLeast(2 * 1024 * 1024),
+            )
             mc.configure(fmt, activeSurface, null, 0)
             mc.start()
             codec = mc
