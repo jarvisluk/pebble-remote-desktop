@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# GENERATED FROM pebble-kit/tooling/release/prepare.sh
+# DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-tooling.sh to update.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -152,16 +154,23 @@ STAGE_PATHS=(
   CHANGELOG.md
 )
 for candidate in \
+  internal/protocol/protocol.go \
   web/package.json \
   web/package-lock.json \
   apps/apple/Config/Version.xcconfig \
-  apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj \
   apps/android/version.properties \
   build/darwin/Info.plist; do
   if [ -f "$candidate" ]; then
     STAGE_PATHS+=("$candidate")
   fi
 done
+if [ ! -f apps/apple/Config/Version.xcconfig ]; then
+  for pbx in apps/apple/*.xcodeproj/project.pbxproj; do
+    if [ -f "$pbx" ]; then
+      STAGE_PATHS+=("$pbx")
+    fi
+  done
+fi
 
 git add "${STAGE_PATHS[@]}"
 git commit -m "chore(release): $NEW_TAG"

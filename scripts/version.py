@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# GENERATED FROM pebble-kit/tooling/version.py
+# DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-tooling.sh to update.
 from __future__ import annotations
 
 import argparse
@@ -10,6 +12,11 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+# Repo-parameterized constants (substituted by pebble-kit/scripts/sync-tooling.sh).
+PROJECT_NAME = "Pebble Remote Desktop"
+APPLE_PBXPROJ_REL = "apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj"
+REQUIRE_APPLE_XCCONFIG = False
 
 ROOT_DEFAULT = Path(__file__).resolve().parent.parent
 SEMVER_RE = re.compile(
@@ -370,11 +377,15 @@ def sync_all(root: Path, state: VersionState) -> list[str]:
             changed.append("web/package-lock.json")
 
     xcconfig_path = root / "apps/apple/Config/Version.xcconfig"
-    if xcconfig_path.is_file():
+    if REQUIRE_APPLE_XCCONFIG:
+        if (root / "apps/apple").is_dir():
+            if _write_if_changed(xcconfig_path, _render_apple_xcconfig(state)):
+                changed.append("apps/apple/Config/Version.xcconfig")
+    elif xcconfig_path.is_file():
         if _write_if_changed(xcconfig_path, _render_apple_xcconfig(state)):
             changed.append("apps/apple/Config/Version.xcconfig")
     else:
-        pbx_path = root / "apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj"
+        pbx_path = root / APPLE_PBXPROJ_REL
         if pbx_path.is_file():
             pbx_txt = pbx_path.read_text(encoding="utf-8")
             new_pbx = re.sub(
@@ -388,7 +399,7 @@ def sync_all(root: Path, state: VersionState) -> list[str]:
                 new_pbx,
             )
             if _write_if_changed(pbx_path, new_pbx):
-                changed.append("apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj")
+                changed.append(APPLE_PBXPROJ_REL)
 
     if (root / "apps/android").is_dir():
         props_path = root / "apps/android/version.properties"
@@ -450,8 +461,31 @@ def check_all(root: Path, state: VersionState, expect_tag: str | None = None) ->
             )
 
     xcconfig_path = root / "apps/apple/Config/Version.xcconfig"
-    pbx_path = root / "apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj"
-    if xcconfig_path.is_file():
+    pbx_path = root / APPLE_PBXPROJ_REL
+    if REQUIRE_APPLE_XCCONFIG:
+        if (root / "apps/apple").is_dir():
+            if not xcconfig_path.is_file():
+                errors.append("apps/apple/Config/Version.xcconfig: missing")
+            else:
+                xtxt = xcconfig_path.read_text(encoding="utf-8")
+                m_ver = re.search(r"^MARKETING_VERSION\s*=\s*(.+)$", xtxt, re.MULTILINE)
+                m_bld = re.search(r"^CURRENT_PROJECT_VERSION\s*=\s*(.+)$", xtxt, re.MULTILINE)
+                got_ver = m_ver.group(1).strip() if m_ver else None
+                got_bld = m_bld.group(1).strip() if m_bld else None
+                if got_ver != state.base:
+                    errors.append(f"apps/apple/Config/Version.xcconfig: MARKETING_VERSION={got_ver!r}, want {state.base!r}")
+                if got_bld != str(state.build):
+                    errors.append(
+                        f"apps/apple/Config/Version.xcconfig: CURRENT_PROJECT_VERSION={got_bld!r}, want {str(state.build)!r}"
+                    )
+            if pbx_path.is_file():
+                pbx_txt = pbx_path.read_text(encoding="utf-8")
+                if re.search(r"^\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\s*=", pbx_txt, re.MULTILINE):
+                    errors.append(
+                        f"{APPLE_PBXPROJ_REL}: "
+                        "contains hardcoded MARKETING_VERSION or CURRENT_PROJECT_VERSION overrides"
+                    )
+    elif xcconfig_path.is_file():
         xtxt = xcconfig_path.read_text(encoding="utf-8")
         m_ver = re.search(r"^MARKETING_VERSION\s*=\s*(.+)$", xtxt, re.MULTILINE)
         m_bld = re.search(r"^CURRENT_PROJECT_VERSION\s*=\s*(.+)$", xtxt, re.MULTILINE)
@@ -467,7 +501,7 @@ def check_all(root: Path, state: VersionState, expect_tag: str | None = None) ->
             pbx_txt = pbx_path.read_text(encoding="utf-8")
             if re.search(r"^\s*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)\s*=", pbx_txt, re.MULTILINE):
                 errors.append(
-                    "apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj: "
+                    f"{APPLE_PBXPROJ_REL}: "
                     "contains hardcoded MARKETING_VERSION or CURRENT_PROJECT_VERSION overrides"
                 )
     elif pbx_path.is_file():
@@ -630,7 +664,9 @@ def detect_release_commit(root: Path, ref: str = "HEAD") -> dict[str, object]:
     if matched_tag is None:
         p2 = _git(root, "rev-parse", "-q", "--verify", f"{ref}^2")
         if p2.returncode == 0:
-            matched_tag = _subject_tag(f"{ref}^2")
+            p2_tag = _subject_tag(f"{ref}^2")
+            if p2_tag is not None and not tag_exists(root, p2_tag):
+                matched_tag = p2_tag
     if matched_tag is None:
         return {
             "isReleaseCommit": False,
@@ -800,7 +836,7 @@ def update_changelog_file(changelog_path: Path, section_md: str, version: str) -
     if not changelog_path.is_file():
         initial = (
             "# Changelog\n\n"
-            "All notable changes to Pebble Remote Desktop will be documented in this file.\n\n"
+            f"All notable changes to {PROJECT_NAME} will be documented in this file.\n\n"
             "The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),\n"
             "and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).\n\n"
             "## [Unreleased]\n"
@@ -829,7 +865,7 @@ def update_changelog_file(changelog_path: Path, section_md: str, version: str) -
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Pebble Remote Desktop version & changelog tool")
+    parser = argparse.ArgumentParser(description=f"{PROJECT_NAME} version & changelog tool")
     parser.add_argument("--root", type=Path, default=ROOT_DEFAULT, help="Repository root path")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
