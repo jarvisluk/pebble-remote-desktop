@@ -379,7 +379,7 @@ internal class HardwareDesktopNativeView(
         offset: Int,
         length: Int,
     ): PendingVideoFrame {
-        val pooled = pendingFramePool.removeLastOrNull()
+        val pooled = pendingFramePool.pollLast()
         if (pooled != null) {
             pooled.header = header
             pooled.raw = raw
@@ -601,15 +601,17 @@ internal class HardwareDesktopNativeView(
                 val inputBuf = activeCodec.getInputBuffer(inIdx)
                 if (inputBuf != null) {
                     inputBuf.clear()
+                    val frameBuf = frame.buffer
+                    val frameRaw = frame.raw
                     val written = when {
-                        frame.buffer != null -> DesktopV2Wire.writeLengthPrefixedAsAnnexB(
-                            frame.buffer,
+                        frameBuf != null -> DesktopV2Wire.writeLengthPrefixedAsAnnexB(
+                            frameBuf,
                             frame.offset,
                             frame.length,
                             inputBuf,
                         )
-                        frame.raw != null -> DesktopV2Wire.writeLengthPrefixedAsAnnexB(
-                            frame.raw,
+                        frameRaw != null -> DesktopV2Wire.writeLengthPrefixedAsAnnexB(
+                            frameRaw,
                             frame.offset,
                             frame.length,
                             inputBuf,
