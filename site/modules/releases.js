@@ -1,6 +1,7 @@
 export function createReleaseManager({ lang }) {
   const REPO_SLUG = 'jarvisluk/pebble-remote-desktop';
   const FALLBACK_VERSION = '1.1.10';
+  const TESTFLIGHT_URL = 'https://testflight.apple.com/join/j6FUgSM9';
   const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases`;
   const LATEST_RELEASE_URL = `https://github.com/${REPO_SLUG}/releases/latest`;
   const RELEASE_CACHE_KEY = 'pebble-rd-site-latest-release';
@@ -140,13 +141,14 @@ export function createReleaseManager({ lang }) {
     }
     if (os === 'ios') {
       return {
-        url: RELEASES_PAGE_URL,
+        url: TESTFLIGHT_URL,
         filename: '',
+        external: true,
         label: {
-          en: 'Get iOS & iPadOS Releases',
-          zh: '查看 iOS / iPadOS 发布',
+          en: 'Get iOS & iPadOS on TestFlight',
+          zh: '通过 TestFlight 安装 iOS / iPadOS',
         },
-        ext: 'SwiftUI · iOS & iPadOS',
+        ext: 'TestFlight · iOS & iPadOS',
       };
     }
     return {
@@ -160,18 +162,57 @@ export function createReleaseManager({ lang }) {
     };
   }
 
+  function applyExternalTarget(el, isExternal) {
+    if (!el) return;
+    if (isExternal) {
+      el.setAttribute('target', '_blank');
+      el.setAttribute('rel', 'noopener noreferrer');
+    } else {
+      el.removeAttribute('target');
+      el.removeAttribute('rel');
+    }
+  }
+
   function renderDownloadTargets() {
     const dl = resolvePlatformDownload(detectedPlatform.os, detectedPlatform.arch);
+    const isIOS = detectedPlatform.os === 'ios';
     const heroBtn = document.getElementById('hero-download-btn');
     const heroMeta = document.getElementById('hero-download-meta');
+    const navBtn = document.getElementById('nav-download-btn');
+    const mobileNavBtn = document.getElementById('mobile-nav-download-btn');
 
     if (heroBtn) {
       heroBtn.textContent = dl.label[lang] || dl.label.en;
       heroBtn.href = dl.url;
+      applyExternalTarget(heroBtn, Boolean(dl.external));
       if (dl.filename) {
         heroBtn.setAttribute('download', dl.filename);
       } else {
         heroBtn.removeAttribute('download');
+      }
+    }
+
+    if (navBtn) {
+      if (isIOS) {
+        navBtn.textContent = lang === 'zh' ? 'TestFlight 安装' : 'TestFlight';
+        navBtn.href = TESTFLIGHT_URL;
+        applyExternalTarget(navBtn, true);
+      } else {
+        navBtn.textContent = lang === 'zh' ? '版本发布' : 'Releases';
+        navBtn.href = RELEASES_PAGE_URL;
+        applyExternalTarget(navBtn, true);
+      }
+    }
+
+    if (mobileNavBtn) {
+      if (isIOS) {
+        mobileNavBtn.textContent = lang === 'zh' ? 'iOS TestFlight 安装 ↗' : 'iOS TestFlight ↗';
+        mobileNavBtn.href = TESTFLIGHT_URL;
+        applyExternalTarget(mobileNavBtn, true);
+      } else {
+        mobileNavBtn.textContent = lang === 'zh' ? '版本发布' : 'Releases';
+        mobileNavBtn.href = RELEASES_PAGE_URL;
+        applyExternalTarget(mobileNavBtn, true);
       }
     }
 
@@ -182,6 +223,10 @@ export function createReleaseManager({ lang }) {
         parts.push(`<span>·</span><code>${dl.filename}</code>`);
       } else if (dl.ext) {
         parts.push(`<span>·</span><span>${dl.ext}</span>`);
+      }
+      if (!isIOS) {
+        const tfLabel = lang === 'zh' ? 'iOS TestFlight ↗' : 'iOS TestFlight ↗';
+        parts.push(`<span>·</span><a href="${TESTFLIGHT_URL}" target="_blank" rel="noopener noreferrer">${tfLabel}</a>`);
       }
       parts.push(`<span>·</span><a href="#clients">${otherText} ↓</a>`);
       heroMeta.innerHTML = parts.join('');
@@ -195,6 +240,7 @@ export function createReleaseManager({ lang }) {
     });
 
     const macDl = resolvePlatformDownload('macos', 'arm64');
+    const iosDl = resolvePlatformDownload('ios', 'arm64');
     const androidDl = resolvePlatformDownload('android', 'arm64');
     const desktopOs = detectedPlatform.os === 'windows' ? 'windows' : 'linux';
     const desktopArch =
@@ -208,6 +254,12 @@ export function createReleaseManager({ lang }) {
       macLink.href = macDl.url;
       if (macDl.filename) macLink.setAttribute('download', macDl.filename);
     }
+
+    document.querySelectorAll('[data-download-platform="ios"]').forEach((iosLink) => {
+      iosLink.href = iosDl.url;
+      iosLink.removeAttribute('download');
+      applyExternalTarget(iosLink, true);
+    });
 
     const androidLink = document.querySelector('[data-download-platform="android"]');
     if (androidLink) {
@@ -276,5 +328,5 @@ export function createReleaseManager({ lang }) {
     }
   }
 
-  return { detectDevicePlatform, renderDownloadTargets, fetchLatestRelease };
+  return { detectDevicePlatform, renderDownloadTargets, fetchLatestRelease, resolvePlatformDownload };
 }

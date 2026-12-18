@@ -47,27 +47,36 @@ const T = COPY[lang];
 const HOSTS = {
   studio: {
     name: 'Mac Studio · M4 Max',
+    shortName: 'Mac Studio',
     transport: lang === 'zh' ? '局域网直连 · QUIC' : 'LAN Direct · QUIC',
     rtt: '1.2 ms',
+    rttCompact: '1ms',
     fps: '120 fps',
+    fpsCompact: '120 FPS',
     codec: 'HEVC 4K · ScreenCaptureKit',
     windowTitle: 'pebble-remote-desktop — zsh — 144×38',
     promptHost: 'mac-studio',
   },
   gpu: {
     name: 'Linux GPU · RTX 5090',
+    shortName: 'Linux GPU',
     transport: lang === 'zh' ? 'P2P QUIC 网格' : 'QUIC P2P Mesh',
     rtt: '11.4 ms',
+    rttCompact: '11ms',
     fps: '120 fps',
+    fpsCompact: '120 FPS',
     codec: 'AV1 / NVENC · Datagrams',
     windowTitle: 'nvidia-smi · stream-v2 — ssh',
     promptHost: 'rtx-5090-node',
   },
   book: {
     name: 'MacBook Pro · Studio Display',
+    shortName: 'MacBook Pro',
     transport: lang === 'zh' ? '局域网 mDNS 自动发现' : 'LAN mDNS Auto-Discovery',
     rtt: '2.1 ms',
+    rttCompact: '2ms',
     fps: '60 fps',
+    fpsCompact: '60 FPS',
     codec: 'HEVC Retina · Low Power',
     windowTitle: 'PebbleRemoteDesktop.app — SwiftUI',
     promptHost: 'macbook-pro',
@@ -170,9 +179,19 @@ function initRemoteStage() {
   const statusSub = document.getElementById('connect-sub');
   const connectTitle = document.getElementById('connect-title');
   const nodes = stage.querySelectorAll('[data-connect-node]');
-  const hud = document.getElementById('stage-hud');
-  const hudToggle = document.getElementById('hud-collapse-btn');
+  const backBtn = document.getElementById('stage-back-btn');
+  const zoomBtn = document.getElementById('stage-zoom-btn');
   const modeBtn = document.getElementById('hud-mode-btn');
+  const kbBtn = document.getElementById('hud-kb-btn');
+  const keybar = document.getElementById('stage-keybar');
+  const audioBtn = document.getElementById('hud-audio-btn');
+  const moreBtn = document.getElementById('hud-more-btn');
+  const moreMenu = document.getElementById('stage-more-menu');
+  const curtainBtn = document.getElementById('stage-menu-curtain');
+  const curtainState = document.getElementById('stage-curtain-state');
+  const viewOnlyBtn = document.getElementById('stage-menu-viewonly');
+  const viewOnlyState = document.getElementById('stage-viewonly-state');
+  const refreshBtn = document.getElementById('stage-menu-refresh');
   const autofillBtn = document.getElementById('hud-autofill-btn');
   const autofillCard = document.getElementById('stage-autofill-card');
   const autofillClose = document.getElementById('stage-autofill-close');
@@ -194,24 +213,47 @@ function initRemoteStage() {
   let currentHost = 'studio';
   let timers = [];
   let isTrackpad = true;
+  let audioEnabled = false;
+  let curtainEnabled = false;
+  let viewOnlyEnabled = false;
+  const ZOOM_LEVELS = ['1.0', '1.5', '2.0'];
+  let zoomIdx = 0;
 
   function clearTimers() {
     timers.forEach((id) => window.clearTimeout(id));
     timers = [];
   }
 
+  function closePopovers(except) {
+    if (except !== 'autofill' && autofillCard && autofillBtn) {
+      autofillCard.hidden = true;
+      autofillBtn.classList.remove('is-active');
+      autofillBtn.setAttribute('aria-expanded', 'false');
+    }
+    if (except !== 'kb' && keybar && kbBtn) {
+      keybar.hidden = true;
+      kbBtn.classList.remove('is-active');
+      kbBtn.setAttribute('aria-expanded', 'false');
+    }
+    if (except !== 'more' && moreMenu && moreBtn) {
+      moreMenu.hidden = true;
+      moreBtn.classList.remove('is-active');
+      moreBtn.setAttribute('aria-expanded', 'false');
+    }
+  }
+
   function applyHostMeta(hostKey) {
     const h = HOSTS[hostKey] || HOSTS.studio;
     currentHost = hostKey;
     stage.setAttribute('data-host', hostKey);
-    if (hostLabel) hostLabel.textContent = h.name;
+    if (hostLabel) hostLabel.textContent = h.shortName || h.name;
     if (connectTitle) connectTitle.textContent = h.name;
     if (transportLabel) transportLabel.textContent = h.transport;
     if (rttLabel) rttLabel.textContent = h.rtt;
     if (fpsLabel) fpsLabel.textContent = h.fps;
     if (codecLabel) codecLabel.textContent = h.codec;
     if (winTitleLabel) winTitleLabel.textContent = h.windowTitle;
-    if (hudTelemetry) hudTelemetry.textContent = `${h.fps} · ${h.rtt}`;
+    if (hudTelemetry) hudTelemetry.textContent = `${h.fpsCompact || h.fps} · ${h.rttCompact || h.rtt}`;
 
     hostTabs.forEach((tab) => {
       const active = tab.getAttribute('data-host-id') === hostKey;
@@ -239,8 +281,7 @@ function initRemoteStage() {
   function runConnectSequence(hostKey) {
     clearTimers();
     applyHostMeta(hostKey);
-    if (autofillCard) autofillCard.hidden = true;
-    if (autofillBtn) autofillBtn.classList.remove('is-active');
+    closePopovers(null);
 
     const reduced =
       window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -281,25 +322,87 @@ function initRemoteStage() {
     replayBtn.addEventListener('click', () => runConnectSequence(currentHost));
   }
 
-  if (hudToggle && hud) {
-    hudToggle.addEventListener('click', () => {
-      const collapsed = hud.classList.toggle('is-collapsed');
-      hudToggle.setAttribute('aria-expanded', String(!collapsed));
-      hudToggle.textContent = collapsed ? T.hudExpand : T.hudCollapse;
+  if (backBtn) {
+    backBtn.addEventListener('click', () => {
+      const hostsTab = document.querySelector('[data-app-view="hosts"]');
+      if (hostsTab) hostsTab.click();
+    });
+  }
+
+  if (zoomBtn) {
+    zoomBtn.addEventListener('click', () => {
+      zoomIdx = (zoomIdx + 1) % ZOOM_LEVELS.length;
+      const z = ZOOM_LEVELS[zoomIdx];
+      stage.setAttribute('data-zoom', z);
+      zoomBtn.textContent = `${z}×`;
+      zoomBtn.classList.toggle('is-zoomed', z !== '1.0');
     });
   }
 
   if (modeBtn) {
     modeBtn.addEventListener('click', () => {
       isTrackpad = !isTrackpad;
-      modeBtn.textContent = isTrackpad ? T.trackpad : T.touch;
-      modeBtn.setAttribute('aria-pressed', String(!isTrackpad));
+      stage.setAttribute('data-trackpad', String(isTrackpad));
+      modeBtn.classList.toggle('is-active', isTrackpad);
+      modeBtn.setAttribute('aria-pressed', String(isTrackpad));
+    });
+  }
+
+  if (kbBtn && keybar) {
+    kbBtn.addEventListener('click', () => {
+      const willOpen = keybar.hidden;
+      closePopovers('kb');
+      keybar.hidden = !willOpen;
+      kbBtn.classList.toggle('is-active', willOpen);
+      kbBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+  }
+
+  if (audioBtn) {
+    audioBtn.addEventListener('click', () => {
+      audioEnabled = !audioEnabled;
+      audioBtn.classList.toggle('is-active', audioEnabled);
+      audioBtn.setAttribute('aria-pressed', String(audioEnabled));
+    });
+  }
+
+  if (moreBtn && moreMenu) {
+    moreBtn.addEventListener('click', () => {
+      const willOpen = moreMenu.hidden;
+      closePopovers('more');
+      moreMenu.hidden = !willOpen;
+      moreBtn.classList.toggle('is-active', willOpen);
+      moreBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+  }
+
+  if (curtainBtn && curtainState) {
+    curtainBtn.addEventListener('click', () => {
+      curtainEnabled = !curtainEnabled;
+      curtainState.textContent = curtainEnabled ? (lang === 'zh' ? '开启' : 'On') : (lang === 'zh' ? '关闭' : 'Off');
+      stage.classList.toggle('is-curtain', curtainEnabled);
+    });
+  }
+
+  if (viewOnlyBtn && viewOnlyState) {
+    viewOnlyBtn.addEventListener('click', () => {
+      viewOnlyEnabled = !viewOnlyEnabled;
+      viewOnlyState.textContent = viewOnlyEnabled ? (lang === 'zh' ? '开启' : 'On') : (lang === 'zh' ? '关闭' : 'Off');
+      stage.classList.toggle('is-viewonly', viewOnlyEnabled);
+    });
+  }
+
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', () => {
+      closePopovers(null);
+      runConnectSequence(currentHost);
     });
   }
 
   if (autofillBtn && autofillCard) {
     autofillBtn.addEventListener('click', () => {
       const willOpen = autofillCard.hidden;
+      closePopovers('autofill');
       autofillCard.hidden = !willOpen;
       autofillBtn.classList.toggle('is-active', willOpen);
       autofillBtn.setAttribute('aria-expanded', String(willOpen));

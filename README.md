@@ -1,4 +1,4 @@
-# Pebble Remote Desktop
+# Pebble Desktop
 
 Standalone remote desktop, encrypted credential vault, and zero-clipboard autofill application powered by [`github.com/jarvisluk/pebble-kit`](https://github.com/jarvisluk/pebble-kit).
 

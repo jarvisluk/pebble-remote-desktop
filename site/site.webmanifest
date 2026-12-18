@@ -1,6 +1,6 @@
 {
-  "name": "Pebble Remote Desktop",
-  "short_name": "Pebble RD",
+  "name": "Pebble Desktop",
+  "short_name": "Pebble Desktop",
   "description": "Ultra-low-latency 120Hz hardware-accelerated remote desktop over LAN direct and QUIC P2P mesh with zero-trust biometric pairing and post-quantum Vault autofill.",
   "start_url": "/pebble-remote-desktop/",
   "scope": "/pebble-remote-desktop/",
