@@ -20,6 +20,7 @@ const (
 var (
 	sseConnectedBytes       = []byte(": connected\n\n")
 	sseKeepaliveBytes       = []byte(": keepalive\n\n")
+	sseEmptyJSONBytes       = []byte("{}")
 	sseResyncGapBytes       = ssebroker.EncodeFrame("", "resync_required", []byte(`{"reason":"history_gap"}`))
 	sseResyncSlowBytes      = ssebroker.EncodeFrame("", "resync_required", []byte(`{"reason":"slow_consumer"}`))
 	sseContentTypeHeader    = []string{"text/event-stream"}
@@ -142,39 +143,128 @@ func (s *Server) broadcastRawEventAndDisconnect(eventType string, rawJSON []byte
 	return s.events.publishRawInternal(eventType, rawJSON, true)
 }
 
+// appendJSONStringValue appends a JSON-quoted string value to dst without
+// reflection or map allocations on the SSE bridge hot path.
+func appendJSONStringValue(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '"', '\\':
+			dst = append(dst, '\\', c)
+		case '\n':
+			dst = append(dst, '\\', 'n')
+		case '\r':
+			dst = append(dst, '\\', 'r')
+		case '\t':
+			dst = append(dst, '\\', 't')
+		default:
+			if c < 0x20 {
+				dst = append(dst, ' ')
+			} else {
+				dst = append(dst, c)
+			}
+		}
+	}
+	return append(dst, '"')
+}
+
+func buildDaemonSourceJSON(key, val, sourceEvent string) []byte {
+	var stack [128]byte
+	buf := stack[:0]
+	buf = append(buf, `{"`...)
+	buf = append(buf, key...)
+	buf = append(buf, `":"`...)
+	buf = append(buf, val...)
+	buf = append(buf, `","sourceEvent":`...)
+	buf = appendJSONStringValue(buf, sourceEvent)
+	buf = append(buf, '}')
+	return buf
+}
+
+// asciiLowerTrim trims ASCII whitespace and lowercases s without allocating
+// when s is already trimmed lowercase ASCII (the common daemon SSE case).
+func asciiLowerTrim(s string) string {
+	s = strings.TrimSpace(s)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 // handleDaemonSSEEvent bridges upstream Pebble host-daemon SSE events from
 // pebble-kit/sseclient into PRD's ssebroker so connected Web/native clients
-// receive 0ms state updates with already-invalidated daemon HTTP caches.
+// receive sub-millisecond state updates with already-invalidated daemon HTTP caches.
 func (s *Server) handleDaemonSSEEvent(event, _ string, data []byte) {
 	if s == nil || s.events == nil {
 		return
 	}
 	ev := strings.TrimSpace(event)
-	lower := strings.ToLower(ev)
+	if ev == "" {
+		return
+	}
+	lower := asciiLowerTrim(ev)
 	payload := data
 	if len(payload) == 0 {
-		payload = []byte(`{}`)
+		payload = sseEmptyJSONBytes
 	}
 
 	switch lower {
-	case "peers_updated", "vault_changed", "pairing_request", "pairing_request_resolved", "settings_changed", "resync_required":
+	case "peers_updated", "vault_changed", "pairing_request", "pairing_request_resolved",
+		"settings_changed", "resync_required", "desktop", "desktop_target", "takeover":
 		s.broadcastRawEvent(lower, payload)
+	case "nodes_changed":
+		s.broadcastRawEvent("peers_updated", payload)
+	case "ready":
+		s.broadcastRawEvent("daemon_ready", payload)
 	default:
 		switch {
 		case strings.Contains(lower, "vault") || strings.Contains(lower, "autofill"):
-			s.broadcastEvent("vault_changed", map[string]any{"action": "daemon_sse", "sourceEvent": ev})
-		case strings.Contains(lower, "peer") || strings.Contains(lower, "cluster") || strings.Contains(lower, "mesh") ||
-			strings.Contains(lower, "host") || strings.Contains(lower, "pair") || strings.Contains(lower, "status") ||
-			strings.Contains(lower, "device") || strings.Contains(lower, "permission"):
-			s.broadcastEvent("peers_updated", map[string]any{"reason": "daemon_sse", "sourceEvent": ev})
+			s.broadcastRawEvent("vault_changed", buildDaemonSourceJSON("action", "daemon_sse", ev))
+		case strings.Contains(lower, "node") || strings.Contains(lower, "peer") || strings.Contains(lower, "cluster") ||
+			strings.Contains(lower, "mesh") || strings.Contains(lower, "host") || strings.Contains(lower, "pair") ||
+			strings.Contains(lower, "status") || strings.Contains(lower, "device") || strings.Contains(lower, "permission"):
+			s.broadcastRawEvent("peers_updated", buildDaemonSourceJSON("reason", "daemon_sse", ev))
 		case strings.Contains(lower, "setting"):
-			s.broadcastEvent("settings_changed", map[string]any{"reason": "daemon_sse", "sourceEvent": ev})
+			s.broadcastRawEvent("settings_changed", buildDaemonSourceJSON("reason", "daemon_sse", ev))
+		default:
+			// Forward any other upstream daemon event verbatim so live :3789
+			// events are never silently dropped by :7890.
+			s.broadcastRawEvent(lower, payload)
+		}
+	}
+}
+
+func resolveSSEFlusher(w http.ResponseWriter) (func(), bool) {
+	if flusher, ok := w.(http.Flusher); ok {
+		return flusher.Flush, true
+	}
+	cur := w
+	for {
+		u, ok := cur.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil, false
+		}
+		cur = u.Unwrap()
+		if cur == nil {
+			return nil, false
+		}
+		if flusher, ok := cur.(http.Flusher); ok {
+			rc := http.NewResponseController(w)
+			return func() {
+				if rc.Flush() != nil {
+					flusher.Flush()
+				}
+			}, true
 		}
 	}
 }
 
 func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
+	flush, ok := resolveSSEFlusher(w)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
@@ -217,7 +307,7 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 			lastSeq = f.Seq
 		}
 	}
-	flusher.Flush()
+	flush()
 
 	interval := s.sseHeartbeatInterval
 	if interval <= 0 {
@@ -272,7 +362,7 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 				if _, err := w.Write(sseResyncSlowBytes); err != nil {
 					return
 				}
-				flusher.Flush()
+				flush()
 			}
 		case frame := <-eventsCh:
 			if sub.ConsumeResync() {
@@ -290,7 +380,7 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 				if _, err := w.Write(sseResyncSlowBytes); err != nil {
 					return
 				}
-				flusher.Flush()
+				flush()
 				continue
 			}
 
@@ -326,7 +416,7 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if wrote {
-				flusher.Flush()
+				flush()
 			}
 			if shouldDisconnect {
 				return
@@ -335,7 +425,7 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 			if _, err := w.Write(sseKeepaliveBytes); err != nil {
 				return
 			}
-			flusher.Flush()
+			flush()
 		}
 	}
 }
