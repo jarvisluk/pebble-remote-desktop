@@ -64,7 +64,7 @@ func TestR20E2E_ConcurrentGridPollersActiveVideoStream(t *testing.T) {
 	var beforeCaptures atomic.Int32
 	beforeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		beforeCaptures.Add(1)
-		time.Sleep(captureLatency)
+		time.Sleep(captureLatency) // sleep:allow simulate upstream capture latency
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("Content-Length", strconv.Itoa(len(macMiniJPEG)))
 		_, _ = w.Write(macMiniJPEG)
@@ -118,7 +118,7 @@ func TestR20E2E_ConcurrentGridPollersActiveVideoStream(t *testing.T) {
 			return
 		}
 		target := r.URL.Query().Get("target")
-		time.Sleep(captureLatency)
+		time.Sleep(captureLatency) // sleep:allow simulate upstream capture latency
 		w.Header().Set("Content-Type", "image/jpeg")
 		switch target {
 		case "host:mac-mini":
@@ -319,7 +319,7 @@ func TestR20E2E_RemotePeerRawJPEGvsBase64JSONAndSWR(t *testing.T) {
 	var beforeUpstreamHits atomic.Int32
 	jsonUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		beforeUpstreamHits.Add(1)
-		time.Sleep(peerRTT)
+		time.Sleep(peerRTT) // sleep:allow simulate upstream peer RTT
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"jpegBase64": base64.StdEncoding.EncodeToString(frameV1),
@@ -366,7 +366,7 @@ func TestR20E2E_RemotePeerRawJPEGvsBase64JSONAndSWR(t *testing.T) {
 			sawRawParam.Store(true)
 		}
 		afterUpstreamHits.Add(1)
-		time.Sleep(peerRTT)
+		time.Sleep(peerRTT) // sleep:allow simulate upstream peer RTT
 		if upstreamFail.Load() {
 			http.Error(w, "upstream peer timeout", http.StatusGatewayTimeout)
 			return
@@ -455,7 +455,7 @@ func TestR20E2E_RemotePeerRawJPEGvsBase64JSONAndSWR(t *testing.T) {
 			sawV2 = true
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) // sleep:allow bounded polling interval within 500ms deadline
 	}
 	if !sawV2 {
 		t.Fatalf("expected SWR background refresh to populate frameV2 (upstreamHits=%d)", afterUpstreamHits.Load())
