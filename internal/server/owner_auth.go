@@ -39,10 +39,7 @@ func (s *Server) verifyHostOwnerAuth(ctx context.Context, reason string) error {
 func (s *Server) requireHostOwnerAuth(w http.ResponseWriter, r *http.Request, reason string) bool {
 	ctx := pairing.WithOwnerPINFromRequest(r.Context(), r)
 	if err := s.verifyHostOwnerAuth(ctx, reason); err != nil {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": err.Error(),
-			"code":  pairing.OwnerAuthErrorCode(err),
-		})
+		writeCodeError(w, http.StatusForbidden, pairing.OwnerAuthErrorCode(err), err.Error())
 		return false
 	}
 	return true

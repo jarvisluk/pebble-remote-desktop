@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"runtime"
 	"sync"
@@ -56,8 +57,8 @@ func (s *Server) fetchVaultStatusSummary(ctx context.Context) any {
 		}
 	}
 	if s.vault != nil {
-		if st, err := s.vault.Status(); err == nil {
-			return st
+		if snap, err := s.loadVaultStatusCached(); err == nil && snap != nil {
+			return snap.status
 		}
 	}
 	return map[string]any{
@@ -66,18 +67,22 @@ func (s *Server) fetchVaultStatusSummary(ctx context.Context) any {
 	}
 }
 
+func (s *Server) localVaultItemCount() int {
+	if s.vault != nil {
+		if snap, err := s.loadVaultStatusCached(); err == nil && snap != nil {
+			return snap.status.TotalItems
+		}
+	}
+	return 0
+}
+
 func (s *Server) countVaultItems(ctx context.Context) int {
 	if s.pebbleClient != nil {
 		if count, ok := s.pebbleClient.FetchVaultItemCount(ctx); ok {
 			return count
 		}
 	}
-	if s.vault != nil {
-		if st, err := s.vault.Status(); err == nil {
-			return st.TotalItems
-		}
-	}
-	return 0
+	return s.localVaultItemCount()
 }
 
 type bootstrapResponsePayload struct {
@@ -210,10 +215,8 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 			pebbleReachable = pingVal
 			if vaultValid {
 				vaultItemCount = vaultCount
-			} else if s.vault != nil {
-				if st, err := s.vault.Status(); err == nil {
-					vaultItemCount = st.TotalItems
-				}
+			} else {
+				vaultItemCount = s.localVaultItemCount()
 			}
 		} else if pingHit {
 			pebbleReachable = pingVal
@@ -221,10 +224,8 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		} else if vaultHit {
 			if vaultValid {
 				vaultItemCount = vaultCount
-			} else if s.vault != nil {
-				if st, err := s.vault.Status(); err == nil {
-					vaultItemCount = st.TotalItems
-				}
+			} else {
+				vaultItemCount = s.localVaultItemCount()
 			}
 			pebbleReachable = s.pebbleClient.Ping(ctx)
 		} else {
@@ -244,15 +245,42 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		vaultItemCount = s.countVaultItems(ctx)
 	}
 
+	auditEventCount := 0
+	if s.audit != nil {
+		auditEventCount = s.audit.Len()
+	}
+
 	now := s.meshPairing.now()
+	nowNano := now.UnixNano()
+	peersVer := s.meshPairing.peersVersion.Load()
+	invitesVer := s.meshPairing.invitesVersion.Load()
+
+	if snap := s.diagnosticsCache.Load(); snap != nil &&
+		snap.uptimeSec == uptime &&
+		snap.peersVersion == peersVer &&
+		snap.invitesVersion == invitesVer &&
+		snap.vaultItemCount == vaultItemCount &&
+		snap.auditEventCount == auditEventCount &&
+		snap.pebbleLinked == pebbleLinked &&
+		snap.pebbleReachable == pebbleReachable &&
+		nowNano < snap.inviteNextExp &&
+		nowNano < snap.expiresAt {
+		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
+		return
+	}
+
 	s.meshPairing.mu.RLock()
 	pairedPeerCount := len(s.meshPairing.peers)
 	activeInviteCount := len(s.meshPairing.invites)
+	nextInviteExp := int64(math.MaxInt64)
 	needsPrune := false
 	for _, inv := range s.meshPairing.invites {
 		if !now.Before(inv.expiresAtTime) || inv.UsedCount >= inv.MaxUses {
 			needsPrune = true
 			break
+		}
+		if exp := inv.expiresAtTime.UnixNano(); exp < nextInviteExp {
+			nextInviteExp = exp
 		}
 	}
 	s.meshPairing.mu.RUnlock()
@@ -261,15 +289,18 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		s.meshPairing.pruneInvitesLocked(now)
 		pairedPeerCount = len(s.meshPairing.peers)
 		activeInviteCount = len(s.meshPairing.invites)
+		nextInviteExp = math.MaxInt64
+		for _, inv := range s.meshPairing.invites {
+			if exp := inv.expiresAtTime.UnixNano(); exp < nextInviteExp {
+				nextInviteExp = exp
+			}
+		}
+		peersVer = s.meshPairing.peersVersion.Load()
+		invitesVer = s.meshPairing.invitesVersion.Load()
 		s.meshPairing.mu.Unlock()
 	}
 
-	auditEventCount := 0
-	if s.audit != nil {
-		auditEventCount = s.audit.Len()
-	}
-
-	writeJSON(w, http.StatusOK, DiagnosticsResponse{
+	resp := DiagnosticsResponse{
 		App:                   AppName,
 		Version:               s.version,
 		Hostname:              s.hostname,
@@ -282,5 +313,24 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		ActiveInviteCount:     activeInviteCount,
 		VaultItemCount:        vaultItemCount,
 		AuditEventCount:       auditEventCount,
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	encoded = append(encoded, '\n')
+	s.diagnosticsCache.Store(&cachedDiagnosticsPayload{
+		jsonBytes:       encoded,
+		uptimeSec:       uptime,
+		peersVersion:    peersVer,
+		invitesVersion:  invitesVer,
+		inviteNextExp:   nextInviteExp,
+		vaultItemCount:  vaultItemCount,
+		auditEventCount: auditEventCount,
+		pebbleLinked:    pebbleLinked,
+		pebbleReachable: pebbleReachable,
+		expiresAt:       now.Add(vaultCacheTTL).UnixNano(),
 	})
+	writePreEncodedJSON(w, http.StatusOK, encoded)
 }

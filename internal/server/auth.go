@@ -58,12 +58,22 @@ func authPrincipalFromContext(ctx context.Context) (authPrincipal, bool) {
 	return p, ok
 }
 
+var hostOnlyJSON = []byte("{\"code\":\"host_only\",\"error\":\"host session required\"}\n")
+
 func isHostRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
 	p, ok := authPrincipalFromContext(r.Context())
 	return ok && p.IsHost
+}
+
+func requireHostSession(w http.ResponseWriter, r *http.Request) bool {
+	if !isHostRequest(r) {
+		writePreEncodedJSON(w, http.StatusForbidden, hostOnlyJSON)
+		return false
+	}
+	return true
 }
 
 func requestPeerID(r *http.Request) string {
@@ -91,37 +101,8 @@ func writeLocalSessionTokenFile(dataDir, token string) error {
 	if dataDir == "" || token == "" {
 		return nil
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dataDir, ".local-session.token.*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.WriteString(token + "\n"); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
 	dst := filepath.Join(dataDir, localSessionTokenFileName)
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return writeFileAtomic(dst, ".local-session.token.*", []byte(token+"\n"), false)
 }
 
 func removeLocalSessionTokenFile(dataDir, expectedToken string) {

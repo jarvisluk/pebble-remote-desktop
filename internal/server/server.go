@@ -41,6 +41,7 @@ const (
 	bootstrapCacheTTL               = 1 * time.Second
 	peersRespCacheTTL               = 1 * time.Second
 	meshProfilesCacheTTL            = 2 * time.Second
+	vaultCacheTTL                   = 1 * time.Second
 	frameFreshTTL                   = 100 * time.Millisecond
 	frameStaleTTL                   = 500 * time.Millisecond
 	activeStreamFrameMaxAge         = 5 * time.Minute
@@ -172,6 +173,51 @@ type cachedPeersRespPayload struct {
 	pebbleLinked bool
 }
 
+type cachedInvitesRespPayload struct {
+	jsonBytes      []byte
+	contentLength  []string
+	expiresAt      int64
+	invitesVersion uint64
+	peersVersion   uint64
+	lanIPsFnPtr    uintptr
+	hostPort       string
+	pebbleLinked   bool
+}
+
+type cachedPendingJoinsRespPayload struct {
+	jsonBytes           []byte
+	nextExpiryNano      int64
+	pendingJoinsVersion uint64
+}
+
+type cachedVaultItems struct {
+	items           []vault.ItemSummary
+	jsonBytes       []byte
+	contentLength   []string
+	expiresAt       int64
+	descriptorsOnce sync.Once
+	descriptors     []autofill.CredentialDescriptor
+}
+
+type cachedVaultStatus struct {
+	status    vault.VaultStatus
+	jsonBytes []byte
+	expiresAt int64
+}
+
+type cachedDiagnosticsPayload struct {
+	jsonBytes       []byte
+	uptimeSec       int64
+	peersVersion    uint64
+	invitesVersion  uint64
+	inviteNextExp   int64
+	vaultItemCount  int
+	auditEventCount int
+	pebbleLinked    bool
+	pebbleReachable bool
+	expiresAt       int64
+}
+
 type frameCacheKey struct {
 	target     string
 	windowID   string
@@ -245,15 +291,15 @@ type DisplayInfo struct {
 
 // Config configures the pebble-remote-desktop HTTP/WebSocket server.
 type Config struct {
-	Version    string
-	NodeID     string
-	Hostname   string
-	DataDir    string
-	ListenAddr string
-	Desktop    *desktop.Engine
-	Vault      *vault.Service
-	Autofill   *autofill.Engine
-	Prober     autofill.ContextProber
+	Version      string
+	NodeID       string
+	Hostname     string
+	DataDir      string
+	ListenAddr   string
+	Desktop      *desktop.Engine
+	Vault        *vault.Service
+	Autofill     *autofill.Engine
+	Prober       autofill.ContextProber
 	Audit        *bridge.RingAuditSink
 	PebbleClient *bridge.PebbleDaemonClient
 	UI           fs.FS
@@ -267,52 +313,52 @@ type Config struct {
 
 // Server serves the pebble-remote-desktop REST API, desktop WebSocket stream, and embedded UI.
 type Server struct {
-	version              string
-	nodeID               string
-	hostname             string
-	dataDir              string
-	listenAddr           string
-	listenPortSource     string
-	listenPort           string
+	version                string
+	nodeID                 string
+	hostname               string
+	dataDir                string
+	listenAddr             string
+	listenPortSource       string
+	listenPort             string
 	startedAt              time.Time
 	localSessionToken      string
 	localSessionTokenBytes []byte
 	hostPIN                string
-	ownerAuthFn          OwnerAuthFunc
-	peerSessions         *peerSessionTracker
-	desktop              *desktop.Engine
-	desktopV2            *v2.Handler
-	vault                *vault.Service
-	autofill             *autofill.Engine
-	prober               autofill.ContextProber
-	audit                *bridge.RingAuditSink
-	pebbleClient         *bridge.PebbleDaemonClient
-	uiFS                 fs.FS
-	meshPairing          *meshPairingStore
-	meshProfileMu        sync.RWMutex
-	defaultMeshIDVal     string
-	activeMeshID         string
-	activeMeshName       string
-	meshProfileStoreOnce sync.Once
-	meshProfileStore     *mesh.ProfileStore
-	settings             *settingsStore
-	events               *eventBroker
-	diagLogs             *diaglog.Store
-	diagLogsOnce         sync.Once
-	fallbackDiagLogs     *diaglog.Store
-	diagLogsHTTPOnce     sync.Once
-	diagLogsHTTP         *diaglog.HTTPHandler
-	speedtestOnce        sync.Once
-	speedtestHandler     *diaglog.SpeedtestHandler
-	slowAPIThreshold     time.Duration
-	sseHeartbeatInterval time.Duration
-	permissionsFn        func(ctx context.Context) PermissionsSummary
-	listPermissionsFn    func(ctx context.Context) (*desktop.PermissionsResponse, error)
-	requestPermissionFn  func(ctx context.Context, opts desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error)
-	displaysFn           func(ctx context.Context) []DisplayInfo
-	frameFn              func(ctx context.Context, windowID string, maxWidth, quality int) (string, error)
-	sendInputFn          func(ctx context.Context, ev desktop.UnifiedInput) error
-	mux                  *http.ServeMux
+	ownerAuthFn            OwnerAuthFunc
+	peerSessions           *peerSessionTracker
+	desktop                *desktop.Engine
+	desktopV2              *v2.Handler
+	vault                  *vault.Service
+	autofill               *autofill.Engine
+	prober                 autofill.ContextProber
+	audit                  *bridge.RingAuditSink
+	pebbleClient           *bridge.PebbleDaemonClient
+	uiFS                   fs.FS
+	meshPairing            *meshPairingStore
+	meshProfileMu          sync.RWMutex
+	defaultMeshIDVal       string
+	activeMeshID           string
+	activeMeshName         string
+	meshProfileStoreOnce   sync.Once
+	meshProfileStore       *mesh.ProfileStore
+	settings               *settingsStore
+	events                 *eventBroker
+	diagLogs               *diaglog.Store
+	diagLogsOnce           sync.Once
+	fallbackDiagLogs       *diaglog.Store
+	diagLogsHTTPOnce       sync.Once
+	diagLogsHTTP           *diaglog.HTTPHandler
+	speedtestOnce          sync.Once
+	speedtestHandler       *diaglog.SpeedtestHandler
+	slowAPIThreshold       time.Duration
+	sseHeartbeatInterval   time.Duration
+	permissionsFn          func(ctx context.Context) PermissionsSummary
+	listPermissionsFn      func(ctx context.Context) (*desktop.PermissionsResponse, error)
+	requestPermissionFn    func(ctx context.Context, opts desktop.PermissionRequestOptions) (*desktop.PermissionRequestResult, error)
+	displaysFn             func(ctx context.Context) []DisplayInfo
+	frameFn                func(ctx context.Context, windowID string, maxWidth, quality int) (string, error)
+	sendInputFn            func(ctx context.Context, ev desktop.UnifiedInput) error
+	mux                    *http.ServeMux
 
 	localPermsCache  atomic.Pointer[cachedLocalPerms]
 	localPermsFlight flightGroup[*cachedLocalPerms]
@@ -332,6 +378,17 @@ type Server struct {
 
 	peersRespCache  atomic.Pointer[cachedPeersRespPayload]
 	peersRespFlight flightGroup[[]byte]
+
+	invitesRespCache      atomic.Pointer[cachedInvitesRespPayload]
+	pendingJoinsRespCache atomic.Pointer[cachedPendingJoinsRespPayload]
+
+	vaultItemsCache  atomic.Pointer[cachedVaultItems]
+	vaultItemsFlight flightGroup[*cachedVaultItems]
+
+	vaultStatusCache  atomic.Pointer[cachedVaultStatus]
+	vaultStatusFlight flightGroup[*cachedVaultStatus]
+
+	diagnosticsCache atomic.Pointer[cachedDiagnosticsPayload]
 
 	healthJSON []byte
 
@@ -405,29 +462,29 @@ func New(cfg Config) *Server {
 		startedAt:              time.Now().UTC(),
 		localSessionToken:      localToken,
 		localSessionTokenBytes: []byte(localToken),
-		hostPIN:              strings.TrimSpace(cfg.HostPIN),
-		ownerAuthFn:          cfg.OwnerAuthFn,
-		peerSessions:         newPeerSessionTracker(),
-		desktop:              cfg.Desktop,
-		vault:                cfg.Vault,
-		autofill:             cfg.Autofill,
-		prober:               cfg.Prober,
-		audit:                cfg.Audit,
-		pebbleClient:         cfg.PebbleClient,
-		uiFS:                 cfg.UI,
-		meshPairing:          newMeshPairingStore(cfg.DataDir),
-		defaultMeshIDVal:     computeDefaultMeshID(nodeID, hostname),
-		settings:             newSettingsStore(cfg.DataDir),
-		events:               newEventBroker(),
-		diagLogs:             diaglog.NewStore(diagPath, diaglog.DefaultCapacity),
-		slowAPIThreshold:     defaultSlowHTTPAPIThreshold,
-		sseHeartbeatInterval: defaultSSEHeartbeatInterval,
-		permissionsFn:        cfg.PermissionsFn,
-		displaysFn:           cfg.DisplaysFn,
-		mux:                  http.NewServeMux(),
-		healthJSON:           healthJSON,
-		closeCtx:             closeCtx,
-		closeCancel:          closeCancel,
+		hostPIN:                strings.TrimSpace(cfg.HostPIN),
+		ownerAuthFn:            cfg.OwnerAuthFn,
+		peerSessions:           newPeerSessionTracker(),
+		desktop:                cfg.Desktop,
+		vault:                  cfg.Vault,
+		autofill:               cfg.Autofill,
+		prober:                 cfg.Prober,
+		audit:                  cfg.Audit,
+		pebbleClient:           cfg.PebbleClient,
+		uiFS:                   cfg.UI,
+		meshPairing:            newMeshPairingStore(cfg.DataDir),
+		defaultMeshIDVal:       computeDefaultMeshID(nodeID, hostname),
+		settings:               newSettingsStore(cfg.DataDir),
+		events:                 newEventBroker(),
+		diagLogs:               diaglog.NewStore(diagPath, diaglog.DefaultCapacity),
+		slowAPIThreshold:       defaultSlowHTTPAPIThreshold,
+		sseHeartbeatInterval:   defaultSSEHeartbeatInterval,
+		permissionsFn:          cfg.PermissionsFn,
+		displaysFn:             cfg.DisplaysFn,
+		mux:                    http.NewServeMux(),
+		healthJSON:             healthJSON,
+		closeCtx:               closeCtx,
+		closeCancel:            closeCancel,
 	}
 	v2Opts := v2.Options{
 		Engine:          s.desktop,
@@ -1143,9 +1200,13 @@ func contentLengthHeader(n int) []string {
 }
 
 func writePreEncodedJSON(w http.ResponseWriter, status int, raw []byte) {
+	writePreEncodedJSONWithLength(w, status, raw, contentLengthHeader(len(raw)))
+}
+
+func writePreEncodedJSONWithLength(w http.ResponseWriter, status int, raw []byte, clHeader []string) {
 	h := w.Header()
 	h["Content-Type"] = jsonContentTypeHeader
-	h["Content-Length"] = contentLengthHeader(len(raw))
+	h["Content-Length"] = clHeader
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }
@@ -1177,6 +1238,55 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 type errorResponse struct {
 	Error string `json:"error"`
+}
+
+type codeErrorResponse struct {
+	Error string `json:"error"`
+	Code  string `json:"code"`
+}
+
+func writeCodeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, codeErrorResponse{Error: msg, Code: code})
+}
+
+func writeFileAtomic(path, tmpPattern string, data []byte, syncFile bool) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, tmpPattern)
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if syncFile {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 var errorBufPool = sync.Pool{

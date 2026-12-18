@@ -119,6 +119,7 @@ func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshPro
 	if err != nil {
 		return MeshProfileSwitchResult{}, err
 	}
+	s.invalidateVaultCaches()
 	if strings.TrimSpace(s.dataDir) != "" && s.events != nil && s.events.subCount.Load() > 0 {
 		s.broadcastEvent("peers_updated", map[string]any{
 			"reason":   "mesh_profile_switched",
@@ -144,11 +145,7 @@ func (s *Server) handleMeshProfilesList(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleMeshProfileSwitch(w http.ResponseWriter, r *http.Request) {
-	if !isHostRequest(r) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "host session required",
-			"code":  "host_only",
-		})
+	if !requireHostSession(w, r) {
 		return
 	}
 	meshID := strings.TrimSpace(r.PathValue("meshId"))

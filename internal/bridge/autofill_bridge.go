@@ -30,12 +30,11 @@ var _ autofill.ContextProber = (*DesktopContextProber)(nil)
 
 // NewDesktopContextProber constructs a live DesktopContextProber for the given node ID.
 func NewDesktopContextProber(nodeID string) *DesktopContextProber {
-	if strings.TrimSpace(nodeID) == "" {
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
 		nodeID = "local"
 	}
-	return &DesktopContextProber{
-		NodeID: strings.TrimSpace(nodeID),
-	}
+	return &DesktopContextProber{NodeID: nodeID}
 }
 
 // ProbeFocus inspects the active app, focused window, and AX refs to build a FocusContext.
