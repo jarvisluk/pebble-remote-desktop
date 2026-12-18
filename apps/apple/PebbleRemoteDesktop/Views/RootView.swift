@@ -42,6 +42,7 @@ struct RootView: View {
     @State private var showPairQRSheet = false
     @State private var resolvingJoinRequestID: String? = nil
     @State private var joinApprovalError: String? = nil
+    @State private var joinRequestRemainingSeconds: Int = 90
 
     private var hasExplicitTabLaunchArg: Bool {
         let args = ProcessInfo.processInfo.arguments
@@ -238,6 +239,15 @@ struct RootView: View {
                     .font(.title.weight(.bold).monospaced())
                     .tracking(4)
                     .foregroundStyle(PebbleTheme.textPrimary)
+                if joinRequestRemainingSeconds > 0 {
+                    let timeText = joinRequestRemainingSeconds >= 60
+                        ? String(format: "%d:%02d", joinRequestRemainingSeconds / 60, joinRequestRemainingSeconds % 60)
+                        : "\(joinRequestRemainingSeconds)s"
+                    Text("Expires in \(timeText)")
+                        .font(AppFont.font(.caption, weight: joinRequestRemainingSeconds <= 15 ? .semibold : .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(joinRequestRemainingSeconds <= 15 ? PebbleTheme.danger : PebbleTheme.textMuted)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
@@ -291,6 +301,23 @@ struct RootView: View {
         .padding(24)
         .frame(minWidth: 340, maxWidth: 400)
         .background(PebbleTheme.bgPrimary)
+        .task(id: "\(req.id)|\(req.expiresAt)") {
+            joinApprovalError = nil
+            let deadline = PebbleMeshDateParser.parse(req.expiresAt)
+                ?? PebbleMeshDateParser.parse(req.createdAt)?.addingTimeInterval(90)
+                ?? Date().addingTimeInterval(90)
+            while !Task.isCancelled {
+                let rem = Int(ceil(deadline.timeIntervalSinceNow))
+                joinRequestRemainingSeconds = max(0, rem)
+                if rem <= 0 {
+                    if resolvingJoinRequestID == nil {
+                        client.expireHostJoinRequest(req.id)
+                        break
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
     }
 
     // MARK: - Compact TabView (iPhone / Compact Width)

@@ -1519,17 +1519,50 @@ final class RemoteClient: ObservableObject {
         var requestId: String?
     }
 
+    private func isStaleJoinRequestError(_ error: Error) -> Bool {
+        if case let RemoteClientError.serverError(statusCode, message) = error {
+            if statusCode == 404 || statusCode == 409 {
+                return true
+            }
+            let lower = message.lowercased()
+            if lower.contains("join request not found") || lower.contains("no longer pending") || lower.contains("join request already") {
+                return true
+            }
+        }
+        return false
+    }
+
+    func expireHostJoinRequest(_ requestID: String) {
+        pendingHostJoinRequests.removeAll { $0.id == requestID }
+    }
+
     func approveHostJoinRequest(_ requestID: String) async throws {
         let escaped = requestID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestID
-        let _: JoinRequestActionResponse = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/approve")
-        pendingHostJoinRequests.removeAll { $0.id == requestID }
-        await refreshMeshPeers()
+        do {
+            let _: JoinRequestActionResponse = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/approve")
+            pendingHostJoinRequests.removeAll { $0.id == requestID }
+            await refreshMeshPeers()
+        } catch {
+            if isStaleJoinRequestError(error) {
+                pendingHostJoinRequests.removeAll { $0.id == requestID }
+                return
+            }
+            throw error
+        }
     }
 
     func rejectHostJoinRequest(_ requestID: String) async throws {
         let escaped = requestID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestID
-        let _: JoinRequestActionResponse = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/reject")
-        pendingHostJoinRequests.removeAll { $0.id == requestID }
+        do {
+            let _: JoinRequestActionResponse = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/reject")
+            pendingHostJoinRequests.removeAll { $0.id == requestID }
+        } catch {
+            if isStaleJoinRequestError(error) {
+                pendingHostJoinRequests.removeAll { $0.id == requestID }
+                return
+            }
+            throw error
+        }
     }
 
     private func pollJoinRequestApproval(
