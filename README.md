@@ -1,6 +1,28 @@
+<div align="center">
+
 # Pebble Desktop
 
-Standalone remote desktop, encrypted credential vault, and zero-clipboard autofill application powered by [`github.com/jarvisluk/pebble-kit`](https://github.com/jarvisluk/pebble-kit).
+**Ultra-low-latency 120Hz hardware-accelerated remote desktop, self-hosted P2P mesh, and post-quantum Vault.**
+
+[![Website](https://img.shields.io/badge/Website-Pebble%20Desktop-5A8EC8?style=flat-square)](https://jarvisluk.github.io/pebble-remote-desktop/)
+[![Release](https://img.shields.io/github/v/release/jarvisluk/pebble-remote-desktop?style=flat-square&color=16a34a)](https://github.com/jarvisluk/pebble-remote-desktop/releases)
+[![TestFlight](https://img.shields.io/badge/iOS%20%26%20iPadOS-TestFlight-0A84FF?style=flat-square&logo=apple&logoColor=white)](https://testflight.apple.com/join/j6FUgSM9)
+[![License: MIT](https://img.shields.io/badge/License-MIT-6a55c9?style=flat-square)](LICENSE)
+
+**English** · [简体中文](README.zh-CN.md) · [Official Website](https://jarvisluk.github.io/pebble-remote-desktop/) · [iOS TestFlight](https://testflight.apple.com/join/j6FUgSM9) · [Releases](https://github.com/jarvisluk/pebble-remote-desktop/releases)
+
+</div>
+
+**Pebble Desktop** is an open-source, self-hosted, cross-platform remote desktop and encrypted credential vault built on [`github.com/jarvisluk/pebble-kit`](https://github.com/jarvisluk/pebble-kit). Stream 4K 120Hz HEVC video over LAN direct or a pure-Go QUIC P2P mesh—with zero external VPN daemons, zero OS TUN drivers, Touch ID / Face ID zero-trust pairing, and zero-clipboard TOTP autofill across **macOS, iOS, iPadOS, Android, Windows, Linux, and Web**.
+
+## Highlights
+
+- **120Hz Hardware-Accelerated Streaming** — Zero-copy ScreenCaptureKit / NVENC encoding over QUIC RFC 9221 Datagrams with native VideoToolbox, MediaCodec, and WebCodecs hardware decoding.
+- **Self-Hosted Pure-Go P2P Mesh** — Sub-2ms LAN mDNS direct discovery plus 5-stage Happy Eyeballs racing across WAN QUIC/UDP, Tailcat, TCP/TLS 443 + Yamux, WSS + Yamux, and HTTP/2 & L7 fallback—no third-party VPN or port forwarding.
+- **Zero-Trust Biometric Pairing** — Short-lived QR enrollment and 6-digit SAS verification attested by Touch ID / Face ID and pinned via Ed25519 + post-quantum mTLS 1.3.
+- **Post-Quantum Vault & Zero-Clipboard Autofill** — Per-item HKDF-SHA512 + XChaCha20-Poly1305 encryption synced via X25519 + ML-KEM-1024, RFC 6238 TOTP, and focus-verified native HID keystroke injection that never touches the OS clipboard.
+- **Native Cross-Platform Clients** — Single-source SwiftUI for macOS, iOS, and iPadOS ([TestFlight](https://testflight.apple.com/join/j6FUgSM9)), Jetpack Compose Material 3 for Android, and Wails v3 + React 19 + WebCodecs for Windows, Linux, and Web.
+- **Standalone or Bridged with Pebble** — Run standalone or pass `--link-pebble` to bridge seamlessly with [Pebble (Pebble-Bot)](https://jarvisluk.github.io/Pebble-Bot/).
 
 ## Architecture
 
@@ -15,7 +37,8 @@ Standalone remote desktop, encrypted credential vault, and zero-clipboard autofi
 
 - `internal/bridge/` — Adapters connecting `pebble-kit/desktop`, `pebble-kit/vault`, and `pebble-kit/autofill` (`DesktopContextProber`, `DesktopKeystrokeInjector`, `VaultSecretProvider`, `RingAuditSink`, `FileVaultStore`).
 - `internal/server/` — Go 1.22+ `http.ServeMux` REST API, `github.com/coder/websocket` desktop streaming + HID endpoint, localhost CORS middleware, and embedded UI hosting.
-- `ui/` — Embedded static web frontend (`ui.Assets`).
+- `apps/` — Native Apple (macOS/iOS/iPadOS SwiftUI) and Android (Kotlin/Jetpack Compose) clients.
+- `web/` & `ui/` — React 19 + WebCodecs web client and embedded static assets (`ui.Assets`).
 - `cmd/pebble-remote-desktop/` — Standalone CLI and daemon entrypoint.
 
 ## Quick Start
@@ -30,7 +53,7 @@ make build
 # Run the local server and open the web UI
 ./dist/pebble-remote-desktop --addr 127.0.0.1:7890 --open
 
-# Package a clickable macOS app bundle (dist/Pebble Remote Desktop.app)
+# Package a clickable macOS app bundle (dist/PebbleRemoteDesktop.app)
 make app
 ```
 
@@ -59,3 +82,7 @@ make app
 - `POST /api/autofill/challenge` — Issue a single-use, TTL-bounded fill challenge.
 - `POST /api/autofill/execute` — Execute zero-clipboard autofill after explicit confirmation.
 - `GET /api/autofill/audit` — Recent autofill audit events.
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

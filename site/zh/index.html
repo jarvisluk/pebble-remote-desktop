@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pebble Desktop — 120Hz 硬件加速远程桌面与后量子密码库</title>
-<meta name="description" content="超低延迟 120Hz 硬件加速远程桌面，支持局域网直连与纯 Go QUIC P2P 网格、Touch ID / Face ID 零信任配对、后量子加密密码库与零剪贴板 TOTP 自动填充，覆盖 macOS、iOS、Android 与 Web。">
+<title>Pebble Desktop — 120Hz 自托管低延迟远程桌面与后量子密码库</title>
+<meta name="description" content="超低延迟 120Hz HEVC 硬件加速自托管远程桌面，支持局域网直连与纯 Go QUIC P2P 网格、Touch ID / Face ID 零信任配对、后量子加密密码库与零剪贴板 TOTP 自动填充，覆盖 macOS、iOS、Android、Windows、Linux 与 Web。">
+<meta name="author" content="Jarvis Luk">
+<meta name="keywords" content="Pebble Desktop, 远程桌面, 120Hz远程桌面, 自托管远程桌面, QUIC P2P网格, HEVC硬件串流, 低延迟远程控制, Parsec替代, macOS远程桌面, iOS远程桌面, 后量子密码库, 零剪贴板自动填充">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
@@ -17,17 +19,111 @@
 <meta property="og:site_name" content="Pebble Desktop">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:locale:alternate" content="en_US">
-<meta property="og:title" content="Pebble Desktop — 120Hz 硬件加速远程桌面">
-<meta property="og:description" content="局域网直连 + QUIC P2P 网格的 120Hz 硬件加速远程桌面，内置 Touch ID / Face ID 零信任配对与后量子零剪贴板自动填充。">
+<meta property="og:title" content="Pebble Desktop — 120Hz 自托管低延迟远程桌面与后量子密码库">
+<meta property="og:description" content="局域网直连 + QUIC P2P 网格的 120Hz HEVC 硬件加速自托管远程桌面，内置 Touch ID / Face ID 零信任配对与后量子零剪贴板自动填充。">
 <meta property="og:url" content="https://jarvisluk.github.io/pebble-remote-desktop/zh/">
-<meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="Pebble Desktop — 120Hz 硬件加速远程桌面">
-<meta name="twitter:description" content="超低延迟 120Hz 硬件加速远程桌面、QUIC P2P 网格与后量子零剪贴板密码库。">
+<meta property="og:image" content="https://jarvisluk.github.io/pebble-remote-desktop/og-image.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Pebble Desktop — 覆盖 macOS、iOS、Android、Windows、Linux 与 Web 的 120Hz 自托管硬件加速远程桌面">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Pebble Desktop — 120Hz 自托管低延迟远程桌面与后量子密码库">
+<meta name="twitter:description" content="超低延迟 120Hz HEVC 硬件加速自托管远程桌面、QUIC P2P 网格与后量子零剪贴板密码库。">
+<meta name="twitter:image" content="https://jarvisluk.github.io/pebble-remote-desktop/og-image.png">
+<meta name="twitter:image:alt" content="Pebble Desktop — 覆盖 macOS、iOS、Android、Windows、Linux 与 Web 的 120Hz 自托管硬件加速远程桌面">
 <link rel="manifest" href="../site.webmanifest">
 <link rel="icon" href="../favicon.ico" sizes="48x48">
 <link rel="icon" type="image/svg+xml" href="../favicon.svg">
 <link rel="icon" type="image/png" href="../favicon.png">
 <link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+      "@id": "https://jarvisluk.github.io/pebble-remote-desktop/zh/#software",
+      "name": "Pebble Desktop",
+      "applicationCategory": "UtilitiesApplication",
+      "softwareVersion": "1.1.25",
+      "operatingSystem": "macOS, iOS, iPadOS, Android, Windows, Linux, Web",
+      "programmingLanguage": ["Go", "Swift", "Kotlin", "TypeScript"],
+      "inLanguage": ["zh-Hans", "en"],
+      "isAccessibleForFree": true,
+      "license": "https://github.com/jarvisluk/pebble-remote-desktop/blob/main/LICENSE",
+      "description": "超低延迟 120Hz HEVC 硬件加速自托管远程桌面，支持局域网直连与纯 Go QUIC P2P 网格、Touch ID / Face ID 零信任配对、后量子加密密码库与零剪贴板 TOTP 自动填充。",
+      "keywords": "Pebble Desktop, 远程桌面, 120Hz远程桌面, 自托管远程桌面, QUIC P2P网格, HEVC, 低延迟, 跨平台, 后量子密码库, Parsec替代",
+      "url": "https://jarvisluk.github.io/pebble-remote-desktop/zh/",
+      "image": "https://jarvisluk.github.io/pebble-remote-desktop/og-image.png",
+      "screenshot": "https://jarvisluk.github.io/pebble-remote-desktop/og-image.png",
+      "downloadUrl": "https://github.com/jarvisluk/pebble-remote-desktop/releases",
+      "installUrl": "https://testflight.apple.com/join/j6FUgSM9",
+      "codeRepository": "https://github.com/jarvisluk/pebble-remote-desktop",
+      "sameAs": [
+        "https://github.com/jarvisluk/pebble-remote-desktop",
+        "https://testflight.apple.com/join/j6FUgSM9"
+      ],
+      "featureList": [
+        "120Hz 4K HEVC 硬件加速串流（ScreenCaptureKit、NVENC、VideoToolbox、MediaCodec、WebCodecs）",
+        "内置纯 Go QUIC P2P 多协议网格与 5 阶段 Happy Eyeballs 竞速，无需外部 VPN 或系统 TUN 驱动",
+        "短时二维码 + 6 位 SAS 校验与 Touch ID / Face ID 零信任生物识别配对（Ed25519 + 后量子 mTLS 1.3）",
+        "ML-KEM-1024 + XChaCha20-Poly1305 后量子加密密码库与 RFC 6238 动态口令",
+        "前台辅助功能焦点校验、一次性挑战绑定的零剪贴板原生 HID 自动填充",
+        "覆盖 macOS、iOS、iPadOS、Android、Windows、Linux 与 Web 的全平台原生客户端"
+      ],
+      "author": {
+        "@type": "Person",
+        "name": "Jarvis Luk",
+        "url": "https://github.com/jarvisluk"
+      },
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://jarvisluk.github.io/pebble-remote-desktop/zh/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Pebble Desktop 如何实现 120Hz 超低延迟串流？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "采用 macOS ScreenCaptureKit 与 GPU NVENC 硬件采集编码，经由 QUIC RFC 9221 Datagrams 传输并在各端调用 VideoToolbox、MediaCodec 或 WebCodecs 硬件解码，避免队头阻塞。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "需要安装 Tailscale、第三方 VPN 或配置路由器端口映射吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不需要。内置纯 Go 多协议网格，支持 5 阶段 Happy Eyeballs 竞速自动在局域网/USB 直连、WAN QUIC/UDP、Tailcat、TCP/TLS 443 + Yamux、WSS + Yamux 与 HTTP/2 / L7 流式回落间切换，无需系统 TUN 驱动、外部 VPN 守护进程或开放防火墙端口。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "零剪贴板密码库与 TOTP 自动填充如何保障安全？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "凭据与 RFC 6238 动态口令采用 ML-KEM-1024 + XChaCha20-Poly1305 加密；触发填充时会校验前台辅助功能焦点哈希、签发一次性挑战令牌并通过原生 HID 直接键入，绝不经过系统剪贴板。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Pebble Desktop 与 Pebble（Pebble-Bot）是什么关系？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "两者均基于共享的 pebble-kit 核心协议、动效体系与后量子密码库打造。你可以独立运行 Pebble Desktop，也可通过 --link-pebble 与本机 Pebble 多智能体宿主无缝联动。"
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
 <script>
 (function () {
   var r = document.documentElement;
