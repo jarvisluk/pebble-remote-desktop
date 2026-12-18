@@ -92,7 +92,7 @@ func BenchmarkR7HandleSettingsGet(b *testing.B) {
 
 func BenchmarkR7HandleSpeedtestPing(b *testing.B) {
 	srv := newR7BenchServer(b)
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4193/api/speedtest?ping=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4193/api/debug/speedtest?ping=1", nil)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -112,7 +112,7 @@ func BenchmarkR7HandleSpeedtestUploadPost(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4193/api/speedtest", strings.NewReader(bodyStr))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4193/api/debug/speedtest", strings.NewReader(bodyStr))
 		req.Header.Set("Content-Type", "application/octet-stream")
 		rec := httptest.NewRecorder()
 		srv.handleSpeedtestPost(rec, req)
