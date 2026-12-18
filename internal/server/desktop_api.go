@@ -1067,6 +1067,49 @@ func normalizePermissionsResponse(resp *desktop.PermissionsResponse, target stri
 	return normalizePermissionsResponseOwned(cloneLocalPermissionsResponse(resp), target)
 }
 
+type cachedProxyPermsEntry struct {
+	target    string
+	jsonBytes []byte
+	expiresAt int64
+}
+
+func (s *Server) loadProxyPermsJSON(target string) ([]byte, bool) {
+	now := time.Now().UnixNano()
+	if last := s.proxyPermsLast.Load(); last != nil && last.target == target && now < last.expiresAt {
+		return last.jsonBytes, true
+	}
+	s.proxyPermsMu.RLock()
+	entry := s.proxyPermsMap[target]
+	s.proxyPermsMu.RUnlock()
+	if entry != nil && now < entry.expiresAt {
+		s.proxyPermsLast.Store(entry)
+		return entry.jsonBytes, true
+	}
+	return nil, false
+}
+
+func (s *Server) storeProxyPermsJSON(target string, resp *desktop.PermissionsResponse) []byte {
+	normalized := normalizePermissionsResponseOwned(resp, target)
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return nil
+	}
+	encoded = append(encoded, '\n')
+	entry := &cachedProxyPermsEntry{
+		target:    target,
+		jsonBytes: encoded,
+		expiresAt: time.Now().Add(localPermsCacheTTL).UnixNano(),
+	}
+	s.proxyPermsMu.Lock()
+	if s.proxyPermsMap == nil {
+		s.proxyPermsMap = make(map[string]*cachedProxyPermsEntry, 4)
+	}
+	s.proxyPermsMap[target] = entry
+	s.proxyPermsMu.Unlock()
+	s.proxyPermsLast.Store(entry)
+	return encoded
+}
+
 func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request) {
 	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	if target == "" {
@@ -1078,9 +1121,17 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
 			return
 		}
+		if raw, ok := s.loadProxyPermsJSON(target); ok {
+			writePreEncodedJSON(w, http.StatusOK, raw)
+			return
+		}
 		resp, err := s.pebbleClient.FetchDesktopPermissions(r.Context(), target)
 		if err != nil {
 			writeError(w, pebbleDaemonErrorStatus(err), err.Error())
+			return
+		}
+		if raw := s.storeProxyPermsJSON(target, resp); len(raw) > 0 {
+			writePreEncodedJSON(w, http.StatusOK, raw)
 			return
 		}
 		writeJSON(w, http.StatusOK, normalizePermissionsResponseOwned(resp, target))
@@ -1088,7 +1139,15 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 	}
 
 	if s.pebbleClient != nil {
+		if raw, ok := s.loadProxyPermsJSON("local"); ok {
+			writePreEncodedJSON(w, http.StatusOK, raw)
+			return
+		}
 		if resp, err := s.pebbleClient.FetchDesktopPermissions(r.Context(), "local"); err == nil && resp != nil {
+			if raw := s.storeProxyPermsJSON("local", resp); len(raw) > 0 {
+				writePreEncodedJSON(w, http.StatusOK, raw)
+				return
+			}
 			writeJSON(w, http.StatusOK, normalizePermissionsResponseOwned(resp, target))
 			return
 		}

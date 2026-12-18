@@ -1286,5 +1286,5 @@ class RemoteClient(
         return sendHidEvent(HidEventPayload(type = "text_input", text = text))
     }
 
-    fun sendReleaseAll(): Boolean = sendHidEvent(HidEventPayload(type = "release_all"))
+    fun sendReleaseAll(): Boolean = controlWebSocket.get()?.send("""{"type":"release_all"}""") == true
 }

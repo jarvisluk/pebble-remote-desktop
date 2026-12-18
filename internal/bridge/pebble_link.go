@@ -323,28 +323,32 @@ func SyncWithPebbleArchive(ctx context.Context, local *vault.Service, archivePat
 
 	localByID := make(map[string]vault.ItemSummary, len(localItems))
 	localByDedup := make(map[string]vault.ItemSummary, len(localItems))
-	for _, it := range localItems {
+	localDedupKeys := make([]string, len(localItems))
+	for i, it := range localItems {
 		localByID[it.ID] = it
 		dk := vault.NaturalDedupKey(it.Kind, it.Subkind, it.Hosts, it.Username, it.EnvKeys, it.SSHFingerprint, it.TargetNodeID, it.Title)
+		localDedupKeys[i] = dk
 		localByDedup[dk] = it
 	}
 
 	archiveByID := make(map[string]vault.ArchiveEntry, len(archiveEntries))
 	archiveByDedup := make(map[string]vault.ArchiveEntry, len(archiveEntries))
-	for _, entry := range archiveEntries {
+	archiveDedupKeys := make([]string, len(archiveEntries))
+	for i, entry := range archiveEntries {
 		if entry.ID != "" {
 			archiveByID[entry.ID] = entry
 		}
 		dk := archiveEntryDedupKey(entry)
+		archiveDedupKeys[i] = dk
 		archiveByDedup[dk] = entry
 	}
 
 	// Step 1: Pull entries from archive that are missing locally or newer (LWW).
-	for _, entry := range archiveEntries {
+	for i, entry := range archiveEntries {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		dk := archiveEntryDedupKey(entry)
+		dk := archiveDedupKeys[i]
 		existing, found := localByID[entry.ID]
 		if !found {
 			existing, found = localByDedup[dk]
@@ -370,8 +374,8 @@ func SyncWithPebbleArchive(ctx context.Context, local *vault.Service, archivePat
 	}
 
 	// Step 2: Check whether local has items missing from or newer than the archive.
-	for _, it := range localItems {
-		dk := vault.NaturalDedupKey(it.Kind, it.Subkind, it.Hosts, it.Username, it.EnvKeys, it.SSHFingerprint, it.TargetNodeID, it.Title)
+	for i, it := range localItems {
+		dk := localDedupKeys[i]
 		archEntry, found := archiveByID[it.ID]
 		if !found {
 			archEntry, found = archiveByDedup[dk]

@@ -15,17 +15,39 @@ export function setApiErrorReporter(
   apiErrorReporter = fn;
 }
 
+let cachedSessionToken: string | null = null;
+let storageListenerAttached = false;
+
+function ensureSessionTokenStorageSync(): void {
+  if (storageListenerAttached || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return;
+  }
+  storageListenerAttached = true;
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === null || ev.key === TOKEN_KEY) {
+      cachedSessionToken = (ev.newValue || '').trim();
+    }
+  });
+}
+
 export function getSessionToken(): string {
+  if (cachedSessionToken !== null) {
+    return cachedSessionToken;
+  }
+  ensureSessionTokenStorageSync();
   try {
-    return (localStorage.getItem(TOKEN_KEY) || '').trim();
+    cachedSessionToken = (localStorage.getItem(TOKEN_KEY) || '').trim();
+    return cachedSessionToken;
   } catch {
     return '';
   }
 }
 
 export function setSessionToken(token: string): void {
+  const trimmed = token.trim();
+  cachedSessionToken = trimmed;
+  ensureSessionTokenStorageSync();
   try {
-    const trimmed = token.trim();
     if (trimmed) {
       localStorage.setItem(TOKEN_KEY, trimmed);
     } else {

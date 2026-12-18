@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -416,9 +417,18 @@ func writeTOTPResponse(w http.ResponseWriter, totpRaw string) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, totpResponse{
-		Code:         code,
-		RemainingSec: rem,
-		Period:       cfg.Period,
-	})
+	var stackBuf [96]byte
+	buf := appendTOTPResponseJSON(stackBuf[:0], code, rem, cfg.Period)
+	writePreEncodedJSON(w, http.StatusOK, buf)
+}
+
+func appendTOTPResponseJSON(dst []byte, code string, remainingSec, period int) []byte {
+	dst = append(dst, `{"code":`...)
+	dst = appendJSONString(dst, code)
+	dst = append(dst, `,"remainingSec":`...)
+	dst = strconv.AppendInt(dst, int64(remainingSec), 10)
+	dst = append(dst, `,"period":`...)
+	dst = strconv.AppendInt(dst, int64(period), 10)
+	dst = append(dst, "}\n"...)
+	return dst
 }

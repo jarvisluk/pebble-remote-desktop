@@ -374,21 +374,37 @@ func (r *RingAuditSink) Events() []autofill.AuditEvent {
 }
 
 // VaultItemsToDescriptors converts redacted vault.ItemSummary values to autofill.CredentialDescriptor.
+// Uses a single contiguous backing slice for all hosts and tags to cut per-item heap allocations
+// from up to 2*N+1 down to at most 2.
 func VaultItemsToDescriptors(items []vault.ItemSummary) []autofill.CredentialDescriptor {
-	out := make([]autofill.CredentialDescriptor, 0, len(items))
+	if len(items) == 0 {
+		return []autofill.CredentialDescriptor{}
+	}
+	totalStrings := 0
+	for i := range items {
+		totalStrings += len(items[i].Hosts) + len(items[i].Tags)
+	}
+	var slab []string
+	if totalStrings > 0 {
+		slab = make([]string, totalStrings)
+	}
+	slabOff := 0
+	out := make([]autofill.CredentialDescriptor, len(items))
 	for i := range items {
 		it := &items[i]
 		var hosts []string
-		if len(it.Hosts) > 0 {
-			hosts = make([]string, len(it.Hosts))
+		if n := len(it.Hosts); n > 0 {
+			hosts = slab[slabOff : slabOff+n : slabOff+n]
 			copy(hosts, it.Hosts)
+			slabOff += n
 		}
 		var tags []string
-		if len(it.Tags) > 0 {
-			tags = make([]string, len(it.Tags))
+		if n := len(it.Tags); n > 0 {
+			tags = slab[slabOff : slabOff+n : slabOff+n]
 			copy(tags, it.Tags)
+			slabOff += n
 		}
-		out = append(out, autofill.CredentialDescriptor{
+		out[i] = autofill.CredentialDescriptor{
 			ID:           it.ID,
 			Kind:         it.Kind,
 			Subkind:      it.Subkind,
@@ -403,7 +419,7 @@ func VaultItemsToDescriptors(items []vault.ItemSummary) []autofill.CredentialDes
 			AutoApprove:  it.AutoApprove,
 			UsageCount:   it.UsageCount,
 			LastUsedAt:   it.LastUsedAt,
-		})
+		}
 	}
 	return out
 }

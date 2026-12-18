@@ -683,7 +683,7 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 	var bodyBytes []byte
 	if r.Body != nil {
 		var err error
-		bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, maxVaultProxyBodyBytes))
+		bodyBytes, err = readProxyRequestBody(r.Body, maxVaultProxyBodyBytes)
 		_ = r.Body.Close()
 		if err != nil {
 			return fmt.Errorf("bridge: read autofill request body: %w", err)
@@ -1323,7 +1323,7 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 	var bodyBytes []byte
 	if r.Body != nil {
 		var err error
-		bodyBytes, err = io.ReadAll(io.LimitReader(r.Body, maxVaultProxyBodyBytes))
+		bodyBytes, err = readProxyRequestBody(r.Body, maxVaultProxyBodyBytes)
 		_ = r.Body.Close()
 		if err != nil {
 			return fmt.Errorf("bridge: read vault request body: %w", err)
@@ -1480,11 +1480,107 @@ func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (ma
 	}
 	defer resp.Body.Close()
 
+	buf := jsonReadBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
+	if readErr != nil {
+		if buf.Cap() <= 256*1024 {
+			buf.Reset()
+			jsonReadBufPool.Put(buf)
+		}
+		return nil, resp.StatusCode, readErr
+	}
 	var out map[string]any
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)).Decode(&out); err != nil {
+	err = json.Unmarshal(buf.Bytes(), &out)
+	if buf.Cap() <= 256*1024 {
+		buf.Reset()
+		jsonReadBufPool.Put(buf)
+	}
+	if err != nil {
 		return nil, resp.StatusCode, err
 	}
 	return out, resp.StatusCode, nil
+}
+
+// readProxyRequestBody reads up to limit bytes from r without allocating an
+// io.LimitedReader or a 512B io.ReadAll growth slice for small JSON bodies.
+// Payloads <=512B are read into a non-escaping stack array and copied into an
+// exact-sized slice; larger payloads reuse jsonReadBufPool.
+func readProxyRequestBody(r io.Reader, limit int64) ([]byte, error) {
+	if r == nil || limit <= 0 {
+		return nil, nil
+	}
+	var stackBuf [512]byte
+	maxStack := len(stackBuf)
+	if limit < int64(maxStack) {
+		maxStack = int(limit)
+	}
+	n := 0
+	for n < maxStack {
+		readN, err := r.Read(stackBuf[n:maxStack])
+		n += readN
+		if err == io.EOF {
+			if n == 0 {
+				return nil, nil
+			}
+			out := make([]byte, n)
+			copy(out, stackBuf[:n])
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	rem := limit - int64(n)
+	if rem <= 0 {
+		out := make([]byte, n)
+		copy(out, stackBuf[:n])
+		return out, nil
+	}
+	var probe [1]byte
+	probeN, probeErr := r.Read(probe[:])
+	if probeN == 0 && probeErr == io.EOF {
+		out := make([]byte, n)
+		copy(out, stackBuf[:n])
+		return out, nil
+	}
+	if probeErr != nil && probeErr != io.EOF {
+		return nil, probeErr
+	}
+	buf := jsonReadBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.Write(stackBuf[:n])
+	if probeN > 0 {
+		buf.Write(probe[:probeN])
+		rem -= int64(probeN)
+	}
+	if probeErr == nil && rem > 0 {
+		if _, err := buf.ReadFrom(io.LimitReader(r, rem)); err != nil {
+			if buf.Cap() <= 256*1024 {
+				buf.Reset()
+				jsonReadBufPool.Put(buf)
+			}
+			return nil, err
+		}
+	}
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	if buf.Cap() <= 256*1024 {
+		buf.Reset()
+		jsonReadBufPool.Put(buf)
+	}
+	return out, nil
+}
+
+func formatFrameFlightKey(target string, maxWidth, quality int) string {
+	var stack [96]byte
+	b := stack[:0]
+	b = append(b, target...)
+	b = append(b, '|')
+	b = strconv.AppendInt(b, int64(maxWidth), 10)
+	b = append(b, '|')
+	b = strconv.AppendInt(b, int64(quality), 10)
+	return string(b)
 }
 
 // FetchDesktopFrameJPEG fetches a single desktop preview JPEG frame for target
@@ -1518,7 +1614,7 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 	}
 	c.frameMu.RUnlock()
 
-	flightKey := target + "|" + strconv.Itoa(maxWidth) + "|" + strconv.Itoa(quality)
+	flightKey := formatFrameFlightKey(target, maxWidth, quality)
 	return c.frameFlight.Do(flightKey, func() ([]byte, error) {
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
@@ -1612,7 +1708,7 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 		}
 	}()
 
-	if _, err := io.Copy(buf, io.LimitReader(resp.Body, maxDesktopFrameBodyBytes)); err != nil {
+	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, maxDesktopFrameBodyBytes)); err != nil {
 		return nil, fmt.Errorf("bridge: read desktop frame response: %w", err)
 	}
 	body := buf.Bytes()

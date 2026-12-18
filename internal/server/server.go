@@ -317,6 +317,10 @@ type Server struct {
 	localPermsCache  atomic.Pointer[cachedLocalPerms]
 	localPermsFlight flightGroup[*cachedLocalPerms]
 
+	proxyPermsLast atomic.Pointer[cachedProxyPermsEntry]
+	proxyPermsMu   sync.RWMutex
+	proxyPermsMap  map[string]*cachedProxyPermsEntry
+
 	displaysCache  atomic.Pointer[cachedDisplays]
 	displaysFlight flightGroup[[]DisplayInfo]
 
@@ -593,9 +597,9 @@ func (s *Server) registerRoutes() {
 	// Embedded Web UI
 	if s.uiFS != nil {
 		if sub, err := fs.Sub(s.uiFS, "static"); err == nil {
-			s.mux.Handle("/", http.FileServer(http.FS(sub)))
+			s.mux.Handle("/", newStaticAssetHandler(sub))
 		} else {
-			s.mux.Handle("/", http.FileServer(http.FS(s.uiFS)))
+			s.mux.Handle("/", newStaticAssetHandler(s.uiFS))
 		}
 	}
 }
@@ -606,6 +610,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) invalidatePermissionsCache() {
 	s.localPermsCache.Store(nil)
+	s.proxyPermsLast.Store(nil)
+	s.proxyPermsMu.Lock()
+	clear(s.proxyPermsMap)
+	s.proxyPermsMu.Unlock()
 	s.infoCache.Store(nil)
 	s.bootstrapCache.Store(nil)
 	if s.pebbleClient != nil {

@@ -1081,15 +1081,18 @@ final class SmoothDesktopControlClient {
     }
 
     func sendSwitchDisplay(_ displayId: Int) {
-        sendControl(["type": "switch_display", "displayId": displayId])
+        guard connected, let ws = task else { return }
+        ws.send(.string("{\"type\":\"switch_display\",\"displayId\":\(displayId)}")) { _ in }
     }
 
     func sendSetCurtain(_ enabled: Bool) {
-        sendControl(["type": "set_curtain", "enabled": enabled])
+        guard connected, let ws = task else { return }
+        ws.send(.string(enabled ? "{\"type\":\"set_curtain\",\"enabled\":true}" : "{\"type\":\"set_curtain\",\"enabled\":false}")) { _ in }
     }
 
     func sendSetViewOnly(_ enabled: Bool) {
-        sendControl(["type": "set_view_only", "enabled": enabled])
+        guard connected, let ws = task else { return }
+        ws.send(.string(enabled ? "{\"type\":\"set_view_only\",\"enabled\":true}" : "{\"type\":\"set_view_only\",\"enabled\":false}")) { _ in }
     }
 
     func sendUnlock(password: String) {
@@ -1639,6 +1642,7 @@ final class SmoothDesktopSession: ObservableObject {
         videoReceiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws] in
             var lastRawCodecConfig: Data?
             var lastRawCodecType: DesktopV2Codec?
+            var lastJPEGPreviewStoreUptime: TimeInterval = 0
             while !Task.isCancelled {
                 do {
                     let message = try await ws.receive()
@@ -1663,7 +1667,11 @@ final class SmoothDesktopSession: ObservableObject {
                                     if let img = pebbleDecodePlatformImageSync(from: payload) {
                                         let bytes = Int64(payload.count)
                                         if !capturedCacheKey.isEmpty {
-                                            SmoothDesktopPreviewCache.shared.store(image: img, imageData: payload, forKey: capturedCacheKey)
+                                            let nowUptime = ProcessInfo.processInfo.systemUptime
+                                            if nowUptime - lastJPEGPreviewStoreUptime >= 2.0 {
+                                                lastJPEGPreviewStoreUptime = nowUptime
+                                                SmoothDesktopPreviewCache.shared.store(image: img, imageData: payload, forKey: capturedCacheKey)
+                                            }
                                         }
                                         await MainActor.run { [weak self] in
                                             guard let self, self.generation == gen else { return }

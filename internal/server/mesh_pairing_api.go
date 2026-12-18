@@ -46,6 +46,11 @@ const (
 	lanIPsCacheTTL           = 5 * time.Second
 )
 
+var (
+	meshPeerBoolTrue  = true
+	meshPeerBoolFalse = false
+)
+
 // MeshInvite represents an active QR pairing invite issued by this host.
 type MeshInvite struct {
 	ID          string `json:"id"`
@@ -2123,23 +2128,33 @@ func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, loca
 	}
 
 	nowStr := s.meshPairing.now().Format(time.RFC3339)
-	seenID := make(map[string]struct{}, len(pebblePeers)+len(localPeers))
-	seenPeerID := make(map[string]struct{}, len(pebblePeers)+len(localPeers))
+	needDedup := len(localPeers) > 0 || len(pebblePeers) > 1
+	var seenID, seenPeerID map[string]struct{}
+	if needDedup {
+		seenID = make(map[string]struct{}, len(pebblePeers)+len(localPeers))
+		seenPeerID = make(map[string]struct{}, len(pebblePeers)+len(localPeers))
+	}
 	merged := make([]MeshPeer, 0, len(pebblePeers)+len(localPeers))
 
-	for _, pp := range pebblePeers {
-		if pp.ID != "" {
-			if _, dup := seenID[pp.ID]; dup {
-				continue
+	for i := range pebblePeers {
+		pp := &pebblePeers[i]
+		if needDedup {
+			if pp.ID != "" {
+				if _, dup := seenID[pp.ID]; dup {
+					continue
+				}
 			}
-		}
-		if pp.PeerID != "" {
-			if _, dup := seenPeerID[pp.PeerID]; dup {
-				continue
+			if pp.PeerID != "" {
+				if _, dup := seenPeerID[pp.PeerID]; dup {
+					continue
+				}
 			}
 		}
 
-		online := pp.Online
+		onlinePtr := &meshPeerBoolFalse
+		if pp.Online {
+			onlinePtr = &meshPeerBoolTrue
+		}
 		hostURL := pp.HostURL
 		if pp.IsSelf {
 			hostURL = s.bestReachableHostURL(r)
@@ -2149,10 +2164,12 @@ func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, loca
 			lastSeen = nowStr
 		}
 		joinedAt := lastSeen
-		if existing, ok := localByID[pp.ID]; ok && existing.JoinedAt != "" {
-			joinedAt = existing.JoinedAt
-		} else if existing, ok := localByPeerID[pp.PeerID]; ok && existing.JoinedAt != "" {
-			joinedAt = existing.JoinedAt
+		if len(localPeers) > 0 {
+			if existing, ok := localByID[pp.ID]; ok && existing.JoinedAt != "" {
+				joinedAt = existing.JoinedAt
+			} else if existing, ok := localByPeerID[pp.PeerID]; ok && existing.JoinedAt != "" {
+				joinedAt = existing.JoinedAt
+			}
 		}
 		source := pp.Source
 		if source == "" {
@@ -2167,7 +2184,7 @@ func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, loca
 			Arch:             pp.Arch,
 			JoinedAt:         joinedAt,
 			LastSeenAt:       lastSeen,
-			Online:           &online,
+			Online:           onlinePtr,
 			IsSelf:           pp.IsSelf,
 			HostURL:          hostURL,
 			DesktopTarget:    pp.DesktopTarget,
@@ -2175,11 +2192,13 @@ func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, loca
 			AllowPeerView:    pp.AllowPeerView,
 			AllowPeerControl: pp.AllowPeerControl,
 		})
-		if pp.ID != "" {
-			seenID[pp.ID] = struct{}{}
-		}
-		if pp.PeerID != "" {
-			seenPeerID[pp.PeerID] = struct{}{}
+		if needDedup {
+			if pp.ID != "" {
+				seenID[pp.ID] = struct{}{}
+			}
+			if pp.PeerID != "" {
+				seenPeerID[pp.PeerID] = struct{}{}
+			}
 		}
 	}
 
