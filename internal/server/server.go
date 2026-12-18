@@ -747,6 +747,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/mesh/upgrade-status", s.handleMeshUpgradeStatus)
 	s.mux.HandleFunc("POST /api/mesh/peer-card", s.handleMeshPeerCard)
 	s.mux.HandleFunc("GET /api/mesh/transport-status", s.handleMeshTransportStatus)
+	s.registerMeshFallbackRoutes()
 
 	// Embedded Web UI
 	if s.uiFS != nil {

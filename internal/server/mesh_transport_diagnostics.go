@@ -45,8 +45,10 @@ type TransportPeerStatus struct {
 // PathManager snapshot state, and optional parsed multi-protocol endpoints.
 type MeshTransportDiagnostics struct {
 	SupportedProtocols []string                   `json:"supportedProtocols"`
-	DualLaneSupported  bool                       `json:"dualLaneSupported"`
-	PowerState         pathmgr.PowerState         `json:"powerState"`
+	DualLaneSupported   bool                       `json:"dualLaneSupported"`
+	ActiveFallbackPaths []string                   `json:"activeFallbackPaths,omitempty"`
+	LinkedDaemonPeers   int                        `json:"linkedDaemonPeers"`
+	PowerState          pathmgr.PowerState         `json:"powerState"`
 	RebindCount        int                        `json:"rebindCount"`
 	CacheEntries       int                        `json:"cacheEntries"`
 	Peers              []TransportPeerStatus      `json:"peers"`
@@ -154,10 +156,34 @@ func (s *Server) BuildMeshTransportDiagnostics(targetURI string) (MeshTransportD
 		peers = append(peers, ps)
 	}
 
+	linkedPeers := 0
+	if s.pebbleClient != nil {
+		cached := s.pebbleClient.CachedMeshPeers()
+		linkedPeers = len(cached)
+		if len(peers) == 0 && len(cached) > 0 {
+			for _, cp := range cached {
+				pid := strings.TrimSpace(cp.PeerID)
+				if pid == "" {
+					pid = strings.TrimSpace(cp.ID)
+				}
+				peers = append(peers, TransportPeerStatus{
+					PeerID: pid,
+					Bulk: TransportLaneStatus{
+						Lane:   pathmgr.LaneBulk,
+						Active: cp.Online,
+						Addr:   strings.TrimSpace(cp.HostURL),
+					},
+				})
+			}
+		}
+	}
+
 	diag := MeshTransportDiagnostics{
-		SupportedProtocols: SupportedTransportProtocols(s.transportDriverRegistry()),
-		DualLaneSupported:  true,
-		PowerState:         snap.PowerState,
+		SupportedProtocols:  SupportedTransportProtocols(s.transportDriverRegistry()),
+		DualLaneSupported:   true,
+		ActiveFallbackPaths: append([]string(nil), MeshFallbackPaths...),
+		LinkedDaemonPeers:   linkedPeers,
+		PowerState:          snap.PowerState,
 		RebindCount:        snap.RebindCount,
 		CacheEntries:       snap.CacheEntries,
 		Peers:              peers,

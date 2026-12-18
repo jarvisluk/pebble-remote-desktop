@@ -22,6 +22,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-kit/paths"
 	"github.com/jarvisluk/pebble-kit/sseclient"
@@ -1559,6 +1560,39 @@ func (c *PebbleDaemonClient) CachedMeshPeerCount() int {
 		return 0
 	}
 	return len(snap.peers)
+}
+
+// CachedMeshID returns a deterministic mesh ID derived from the linked Pebble daemon's
+// cached mesh peers (matching pebble's mDNS mesh= TXT computation when peers are known),
+// or "" if the daemon has no cached mesh peers yet.
+func (c *PebbleDaemonClient) CachedMeshID() string {
+	if c == nil {
+		return ""
+	}
+	snap := c.peersCache.Load()
+	if snap == nil || len(snap.peers) == 0 {
+		return ""
+	}
+	for _, p := range snap.peers {
+		if pid := strings.TrimSpace(p.PeerID); pid != "" {
+			if mid := mesh.MeshIDFromSeed(pid); mid != "" {
+				return mid
+			}
+		}
+	}
+	return ""
+}
+
+// CachedMeshPeers returns a shallow copy of the cached Pebble Mesh peers without blocking.
+func (c *PebbleDaemonClient) CachedMeshPeers() []PebbleMeshPeer {
+	if c == nil {
+		return nil
+	}
+	snap := c.peersCache.Load()
+	if snap == nil || len(snap.peers) == 0 {
+		return nil
+	}
+	return append([]PebbleMeshPeer(nil), snap.peers...)
 }
 
 // WarmMeshPeersCache asynchronously populates the mesh peers cache so the first

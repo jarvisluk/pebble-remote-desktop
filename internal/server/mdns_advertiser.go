@@ -81,6 +81,9 @@ func (s *Server) buildLANServiceInfo() (mesh.LANServiceInfo, bool) {
 	meshPeers := 0
 	if s.pebbleClient != nil {
 		meshPeers = s.pebbleClient.CachedMeshPeerCount()
+		if linkedMeshID := s.pebbleClient.CachedMeshID(); linkedMeshID != "" {
+			meshID = linkedMeshID
+		}
 	}
 
 	// Advertise ONLY the canonical _pebble-remote._tcp.local. service with explicit
