@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
@@ -102,6 +103,82 @@ func (s *Server) invalidateVaultCaches() {
 	s.diagnosticsCache.Store(nil)
 }
 
+var vaultItemsJSONBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 2048)
+		return &b
+	},
+}
+
+func appendJSONStringSlice(dst []byte, vals []string) []byte {
+	dst = append(dst, '[')
+	for i, s := range vals {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = appendJSONString(dst, s)
+	}
+	return append(dst, ']')
+}
+
+func appendVaultItemSummaryJSON(dst []byte, it *vault.ItemSummary) []byte {
+	dst = append(dst, `{"id":`...)
+	dst = appendJSONString(dst, it.ID)
+	dst = append(dst, `,"kind":`...)
+	dst = appendJSONString(dst, it.Kind)
+	dst = append(dst, `,"subtype":`...)
+	dst = appendJSONString(dst, it.Subkind)
+	if it.Subkind != "" {
+		dst = append(dst, `,"subkind":`...)
+		dst = appendJSONString(dst, it.Subkind)
+	}
+	dst = append(dst, `,"title":`...)
+	dst = appendJSONString(dst, it.Title)
+	dst = append(dst, `,"username":`...)
+	dst = appendJSONString(dst, it.Username)
+	dst = append(dst, `,"url":`...)
+	dst = appendJSONString(dst, it.URL)
+	dst = append(dst, `,"hosts":`...)
+	dst = appendJSONStringSlice(dst, it.Hosts)
+	dst = append(dst, `,"targetNodeId":`...)
+	dst = appendJSONString(dst, it.TargetNodeID)
+	dst = append(dst, `,"hasTotp":`...)
+	dst = strconv.AppendBool(dst, it.HasTOTP)
+	if it.HasNote {
+		dst = append(dst, `,"hasNote":true`...)
+	}
+	if len(it.Tags) > 0 {
+		dst = append(dst, `,"tags":`...)
+		dst = appendJSONStringSlice(dst, it.Tags)
+	}
+	if it.SSHHost != "" {
+		dst = append(dst, `,"sshHost":`...)
+		dst = appendJSONString(dst, it.SSHHost)
+	}
+	if it.SSHPort != 0 {
+		dst = append(dst, `,"sshPort":`...)
+		dst = strconv.AppendInt(dst, int64(it.SSHPort), 10)
+	}
+	if len(it.EnvKeys) > 0 {
+		dst = append(dst, `,"envKeys":`...)
+		dst = appendJSONStringSlice(dst, it.EnvKeys)
+	}
+	dst = append(dst, `,"updatedAt":`...)
+	dst = appendJSONString(dst, it.UpdatedAt)
+	return append(dst, '}')
+}
+
+func appendVaultItemsListJSON(dst []byte, items []vault.ItemSummary) []byte {
+	dst = append(dst, `{"items":[`...)
+	for i := range items {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = appendVaultItemSummaryJSON(dst, &items[i])
+	}
+	return append(dst, "]}\n"...)
+}
+
 func (s *Server) loadVaultItemsCached() (*cachedVaultItems, error) {
 	now := time.Now().UnixNano()
 	if snap := s.vaultItemsCache.Load(); snap != nil && now < snap.expiresAt {
@@ -112,15 +189,8 @@ func (s *Server) loadVaultItemsCached() (*cachedVaultItems, error) {
 		if err != nil {
 			return nil, err
 		}
-		out := make([]VaultItemDTO, len(items))
-		for i, it := range items {
-			out[i] = toVaultItemDTO(it)
-		}
-		encoded, err := json.Marshal(vaultItemsListResponse{Items: out})
-		if err != nil {
-			return nil, err
-		}
-		encoded = append(encoded, '\n')
+		estCap := 16 + len(items)*384
+		encoded := appendVaultItemsListJSON(make([]byte, 0, estCap), items)
 		snap := &cachedVaultItems{
 			items:         items,
 			jsonBytes:     encoded,
@@ -192,11 +262,13 @@ func (s *Server) handleVaultListItems(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	out := make([]VaultItemDTO, len(items))
-	for i, it := range items {
-		out[i] = toVaultItemDTO(it)
+	bp := vaultItemsJSONBufPool.Get().(*[]byte)
+	buf := appendVaultItemsListJSON((*bp)[:0], items)
+	writePreEncodedJSON(w, http.StatusOK, buf)
+	if cap(buf) <= 128<<10 {
+		*bp = buf[:0]
+		vaultItemsJSONBufPool.Put(bp)
 	}
-	writeJSON(w, http.StatusOK, vaultItemsListResponse{Items: out})
 }
 
 func (s *Server) upsertVaultItem(w http.ResponseWriter, r *http.Request, overrideID string) {

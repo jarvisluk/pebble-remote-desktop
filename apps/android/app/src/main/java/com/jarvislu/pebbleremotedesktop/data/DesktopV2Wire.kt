@@ -217,6 +217,45 @@ object DesktopV2Wire {
         return VideoTelemetryFast(codec = codec, fps = fps, bitrateKbps = bitrate)
     }
 
+    data class MetaTelemetryFast(
+        val width: Int?,
+        val height: Int?,
+        val fps: Int?,
+        val bitrateKbps: Int?,
+    )
+
+    /**
+     * Zero-DOM fast parser for periodic `meta` and `display_metrics` text messages on the
+     * video/control WebSocket, avoiding `kotlinx.serialization` JSON tree allocation.
+     */
+    fun parseMetaTelemetryFast(raw: String): MetaTelemetryFast? {
+        if (!raw.contains("\"meta\"") && !raw.contains("\"display_metrics\"")) return null
+        val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
+        if (!type.equals("meta", ignoreCase = true) && !type.equals("display_metrics", ignoreCase = true)) {
+            return null
+        }
+        val width = parseIntFieldFast(raw, "\"imageWidth\"") ?: parseIntFieldFast(raw, "\"pixelWidth\"")
+        val height = parseIntFieldFast(raw, "\"imageHeight\"") ?: parseIntFieldFast(raw, "\"pixelHeight\"")
+        val fps = parseIntFieldFast(raw, "\"fps\"")
+        val bitrate = parseIntFieldFast(raw, "\"bitrateKbps\"")
+        return MetaTelemetryFast(width = width, height = height, fps = fps, bitrateKbps = bitrate)
+    }
+
+    data class AudioFormatFast(
+        val sampleRate: Int,
+        val channels: Int,
+    )
+
+    /**
+     * Zero-DOM fast parser for audio WebSocket format messages (`sampleRate`/`sample_rate`, `channels`).
+     */
+    fun parseAudioFormatFast(raw: String): AudioFormatFast? {
+        val rate = parseIntFieldFast(raw, "\"sampleRate\"") ?: parseIntFieldFast(raw, "\"sample_rate\"") ?: return null
+        if (rate <= 0) return null
+        val channels = parseIntFieldFast(raw, "\"channels\"") ?: 2
+        return AudioFormatFast(sampleRate = rate, channels = channels)
+    }
+
     /**
      * Fast JSON encoder for `{"type":"text_input","text":"..."}` avoiding `HidEventPayload`
      * allocation and `kotlinx.serialization` reflection overhead.

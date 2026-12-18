@@ -264,4 +264,39 @@ class DesktopV2WirePerfTest {
             DesktopV2Wire.encodeTextInputFast("a\"b\\c\nd\te"),
         )
     }
+
+    @Test
+    fun r15FastMetaTelemetryAndAudioFormatParserParity() {
+        val meta = DesktopV2Wire.parseMetaTelemetryFast(
+            """{"type":"meta","imageWidth":2560,"imageHeight":1440,"fps":60,"bitrateKbps":6400}""",
+        )
+        assertNotNull(meta)
+        assertEquals(2560, meta!!.width)
+        assertEquals(1440, meta.height)
+        assertEquals(60, meta.fps)
+        assertEquals(6400, meta.bitrateKbps)
+
+        val dm = DesktopV2Wire.parseMetaTelemetryFast(
+            """{"type": "display_metrics", "pixelWidth": 1920, "pixelHeight": 1080}""",
+        )
+        assertNotNull(dm)
+        assertEquals(1920, dm!!.width)
+        assertEquals(1080, dm.height)
+        assertEquals(null, dm.fps)
+        assertEquals(null, dm.bitrateKbps)
+
+        assertEquals(null, DesktopV2Wire.parseMetaTelemetryFast("""{"type":"error","error":"meta failed"}"""))
+
+        val audio1 = DesktopV2Wire.parseAudioFormatFast("""{"type":"audio_format","sampleRate":48000,"channels":2}""")
+        assertNotNull(audio1)
+        assertEquals(48000, audio1!!.sampleRate)
+        assertEquals(2, audio1.channels)
+
+        val audio2 = DesktopV2Wire.parseAudioFormatFast("""{"sample_rate":44100,"channels":1}""")
+        assertNotNull(audio2)
+        assertEquals(44100, audio2!!.sampleRate)
+        assertEquals(1, audio2.channels)
+
+        assertEquals(null, DesktopV2Wire.parseAudioFormatFast("""{"type":"pong","ts":12345}"""))
+    }
 }

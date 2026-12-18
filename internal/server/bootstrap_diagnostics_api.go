@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -314,12 +315,10 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		VaultItemCount:        vaultItemCount,
 		AuditEventCount:       auditEventCount,
 	}
-	encoded, err := json.Marshal(resp)
-	if err != nil {
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	encoded = append(encoded, '\n')
+	var stackBuf [384]byte
+	encodedSlice := appendDiagnosticsResponseJSON(stackBuf[:0], &resp)
+	encoded := make([]byte, len(encodedSlice))
+	copy(encoded, encodedSlice)
 	s.diagnosticsCache.Store(&cachedDiagnosticsPayload{
 		jsonBytes:       encoded,
 		uptimeSec:       uptime,
@@ -333,4 +332,33 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		expiresAt:       now.Add(vaultCacheTTL).UnixNano(),
 	})
 	writePreEncodedJSON(w, http.StatusOK, encoded)
+}
+
+func appendDiagnosticsResponseJSON(dst []byte, resp *DiagnosticsResponse) []byte {
+	dst = append(dst, `{"app":`...)
+	dst = appendJSONString(dst, resp.App)
+	dst = append(dst, `,"version":`...)
+	dst = appendJSONString(dst, resp.Version)
+	dst = append(dst, `,"hostname":`...)
+	dst = appendJSONString(dst, resp.Hostname)
+	dst = append(dst, `,"os":`...)
+	dst = appendJSONString(dst, resp.OS)
+	dst = append(dst, `,"arch":`...)
+	dst = appendJSONString(dst, resp.Arch)
+	dst = append(dst, `,"uptimeSeconds":`...)
+	dst = strconv.AppendInt(dst, resp.UptimeSeconds, 10)
+	dst = append(dst, `,"pebbleLinked":`...)
+	dst = strconv.AppendBool(dst, resp.PebbleLinked)
+	dst = append(dst, `,"pebbleDaemonReachable":`...)
+	dst = strconv.AppendBool(dst, resp.PebbleDaemonReachable)
+	dst = append(dst, `,"pairedPeerCount":`...)
+	dst = strconv.AppendInt(dst, int64(resp.PairedPeerCount), 10)
+	dst = append(dst, `,"activeInviteCount":`...)
+	dst = strconv.AppendInt(dst, int64(resp.ActiveInviteCount), 10)
+	dst = append(dst, `,"vaultItemCount":`...)
+	dst = strconv.AppendInt(dst, int64(resp.VaultItemCount), 10)
+	dst = append(dst, `,"auditEventCount":`...)
+	dst = strconv.AppendInt(dst, int64(resp.AuditEventCount), 10)
+	dst = append(dst, "}\n"...)
+	return dst
 }

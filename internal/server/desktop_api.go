@@ -409,6 +409,340 @@ func (s *Server) proxyDesktopInput(w http.ResponseWriter, r *http.Request, normT
 	}
 }
 
+func internInputLiteral(b []byte) string {
+	switch string(b) {
+	case "mouse_move":
+		return "mouse_move"
+	case "mouse_down":
+		return "mouse_down"
+	case "mouse_up":
+		return "mouse_up"
+	case "click":
+		return "click"
+	case "double_click":
+		return "double_click"
+	case "scroll":
+		return "scroll"
+	case "mouse_wheel":
+		return "mouse_wheel"
+	case "key":
+		return "key"
+	case "key_down":
+		return "key_down"
+	case "key_up":
+		return "key_up"
+	case "text":
+		return "text"
+	case "left":
+		return "left"
+	case "right":
+		return "right"
+	case "middle":
+		return "middle"
+	case "pixel":
+		return "pixel"
+	case "line":
+		return "line"
+	case "local":
+		return "local"
+	case "":
+		return ""
+	default:
+		return string(b)
+	}
+}
+
+func skipJSONWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func parsePlainJSONString(b []byte, i int) ([]byte, int, bool) {
+	if i >= len(b) || b[i] != '"' {
+		return nil, i, false
+	}
+	i++
+	start := i
+	for i < len(b) {
+		c := b[i]
+		if c == '"' {
+			return b[start:i], i + 1, true
+		}
+		if c == '\\' || c < 0x20 {
+			return nil, i, false
+		}
+		i++
+	}
+	return nil, i, false
+}
+
+func parseFastJSONFloat(b []byte, i int) (float64, int, bool) {
+	start := i
+	for i < len(b) {
+		c := b[i]
+		if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E' {
+			i++
+			continue
+		}
+		break
+	}
+	if i == start {
+		return 0, i, false
+	}
+	s := unsafe.String(unsafe.SliceData(b[start:i]), i-start)
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, i, false
+	}
+	return v, i, true
+}
+
+func parseFastJSONBool(b []byte, i int) (bool, int, bool) {
+	if i+4 <= len(b) && string(b[i:i+4]) == "true" {
+		return true, i + 4, true
+	}
+	if i+5 <= len(b) && string(b[i:i+5]) == "false" {
+		return false, i + 5, true
+	}
+	return false, i, false
+}
+
+// parseDesktopInputRequestFast parses flat JSON desktop input requests without
+// encoding/json reflection. Returns false on any escape sequence, unknown field,
+// non-primitive value, or malformed syntax so callers fall back to json.Unmarshal.
+func parseDesktopInputRequestFast(body []byte, out *desktop.UnifiedInput, target *string, coords *[4]float64) bool {
+	i := skipJSONWS(body, 0)
+	if i >= len(body) || body[i] != '{' {
+		return false
+	}
+	i = skipJSONWS(body, i+1)
+	if i >= len(body) {
+		return false
+	}
+	if body[i] == '}' {
+		return skipJSONWS(body, i+1) == len(body)
+	}
+
+	for {
+		keyBytes, next, ok := parsePlainJSONString(body, i)
+		if !ok {
+			return false
+		}
+		i = skipJSONWS(body, next)
+		if i >= len(body) || body[i] != ':' {
+			return false
+		}
+		i = skipJSONWS(body, i+1)
+		if i >= len(body) {
+			return false
+		}
+
+		switch string(keyBytes) {
+		case "kind":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.Kind = internInputLiteral(val)
+			i = end
+		case "target":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			*target = internInputLiteral(val)
+			i = end
+		case "button":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.Button = internInputLiteral(val)
+			i = end
+		case "scrollUnit":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.ScrollUnit = internInputLiteral(val)
+			i = end
+		case "key":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.Key = string(val)
+			i = end
+		case "code":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.Code = string(val)
+			i = end
+		case "text":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.Text = string(val)
+			i = end
+		case "windowId":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.WindowID = string(val)
+			i = end
+		case "app":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.App = string(val)
+			i = end
+		case "x":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			coords[0] = v
+			out.X = &coords[0]
+			i = end
+		case "y":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			coords[1] = v
+			out.Y = &coords[1]
+			i = end
+		case "nx":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			coords[2] = v
+			out.NX = &coords[2]
+			i = end
+		case "ny":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			coords[3] = v
+			out.NY = &coords[3]
+			i = end
+		case "dx":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			out.DX = v
+			i = end
+		case "dy":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			out.DY = v
+			i = end
+		case "deltaX":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			out.DeltaX = v
+			i = end
+		case "deltaY":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			out.DeltaY = v
+			i = end
+		case "clickCount":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok || v != math.Trunc(v) {
+				return false
+			}
+			out.ClickCount = int(v)
+			i = end
+		case "buttons":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok || v < 0 || v > 255 || v != math.Trunc(v) {
+				return false
+			}
+			out.Buttons = uint8(v)
+			i = end
+		case "buttonsSet":
+			v, end, ok := parseFastJSONBool(body, i)
+			if !ok {
+				return false
+			}
+			out.ButtonsSet = v
+			i = end
+		case "relative":
+			v, end, ok := parseFastJSONBool(body, i)
+			if !ok {
+				return false
+			}
+			out.Relative = v
+			i = end
+		case "shift":
+			v, end, ok := parseFastJSONBool(body, i)
+			if !ok {
+				return false
+			}
+			out.Shift = v
+			i = end
+		case "ctrl":
+			v, end, ok := parseFastJSONBool(body, i)
+			if !ok {
+				return false
+			}
+			out.Ctrl = v
+			i = end
+		case "alt":
+			v, end, ok := parseFastJSONBool(body, i)
+			if !ok {
+				return false
+			}
+			out.Alt = v
+			i = end
+		case "meta":
+			v, end, ok := parseFastJSONBool(body, i)
+			if !ok {
+				return false
+			}
+			out.Meta = v
+			i = end
+		default:
+			return false
+		}
+
+		i = skipJSONWS(body, i)
+		if i >= len(body) {
+			return false
+		}
+		if body[i] == ',' {
+			i = skipJSONWS(body, i+1)
+			continue
+		}
+		if body[i] == '}' {
+			return skipJSONWS(body, i+1) == len(body)
+		}
+		return false
+	}
+}
+
 func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerControlPolicy(w, r) {
 		return
@@ -439,9 +773,16 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 		desktop.UnifiedInput
 		Target string `json:"target"`
 	}
+	var coordBuf [4]float64
 	var unmarshalErr error
 	if len(bodyBytes) > 0 {
-		unmarshalErr = json.Unmarshal(bodyBytes, &inputReq)
+		if !parseDesktopInputRequestFast(bodyBytes, &inputReq.UnifiedInput, &inputReq.Target, &coordBuf) {
+			inputReq = struct {
+				desktop.UnifiedInput
+				Target string `json:"target"`
+			}{}
+			unmarshalErr = json.Unmarshal(bodyBytes, &inputReq)
+		}
 	} else {
 		unmarshalErr = io.EOF
 	}

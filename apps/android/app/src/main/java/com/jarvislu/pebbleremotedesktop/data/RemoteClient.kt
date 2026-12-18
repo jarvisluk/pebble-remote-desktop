@@ -997,6 +997,10 @@ class RemoteClient(
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         if (audioConnectionGen.get() != gen) return
+                        DesktopV2Wire.parseAudioFormatFast(text)?.let { fmt ->
+                            callbacks.onFormat(fmt.sampleRate, fmt.channels)
+                            return
+                        }
                         runCatching {
                             val obj = json.parseToJsonElement(text).jsonObject
                             val rate = obj["sampleRate"]?.jsonPrimitive?.intOrNull
@@ -1060,6 +1064,11 @@ class RemoteClient(
         // Fast-path: parse periodic video_qos / video_ready messages without allocating a JSON DOM tree.
         DesktopV2Wire.parseVideoTelemetryFast(text)?.let { tel ->
             callbacks.onTelemetry(tel.codec, tel.fps, tel.bitrateKbps, null, null)
+            return
+        }
+        // Fast-path: parse periodic meta / display_metrics messages without allocating a JSON DOM tree.
+        DesktopV2Wire.parseMetaTelemetryFast(text)?.let { meta ->
+            callbacks.onTelemetry(null, meta.fps, meta.bitrateKbps, meta.width, meta.height)
             return
         }
         runCatching {

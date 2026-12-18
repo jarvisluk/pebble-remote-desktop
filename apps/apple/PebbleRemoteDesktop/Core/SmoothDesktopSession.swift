@@ -923,6 +923,9 @@ final class SmoothDesktopControlClient {
                             let now = ProcessInfo.processInfo.systemUptime
                             await self?.handleIncomingPongFast(seq: pong.seq, clientTs: pong.clientTs, nowUptime: now, generation: gen)
                             continue
+                        } else if let shape = Self.parseCursorShapeFast(text) {
+                            await self?.handleIncomingCursorShapeFast(shape, generation: gen)
+                            continue
                         }
                         rawData = isFastInputAck ? nil : text.data(using: .utf8)
                     case .data(let data):
@@ -1064,52 +1067,94 @@ final class SmoothDesktopControlClient {
         }
     }
 
-    /// Zero-JSONSerialization fast parser for periodic `{"type":"pong","seq":...,"clientTs":...}`
-    /// control messages on the background receive loop.
-    private nonisolated static func parsePongFieldsFast(_ text: String) -> (seq: UInt64?, clientTs: Int64?)? {
-        guard text.contains("\"pong\"") else { return nil }
-        let bytes = Array(text.utf8)
-        let n = bytes.count
-        guard n >= 15 else { return nil }
+    private nonisolated static let seqKeyUTF8: [UInt8] = Array("\"seq\"".utf8)
+    private nonisolated static let clientTsKeyUTF8: [UInt8] = Array("\"clientTs\"".utf8)
+    private nonisolated static let shapeKeyUTF8: [UInt8] = Array("\"shape\"".utf8)
 
-        func findNeedle(_ needle: [UInt8]) -> Int? {
-            let m = needle.count
-            guard m <= n else { return nil }
-            var i = 0
-            while i <= n - m {
+    private nonisolated static func findUTF8Needle(_ needle: [UInt8], in buf: UnsafeBufferPointer<UInt8>) -> Int? {
+        let n = buf.count
+        let m = needle.count
+        guard m > 0, m <= n else { return nil }
+        let first = needle[0]
+        var i = 0
+        let limit = n - m
+        while i <= limit {
+            if buf[i] == first {
                 var matched = true
-                var j = 0
+                var j = 1
                 while j < m {
-                    if bytes[i + j] != needle[j] {
+                    if buf[i + j] != needle[j] {
                         matched = false
                         break
                     }
                     j += 1
                 }
                 if matched { return i }
-                i += 1
             }
-            return nil
+            i += 1
         }
+        return nil
+    }
 
-        func parseUInt64After(_ key: [UInt8]) -> UInt64? {
-            guard let idx = findNeedle(key) else { return nil }
-            var p = idx + key.count
-            while p < n && (bytes[p] == 32 || bytes[p] == 9 || bytes[p] == 58) { p += 1 }
-            guard p < n, bytes[p] >= 48 && bytes[p] <= 57 else { return nil }
-            var val: UInt64 = 0
-            while p < n && bytes[p] >= 48 && bytes[p] <= 57 {
-                val = val &* 10 &+ UInt64(bytes[p] - 48)
+    private nonisolated static func parseUInt64After(_ key: [UInt8], in buf: UnsafeBufferPointer<UInt8>) -> UInt64? {
+        guard let idx = findUTF8Needle(key, in: buf) else { return nil }
+        let n = buf.count
+        var p = idx + key.count
+        while p < n && (buf[p] == 32 || buf[p] == 9 || buf[p] == 58) { p += 1 }
+        guard p < n, buf[p] >= 48 && buf[p] <= 57 else { return nil }
+        var val: UInt64 = 0
+        while p < n && buf[p] >= 48 && buf[p] <= 57 {
+            val = val &* 10 &+ UInt64(buf[p] - 48)
+            p += 1
+        }
+        return val
+    }
+
+    /// Zero-copy, zero-JSONSerialization fast parser for periodic `{"type":"pong","seq":...,"clientTs":...}`
+    /// control messages on the background receive loop (scans contiguous UTF-8 storage directly).
+    private nonisolated static func parsePongFieldsFast(_ text: String) -> (seq: UInt64?, clientTs: Int64?)? {
+        guard text.contains("\"pong\"") else { return nil }
+        var mutableText = text
+        return mutableText.withUTF8 { buf in
+            guard buf.count >= 15 else { return nil }
+            let seq = parseUInt64After(seqKeyUTF8, in: buf)
+            let clientTsRaw = parseUInt64After(clientTsKeyUTF8, in: buf)
+            let clientTs = clientTsRaw.map { Int64(bitPattern: $0) }
+            guard seq != nil || clientTs != nil else { return nil }
+            return (seq, clientTs)
+        }
+    }
+
+    /// Zero-JSONSerialization fast parser for high-frequency `{"type":"cursor_shape","shape":"..."}`
+    /// messages on the background receive loop.
+    private nonisolated static func parseCursorShapeFast(_ text: String) -> DesktopCursorShape? {
+        guard text.contains("\"cursor_shape\"") else { return nil }
+        var mutableText = text
+        let rawShape: String? = mutableText.withUTF8 { buf in
+            guard let idx = findUTF8Needle(shapeKeyUTF8, in: buf) else { return nil }
+            let n = buf.count
+            var p = idx + shapeKeyUTF8.count
+            while p < n && (buf[p] == 32 || buf[p] == 9 || buf[p] == 58) { p += 1 }
+            guard p < n, buf[p] == 34 else { return nil } // '"'
+            p += 1
+            let start = p
+            while p < n && buf[p] != 34 {
+                if buf[p] == 92 { return nil } // '\\' escape -> fall back
                 p += 1
             }
-            return val
+            guard p < n, p > start else { return nil }
+            return String(decoding: buf[start..<p], as: UTF8.self)
         }
+        guard let rawShape else { return nil }
+        return DesktopCursorShape(rawValue: rawShape) ?? .arrow
+    }
 
-        let seq = parseUInt64After([34, 115, 101, 113, 34]) // "seq"
-        let clientTsRaw = parseUInt64After([34, 99, 108, 105, 101, 110, 116, 84, 115, 34]) // "clientTs"
-        let clientTs = clientTsRaw.map { Int64(bitPattern: $0) }
-        guard seq != nil || clientTs != nil else { return nil }
-        return (seq, clientTs)
+    private func handleIncomingCursorShapeFast(_ shape: DesktopCursorShape, generation gen: Int) {
+        guard self.generation == gen else { return }
+        if shape != remoteCursorShape {
+            remoteCursorShape = shape
+            onCursorShapeChanged?(shape)
+        }
     }
 
     private func handleIncomingPongFast(seq: UInt64?, clientTs: Int64?, nowUptime: TimeInterval, generation gen: Int) {

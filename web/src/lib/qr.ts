@@ -24,7 +24,12 @@ function gfMul(a: number, b: number): number {
   return EXP[LOG[a] + LOG[b]];
 }
 
+const SHARED_TEXT_ENCODER = new TextEncoder();
+const RS_POLY_CACHE = new Map<number, Uint8Array>();
+
 function rsGeneratorPoly(degree: number): Uint8Array {
+  const cached = RS_POLY_CACHE.get(degree);
+  if (cached) return cached;
   let poly = new Uint8Array([1]);
   for (let i = 0; i < degree; i++) {
     const next = new Uint8Array(poly.length + 1);
@@ -35,20 +40,29 @@ function rsGeneratorPoly(degree: number): Uint8Array {
     }
     poly = next;
   }
+  RS_POLY_CACHE.set(degree, poly);
   return poly;
 }
 
 function rsEncode(data: Uint8Array, ecCount: number): Uint8Array {
   const gen = rsGeneratorPoly(ecCount);
   const rem = new Uint8Array(ecCount);
+  const last = ecCount - 1;
   for (let i = 0; i < data.length; i++) {
     const factor = data[i] ^ rem[0];
-    rem.copyWithin(0, 1);
-    rem[ecCount - 1] = 0;
     if (factor !== 0) {
-      for (let j = 0; j < ecCount; j++) {
-        rem[j] ^= gfMul(gen[j + 1], factor);
+      const logF = LOG[factor];
+      for (let j = 0; j < last; j++) {
+        const g = gen[j + 1];
+        rem[j] = rem[j + 1] ^ (g !== 0 ? EXP[LOG[g] + logF] : 0);
       }
+      const gLast = gen[ecCount];
+      rem[last] = gLast !== 0 ? EXP[LOG[gLast] + logF] : 0;
+    } else {
+      for (let j = 0; j < last; j++) {
+        rem[j] = rem[j + 1];
+      }
+      rem[last] = 0;
     }
   }
   return rem;
@@ -57,6 +71,7 @@ function rsEncode(data: Uint8Array, ecCount: number): Uint8Array {
 interface VersionSpec {
   version: number;
   totalCodewords: number;
+  dataCapacity: number;
   ecPerBlock: number;
   blocks: [number, number][]; // [count, dataCodewords]
   align: number[];
@@ -64,20 +79,20 @@ interface VersionSpec {
 
 // ECC Level L specifications for versions 1..14 (supports up to 458 UTF-8 bytes)
 const VERSIONS: VersionSpec[] = [
-  { version: 1, totalCodewords: 26, ecPerBlock: 7, blocks: [[1, 19]], align: [] },
-  { version: 2, totalCodewords: 44, ecPerBlock: 10, blocks: [[1, 34]], align: [6, 18] },
-  { version: 3, totalCodewords: 70, ecPerBlock: 15, blocks: [[1, 55]], align: [6, 22] },
-  { version: 4, totalCodewords: 100, ecPerBlock: 20, blocks: [[1, 80]], align: [6, 26] },
-  { version: 5, totalCodewords: 134, ecPerBlock: 26, blocks: [[1, 108]], align: [6, 30] },
-  { version: 6, totalCodewords: 172, ecPerBlock: 18, blocks: [[2, 68]], align: [6, 34] },
-  { version: 7, totalCodewords: 196, ecPerBlock: 20, blocks: [[2, 78]], align: [6, 22, 38] },
-  { version: 8, totalCodewords: 242, ecPerBlock: 24, blocks: [[2, 97]], align: [6, 24, 42] },
-  { version: 9, totalCodewords: 292, ecPerBlock: 30, blocks: [[2, 116]], align: [6, 26, 46] },
-  { version: 10, totalCodewords: 346, ecPerBlock: 18, blocks: [[2, 68], [2, 69]], align: [6, 28, 50] },
-  { version: 11, totalCodewords: 404, ecPerBlock: 20, blocks: [[4, 81]], align: [6, 30, 54] },
-  { version: 12, totalCodewords: 466, ecPerBlock: 24, blocks: [[2, 92], [2, 93]], align: [6, 32, 58] },
-  { version: 13, totalCodewords: 532, ecPerBlock: 26, blocks: [[4, 107]], align: [6, 34, 62] },
-  { version: 14, totalCodewords: 581, ecPerBlock: 30, blocks: [[3, 115], [1, 116]], align: [6, 26, 46, 66] },
+  { version: 1, totalCodewords: 26, dataCapacity: 19, ecPerBlock: 7, blocks: [[1, 19]], align: [] },
+  { version: 2, totalCodewords: 44, dataCapacity: 34, ecPerBlock: 10, blocks: [[1, 34]], align: [6, 18] },
+  { version: 3, totalCodewords: 70, dataCapacity: 55, ecPerBlock: 15, blocks: [[1, 55]], align: [6, 22] },
+  { version: 4, totalCodewords: 100, dataCapacity: 80, ecPerBlock: 20, blocks: [[1, 80]], align: [6, 26] },
+  { version: 5, totalCodewords: 134, dataCapacity: 108, ecPerBlock: 26, blocks: [[1, 108]], align: [6, 30] },
+  { version: 6, totalCodewords: 172, dataCapacity: 136, ecPerBlock: 18, blocks: [[2, 68]], align: [6, 34] },
+  { version: 7, totalCodewords: 196, dataCapacity: 156, ecPerBlock: 20, blocks: [[2, 78]], align: [6, 22, 38] },
+  { version: 8, totalCodewords: 242, dataCapacity: 194, ecPerBlock: 24, blocks: [[2, 97]], align: [6, 24, 42] },
+  { version: 9, totalCodewords: 292, dataCapacity: 232, ecPerBlock: 30, blocks: [[2, 116]], align: [6, 26, 46] },
+  { version: 10, totalCodewords: 346, dataCapacity: 274, ecPerBlock: 18, blocks: [[2, 68], [2, 69]], align: [6, 28, 50] },
+  { version: 11, totalCodewords: 404, dataCapacity: 324, ecPerBlock: 20, blocks: [[4, 81]], align: [6, 30, 54] },
+  { version: 12, totalCodewords: 466, dataCapacity: 370, ecPerBlock: 24, blocks: [[2, 92], [2, 93]], align: [6, 32, 58] },
+  { version: 13, totalCodewords: 532, dataCapacity: 428, ecPerBlock: 26, blocks: [[4, 107]], align: [6, 34, 62] },
+  { version: 14, totalCodewords: 581, dataCapacity: 461, ecPerBlock: 30, blocks: [[3, 115], [1, 116]], align: [6, 26, 46, 66] },
 ];
 
 // Format info bits for ECC-L (01) and mask 0..7, precomputed with BCH(15,5) + 0x5412 mask
@@ -93,16 +108,17 @@ function versionInfoBits(version: number): number {
 }
 
 export function encodeQrMatrix(text: string): boolean[][] {
-  const bytes = new TextEncoder().encode(text);
+  const bytes = SHARED_TEXT_ENCODER.encode(text);
+  const byteLen = bytes.length;
   let spec: VersionSpec | undefined;
   let dataCapacity = 0;
 
-  for (const v of VERSIONS) {
-    const cap = v.blocks.reduce((sum, [c, d]) => sum + c * d, 0);
-    const headerBits = 4 + (v.version <= 9 ? 8 : 16);
-    if (headerBits + bytes.length * 8 <= cap * 8) {
+  for (let i = 0; i < VERSIONS.length; i++) {
+    const v = VERSIONS[i];
+    const headerBits = v.version <= 9 ? 12 : 20;
+    if (headerBits + byteLen * 8 <= v.dataCapacity * 8) {
       spec = v;
-      dataCapacity = cap;
+      dataCapacity = v.dataCapacity;
       break;
     }
   }
@@ -110,38 +126,40 @@ export function encodeQrMatrix(text: string): boolean[][] {
     throw new Error('QR payload exceeds supported length');
   }
 
-  // Build bit stream: Byte mode (0100), char count, data, terminator, pad bytes
-  const bits: number[] = [];
-  const pushBits = (val: number, len: number) => {
-    for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1);
-  };
-  pushBits(0b0100, 4);
-  pushBits(bytes.length, spec.version <= 9 ? 8 : 16);
-  for (const b of bytes) pushBits(b, 8);
-
-  const totalDataBits = dataCapacity * 8;
-  const termLen = Math.min(4, totalDataBits - bits.length);
-  pushBits(0, termLen);
-  while (bits.length % 8 !== 0) bits.push(0);
-
+  // Pack Byte mode (0100), char count, data, 4-bit terminator, and pad bytes directly into Uint8Array.
   const dataBytes = new Uint8Array(dataCapacity);
   let byteIdx = 0;
-  for (let i = 0; i < bits.length; i += 8) {
-    let b = 0;
-    for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
-    dataBytes[byteIdx++] = b;
+  let carryLo = 0;
+  if (spec.version <= 9) {
+    dataBytes[byteIdx++] = 0x40 | (byteLen >>> 4);
+    carryLo = byteLen & 0x0f;
+  } else {
+    dataBytes[byteIdx++] = 0x40 | (byteLen >>> 12);
+    dataBytes[byteIdx++] = (byteLen >>> 4) & 0xff;
+    carryLo = byteLen & 0x0f;
   }
-  const pads = [0xec, 0x11];
-  let padI = 0;
+  for (let i = 0; i < byteLen; i++) {
+    const b = bytes[i];
+    dataBytes[byteIdx++] = (carryLo << 4) | (b >>> 4);
+    carryLo = b & 0x0f;
+  }
+  if (byteIdx < dataCapacity) {
+    dataBytes[byteIdx++] = carryLo << 4; // low 4 bits are the 0000 terminator
+  }
+  let padToggle = 0;
   while (byteIdx < dataCapacity) {
-    dataBytes[byteIdx++] = pads[padI++ & 1];
+    dataBytes[byteIdx++] = padToggle === 0 ? 0xec : 0x11;
+    padToggle ^= 1;
   }
 
-  // Split into RS blocks & interleave
+  // Split into RS blocks & interleave into a pre-sized Uint8Array
   const dataBlocks: Uint8Array[] = [];
   const ecBlocks: Uint8Array[] = [];
   let offset = 0;
-  for (const [count, len] of spec.blocks) {
+  let maxDataLen = 0;
+  for (let bi = 0; bi < spec.blocks.length; bi++) {
+    const [count, len] = spec.blocks[bi];
+    if (len > maxDataLen) maxDataLen = len;
     for (let i = 0; i < count; i++) {
       const slice = dataBytes.subarray(offset, offset + len);
       offset += len;
@@ -150,27 +168,29 @@ export function encodeQrMatrix(text: string): boolean[][] {
     }
   }
 
-  const finalBytes: number[] = [];
-  const maxDataLen = Math.max(...dataBlocks.map((b) => b.length));
+  const finalBytes = new Uint8Array(spec.totalCodewords);
+  let finalIdx = 0;
+  const numBlocks = dataBlocks.length;
   for (let i = 0; i < maxDataLen; i++) {
-    for (const blk of dataBlocks) {
-      if (i < blk.length) finalBytes.push(blk[i]);
+    for (let b = 0; b < numBlocks; b++) {
+      const blk = dataBlocks[b];
+      if (i < blk.length) finalBytes[finalIdx++] = blk[i];
     }
   }
   for (let i = 0; i < spec.ecPerBlock; i++) {
-    for (const blk of ecBlocks) {
-      finalBytes.push(blk[i]);
+    for (let b = 0; b < numBlocks; b++) {
+      finalBytes[finalIdx++] = ecBlocks[b][i];
     }
   }
 
   const size = spec.version * 4 + 17;
   const modules: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
-  const isFunc: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
+  const isFunc = new Uint8Array(size * size);
 
   const setFunc = (r: number, c: number, val: boolean) => {
     if (r < 0 || r >= size || c < 0 || c >= size) return;
     modules[r][c] = val;
-    isFunc[r][c] = true;
+    isFunc[r * size + c] = 1;
   };
 
   // Finder patterns + separators
@@ -201,7 +221,7 @@ export function encodeQrMatrix(text: string): boolean[][] {
   const align = spec.align;
   for (const r of align) {
     for (const c of align) {
-      if (isFunc[r][c]) continue;
+      if (isFunc[r * size + c]) continue;
       for (let dr = -2; dr <= 2; dr++) {
         for (let dc = -2; dc <= 2; dc++) {
           const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
@@ -217,13 +237,13 @@ export function encodeQrMatrix(text: string): boolean[][] {
   // Reserve format info areas
   for (let i = 0; i <= 8; i++) {
     if (i !== 6) {
-      isFunc[8][i] = true;
-      isFunc[i][8] = true;
+      isFunc[8 * size + i] = 1;
+      isFunc[i * size + 8] = 1;
     }
   }
   for (let i = 0; i < 8; i++) {
-    isFunc[8][size - 1 - i] = true;
-    isFunc[size - 1 - i][8] = true;
+    isFunc[8 * size + (size - 1 - i)] = 1;
+    isFunc[(size - 1 - i) * size + 8] = 1;
   }
 
   // Version info (versions >= 7)
@@ -241,23 +261,25 @@ export function encodeQrMatrix(text: string): boolean[][] {
   // Place data bits (zigzag) + mask 0 ((r + c) % 2 === 0)
   const maskId = 0;
   let bitIndex = 0;
-  const totalBits = finalBytes.length * 8;
+  const totalBits = finalIdx * 8;
   let upward = true;
 
   for (let col = size - 1; col >= 1; col -= 2) {
     if (col === 6) col--;
     for (let step = 0; step < size; step++) {
       const row = upward ? size - 1 - step : step;
+      const rowOffset = row * size;
+      const rowMod = modules[row];
       for (let dx = 0; dx < 2; dx++) {
         const c = col - dx;
-        if (isFunc[row][c]) continue;
+        if (isFunc[rowOffset + c]) continue;
         let bit = false;
         if (bitIndex < totalBits) {
-          bit = Boolean((finalBytes[bitIndex >>> 3] >>> (7 - (bitIndex & 7))) & 1);
+          bit = ((finalBytes[bitIndex >>> 3] >>> (7 - (bitIndex & 7))) & 1) !== 0;
           bitIndex++;
         }
-        if ((row + c) % 2 === 0) bit = !bit;
-        modules[row][c] = bit;
+        if (((row + c) & 1) === 0) bit = !bit;
+        rowMod[c] = bit;
       }
     }
     upward = !upward;

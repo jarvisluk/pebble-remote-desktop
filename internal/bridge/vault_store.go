@@ -34,6 +34,9 @@ type FileVaultStore struct {
 	path       string
 	dirEnsured bool
 	state      fileVaultState
+	auditRing  []vault.AuditEntry
+	auditHead  int
+	auditCount int
 	snap       atomic.Pointer[vaultRecordsSnapshot]
 }
 
@@ -71,6 +74,17 @@ func NewFileVaultStore(path string) (*FileVaultStore, error) {
 	if s.state.Meta == nil {
 		s.state.Meta = make(map[string]string)
 	}
+	if n := len(s.state.Audits); n > 0 {
+		if n > maxStoredVaultAudits {
+			n = maxStoredVaultAudits
+		}
+		s.auditRing = make([]vault.AuditEntry, maxStoredVaultAudits)
+		for i := 0; i < n; i++ {
+			s.auditRing[i] = s.state.Audits[n-1-i]
+		}
+		s.auditHead = n % maxStoredVaultAudits
+		s.auditCount = n
+	}
 	return s, nil
 }
 
@@ -83,6 +97,23 @@ func (s *FileVaultStore) persistLocked() error {
 			return err
 		}
 		s.dirEnsured = true
+	}
+	if s.auditCount == 0 {
+		s.state.Audits = s.state.Audits[:0]
+	} else {
+		if cap(s.state.Audits) < s.auditCount {
+			s.state.Audits = make([]vault.AuditEntry, s.auditCount)
+		} else {
+			s.state.Audits = s.state.Audits[:s.auditCount]
+		}
+		idx := s.auditHead - 1
+		for i := 0; i < s.auditCount; i++ {
+			if idx < 0 {
+				idx = maxStoredVaultAudits - 1
+			}
+			s.state.Audits[i] = s.auditRing[idx]
+			idx--
+		}
 	}
 	data, err := json.Marshal(s.state)
 	if err != nil {
@@ -97,8 +128,12 @@ func (s *FileVaultStore) persistLocked() error {
 
 func (s *FileVaultStore) buildSnapshotLocked() *vaultRecordsSnapshot {
 	all := make([]vault.StoredRecord, 0, len(s.state.Records))
+	deletedCount := 0
 	for _, rec := range s.state.Records {
 		all = append(all, rec)
+		if rec.DeletedAt != "" {
+			deletedCount++
+		}
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].UpdatedAt != all[j].UpdatedAt {
@@ -106,10 +141,15 @@ func (s *FileVaultStore) buildSnapshotLocked() *vaultRecordsSnapshot {
 		}
 		return all[i].ID < all[j].ID
 	})
-	active := make([]vault.StoredRecord, 0, len(all))
-	for _, rec := range all {
-		if rec.DeletedAt == "" {
-			active = append(active, rec)
+	var active []vault.StoredRecord
+	if deletedCount == 0 {
+		active = all
+	} else {
+		active = make([]vault.StoredRecord, 0, len(all)-deletedCount)
+		for i := range all {
+			if all[i].DeletedAt == "" {
+				active = append(active, all[i])
+			}
 		}
 	}
 	snap := &vaultRecordsSnapshot{
@@ -182,11 +222,17 @@ func (s *FileVaultStore) AppendVaultAudit(entry vault.AuditEntry) error {
 
 	s.state.NextSeq++
 	entry.ID = s.state.NextSeq
-	if len(s.state.Audits) < maxStoredVaultAudits {
-		s.state.Audits = append(s.state.Audits, vault.AuditEntry{})
+	if s.auditRing == nil {
+		s.auditRing = make([]vault.AuditEntry, maxStoredVaultAudits)
 	}
-	copy(s.state.Audits[1:], s.state.Audits[:len(s.state.Audits)-1])
-	s.state.Audits[0] = entry
+	s.auditRing[s.auditHead] = entry
+	s.auditHead++
+	if s.auditHead >= maxStoredVaultAudits {
+		s.auditHead = 0
+	}
+	if s.auditCount < maxStoredVaultAudits {
+		s.auditCount++
+	}
 	return s.persistLocked()
 }
 
@@ -194,12 +240,19 @@ func (s *FileVaultStore) ListVaultAudit(limit int) ([]vault.AuditEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	n := len(s.state.Audits)
+	n := s.auditCount
 	if limit > 0 && limit < n {
 		n = limit
 	}
 	out := make([]vault.AuditEntry, n)
-	copy(out, s.state.Audits[:n])
+	idx := s.auditHead - 1
+	for i := 0; i < n; i++ {
+		if idx < 0 {
+			idx = maxStoredVaultAudits - 1
+		}
+		out[i] = s.auditRing[idx]
+		idx--
+	}
 	return out, nil
 }
 
