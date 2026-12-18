@@ -76,7 +76,7 @@ import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
 import java.util.Locale
 
-private val FPS_OPTIONS = listOf(15, 30, 60)
+private val FPS_OPTIONS = listOf(15, 30, 60, 120)
 private val CLIPBOARD_CLEAR_OPTIONS = listOf(
     30 to "30 seconds",
     60 to "60 seconds",

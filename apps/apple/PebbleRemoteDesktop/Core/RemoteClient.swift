@@ -259,6 +259,7 @@ final class RemoteClient: ObservableObject {
         desktopSession.keyRemapMode = defaultKeyRemapMode
         desktopSession.preset = Self.desktopPreset(from: remoteSettings.defaultPreset)
         targetFPS = remoteSettings.defaultFps
+        desktopSession.targetFPS = targetFPS
     }
 
     private func bindDesktopSession() {
@@ -624,6 +625,7 @@ final class RemoteClient: ObservableObject {
             maxWidth: resolvedPreset == .crisp ? 3840 : 2560,
             maxHeight: resolvedPreset == .crisp ? 2160 : 1600
         )
+        desktopSession.targetFPS = targetFPS
         let now = CFAbsoluteTimeGetCurrent()
         connectStartedAt = now
         sessionOpenedAt = now

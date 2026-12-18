@@ -384,6 +384,7 @@ export function SettingsView({
                 <option value={15}>15 fps</option>
                 <option value={30}>30 fps</option>
                 <option value={60}>60 fps</option>
+                <option value={120}>120 fps</option>
               </select>
             </div>
 

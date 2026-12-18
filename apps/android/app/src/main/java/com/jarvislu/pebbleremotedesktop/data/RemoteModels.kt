@@ -230,7 +230,7 @@ data class LocalAppSettings(
 
     fun mergeRemote(remote: RemoteSettings): LocalAppSettings = copy(
         defaultPreset = QualityPreset.fromWire(remote.defaultPreset).wireValue,
-        defaultFps = if (remote.defaultFps in listOf(15, 30, 60)) remote.defaultFps else defaultFps,
+        defaultFps = if (remote.defaultFps in listOf(15, 30, 60, 120)) remote.defaultFps else defaultFps,
         audioEnabled = remote.audioEnabled,
         curtainEnabled = remote.curtainEnabled,
         // Keep requireBiometricLock strictly local-only; never overwrite from remote /api/settings.

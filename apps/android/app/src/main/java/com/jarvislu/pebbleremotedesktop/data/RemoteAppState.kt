@@ -797,7 +797,7 @@ class RemoteAppState(
     }
 
     fun selectFps(fps: Int) {
-        targetFps = fps.coerceIn(5, 60)
+        targetFps = fps.coerceIn(5, 120)
         if (isInDesktopSession) connectStream()
     }
 

@@ -62,7 +62,7 @@ func isValidPreset(p string) bool {
 
 func isValidFPS(fps int) bool {
 	switch fps {
-	case 15, 30, 60:
+	case 15, 30, 60, 120:
 		return true
 	default:
 		return false
@@ -74,7 +74,7 @@ func validateHostSettings(s HostSettings) error {
 		return fmt.Errorf("invalid defaultPreset %q: must be one of auto, low, medium, high, ultra", s.DefaultPreset)
 	}
 	if !isValidFPS(s.DefaultFPS) {
-		return fmt.Errorf("invalid defaultFps %d: must be one of 15, 30, 60", s.DefaultFPS)
+		return fmt.Errorf("invalid defaultFps %d: must be one of 15, 30, 60, 120", s.DefaultFPS)
 	}
 	if s.ClipboardClearSeconds < 0 || s.ClipboardClearSeconds > 300 {
 		return fmt.Errorf("invalid clipboardClearSeconds %d: must be between 0 and 300", s.ClipboardClearSeconds)

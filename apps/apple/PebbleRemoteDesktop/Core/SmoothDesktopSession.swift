@@ -82,6 +82,7 @@ final class SmoothDesktopSession: ObservableObject {
     @Published var tier: DesktopSessionTier = SmoothDesktopSession.preferredInitialTier
     @Published var codecLabel: String = SmoothDesktopSession.label(for: SmoothDesktopSession.preferredInitialTier)
     @Published var fps: Double = 0
+    @Published var targetFPS: Int = 0
     @Published var effectiveFPS: Double = 0
     @Published var liveBitrateKbps: Int = 0
     @Published var rttMs: Int? = nil
@@ -496,7 +497,8 @@ final class SmoothDesktopSession: ObservableObject {
             maxWidth: dims.width,
             maxHeight: dims.height,
             isCellular: netState.isCellular,
-            viewOnly: config.viewOnly
+            viewOnly: config.viewOnly,
+            fps: targetFPS
         ) else {
             errorMessage = "Invalid desktop stream URL"
             state = .failed(message: "Invalid desktop stream URL")

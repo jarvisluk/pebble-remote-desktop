@@ -109,6 +109,19 @@ func TestHostSettingsGetPatchValidateAndPersist(t *testing.T) {
 		reloaded.ClipboardClearSeconds != 0 {
 		t.Fatalf("unexpected reloaded settings: %+v", reloaded)
 	}
+
+	// 6. High-refresh 120fps setting is accepted and persisted.
+	patchRec120 := doJSON(t, hostTestHandler(srvReloaded), http.MethodPatch, "/api/settings", map[string]any{
+		"defaultFps": 120,
+	})
+	if patchRec120.Code != http.StatusOK {
+		t.Fatalf("PATCH defaultFps=120 status = %d, body = %s", patchRec120.Code, patchRec120.Body.String())
+	}
+	var updated120 HostSettings
+	_ = json.Unmarshal(patchRec120.Body.Bytes(), &updated120)
+	if updated120.DefaultFPS != 120 {
+		t.Fatalf("expected defaultFps=120, got %d", updated120.DefaultFPS)
+	}
 }
 
 func TestHostSettingsPatchRequireBiometricAutofillRequiresOwnerAuth(t *testing.T) {

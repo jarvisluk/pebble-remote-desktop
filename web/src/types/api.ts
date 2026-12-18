@@ -45,7 +45,7 @@ export interface HostCapabilities {
 
 export interface HostSettings {
   defaultPreset: 'auto' | 'low' | 'medium' | 'high' | 'ultra';
-  defaultFps: 15 | 30 | 60;
+  defaultFps: 15 | 30 | 60 | 120;
   audioEnabled: boolean;
   curtainEnabled: boolean;
   allowPeerView: boolean;

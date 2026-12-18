@@ -255,7 +255,10 @@ export function hasMissingMacOSPermissions(
 }
 
 export function normalizeHostSettings(raw: HostSettings): HostSettings {
-  const fps = raw.defaultFps === 15 || raw.defaultFps === 30 || raw.defaultFps === 60 ? raw.defaultFps : 60;
+  const fps =
+    raw.defaultFps === 15 || raw.defaultFps === 30 || raw.defaultFps === 60 || raw.defaultFps === 120
+      ? raw.defaultFps
+      : 60;
   return {
     ...raw,
     defaultPreset: raw.defaultPreset || 'auto',

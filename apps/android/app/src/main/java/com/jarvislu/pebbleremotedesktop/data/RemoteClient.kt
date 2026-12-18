@@ -211,7 +211,7 @@ class RemoteClient(
         val encDisplay = URLEncoder.encode(displayId.ifBlank { "main" }, "UTF-8")
         val encCodec = URLEncoder.encode(codec.ifBlank { "auto" }, "UTF-8")
         val encQuality = URLEncoder.encode(quality.ifBlank { "auto" }, "UTF-8")
-        val base = "$wsBase/ws/desktop/v2?display=$encDisplay&codec=$encCodec&quality=$encQuality&fps=${fps.coerceIn(5, 60)}"
+        val base = "$wsBase/ws/desktop/v2?display=$encDisplay&codec=$encCodec&quality=$encQuality&fps=${fps.coerceIn(5, 120)}"
         val cleanTarget = normalizeTargetParam(target) ?: return base
         return "$base&target=${URLEncoder.encode(cleanTarget, "UTF-8")}"
     }

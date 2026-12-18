@@ -24,7 +24,7 @@ struct SettingsView: View {
         ("ultra", "Ultra")
     ]
 
-    private let fpsOptions: [Int] = [15, 30, 60]
+    private let fpsOptions: [Int] = [15, 30, 60, 120]
 
     private let clipboardClearOptions: [(seconds: Int, label: String)] = [
         (30, "30 Seconds"),
