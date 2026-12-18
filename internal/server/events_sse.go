@@ -2,77 +2,69 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"sync"
+	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/ssebroker"
 )
 
-const defaultSSEHeartbeatInterval = 20 * time.Second
+const (
+	defaultSSEHeartbeatInterval = 20 * time.Second
+	defaultSSEHistorySize       = 512
+	defaultSSESubscriberBuffer  = 128
+	sseMaxBatchDrain            = 64
+)
 
 var (
 	sseConnectedBytes       = []byte(": connected\n\n")
 	sseKeepaliveBytes       = []byte(": keepalive\n\n")
+	sseResyncGapBytes       = ssebroker.EncodeFrame("", "resync_required", []byte(`{"reason":"history_gap"}`))
+	sseResyncSlowBytes      = ssebroker.EncodeFrame("", "resync_required", []byte(`{"reason":"slow_consumer"}`))
 	sseContentTypeHeader    = []string{"text/event-stream"}
-	sseCacheControlHeader   = []string{"no-cache"}
+	sseCacheControlHeader   = []string{"no-cache, no-transform"}
 	sseConnectionHeader     = []string{"keep-alive"}
 	sseAccelBufferingHeader = []string{"no"}
 )
 
-type sseEvent struct {
-	Event      string
-	Data       []byte
-	Frame      []byte
-	Disconnect bool
-}
-
+// eventBroker wraps pebble-kit/ssebroker.Broker, adding epoch:seq event IDs,
+// Last-Event-ID replay ring, batch-drained flushes, resync_required signaling,
+// and disconnect-after-publish support for terminal events like mesh_left.
 type eventBroker struct {
-	mu          sync.Mutex
-	subscribers map[chan sseEvent]struct{}
-	snap        atomic.Pointer[[]chan sseEvent]
-	subCount    atomic.Int64
+	broker        *ssebroker.Broker
+	subCount      atomic.Int64
+	disconnectSeq atomic.Uint64
 }
 
 func newEventBroker() *eventBroker {
 	return &eventBroker{
-		subscribers: make(map[chan sseEvent]struct{}),
+		broker: ssebroker.New(ssebroker.Config{
+			HistorySize:       defaultSSEHistorySize,
+			SubscriberBuffer:  defaultSSESubscriberBuffer,
+			HeartbeatInterval: defaultSSEHeartbeatInterval,
+			ResyncEventName:   "resync_required",
+		}),
 	}
 }
 
-func (b *eventBroker) rebuildSnapLocked() {
-	if len(b.subscribers) == 0 {
-		b.snap.Store(nil)
+func (b *eventBroker) subscribe() (<-chan *ssebroker.Frame, func()) {
+	sub := b.broker.Subscribe("")
+	b.subCount.Add(1)
+	var once atomic.Bool
+	return sub.Events(), func() {
+		if once.CompareAndSwap(false, true) {
+			b.subCount.Add(-1)
+			sub.Close()
+		}
+	}
+}
+
+func (b *eventBroker) close() {
+	if b == nil || b.broker == nil {
 		return
 	}
-	list := make([]chan sseEvent, 0, len(b.subscribers))
-	for ch := range b.subscribers {
-		list = append(list, ch)
-	}
-	b.snap.Store(&list)
-}
-
-func (b *eventBroker) subscribe() (chan sseEvent, func()) {
-	ch := make(chan sseEvent, 16)
-	b.mu.Lock()
-	b.subscribers[ch] = struct{}{}
-	b.rebuildSnapLocked()
-	b.subCount.Add(1)
-	b.mu.Unlock()
-
-	var once sync.Once
-	unsub := func() {
-		once.Do(func() {
-			b.mu.Lock()
-			if _, ok := b.subscribers[ch]; ok {
-				delete(b.subscribers, ch)
-				b.rebuildSnapLocked()
-				b.subCount.Add(-1)
-			}
-			b.mu.Unlock()
-		})
-	}
-	return ch, unsub
+	b.broker.Close()
 }
 
 func (b *eventBroker) publish(eventType string, payload any) {
@@ -83,97 +75,43 @@ func (b *eventBroker) publishAndDisconnect(eventType string, payload any) int {
 	return b.publishInternal(eventType, payload, true)
 }
 
-func buildSSEFrame(eventType string, data []byte) []byte {
-	frame := make([]byte, 0, len("event: \ndata: \n\n")+len(eventType)+len(data))
-	frame = append(frame, "event: "...)
-	frame = append(frame, eventType...)
-	frame = append(frame, "\ndata: "...)
-	frame = append(frame, data...)
-	frame = append(frame, "\n\n"...)
-	return frame
-}
-
 func (b *eventBroker) publishRawInternal(eventType string, data []byte, disconnect bool) int {
-	if b == nil {
+	if b == nil || b.broker == nil {
 		return 0
 	}
-	snapPtr := b.snap.Load()
-	if snapPtr == nil {
-		return 0
+	count := b.broker.SubscriberCount()
+	frame := b.broker.Publish(eventType, data)
+	if disconnect && frame != nil {
+		b.disconnectSeq.Store(frame.Seq)
 	}
-	subs := *snapPtr
-	if len(subs) == 0 {
-		return 0
-	}
-	ev := sseEvent{
-		Event:      eventType,
-		Data:       data,
-		Frame:      buildSSEFrame(eventType, data),
-		Disconnect: disconnect,
-	}
-
-	for _, ch := range subs {
-		select {
-		case ch <- ev:
-		default:
-			// Drop for slow consumers so publishers never block.
-		}
-	}
-	return len(subs)
+	return count
 }
 
 func (b *eventBroker) publishInternal(eventType string, payload any, disconnect bool) int {
-	if b == nil {
+	if b == nil || b.broker == nil {
 		return 0
 	}
-	snapPtr := b.snap.Load()
-	if snapPtr == nil {
-		return 0
-	}
-	subs := *snapPtr
-	if len(subs) == 0 {
-		return 0
-	}
+	count := b.broker.SubscriberCount()
 
-	// Single-buffer SSE frame encoding: marshal JSON directly into a pooled encoder
-	// buffer after "event: ...\ndata: ", avoiding separate json.Marshal + buildSSEFrame
-	// double allocation and copy.
 	p := jsonEncPool.Get().(*pooledJSONEncoder)
 	p.buf.Reset()
-	p.buf.WriteString("event: ")
-	p.buf.WriteString(eventType)
-	p.buf.WriteString("\ndata: ")
-	dataStart := p.buf.Len()
 	if err := p.enc.Encode(payload); err != nil {
-		p.buf.Truncate(dataStart)
+		p.buf.Reset()
 		p.buf.WriteString("{}\n")
 	}
-	// json.Encoder.Encode appends a single '\n'; append one more '\n' to terminate the SSE frame.
-	dataEnd := p.buf.Len() - 1
-	p.buf.WriteByte('\n')
-
 	raw := p.buf.Bytes()
-	frame := make([]byte, len(raw))
-	copy(frame, raw)
+	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+		raw = raw[:len(raw)-1]
+	}
+	frame := b.broker.Publish(eventType, raw)
 	if p.buf.Cap() <= 64<<10 {
 		p.buf.Reset()
 		jsonEncPool.Put(p)
 	}
-
-	ev := sseEvent{
-		Event:      eventType,
-		Data:       frame[dataStart:dataEnd],
-		Frame:      frame,
-		Disconnect: disconnect,
+	if disconnect && frame != nil {
+		b.disconnectSeq.Store(frame.Seq)
 	}
-	for _, ch := range subs {
-		select {
-		case ch <- ev:
-		default:
-			// Drop for slow consumers so publishers never block.
-		}
-	}
-	return len(subs)
+	return count
 }
 
 func (s *Server) broadcastEvent(eventType string, payload any) {
@@ -204,12 +142,55 @@ func (s *Server) broadcastRawEventAndDisconnect(eventType string, rawJSON []byte
 	return s.events.publishRawInternal(eventType, rawJSON, true)
 }
 
+// handleDaemonSSEEvent bridges upstream Pebble host-daemon SSE events from
+// pebble-kit/sseclient into PRD's ssebroker so connected Web/native clients
+// receive 0ms state updates with already-invalidated daemon HTTP caches.
+func (s *Server) handleDaemonSSEEvent(event, _ string, data []byte) {
+	if s == nil || s.events == nil {
+		return
+	}
+	ev := strings.TrimSpace(event)
+	lower := strings.ToLower(ev)
+	payload := data
+	if len(payload) == 0 {
+		payload = []byte(`{}`)
+	}
+
+	switch lower {
+	case "peers_updated", "vault_changed", "pairing_request", "pairing_request_resolved", "settings_changed", "resync_required":
+		s.broadcastRawEvent(lower, payload)
+	default:
+		switch {
+		case strings.Contains(lower, "vault") || strings.Contains(lower, "autofill"):
+			s.broadcastEvent("vault_changed", map[string]any{"action": "daemon_sse", "sourceEvent": ev})
+		case strings.Contains(lower, "peer") || strings.Contains(lower, "cluster") || strings.Contains(lower, "mesh") ||
+			strings.Contains(lower, "host") || strings.Contains(lower, "pair") || strings.Contains(lower, "status") ||
+			strings.Contains(lower, "device") || strings.Contains(lower, "permission"):
+			s.broadcastEvent("peers_updated", map[string]any{"reason": "daemon_sse", "sourceEvent": ev})
+		case strings.Contains(lower, "setting"):
+			s.broadcastEvent("settings_changed", map[string]any{"reason": "daemon_sse", "sourceEvent": ev})
+		}
+	}
+}
+
 func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
+
+	lastID := r.Header.Get("Last-Event-ID")
+	if lastID == "" {
+		lastID = r.URL.Query().Get("since")
+	}
+
+	sub := s.events.broker.Subscribe(lastID)
+	s.events.subCount.Add(1)
+	defer func() {
+		s.events.subCount.Add(-1)
+		sub.Close()
+	}()
 
 	h := w.Header()
 	h["Content-Type"] = sseContentTypeHeader
@@ -219,11 +200,24 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	// Send initial comment so clients observe open stream immediately.
-	_, _ = w.Write(sseConnectedBytes)
-	flusher.Flush()
+	if _, err := w.Write(sseConnectedBytes); err != nil {
+		return
+	}
 
-	ch, unsub := s.events.subscribe()
-	defer unsub()
+	var lastSeq uint64
+	if sub.NeedsInitialResync() {
+		if _, err := w.Write(sseResyncGapBytes); err != nil {
+			return
+		}
+	} else if replay := sub.Replay(); len(replay) > 0 {
+		for _, f := range replay {
+			if _, err := w.Write(f.Wire); err != nil {
+				return
+			}
+			lastSeq = f.Seq
+		}
+	}
+	flusher.Flush()
 
 	interval := s.sseHeartbeatInterval
 	if interval <= 0 {
@@ -241,22 +235,106 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 		defer unreg()
 	}
 
+	eventsCh := sub.Events()
+	resyncCh := sub.ResyncNotify()
+	doneCh := sub.Done()
+
+	isDisconnectFrame := func(f *ssebroker.Frame) bool {
+		if f == nil {
+			return false
+		}
+		if f.Event == "mesh_left" {
+			return true
+		}
+		dSeq := s.events.disconnectSeq.Load()
+		return dSeq > 0 && f.Seq == dSeq
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case ev := <-ch:
-			if len(ev.Frame) > 0 {
-				_, _ = w.Write(ev.Frame)
-			} else {
-				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, string(ev.Data))
+		case <-doneCh:
+			return
+		case <-resyncCh:
+			if sub.ConsumeResync() {
+				for {
+					select {
+					case f := <-eventsCh:
+						if f.Seq > lastSeq {
+							lastSeq = f.Seq
+						}
+					default:
+						goto emitSlowResync
+					}
+				}
+			emitSlowResync:
+				if _, err := w.Write(sseResyncSlowBytes); err != nil {
+					return
+				}
+				flusher.Flush()
 			}
-			flusher.Flush()
-			if ev.Disconnect {
+		case frame := <-eventsCh:
+			if sub.ConsumeResync() {
+				for {
+					select {
+					case f := <-eventsCh:
+						if f.Seq > lastSeq {
+							lastSeq = f.Seq
+						}
+					default:
+						goto emitSlowResync2
+					}
+				}
+			emitSlowResync2:
+				if _, err := w.Write(sseResyncSlowBytes); err != nil {
+					return
+				}
+				flusher.Flush()
+				continue
+			}
+
+			wrote := false
+			shouldDisconnect := false
+			if frame.Seq > lastSeq {
+				if _, err := w.Write(frame.Wire); err != nil {
+					return
+				}
+				lastSeq = frame.Seq
+				wrote = true
+				if isDisconnectFrame(frame) {
+					shouldDisconnect = true
+				}
+			}
+
+			// Batch-drain ready frames in the channel and flush once per burst.
+			for n := 1; n < sseMaxBatchDrain && !shouldDisconnect; n++ {
+				select {
+				case next := <-eventsCh:
+					if next.Seq > lastSeq {
+						if _, err := w.Write(next.Wire); err != nil {
+							return
+						}
+						lastSeq = next.Seq
+						wrote = true
+						if isDisconnectFrame(next) {
+							shouldDisconnect = true
+						}
+					}
+				default:
+					n = sseMaxBatchDrain
+				}
+			}
+			if wrote {
+				flusher.Flush()
+			}
+			if shouldDisconnect {
 				return
 			}
 		case <-ticker.C:
-			_, _ = w.Write(sseKeepaliveBytes)
+			if _, err := w.Write(sseKeepaliveBytes); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}

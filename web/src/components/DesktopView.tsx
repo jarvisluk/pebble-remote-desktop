@@ -20,6 +20,10 @@ import {
   type V2FrameHeader,
 } from '../lib/desktopV2';
 import {
+  createDesktopInputCoalescer,
+  type DesktopInputCoalescer,
+} from '../lib/desktopInputCoalescer';
+import {
   createJpegBlob,
   encodeKeyControl,
   encodeMouseButtonControl,
@@ -102,8 +106,7 @@ export function DesktopView({
   const lastRenderedResRef = useRef({ w: 0, h: 0 });
   const lastMeasuredFpsRef = useRef(0);
   const inputSeqRef = useRef(0);
-  const mouseRafRef = useRef(0);
-  const pendingMoveRef = useRef({ active: false, clientX: 0, clientY: 0 });
+  const mouseCoalescerRef = useRef<DesktopInputCoalescer | null>(null);
   const lastSentMoveRef = useRef({ valid: false, nx: 0, ny: 0 });
   const wheelRafRef = useRef(0);
   const pendingWheelRef = useRef({ active: false, clientX: 0, clientY: 0, deltaX: 0, deltaY: 0 });
@@ -354,15 +357,11 @@ export function DesktopView({
       window.clearInterval(qosTimerRef.current);
       qosTimerRef.current = null;
     }
-    if (mouseRafRef.current) {
-      cancelAnimationFrame(mouseRafRef.current);
-      mouseRafRef.current = 0;
-    }
+    mouseCoalescerRef.current?.reset();
     if (wheelRafRef.current) {
       cancelAnimationFrame(wheelRafRef.current);
       wheelRafRef.current = 0;
     }
-    pendingMoveRef.current.active = false;
     lastSentMoveRef.current.valid = false;
     pendingWheelRef.current.active = false;
     pendingJpegRef.current = null;
@@ -1008,40 +1007,58 @@ export function DesktopView({
 
   const mapButton = (b: number): 'left' | 'middle' | 'right' => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left');
 
-  const flushPendingMouseMove = useCallback(() => {
-    mouseRafRef.current = 0;
-    const p = pendingMoveRef.current;
-    if (!p.active) return;
-    p.active = false;
-    const coords = fillNormCoords(p.clientX, p.clientY);
-    if (!coords) return;
-    const prev = lastSentMoveRef.current;
-    if (!prev.valid || prev.nx !== coords.x || prev.ny !== coords.y) {
-      prev.valid = true;
-      prev.nx = coords.x;
-      prev.ny = coords.y;
-      const ws = controlWsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        inputSeqRef.current += 1;
-        const seqId = inputSeqRef.current;
-        sendControlRaw('mouse_move', encodeMouseMoveControl(seqId, coords.x, coords.y), seqId);
+  const emitMouseMoveSample = useCallback(
+    (nx: number, ny: number) => {
+      const prev = lastSentMoveRef.current;
+      if (!prev.valid || prev.nx !== nx || prev.ny !== ny) {
+        prev.valid = true;
+        prev.nx = nx;
+        prev.ny = ny;
+        const ws = controlWsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          inputSeqRef.current += 1;
+          const seqId = inputSeqRef.current;
+          sendControlRaw('mouse_move', encodeMouseMoveControl(seqId, nx, ny), seqId);
+        }
       }
-    }
-  }, [fillNormCoords, sendControlRaw]);
+    },
+    [sendControlRaw]
+  );
+
+  useEffect(() => {
+    const coalescer = createDesktopInputCoalescer({
+      dragIntervalMs: 8,
+      hoverIntervalMs: 16,
+      onEmit: (sample) => {
+        if (typeof sample.nx === 'number' && typeof sample.ny === 'number') {
+          emitMouseMoveSample(sample.nx, sample.ny);
+        }
+      },
+    });
+    mouseCoalescerRef.current = coalescer;
+    return () => {
+      coalescer.dispose();
+      if (mouseCoalescerRef.current === coalescer) {
+        mouseCoalescerRef.current = null;
+      }
+    };
+  }, [emitMouseMoveSample]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const pm = pendingMoveRef.current;
-    pm.active = true;
-    pm.clientX = e.clientX;
-    pm.clientY = e.clientY;
-    if (!mouseRafRef.current) {
-      mouseRafRef.current = requestAnimationFrame(flushPendingMouseMove);
+    const coords = fillNormCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    const coalescer = mouseCoalescerRef.current;
+    if (coalescer) {
+      coalescer.enqueue({ nx: coords.x, ny: coords.y, buttons: e.buttons });
+    } else {
+      emitMouseMoveSample(coords.x, coords.y);
     }
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     canvasRef.current?.focus();
+    mouseCoalescerRef.current?.onButtonTransition(e.buttons);
     const coords = fillNormCoords(e.clientX, e.clientY);
     if (!coords) return;
     const ws = controlWsRef.current;
@@ -1056,6 +1073,7 @@ export function DesktopView({
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    mouseCoalescerRef.current?.onButtonTransition(e.buttons);
     const coords = fillNormCoords(e.clientX, e.clientY);
     if (!coords) return;
     const ws = controlWsRef.current;

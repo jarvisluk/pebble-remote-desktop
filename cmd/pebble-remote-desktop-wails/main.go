@@ -166,6 +166,7 @@ func main() {
 		PebbleClient: pebbleClient,
 		UI:           ui.Assets,
 	})
+	srv.StartDaemonEventSync()
 
 	httpServer := &http.Server{
 		Handler:           srv.Handler(),

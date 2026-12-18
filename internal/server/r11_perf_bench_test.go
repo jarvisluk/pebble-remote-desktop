@@ -93,9 +93,11 @@ func TestR11EventBrokerSingleBufferParity(t *testing.T) {
 	}
 	ev := <-ch
 	wantData, _ := json.Marshal(payload)
-	wantFrame := buildSSEFrame("vault_changed", wantData)
-	if !bytes.Equal(ev.Frame, wantFrame) {
-		t.Fatalf("SSE frame mismatch:\ngot:  %q\nwant: %q", string(ev.Frame), string(wantFrame))
+	if !bytes.Contains(ev.Wire, []byte("event: vault_changed\n")) {
+		t.Fatalf("SSE wire frame missing event header: %q", string(ev.Wire))
+	}
+	if !bytes.Contains(ev.Wire, []byte("id: "+ev.ID+"\n")) || ev.ID == "" {
+		t.Fatalf("SSE wire frame missing epoch:seq id header: %q", string(ev.Wire))
 	}
 	if !bytes.Equal(ev.Data, wantData) {
 		t.Fatalf("SSE data mismatch:\ngot:  %q\nwant: %q", string(ev.Data), string(wantData))

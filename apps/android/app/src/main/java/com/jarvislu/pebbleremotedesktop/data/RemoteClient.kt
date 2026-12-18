@@ -2,9 +2,8 @@ package com.jarvislu.pebbleremotedesktop.data
 
 import android.content.Context
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
+import com.jarvislu.pebbleremotedesktop.ui.components.DesktopAdaptiveMoveCoalescer
+import com.jarvislu.pebbleremotedesktop.ui.components.DesktopPointerMoveSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -68,7 +67,6 @@ class RemoteClient(
 ) {
 
     companion object {
-        private const val MOVE_COALESCE_INTERVAL_MS = 16L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val OCTET_MEDIA = "application/octet-stream".toMediaType()
     }
@@ -109,37 +107,23 @@ class RemoteClient(
         Thread(runnable, "pebble-stream-io").apply { isDaemon = true }
     }
 
+    private val moveCoalesceScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "pebble-move-coalescer").apply { isDaemon = true }
+    }
+
+    private val moveCoalescer = DesktopAdaptiveMoveCoalescer(
+        scheduleDelayed = { delayMs, action ->
+            val future = moveCoalesceScheduler.schedule(action, delayMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+            return@DesktopAdaptiveMoveCoalescer { future.cancel(false) }
+        },
+        onEmit = { sample ->
+            emitMouseMoveNow(sample.nx, sample.ny)
+        },
+    )
+
     private val connectionGen = AtomicLong(0L)
     private val audioConnectionGen = AtomicLong(0L)
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val moveLock = Any()
-    private var pendingMoveNx: Double = Double.NaN
-    private var pendingMoveNy: Double = Double.NaN
-    private var hasPendingMove: Boolean = false
-    private var moveFlushScheduled: Boolean = false
-    private var lastMoveSentMs: Long = 0L
     private val lastInputRttLogMs = AtomicLong(0L)
-
-    private val moveFlushRunnable = Runnable {
-        var nx = Double.NaN
-        var ny = Double.NaN
-        var hasMove = false
-        synchronized(moveLock) {
-            moveFlushScheduled = false
-            if (hasPendingMove) {
-                nx = pendingMoveNx
-                ny = pendingMoveNy
-                hasPendingMove = false
-                hasMove = true
-                lastMoveSentMs = SystemClock.elapsedRealtime()
-            }
-        }
-        if (hasMove && nx.isFinite() && ny.isFinite()) {
-            val sx = nx.toString()
-            val sy = ny.toString()
-            controlWebSocket.get()?.send("""{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy}""")
-        }
-    }
 
     fun getSavedHostUrl(): String = storage.getActiveHostUrl()
 
@@ -1217,9 +1201,9 @@ class RemoteClient(
     }
 
     fun disconnectDesktopStream() {
+        moveCoalescer.reset()
         connectionGen.incrementAndGet()
         audioConnectionGen.incrementAndGet()
-        dropPendingMouseMove(resetThrottle = true)
         val vWs = videoWebSocket.getAndSet(null)
         val cWs = controlWebSocket.getAndSet(null)
         val aWs = audioWebSocket.getAndSet(null)
@@ -1259,100 +1243,34 @@ class RemoteClient(
         return ws.send(encoded)
     }
 
-    private fun flushPendingMouseMove(ws: WebSocket) {
-        var nx = Double.NaN
-        var ny = Double.NaN
-        var hasMove = false
-        var cancelScheduled = false
-        synchronized(moveLock) {
-            if (hasPendingMove) {
-                nx = pendingMoveNx
-                ny = pendingMoveNy
-                hasPendingMove = false
-                hasMove = true
-                lastMoveSentMs = SystemClock.elapsedRealtime()
-            }
-            if (moveFlushScheduled) {
-                moveFlushScheduled = false
-                cancelScheduled = true
-            }
-        }
-        if (cancelScheduled) {
-            mainHandler.removeCallbacks(moveFlushRunnable)
-        }
-        if (hasMove && nx.isFinite() && ny.isFinite()) {
-            val sx = nx.toString()
-            val sy = ny.toString()
-            ws.send("""{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy}""")
-        }
-    }
-
-    private fun dropPendingMouseMove(resetThrottle: Boolean = false) {
-        var cancelScheduled = false
-        synchronized(moveLock) {
-            hasPendingMove = false
-            pendingMoveNx = Double.NaN
-            pendingMoveNy = Double.NaN
-            if (moveFlushScheduled) {
-                moveFlushScheduled = false
-                cancelScheduled = true
-            }
-            if (resetThrottle) {
-                lastMoveSentMs = 0L
-            }
-        }
-        if (cancelScheduled) {
-            mainHandler.removeCallbacks(moveFlushRunnable)
-        }
-    }
-
-    fun sendMouseMove(nx: Double, ny: Double, force: Boolean = false): Boolean {
+    private fun emitMouseMoveNow(nx: Double, ny: Double): Boolean {
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
-        var sendImmediate = false
-        var cancelScheduled = false
-        var scheduleDelay = -1L
-        synchronized(moveLock) {
-            val now = SystemClock.elapsedRealtime()
-            val elapsed = now - lastMoveSentMs
-            if (force || (!moveFlushScheduled && elapsed >= MOVE_COALESCE_INTERVAL_MS)) {
-                hasPendingMove = false
-                pendingMoveNx = Double.NaN
-                pendingMoveNy = Double.NaN
-                if (moveFlushScheduled) {
-                    moveFlushScheduled = false
-                    cancelScheduled = true
-                }
-                lastMoveSentMs = now
-                sendImmediate = true
-            } else {
-                pendingMoveNx = nx
-                pendingMoveNy = ny
-                hasPendingMove = true
-                if (!moveFlushScheduled) {
-                    moveFlushScheduled = true
-                    scheduleDelay = (MOVE_COALESCE_INTERVAL_MS - elapsed).coerceIn(1L, MOVE_COALESCE_INTERVAL_MS)
-                }
-            }
+        val sx = nx.toString()
+        val sy = ny.toString()
+        return ws.send("""{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy}""")
+    }
+
+    fun sendMouseMove(nx: Double, ny: Double, force: Boolean = false, buttons: Int = 0): Boolean {
+        if (controlWebSocket.get() == null) return false
+        if (!nx.isFinite() || !ny.isFinite()) return false
+        if (force) {
+            moveCoalescer.reset()
+            return emitMouseMoveNow(nx, ny)
         }
-        if (cancelScheduled) {
-            mainHandler.removeCallbacks(moveFlushRunnable)
-        }
-        if (sendImmediate) {
-            val sx = nx.toString()
-            val sy = ny.toString()
-            return ws.send("""{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy}""")
-        }
-        if (scheduleDelay >= 0L) {
-            mainHandler.postDelayed(moveFlushRunnable, scheduleDelay)
-        }
+        moveCoalescer.enqueue(DesktopPointerMoveSample(nx = nx, ny = ny, buttons = buttons))
         return true
     }
 
     fun sendMouseDown(nx: Double, ny: Double, button: String = "left"): Boolean {
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
-        dropPendingMouseMove(resetThrottle = true)
+        val buttonMask = when (button) {
+            "right" -> 2
+            "middle" -> 4
+            else -> 1
+        }
+        moveCoalescer.onButtonTransition(buttonMask)
         if (button == "left" || button == "right" || button == "middle") {
             val sx = nx.toString()
             val sy = ny.toString()
@@ -1366,7 +1284,7 @@ class RemoteClient(
     fun sendMouseUp(nx: Double, ny: Double, button: String = "left"): Boolean {
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
-        flushPendingMouseMove(ws)
+        moveCoalescer.onButtonTransition(0)
         if (button == "left" || button == "right" || button == "middle") {
             val sx = nx.toString()
             val sy = ny.toString()
@@ -1378,6 +1296,7 @@ class RemoteClient(
     }
 
     fun sendClick(nx: Double, ny: Double, button: String = "left", clickCount: Int = 1): Boolean {
+        moveCoalescer.flush()
         val type = when {
             button == "right" -> "right_click"
             clickCount >= 2 -> "double_click"
@@ -1385,7 +1304,6 @@ class RemoteClient(
         }
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
-        dropPendingMouseMove(resetThrottle = false)
         if (button == "left" || button == "right" || button == "middle") {
             val sx = nx.toString()
             val sy = ny.toString()

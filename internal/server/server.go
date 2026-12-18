@@ -595,6 +595,16 @@ func New(cfg Config) *Server {
 	return s
 }
 
+// StartDaemonEventSync subscribes the linked Pebble host-daemon client to
+// bot-hub's /api/events SSE stream, immediately invalidating local HTTP caches
+// and bridging peer/vault/status/pairing updates into PRD's ssebroker.
+func (s *Server) StartDaemonEventSync() {
+	if s == nil || s.pebbleClient == nil {
+		return
+	}
+	s.pebbleClient.StartEventSync(s.closeCtx, s.handleDaemonSSEEvent)
+}
+
 // LocalSessionToken returns the per-process 256-bit loopback host session token.
 func (s *Server) LocalSessionToken() string {
 	return s.localSessionToken
@@ -622,6 +632,12 @@ func (s *Server) Close() {
 	s.bgMu.Unlock()
 	if s.closeCancel != nil {
 		s.closeCancel()
+	}
+	if s.pebbleClient != nil {
+		s.pebbleClient.StopEventSync()
+	}
+	if s.events != nil {
+		s.events.close()
 	}
 	s.disconnectActiveStreams()
 	s.bgWG.Wait()
