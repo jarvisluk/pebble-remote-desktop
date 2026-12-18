@@ -299,4 +299,32 @@ class DesktopV2WirePerfTest {
 
         assertEquals(null, DesktopV2Wire.parseAudioFormatFast("""{"type":"pong","ts":12345}"""))
     }
+
+    @Test
+    fun r16FastTargetStateAndErrorEventParserParity() {
+        val ts = DesktopV2Wire.parseTargetStateFast(
+            """{"type":"target_state","state":"offline","code":"target_offline","error":"Host is asleep"}""",
+        )
+        assertNotNull(ts)
+        assertEquals("offline", ts!!.state)
+        assertEquals("target_offline", ts.code)
+        assertEquals("Host is asleep", ts.error)
+
+        val err1 = DesktopV2Wire.parseErrorEventFast(
+            """{"type":"error","code":"screen_recording_denied","error":"Permission denied","permissionRequired":true}""",
+        )
+        assertNotNull(err1)
+        assertEquals("screen_recording_denied", err1!!.code)
+        assertEquals("Permission denied", err1.error)
+        assertEquals(true, err1.permissionRequired)
+
+        val err2 = DesktopV2Wire.parseErrorEventFast("""{"type":"error","code":"target_offline"}""")
+        assertNotNull(err2)
+        assertEquals("target_offline", err2!!.code)
+        assertEquals("", err2.error)
+        assertEquals(false, err2.permissionRequired)
+
+        // Escaped error message falls back cleanly to JSON DOM parser.
+        assertEquals(null, DesktopV2Wire.parseErrorEventFast("""{"type":"error","error":"bad \"quote\""}"""))
+    }
 }

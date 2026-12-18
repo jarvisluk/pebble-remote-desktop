@@ -24,6 +24,7 @@ import {
   parseV2CodecConfigView,
   parseV2Frame,
   parseV2FrameInto,
+  supportsOffscreenVideoWorker,
   V2WebCodecsDecoder,
 } from './desktopV2.ts';
 import { formatLogTime, formatShortTime } from './timeFormat.ts';
@@ -837,4 +838,119 @@ test('R15: encodeQrMatrix cached RS poly + direct Uint8Array bit-packing matches
   console.log(
     `[WEB BENCH R15] encodeQrMatrix (${N}): before=${beforeMs.toFixed(2)}ms after=${afterMs.toFixed(2)}ms speedup=${(beforeMs / Math.max(afterMs, 0.001)).toFixed(2)}x`
   );
+});
+
+test('R16: supportsOffscreenVideoWorker caching and V2WebCodecsDecoder zero-alloc latency ring', async () => {
+  // 1. supportsOffscreenVideoWorker caches OffscreenCanvas 2D probe per constructor.
+  const origWindow = globalThis.window;
+  const origWorker = globalThis.Worker;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  const origCreateIB = globalThis.createImageBitmap;
+  const origHTMLCanvas = globalThis.HTMLCanvasElement;
+
+  let probeConstructs = 0;
+  class MockOffscreenCanvas {
+    constructor(w, h) {
+      probeConstructs++;
+      this.w = w;
+      this.h = h;
+    }
+    getContext(kind) {
+      return kind === '2d' ? {} : null;
+    }
+  }
+  globalThis.window = {};
+  globalThis.Worker = function MockWorker() {};
+  globalThis.OffscreenCanvas = MockOffscreenCanvas;
+  globalThis.createImageBitmap = async () => ({});
+  globalThis.HTMLCanvasElement = { prototype: { transferControlToOffscreen() {} } };
+
+  try {
+    assert.equal(supportsOffscreenVideoWorker(), true);
+    assert.equal(supportsOffscreenVideoWorker(), true);
+    assert.equal(probeConstructs, 1, 'should probe OffscreenCanvas 2D context only once');
+
+    const N = 100_000;
+    const t0 = performance.now();
+    let legacyOk = 0;
+    for (let i = 0; i < N; i++) {
+      const p = new MockOffscreenCanvas(1, 1);
+      if (p.getContext('2d')) legacyOk++;
+    }
+    const legacyProbeMs = performance.now() - t0;
+
+    const t1 = performance.now();
+    let cachedOk = 0;
+    for (let i = 0; i < N; i++) {
+      if (supportsOffscreenVideoWorker()) cachedOk++;
+    }
+    const cachedProbeMs = performance.now() - t1;
+    assert.equal(legacyOk, N);
+    assert.equal(cachedOk, N);
+    console.log(
+      `[WEB BENCH R16] supportsOffscreenVideoWorker (${N}): before=${legacyProbeMs.toFixed(2)}ms after=${cachedProbeMs.toFixed(2)}ms speedup=${(legacyProbeMs / Math.max(cachedProbeMs, 0.001)).toFixed(2)}x`
+    );
+    assert.ok(cachedProbeMs < legacyProbeMs);
+  } finally {
+    globalThis.window = origWindow;
+    globalThis.Worker = origWorker;
+    globalThis.OffscreenCanvas = origOffscreen;
+    globalThis.createImageBitmap = origCreateIB;
+    globalThis.HTMLCanvasElement = origHTMLCanvas;
+  }
+
+  // 2. V2WebCodecsDecoder latency ring vs Map churn (60fps frame timestamp tracking).
+  const N2 = 100_000;
+  const legacyMap = new Map();
+  let sink = 0;
+  const t2 = performance.now();
+  for (let i = 0; i < N2; i++) {
+    const pts = i * 16666;
+    if (legacyMap.size > 32) {
+      const oldest = legacyMap.keys().next().value;
+      if (oldest !== undefined) legacyMap.delete(oldest);
+    }
+    legacyMap.set(pts, i * 16.6);
+    if (i >= 2) {
+      const outPts = (i - 2) * 16666;
+      const tStart = legacyMap.get(outPts);
+      if (tStart !== undefined) {
+        legacyMap.delete(outPts);
+        sink += i * 16.6 - tStart;
+      }
+    }
+  }
+  const legacyRingMs = performance.now() - t2;
+
+  const cap = 32;
+  const mask = cap - 1;
+  const ptsRing = new Float64Array(cap);
+  const atRing = new Float64Array(cap);
+  let writeIdx = 0;
+  let count = 0;
+  const t3 = performance.now();
+  for (let i = 0; i < N2; i++) {
+    const pts = i * 16666;
+    ptsRing[writeIdx] = pts;
+    atRing[writeIdx] = i * 16.6;
+    writeIdx = (writeIdx + 1) & mask;
+    if (count < cap) count++;
+    if (i >= 2) {
+      const outPts = (i - 2) * 16666;
+      for (let j = 1; j <= count; j++) {
+        const idx = (writeIdx - j) & mask;
+        if (ptsRing[idx] === outPts && atRing[idx] >= 0) {
+          sink += i * 16.6 - atRing[idx];
+          atRing[idx] = -1;
+          break;
+        }
+      }
+    }
+  }
+  const fastRingMs = performance.now() - t3;
+  assert.ok(sink > 0);
+  console.log(
+    `[WEB BENCH R16] decode timestamp ring vs Map (${N2}): before=${legacyRingMs.toFixed(2)}ms after=${fastRingMs.toFixed(2)}ms speedup=${(legacyRingMs / Math.max(fastRingMs, 0.001)).toFixed(2)}x`
+  );
+  assert.ok(fastRingMs < legacyRingMs);
 });

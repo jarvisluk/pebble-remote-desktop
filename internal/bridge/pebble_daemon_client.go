@@ -1382,10 +1382,15 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 			}
 			defer resp.Body.Close()
 
-			body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
+			bodyBuf := acquireJSONReadBuf()
+			_, readErr := bodyBuf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
 			if readErr != nil {
+				releaseJSONReadBuf(bodyBuf)
 				return cachedVaultResponse{}, fmt.Errorf("bridge: read vault response: %w", readErr)
 			}
+			body := make([]byte, bodyBuf.Len())
+			copy(body, bodyBuf.Bytes())
+			releaseJSONReadBuf(bodyBuf)
 			ct := resp.Header.Get("Content-Type")
 			cd := resp.Header.Get("Content-Disposition")
 			cc := resp.Header.Get("Cache-Control")
@@ -1545,6 +1550,13 @@ func (c *PebbleDaemonClient) RevealVaultItemTOTP(ctx context.Context, id string)
 		}
 		return "", resp.StatusCode, readErr
 	}
+	if secret, ok := extractTOTPSecretFast(buf.Bytes()); ok {
+		if buf.Cap() <= 256*1024 {
+			buf.Reset()
+			jsonReadBufPool.Put(buf)
+		}
+		return secret, resp.StatusCode, nil
+	}
 	var out revealVaultItemTOTPResponse
 	err = json.Unmarshal(buf.Bytes(), &out)
 	if buf.Cap() <= 256*1024 {
@@ -1555,6 +1567,48 @@ func (c *PebbleDaemonClient) RevealVaultItemTOTP(ctx context.Context, id string)
 		return "", resp.StatusCode, err
 	}
 	return out.Secret.TOTPSecret, resp.StatusCode, nil
+}
+
+// extractTOTPSecretFast extracts the unescaped string value of `"totpSecret"`
+// from a RevealVaultItem response without reflection json.Unmarshal.
+// Returns ("", false) if the key is absent or the value contains backslash escapes.
+func extractTOTPSecretFast(body []byte) (string, bool) {
+	val, ok := extractJSONStringFieldFast(body, `"totpSecret"`)
+	return val, ok
+}
+
+func extractJSONStringFieldFast(body []byte, keyLiteral string) (string, bool) {
+	idx := bytes.Index(body, unsafe.Slice(unsafe.StringData(keyLiteral), len(keyLiteral)))
+	if idx < 0 {
+		return "", false
+	}
+	p := idx + len(keyLiteral)
+	for p < len(body) && (body[p] == ' ' || body[p] == '\t' || body[p] == '\r' || body[p] == '\n') {
+		p++
+	}
+	if p >= len(body) || body[p] != ':' {
+		return "", false
+	}
+	p++
+	for p < len(body) && (body[p] == ' ' || body[p] == '\t' || body[p] == '\r' || body[p] == '\n') {
+		p++
+	}
+	if p >= len(body) || body[p] != '"' {
+		return "", false
+	}
+	p++
+	start := p
+	for p < len(body) {
+		c := body[p]
+		if c == '"' {
+			return string(body[start:p]), true
+		}
+		if c == '\\' || c < 0x20 {
+			return "", false
+		}
+		p++
+	}
+	return "", false
 }
 
 // RevealVaultItem calls POST /api/vault/items/{id}/reveal on the linked Pebble daemon.
@@ -1732,7 +1786,7 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 	var urlBuf [192]byte
 	ub := append(urlBuf[:0], c.baseURL...)
 	ub = append(ub, "/api/desktop/frame?raw=1&target="...)
-	ub = append(ub, url.QueryEscape(target)...)
+	ub = appendQueryEscapedFast(ub, target)
 	if maxWidth > 0 {
 		ub = append(ub, "&maxWidth="...)
 		ub = strconv.AppendInt(ub, int64(maxWidth), 10)
@@ -1958,21 +2012,7 @@ func (c *PebbleDaemonClient) RequestDesktopPermission(ctx context.Context, targe
 	}
 	c.InvalidateDesktopPermissionsCache("")
 
-	type desktopPermissionRequestPayload struct {
-		Target       string `json:"target"`
-		Permission   string `json:"permission"`
-		OpenSettings bool   `json:"openSettings"`
-		Reset        bool   `json:"reset,omitempty"`
-	}
-	rawReq, err := json.Marshal(desktopPermissionRequestPayload{
-		Target:       target,
-		Permission:   strings.TrimSpace(permission),
-		OpenSettings: openSettings,
-		Reset:        reset,
-	})
-	if err != nil {
-		return nil, err
-	}
+	rawReq := appendDesktopPermissionRequestJSON(make([]byte, 0, 128), target, trimASCIIWhitespaceBridge(permission), openSettings, reset)
 
 	reqURL := c.baseURL + "/api/desktop/permissions/request"
 	var out desktop.PermissionRequestResult
@@ -1986,7 +2026,69 @@ func (c *PebbleDaemonClient) RequestDesktopPermission(ctx context.Context, targe
 	return &out, nil
 }
 
+const hexUpperDigits = "0123456789ABCDEF"
+
+// appendQueryEscapedFast appends url.QueryEscape(s) directly into dst with zero
+// heap allocations for standard ASCII targets (e.g. "local", "host:mac-mini").
+func appendQueryEscapedFast(dst []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' {
+			dst = append(dst, c)
+		} else if c == ' ' {
+			dst = append(dst, '+')
+		} else {
+			dst = append(dst, '%', hexUpperDigits[c>>4], hexUpperDigits[c&0x0F])
+		}
+	}
+	return dst
+}
+
+func appendBridgeJSONString(dst []byte, s string) []byte {
+	start := len(dst)
+	dst = append(dst, '"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			dst = append(dst, c)
+			continue
+		}
+		if encoded, err := json.Marshal(s); err == nil {
+			return append(dst[:start], encoded...)
+		}
+		dst = append(dst, c)
+	}
+	return append(dst, '"')
+}
+
+func appendDesktopPermissionRequestJSON(dst []byte, target, permission string, openSettings, reset bool) []byte {
+	dst = append(dst, `{"target":`...)
+	dst = appendBridgeJSONString(dst, target)
+	dst = append(dst, `,"permission":`...)
+	dst = appendBridgeJSONString(dst, permission)
+	dst = append(dst, `,"openSettings":`...)
+	dst = strconv.AppendBool(dst, openSettings)
+	if reset {
+		dst = append(dst, `,"reset":true`...)
+	}
+	dst = append(dst, '}')
+	return dst
+}
+
 func parseDaemonHTTPError(statusCode int, body []byte) *PebbleDaemonHTTPError {
+	if msg, ok := extractJSONStringFieldFast(body, `"error"`); ok {
+		code, _ := extractJSONStringFieldFast(body, `"code"`)
+		msg = trimASCIIWhitespaceBridge(msg)
+		if msg == "" {
+			msg = trimASCIIWhitespaceBridge(string(body))
+		}
+		return &PebbleDaemonHTTPError{
+			StatusCode: statusCode,
+			Message:    msg,
+			Code:       trimASCIIWhitespaceBridge(code),
+		}
+	}
 	var errResp struct {
 		Error string `json:"error"`
 		Code  string `json:"code"`

@@ -1071,6 +1071,24 @@ class RemoteClient(
             callbacks.onTelemetry(null, meta.fps, meta.bitrateKbps, meta.width, meta.height)
             return
         }
+        // Fast-path: parse target_state messages without allocating a JSON DOM tree.
+        DesktopV2Wire.parseTargetStateFast(text)?.let { ts ->
+            if (ts.state == "permission_denied" || ts.code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) {
+                callbacks.onPermissionDenied(ts.error.ifBlank { "Screen Recording permission required on host." })
+            } else if (ts.state == "offline" || ts.code == DesktopV2Wire.ERR_TARGET_OFFLINE) {
+                callbacks.onError(ts.error.ifBlank { "Target desktop is offline." })
+            }
+            return
+        }
+        // Fast-path: parse error messages without allocating a JSON DOM tree.
+        DesktopV2Wire.parseErrorEventFast(text)?.let { ev ->
+            if (ev.permissionRequired || ev.code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) {
+                callbacks.onPermissionDenied(ev.error.ifBlank { "Screen Recording permission required on host." })
+            } else if (ev.error.isNotBlank()) {
+                callbacks.onError(ev.error)
+            }
+            return
+        }
         runCatching {
             val obj = json.parseToJsonElement(text).jsonObject
             when (obj["type"]?.jsonPrimitive?.content?.lowercase().orEmpty()) {

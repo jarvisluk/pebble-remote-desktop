@@ -387,7 +387,7 @@ enum MacLocalPebbleDetector {
         ]
         var apiToken = ProcessInfo.processInfo.environment["PEBBLE_API_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         var configuredNodeName = ""
-        let decoder = JSONDecoder()
+        let decoder = RemoteClient.sharedJSONDecoder
         for path in configCandidates {
             guard let data = fm.contents(atPath: path),
                   let cfg = try? decoder.decode(BotHubConfigPartial.self, from: data) else {

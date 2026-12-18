@@ -246,6 +246,65 @@ object DesktopV2Wire {
         val channels: Int,
     )
 
+    private fun parseBooleanFieldFast(raw: String, key: String): Boolean? {
+        val idx = raw.indexOf(key)
+        if (idx < 0) return null
+        var pos = idx + key.length
+        val n = raw.length
+        while (pos < n && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == ':')) pos++
+        if (pos + 4 <= n && raw.regionMatches(pos, "true", 0, 4)) return true
+        if (pos + 5 <= n && raw.regionMatches(pos, "false", 0, 5)) return false
+        return null
+    }
+
+    data class TargetStateFast(
+        val state: String,
+        val code: String,
+        val error: String,
+    )
+
+    /**
+     * Zero-DOM fast parser for `target_state` WebSocket messages, avoiding
+     * `kotlinx.serialization` JSON tree allocation on common ASCII payloads.
+     */
+    fun parseTargetStateFast(raw: String): TargetStateFast? {
+        if (!raw.contains("\"target_state\"")) return null
+        val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
+        if (!type.equals("target_state", ignoreCase = true)) return null
+        val state = parseAsciiStringFieldFast(raw, "\"state\"") ?.lowercase().orEmpty()
+        val code = parseAsciiStringFieldFast(raw, "\"code\"") ?.lowercase().orEmpty()
+        val error = if (raw.contains("\"error\":")) {
+            parseAsciiStringFieldFast(raw, "\"error\":") ?: return null
+        } else {
+            ""
+        }
+        return TargetStateFast(state = state, code = code, error = error)
+    }
+
+    data class ErrorEventFast(
+        val code: String,
+        val error: String,
+        val permissionRequired: Boolean,
+    )
+
+    /**
+     * Zero-DOM fast parser for `error` WebSocket messages, avoiding
+     * `kotlinx.serialization` JSON tree allocation on common ASCII payloads.
+     */
+    fun parseErrorEventFast(raw: String): ErrorEventFast? {
+        if (!raw.contains("\"error\"")) return null
+        val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
+        if (!type.equals("error", ignoreCase = true)) return null
+        val code = parseAsciiStringFieldFast(raw, "\"code\"") ?.lowercase().orEmpty()
+        val error = if (raw.contains("\"error\":")) {
+            parseAsciiStringFieldFast(raw, "\"error\":") ?: return null
+        } else {
+            ""
+        }
+        val permReq = parseBooleanFieldFast(raw, "\"permissionRequired\"") == true
+        return ErrorEventFast(code = code, error = error, permissionRequired = permReq)
+    }
+
     /**
      * Zero-DOM fast parser for audio WebSocket format messages (`sampleRate`/`sample_rate`, `channels`).
      */

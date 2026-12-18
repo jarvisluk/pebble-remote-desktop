@@ -172,6 +172,10 @@ final class SmoothDesktopControlClient {
                                 isFastInputAck = true
                             } else {
                                 lastInputAckHopUptime = now
+                                if let clientTs = Self.parseInputAckClientTsFast(text) {
+                                    await self?.handleIncomingInputAckFast(clientTs: clientTs, generation: gen)
+                                    continue
+                                }
                             }
                         } else if let pong = Self.parsePongFieldsFast(text) {
                             let now = ProcessInfo.processInfo.systemUptime
@@ -408,6 +412,48 @@ final class SmoothDesktopControlClient {
         if shape != remoteCursorShape {
             remoteCursorShape = shape
             onCursorShapeChanged?(shape)
+        }
+    }
+
+    /// Zero-JSONSerialization fast parser for periodic `{"type":"input_ack","clientTs":...}`
+    /// frames on the background receive loop.
+    private nonisolated static func parseInputAckClientTsFast(_ text: String) -> Int64? {
+        guard text.contains("\"input_ack\"") else { return nil }
+        var mutableText = text
+        return mutableText.withUTF8 { buf in
+            guard let tsRaw = parseUInt64After(clientTsKeyUTF8, in: buf) else { return nil }
+            return Int64(bitPattern: tsRaw)
+        }
+    }
+
+    private func handleIncomingInputAckFast(clientTs: Int64, generation gen: Int) {
+        guard self.generation == gen else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        lastAckRoundTripMs = max(0, Int(nowMs - clientTs))
+    }
+
+    private nonisolated static let typeErrorUTF8: [UInt8] = Array("\"type\":\"error\"".utf8)
+    private nonisolated static let errorKeyColonUTF8: [UInt8] = Array("\"error\":".utf8)
+
+    /// Zero-JSONSerialization fast parser for `{"type":"error","error":"..."}` video socket messages.
+    nonisolated static func parseVideoErrorFast(_ text: String) -> String? {
+        guard text.contains("\"error\"") else { return nil }
+        var mutableText = text
+        return mutableText.withUTF8 { buf in
+            guard findUTF8Needle(typeErrorUTF8, in: buf) != nil,
+                  let idx = findUTF8Needle(errorKeyColonUTF8, in: buf) else { return nil }
+            let n = buf.count
+            var p = idx + errorKeyColonUTF8.count
+            while p < n && (buf[p] == 32 || buf[p] == 9) { p += 1 }
+            guard p < n, buf[p] == 34 else { return nil }
+            p += 1
+            let start = p
+            while p < n && buf[p] != 34 {
+                if buf[p] == 92 { return nil }
+                p += 1
+            }
+            guard p < n, p > start else { return nil }
+            return String(decoding: buf[start..<p], as: UTF8.self)
         }
     }
 
@@ -1025,15 +1071,21 @@ final class SmoothDesktopSession: ObservableObject {
                             }
                         }
                     case .string(let text):
-                        if text.contains("\"error\""),
-                           let data = text.data(using: .utf8),
-                           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                           let msgType = obj["type"] as? String,
-                           msgType == "error",
-                           let detail = obj["error"] as? String {
-                            await MainActor.run { [weak self] in
-                                guard let self, self.generation == gen else { return }
-                                self.errorMessage = detail
+                        if text.contains("\"error\"") {
+                            if let fastDetail = SmoothControlClient.parseVideoErrorFast(text) {
+                                await MainActor.run { [weak self] in
+                                    guard let self, self.generation == gen else { return }
+                                    self.errorMessage = fastDetail
+                                }
+                            } else if let data = text.data(using: .utf8),
+                                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                                      let msgType = obj["type"] as? String,
+                                      msgType == "error",
+                                      let detail = obj["error"] as? String {
+                                await MainActor.run { [weak self] in
+                                    guard let self, self.generation == gen else { return }
+                                    self.errorMessage = detail
+                                }
                             }
                         }
                     @unknown default:

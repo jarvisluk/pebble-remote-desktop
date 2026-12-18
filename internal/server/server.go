@@ -349,6 +349,7 @@ type Server struct {
 	meshLocalCardCache     upgrade.LocalCardCache
 	meshLocalPeerID        atomic.Pointer[string]
 	meshUpgradeStatusCache atomic.Pointer[cachedMeshUpgradeStatusPayload]
+	peerCardsVersion       atomic.Uint64
 	settings               *settingsStore
 	events                 *eventBroker
 	diagLogs               *diaglog.Store
@@ -1256,6 +1257,18 @@ type codeErrorResponse struct {
 }
 
 func writeCodeError(w http.ResponseWriter, status int, code, msg string) {
+	if len(code)+len(msg) <= 200 && isSimpleJSONString(msg) && isSimpleJSONString(code) {
+		bp := errorBufPool.Get().(*[]byte)
+		b := append((*bp)[:0], `{"error":"`...)
+		b = append(b, msg...)
+		b = append(b, `","code":"`...)
+		b = append(b, code...)
+		b = append(b, "\"}\n"...)
+		writePreEncodedJSON(w, status, b)
+		*bp = b[:0]
+		errorBufPool.Put(bp)
+		return
+	}
 	writeJSON(w, status, codeErrorResponse{Error: msg, Code: code})
 }
 

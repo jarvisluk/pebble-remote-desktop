@@ -96,10 +96,7 @@ func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
 				}
 			}
 		}
-		encoded, _ := json.Marshal(struct {
-			Displays []DisplayInfo `json:"displays"`
-		}{Displays: out})
-		encoded = append(encoded, '\n')
+		encoded := appendDisplaysJSON(make([]byte, 0, 32+len(out)*96), out)
 		s.displaysCache.Store(&cachedDisplays{
 			displays:  out,
 			jsonBytes: encoded,
@@ -143,6 +140,29 @@ func (s *Server) requirePeerControlPolicy(w http.ResponseWriter, r *http.Request
 
 type displaysListResponse struct {
 	Displays []DisplayInfo `json:"displays"`
+}
+
+func appendDisplaysJSON(dst []byte, displays []DisplayInfo) []byte {
+	dst = append(dst, `{"displays":[`...)
+	for i := range displays {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		d := &displays[i]
+		dst = append(dst, `{"id":`...)
+		dst = appendJSONString(dst, d.ID)
+		dst = append(dst, `,"name":`...)
+		dst = appendJSONString(dst, d.Name)
+		dst = append(dst, `,"width":`...)
+		dst = strconv.AppendInt(dst, int64(d.Width), 10)
+		dst = append(dst, `,"height":`...)
+		dst = strconv.AppendInt(dst, int64(d.Height), 10)
+		dst = append(dst, `,"primary":`...)
+		dst = strconv.AppendBool(dst, d.Primary)
+		dst = append(dst, '}')
+	}
+	dst = append(dst, "]}\n"...)
+	return dst
 }
 
 func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
@@ -1411,12 +1431,12 @@ func corePermissionsGrantedCount(resp *desktop.PermissionsResponse) int {
 		return 0
 	}
 	count := 0
-	for _, it := range resp.Items {
-		switch strings.ToLower(strings.TrimSpace(it.ID)) {
-		case "screen_recording", "accessibility":
-			if isPermissionStatusGranted(it.Status) {
-				count++
-			}
+	for i := range resp.Items {
+		id := trimASCIIWhitespace(resp.Items[i].ID)
+		if (id == "screen_recording" || id == "accessibility" ||
+			strings.EqualFold(id, "screen_recording") || strings.EqualFold(id, "accessibility")) &&
+			isPermissionStatusGranted(resp.Items[i].Status) {
+			count++
 		}
 	}
 	return count

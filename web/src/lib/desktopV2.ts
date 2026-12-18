@@ -103,9 +103,13 @@ export async function probeBestWebCodec(hostSupportsHevc: boolean): Promise<Pref
   return promise;
 }
 
+let cachedOffscreenWorkerCtor: unknown = undefined;
+let cachedOffscreenWorkerSupport: boolean | null = null;
+
 /**
  * Checks whether the current runtime supports transferring an HTMLCanvasElement
  * to an OffscreenCanvas Web Worker with 2D context + createImageBitmap support.
+ * Result is cached per OffscreenCanvas constructor to avoid repeated 2D context probes.
  */
 export function supportsOffscreenVideoWorker(): boolean {
   if (
@@ -118,10 +122,18 @@ export function supportsOffscreenVideoWorker(): boolean {
   ) {
     return false;
   }
+  if (cachedOffscreenWorkerSupport !== null && cachedOffscreenWorkerCtor === OffscreenCanvas) {
+    return cachedOffscreenWorkerSupport;
+  }
   try {
     const probe = new OffscreenCanvas(1, 1);
-    return Boolean(probe.getContext('2d'));
+    const supported = Boolean(probe.getContext('2d'));
+    cachedOffscreenWorkerCtor = OffscreenCanvas;
+    cachedOffscreenWorkerSupport = supported;
+    return supported;
   } catch {
+    cachedOffscreenWorkerCtor = OffscreenCanvas;
+    cachedOffscreenWorkerSupport = false;
     return false;
   }
 }
@@ -444,16 +456,47 @@ export class V2WebCodecsDecoder {
   private lastStallReportMs = 0;
   private callbacks: WebCodecsCallbacks;
 
-  // Rolling decode stats for QoS feedback
+  // Rolling decode stats for QoS feedback (zero-alloc fixed typed rings)
   private readonly fpsTimestamps = new Float64Array(FPS_RING_CAPACITY);
   private fpsHead = 0;
   private fpsCount = 0;
   private droppedFrames = 0;
   private lastDecodeMs = 0;
-  private readonly submittedAtByTs = new Map<number, number>();
+  private static readonly SUBMITTED_RING_CAPACITY = 32;
+  private readonly submittedPts = new Float64Array(V2WebCodecsDecoder.SUBMITTED_RING_CAPACITY);
+  private readonly submittedAt = new Float64Array(V2WebCodecsDecoder.SUBMITTED_RING_CAPACITY);
+  private submittedWriteIdx = 0;
+  private submittedCount = 0;
 
   constructor(callbacks: WebCodecsCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  private recordSubmittedTimestamp(ptsUs: number, now: number): void {
+    const cap = V2WebCodecsDecoder.SUBMITTED_RING_CAPACITY;
+    this.submittedPts[this.submittedWriteIdx] = ptsUs;
+    this.submittedAt[this.submittedWriteIdx] = now;
+    this.submittedWriteIdx = (this.submittedWriteIdx + 1) & (cap - 1);
+    if (this.submittedCount < cap) {
+      this.submittedCount++;
+    }
+  }
+
+  private takeSubmittedTimestamp(ptsUs: number): number {
+    const count = this.submittedCount;
+    if (count === 0) return -1;
+    const cap = V2WebCodecsDecoder.SUBMITTED_RING_CAPACITY;
+    const mask = cap - 1;
+    // Scan backward from most recent to oldest (typically matches within 1-3 frames)
+    for (let i = 1; i <= count; i++) {
+      const idx = (this.submittedWriteIdx - i) & mask;
+      if (this.submittedPts[idx] === ptsUs && this.submittedAt[idx] >= 0) {
+        const t0 = this.submittedAt[idx];
+        this.submittedAt[idx] = -1;
+        return t0;
+      }
+    }
+    return -1;
   }
 
   private evictStaleFpsTimestamps(now: number): void {
@@ -465,9 +508,8 @@ export class V2WebCodecsDecoder {
   }
 
   private recordOutputFrame(now: number, timestamp: number): void {
-    const t0 = this.submittedAtByTs.get(timestamp);
-    if (t0 !== undefined) {
-      this.submittedAtByTs.delete(timestamp);
+    const t0 = this.takeSubmittedTimestamp(timestamp);
+    if (t0 >= 0) {
       this.lastDecodeMs = Math.max(0, now - t0);
     }
     this.evictStaleFpsTimestamps(now);
@@ -647,11 +689,7 @@ export class V2WebCodecsDecoder {
       return;
     }
 
-    if (this.submittedAtByTs.size > 32) {
-      const oldest = this.submittedAtByTs.keys().next().value;
-      if (oldest !== undefined) this.submittedAtByTs.delete(oldest);
-    }
-    this.submittedAtByTs.set(header.ptsUs, performance.now());
+    this.recordSubmittedTimestamp(header.ptsUs, performance.now());
 
     try {
       const chunk = new EncodedVideoChunk({
@@ -661,7 +699,7 @@ export class V2WebCodecsDecoder {
       });
       this.decoder.decode(chunk);
     } catch (err) {
-      this.submittedAtByTs.delete(header.ptsUs);
+      this.takeSubmittedTimestamp(header.ptsUs);
       this.callbacks.onError(err instanceof Error ? err.message : 'VideoDecoder decode failed');
     }
   }
@@ -689,7 +727,8 @@ export class V2WebCodecsDecoder {
     this.activeHeight = 0;
     this.activeDescription = null;
     this.lastRawConfigPayload = null;
-    this.submittedAtByTs.clear();
+    this.submittedWriteIdx = 0;
+    this.submittedCount = 0;
     const dec = this.decoder;
     this.decoder = null;
     if (dec) {

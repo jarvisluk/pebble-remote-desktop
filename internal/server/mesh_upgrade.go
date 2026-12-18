@@ -16,15 +16,16 @@ import (
 const meshUpgradeStatusCacheTTL = 2 * time.Second
 
 type cachedMeshUpgradeStatusPayload struct {
-	jsonBytes     []byte
-	contentLength []string
-	expiresAt     int64
-	peersVersion  uint64
+	jsonBytes        []byte
+	contentLength    []string
+	expiresAt        int64
+	peersVersion     uint64
+	peerCardsVersion uint64
 }
 
 func (s *Server) ensureMeshUpgradeReady() (*upgrade.Migrator, *upgrade.PeerCardStore, error) {
 	s.meshUpgradeOnce.Do(func() {
-		dir := strings.TrimSpace(s.dataDir)
+		dir := trimASCIIWhitespace(s.dataDir)
 		if dir == "" {
 			dir = paths.PebbleRemoteDesktopDataDir()
 		}
@@ -37,7 +38,7 @@ func (s *Server) ensureMeshUpgradeReady() (*upgrade.Migrator, *upgrade.PeerCardS
 }
 
 func (s *Server) loadLocalIdentity() (*mesh.Identity, error) {
-	id, err := mesh.LoadIdentity(mesh.IdentityPath(strings.TrimSpace(s.dataDir)))
+	id, err := mesh.LoadIdentity(mesh.IdentityPath(trimASCIIWhitespace(s.dataDir)))
 	if err == nil && id != nil {
 		pid := id.PeerID.String()
 		s.meshLocalPeerID.Store(&pid)
@@ -46,15 +47,15 @@ func (s *Server) loadLocalIdentity() (*mesh.Identity, error) {
 }
 
 func (s *Server) isTrustedPeerID(peerID string) bool {
-	target := strings.ToLower(strings.TrimSpace(peerID))
+	target := trimASCIIWhitespace(peerID)
 	if target == "" {
 		return false
 	}
 	if p := s.meshLocalPeerID.Load(); p != nil {
-		if strings.EqualFold(*p, target) {
+		if *p == target || strings.EqualFold(*p, target) {
 			return true
 		}
-	} else if strings.TrimSpace(s.dataDir) != "" {
+	} else if trimASCIIWhitespace(s.dataDir) != "" {
 		if id, err := s.loadLocalIdentity(); err == nil && id != nil && strings.EqualFold(id.PeerID.String(), target) {
 			return true
 		}
@@ -62,13 +63,14 @@ func (s *Server) isTrustedPeerID(peerID string) bool {
 	if s.meshPairing == nil {
 		return false
 	}
+	targetLower := strings.ToLower(target)
 	s.meshPairing.mu.RLock()
 	defer s.meshPairing.mu.RUnlock()
-	if _, ok := s.meshPairing.peerIDs[target]; ok {
+	if _, ok := s.meshPairing.peerIDs[targetLower]; ok {
 		return true
 	}
 	for _, p := range s.meshPairing.peers {
-		if p != nil && strings.EqualFold(strings.TrimSpace(p.PeerID), target) {
+		if p != nil && strings.EqualFold(trimASCIIWhitespace(p.PeerID), targetLower) {
 			return true
 		}
 	}
@@ -76,10 +78,10 @@ func (s *Server) isTrustedPeerID(peerID string) bool {
 }
 
 func (s *Server) localPeerCard() *upgrade.PeerCard {
-	if strings.TrimSpace(s.dataDir) == "" {
+	if trimASCIIWhitespace(s.dataDir) == "" {
 		return nil
 	}
-	port, _ := strconv.Atoi(strings.TrimSpace(s.listenPort))
+	port, _ := strconv.Atoi(trimASCIIWhitespace(s.listenPort))
 	var endpoints []string
 	if s.listenAddr != "" {
 		endpoints = []string{s.listenAddr}
@@ -97,36 +99,57 @@ func (s *Server) localPeerCard() *upgrade.PeerCard {
 	return &card
 }
 
+func appendMeshPeerCardResponseJSON(dst []byte, updated bool, peerID string, cardSeq uint64, canonicalURL string) []byte {
+	dst = append(dst, `{"ok":true,"updated":`...)
+	dst = strconv.AppendBool(dst, updated)
+	dst = append(dst, `,"peerId":`...)
+	dst = appendJSONString(dst, peerID)
+	dst = append(dst, `,"cardSeq":`...)
+	dst = strconv.AppendUint(dst, cardSeq, 10)
+	dst = append(dst, `,"canonicalUrl":`...)
+	dst = appendJSONString(dst, canonicalURL)
+	dst = append(dst, "}\n"...)
+	return dst
+}
+
 func (s *Server) handleMeshUpgradeStatus(w http.ResponseWriter, _ *http.Request) {
 	var peersVer uint64
 	if s.meshPairing != nil {
 		peersVer = s.meshPairing.peersVersion.Load()
 	}
-	if snap := s.meshUpgradeStatusCache.Load(); snap != nil && snap.peersVersion == peersVer && time.Now().UnixNano() < snap.expiresAt {
+	cardsVer := s.peerCardsVersion.Load()
+	if snap := s.meshUpgradeStatusCache.Load(); snap != nil &&
+		snap.peersVersion == peersVer &&
+		snap.peerCardsVersion == cardsVer &&
+		time.Now().UnixNano() < snap.expiresAt {
 		writePreEncodedJSONWithLength(w, http.StatusOK, snap.jsonBytes, snap.contentLength)
 		return
 	}
 
 	migrator, store, err := s.ensureMeshUpgradeReady()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to initialize mesh upgrade state", "code": "mesh_upgrade_init_failed"})
+		writeCodeError(w, http.StatusInternalServerError, "mesh_upgrade_init_failed", "failed to initialize mesh upgrade state")
 		return
 	}
+
 	state, err := migrator.LoadState()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to load mesh migration state", "code": "mesh_upgrade_state_failed"})
+		writeCodeError(w, http.StatusInternalServerError, "mesh_upgrade_state_failed", "failed to load mesh migration state")
 		return
 	}
 
 	var peerURLs []string
 	if s.meshPairing != nil {
 		s.meshPairing.mu.RLock()
-		peersVer = s.meshPairing.peersVersion.Load()
-		for _, p := range s.meshPairing.peers {
-			if p != nil && strings.TrimSpace(p.HostURL) != "" {
-				peerURLs = append(peerURLs, p.HostURL)
+		if len(s.meshPairing.peers) > 0 {
+			peerURLs = make([]string, 0, len(s.meshPairing.peers))
+			for _, p := range s.meshPairing.peers {
+				if p != nil && trimASCIIWhitespace(p.HostURL) != "" {
+					peerURLs = append(peerURLs, p.HostURL)
+				}
 			}
 		}
+		peersVer = s.meshPairing.peersVersion.Load()
 		s.meshPairing.mu.RUnlock()
 	}
 
@@ -139,12 +162,17 @@ func (s *Server) handleMeshUpgradeStatus(w http.ResponseWriter, _ *http.Request)
 		LocalCard:  s.localPeerCard(),
 	}))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to encode mesh upgrade status", "code": "mesh_upgrade_encode_failed"})
+		writeCodeError(w, http.StatusInternalServerError, "mesh_upgrade_encode_failed", "failed to encode mesh upgrade status")
 		return
 	}
+	raw = append(raw, '\n')
 	cl := contentLengthHeader(len(raw))
 	s.meshUpgradeStatusCache.Store(&cachedMeshUpgradeStatusPayload{
-		jsonBytes: raw, contentLength: cl, expiresAt: time.Now().Add(meshUpgradeStatusCacheTTL).UnixNano(), peersVersion: peersVer,
+		jsonBytes:        raw,
+		contentLength:    cl,
+		expiresAt:        time.Now().Add(meshUpgradeStatusCacheTTL).UnixNano(),
+		peersVersion:     peersVer,
+		peerCardsVersion: cardsVer,
 	})
 	writePreEncodedJSONWithLength(w, http.StatusOK, raw, cl)
 }
@@ -152,22 +180,31 @@ func (s *Server) handleMeshUpgradeStatus(w http.ResponseWriter, _ *http.Request)
 func (s *Server) handleMeshPeerCard(w http.ResponseWriter, r *http.Request) {
 	_, store, err := s.ensureMeshUpgradeReady()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to initialize peer card store", "code": "mesh_peercard_init_failed"})
+		writeCodeError(w, http.StatusInternalServerError, "mesh_peercard_init_failed", "failed to initialize peer card store")
 		return
 	}
 	var card upgrade.PeerCard
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&card); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid peer card JSON payload", "code": "invalid_peer_card_json"})
+	if err := decodeJSON(r, &card, false); err != nil {
+		writeCodeError(w, http.StatusBadRequest, "invalid_peer_card_json", "invalid peer card JSON payload")
 		return
 	}
 	updated, canonicalURL, err := store.Apply(card, s.isTrustedPeerID)
 	if err != nil {
 		status, code := upgrade.HTTPStatusForError(err)
-		writeJSON(w, status, map[string]any{"error": err.Error(), "code": code})
+		writeCodeError(w, status, code, err.Error())
 		return
 	}
+	if updated {
+		s.peerCardsVersion.Add(1)
+	}
 	s.meshUpgradeStatusCache.Store(nil)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "updated": updated, "peerId": strings.ToLower(strings.TrimSpace(card.PeerID)), "cardSeq": card.CardSeq, "canonicalUrl": canonicalURL,
-	})
+
+	peerIDLower := strings.ToLower(trimASCIIWhitespace(card.PeerID))
+	bp := errorBufPool.Get().(*[]byte)
+	b := appendMeshPeerCardResponseJSON((*bp)[:0], updated, peerIDLower, card.CardSeq, canonicalURL)
+	writePreEncodedJSON(w, http.StatusOK, b)
+	if cap(b) <= 4096 {
+		*bp = b[:0]
+		errorBufPool.Put(bp)
+	}
 }
