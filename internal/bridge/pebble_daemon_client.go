@@ -731,9 +731,15 @@ func (c *PebbleDaemonClient) StartEventSync(ctx context.Context, onEvent func(ev
 				onEvent("resync_required", "", []byte(`{"reason":"daemon_reconnected"}`))
 			}
 		},
-		OnDisconnect: func(error) {
+		OnDisconnect: func(err error) {
 			sawDisconnect.Store(true)
 			c.InvalidatePingCache()
+			if err != nil {
+				msg := err.Error()
+				if strings.Contains(msg, "401") || strings.Contains(msg, "403") {
+					_, _ = c.refreshTokenAfter401(c.currentToken())
+				}
+			}
 		},
 		OnEvent: func(event, id string, data []byte) {
 			c.invalidateCachesForDaemonEvent(event)
@@ -762,20 +768,53 @@ func (c *PebbleDaemonClient) StopEventSync() {
 	}
 }
 
+func asciiLowerTrimEvent(s string) string {
+	s = strings.TrimSpace(s)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 func (c *PebbleDaemonClient) invalidateCachesForDaemonEvent(event string) {
-	ev := strings.ToLower(strings.TrimSpace(event))
-	switch {
-	case ev == "" || ev == "resync_required" || ev == "message":
+	ev := asciiLowerTrimEvent(event)
+	switch ev {
+	case "", "resync_required", "message":
 		c.InvalidateAllCaches()
+		return
+	case "ready":
+		c.InvalidatePingCache()
+		return
+	case "vault_changed":
+		c.InvalidateVaultCache()
+		c.InvalidatePingCache()
+		return
+	case "peers_updated", "nodes_changed", "pairing_request", "pairing_request_resolved", "settings_changed":
+		c.InvalidateMeshPeersCache()
+		c.InvalidatePingCache()
+		c.InvalidateDesktopPermissionsCache("")
+		return
+	case "desktop", "desktop_target", "takeover":
+		c.InvalidateDesktopPermissionsCache("")
+		c.InvalidatePingCache()
+		return
+	}
+	switch {
 	case strings.Contains(ev, "vault") || strings.Contains(ev, "autofill"):
 		c.InvalidateVaultCache()
 		c.InvalidatePingCache()
-	case strings.Contains(ev, "peer") || strings.Contains(ev, "cluster") || strings.Contains(ev, "mesh") ||
+	case strings.Contains(ev, "node") || strings.Contains(ev, "peer") || strings.Contains(ev, "cluster") || strings.Contains(ev, "mesh") ||
 		strings.Contains(ev, "host") || strings.Contains(ev, "pair") || strings.Contains(ev, "status") ||
 		strings.Contains(ev, "device") || strings.Contains(ev, "setting") || strings.Contains(ev, "permission"):
 		c.InvalidateMeshPeersCache()
 		c.InvalidatePingCache()
 		c.InvalidateDesktopPermissionsCache("")
+	case strings.Contains(ev, "desktop") || strings.Contains(ev, "takeover"):
+		c.InvalidateDesktopPermissionsCache("")
+		c.InvalidatePingCache()
 	default:
 		c.InvalidatePingCache()
 	}
@@ -1300,7 +1339,8 @@ func readCachedTokenFile(path string, parseJSON bool) string {
 	var tok string
 	if parseJSON {
 		var cfg struct {
-			HTTP struct {
+			APIToken string `json:"apiToken"`
+			HTTP     struct {
 				APIToken string `json:"apiToken"`
 			} `json:"http"`
 		}
@@ -1308,6 +1348,9 @@ func readCachedTokenFile(path string, parseJSON bool) string {
 			return ""
 		}
 		tok = strings.TrimSpace(cfg.HTTP.APIToken)
+		if tok == "" {
+			tok = strings.TrimSpace(cfg.APIToken)
+		}
 	} else {
 		tok = strings.TrimSpace(string(raw))
 	}
