@@ -579,6 +579,36 @@ class RemoteAppState(
         }
     }
 
+    fun upgradeLegacyHostAddressIfNeeded(
+        meshEntryLinks: List<String> = emptyList(),
+        directMeshLink: String? = null,
+    ) {
+        val current = normalizeMeshHostUrl(hostUrl)
+        if (!isLegacyMeshOrTailcatPrefix(current)) return
+        val upgraded = preferredUpgradedMeshAddress(
+            currentAddress = current,
+            meshEntryLinks = meshEntryLinks,
+            directMeshLink = directMeshLink,
+        ) ?: return
+        if (upgraded.equals(current, ignoreCase = true)) return
+
+        val existingToken = storage.getSessionToken(current)
+        if (existingToken.isNotBlank() && storage.getSessionToken(upgraded).isBlank()) {
+            storage.saveSessionToken(existingToken, upgraded)
+        }
+        val existingHost = savedHosts.firstOrNull {
+            normalizeMeshHostUrl(it.url).equals(current, ignoreCase = true)
+        }
+        if (existingHost != null) {
+            storage.removeHost(existingHost.id)
+        }
+        val label = existingHost?.name?.ifBlank { null }
+            ?: hostInfo?.hostname?.ifBlank { null }
+            ?: hostDisplayLabel(upgraded)
+        hostUrl = client.saveHostUrl(upgraded, name = label)
+        savedHosts = storage.getSavedHosts()
+    }
+
     suspend fun refreshHostInfo() {
         if (hostUrl.isBlank()) {
             hostInfo = null
@@ -591,6 +621,7 @@ class RemoteAppState(
             val info = client.getInfo(hostUrl)
             clearAuthError()
             hostInfo = info
+            upgradeLegacyHostAddressIfNeeded()
             if (activeDesktopTarget == null && info.hostname.isNotBlank()) {
                 activeComputerName = cleanDeviceLabel(info.hostname)
             }

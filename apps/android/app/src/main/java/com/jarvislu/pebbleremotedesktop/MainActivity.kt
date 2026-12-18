@@ -85,8 +85,14 @@ class MainActivity : ComponentActivity() {
 
     private fun extractPairingUri(intent: Intent?): String? {
         val data = intent?.data ?: return null
-        if (!"pebble".equals(data.scheme, ignoreCase = true)) return null
-        if (!"pair".equals(data.host, ignoreCase = true)) return null
-        return data.toString()
+        val scheme = data.scheme?.lowercase().orEmpty()
+        val host = data.host?.lowercase().orEmpty()
+        if ((scheme == "pebble" || scheme == "pebble-remote") && (host == "pair" || host == "mesh" || host == "join")) {
+            return data.toString()
+        }
+        if (scheme == "mesh" || scheme == "tailcat") {
+            return data.toString()
+        }
+        return null
     }
 }

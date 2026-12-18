@@ -29,6 +29,8 @@
 			<array>
 				<string>pebble-remote</string>
 				<string>pebble</string>
+				<string>mesh</string>
+				<string>tailcat</string>
 			</array>
 		</dict>
 	</array>

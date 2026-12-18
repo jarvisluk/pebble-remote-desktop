@@ -472,6 +472,47 @@ final class RemoteClient: ObservableObject {
         }
     }
 
+    /// Immediately upgrades a legacy `mesh://` or `tailcat://` persisted host URL
+    /// to canonical `pebble://mesh/...` after a successful connect/bootstrap while
+    /// preserving WAN reachability and migrating the host-scoped Keychain token.
+    func upgradeLegacyHostAddressIfNeeded(
+        meshEntryLinks: [String] = [],
+        directMeshLink: String? = nil
+    ) {
+        let current = Self.normalizeBaseURL(hostURLString)
+        guard PebbleMeshURL.isLegacyPrefix(current),
+              let upgraded = PebbleMeshURL.preferredUpgradedAddress(
+                  currentAddress: current,
+                  meshEntryLinks: meshEntryLinks,
+                  directMeshLink: directMeshLink
+              ),
+              upgraded.caseInsensitiveCompare(current) != .orderedSame else {
+            return
+        }
+        if let existingToken = keychain.sessionToken(for: current),
+           !existingToken.isEmpty,
+           (keychain.sessionToken(for: upgraded) ?? "").isEmpty {
+            keychain.saveSessionToken(existingToken, for: upgraded)
+        }
+        hostURLString = upgraded
+        UserDefaults.standard.set(upgraded, forKey: Self.hostURLDefaultsKey)
+        let oldKey = current.lowercased()
+        let newKey = upgraded.lowercased()
+        var changed = false
+        for i in savedHosts.indices where savedHosts[i].url.lowercased() == oldKey {
+            savedHosts[i].url = upgraded
+            changed = true
+        }
+        if changed {
+            var seen: Set<String> = []
+            savedHosts = savedHosts.filter { seen.insert($0.url.lowercased()).inserted }
+            if !savedHosts.contains(where: { $0.url.lowercased() == newKey }) {
+                savedHosts.insert(SavedHost(name: hostInfo?.hostname ?? upgraded, url: upgraded, lastConnectedAt: Date()), at: 0)
+            }
+            persistSavedHosts()
+        }
+    }
+
     // MARK: - Parallel Non-Blocking Connection Lifecycle
 
     func selectDesktopTarget(target: String?, name: String? = nil, os: String? = nil) {
@@ -864,6 +905,7 @@ final class RemoteClient: ObservableObject {
             )
             hostInfo = info
             displays = info.displays
+            upgradeLegacyHostAddressIfNeeded()
             if !info.hostname.isEmpty {
                 upsertSavedHost(url: hostURLString, name: info.hostname)
             }
@@ -1675,6 +1717,11 @@ final class RemoteClient: ObservableObject {
         async let clusterObj = fetchRawJSONObject(path: "/api/cluster/status")
         async let bootstrapObj = fetchRawJSONObject(path: "/api/bootstrap")
         let (cluster, bootstrap) = await (clusterObj, bootstrapObj)
+        if let bootstrap {
+            let entryLinks = (bootstrap["meshEntryLinks"] as? [String]) ?? []
+            let directLink = bootstrap["directMeshLink"] as? String
+            upgradeLegacyHostAddressIfNeeded(meshEntryLinks: entryLinks, directMeshLink: directLink)
+        }
         return Self.parsePebbleDaemonMeshPeers(cluster: cluster, bootstrap: bootstrap)
     }
 

@@ -194,6 +194,41 @@ func TestPebbleDaemonClientFetchMeshPeers(t *testing.T) {
 	}
 }
 
+func TestParseMeshLinkPeerIPCanonicalAndLegacy(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantPeer string
+		wantIP   string
+	}{
+		{
+			raw:      "pebble://mesh/e36449b4self@192.168.31.86:4433?addr=192.168.31.186%3A4433",
+			wantPeer: "e36449b4self",
+			wantIP:   "192.168.31.86",
+		},
+		{
+			raw:      "pebble://mesh/5d433508remote@[2409:8a55::1]:43237?addr=192.168.31.13%3A43237",
+			wantPeer: "5d433508remote",
+			wantIP:   "192.168.31.13",
+		},
+		{
+			raw:      "mesh://e36449b4self@192.168.31.86:4433",
+			wantPeer: "e36449b4self",
+			wantIP:   "192.168.31.86",
+		},
+		{
+			raw:      "PEBBLE://MESH/peer-abc@127.0.0.1:4001?addr=192.168.1.99:4001",
+			wantPeer: "peer-abc",
+			wantIP:   "192.168.1.99",
+		},
+	}
+	for _, tc := range cases {
+		gotPeer, gotIP := parseMeshLinkPeerIP(tc.raw)
+		if gotPeer != tc.wantPeer || gotIP != tc.wantIP {
+			t.Errorf("parseMeshLinkPeerIP(%q) = (%q, %q), want (%q, %q)", tc.raw, gotPeer, gotIP, tc.wantPeer, tc.wantIP)
+		}
+	}
+}
+
 func TestPebbleDaemonClientProxyVaultRequestAndFallback(t *testing.T) {
 	const wantToken = "vault-admin-tok"
 	var gotMethod, gotPath, gotQuery, gotBody string

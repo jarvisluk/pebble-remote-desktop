@@ -31,6 +31,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="pebble" android:host="pair" />
+                <data android:scheme="pebble" android:host="mesh" />
+                <data android:scheme="pebble" android:host="join" />
+                <data android:scheme="pebble-remote" />
+                <data android:scheme="mesh" />
+                <data android:scheme="tailcat" />
             </intent-filter>
         </activity>
     </application>

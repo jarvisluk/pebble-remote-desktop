@@ -82,4 +82,50 @@ class ParsedPairingUriTest {
         assertTrue(ParsedPairingUri.parse("pebble://pair?host=http%3A%2F%2F192.168.31.86%3A7890&invite=inv_1").isFailure)
         assertTrue(ParsedPairingUri.parse("pebble://pair?host=http%3A%2F%2F192.168.31.86%3A7890&token=tok_1").isFailure)
     }
+
+    @Test
+    fun parsesPebbleRemotePairingSchemeAndCanonicalMeshUrls() {
+        val remoteRes = ParsedPairingUri.parse(
+            "pebble-remote://pair?host=192.168.31.86:7890&token=tok_r&invite=inv_r",
+        )
+        assertTrue(remoteRes.isSuccess)
+        assertEquals("http://192.168.31.86:7890", remoteRes.getOrThrow().hostUrl)
+
+        assertEquals(
+            "pebble://mesh/peer1@192.168.1.5:3789",
+            normalizeMeshHostUrl("pebble://mesh/peer1@192.168.1.5:3789/"),
+        )
+        assertEquals(
+            "mesh://peer1@192.168.1.5:3789",
+            normalizeMeshHostUrl("mesh://peer1@192.168.1.5:3789/"),
+        )
+        assertEquals(
+            "tailcat://connect/node-1",
+            normalizeMeshHostUrl("tailcat://connect/node-1/"),
+        )
+        assertEquals(
+            "pebble://mesh/peer1@192.168.1.5:3789?relay=relay.example:443",
+            canonicalizeMeshUrl("mesh://peer1@192.168.1.5:3789?relay=relay.example:443"),
+        )
+        assertEquals(
+            "pebble://mesh/peer1@192.168.1.5:3789?relay=relay.example:443",
+            preferredUpgradedMeshAddress(
+                currentAddress = "mesh://peer1@192.168.1.5:3789?relay=relay.example:443",
+            ),
+        )
+        assertEquals(
+            null,
+            preferredUpgradedMeshAddress(
+                currentAddress = "tailcat://connect/node-1",
+                meshEntryLinks = listOf("pebble://mesh/peer1@192.168.1.5:3789"),
+            ),
+        )
+        assertEquals(
+            "pebble://mesh/peer1@192.168.1.5:3789?relay=relay.example:443",
+            preferredUpgradedMeshAddress(
+                currentAddress = "tailcat://connect/node-1",
+                meshEntryLinks = listOf("mesh://peer1@192.168.1.5:3789?relay=relay.example:443"),
+            ),
+        )
+    }
 }

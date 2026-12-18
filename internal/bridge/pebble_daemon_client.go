@@ -2927,16 +2927,26 @@ func isSingleVaultItemPath(path string) bool {
 	return rest != "" && !strings.Contains(rest, "/")
 }
 
-// parseMeshLinkPeerIP parses a mesh://<peerIdHex>@<host>:<port>?addr=... link
-// and returns (peerID, ipv4LANIP).
+// parseMeshLinkPeerIP parses a pebble://mesh/<peerIdHex>@<host>:<port>?addr=...
+// (or legacy mesh://<peerIdHex>@<host>:<port>?addr=...) link and returns (peerID, ipv4LANIP).
 func parseMeshLinkPeerIP(raw string) (string, string) {
 	raw = trimASCIIWhitespaceBridge(raw)
 	if len(raw) <= len("mesh://") {
 		return "", ""
 	}
-	// Zero-alloc fast path for standard mesh://<peerID>@<ipv4>:<port>[?...] links.
-	if raw[:7] == "mesh://" || strings.EqualFold(raw[:7], "mesh://") {
-		rest := raw[7:]
+	// Strip canonical "pebble://mesh/" or legacy "mesh://" prefix (case-insensitive)
+	// for the zero-alloc fast path on standard <peerID>@<ipv4>:<port>[?...] links.
+	const canonicalPrefix = "pebble://mesh/"
+	const legacyPrefix = "mesh://"
+	rest := ""
+	normalizedForURLParse := raw
+	if len(raw) > len(canonicalPrefix) && (raw[:len(canonicalPrefix)] == canonicalPrefix || strings.EqualFold(raw[:len(canonicalPrefix)], canonicalPrefix)) {
+		rest = raw[len(canonicalPrefix):]
+		normalizedForURLParse = legacyPrefix + rest
+	} else if raw[:len(legacyPrefix)] == legacyPrefix || strings.EqualFold(raw[:len(legacyPrefix)], legacyPrefix) {
+		rest = raw[len(legacyPrefix):]
+	}
+	if rest != "" {
 		if at := strings.IndexByte(rest, '@'); at > 0 {
 			userPart := rest[:at]
 			if strings.IndexAny(userPart, ":/?#%") < 0 {
@@ -2957,7 +2967,7 @@ func parseMeshLinkPeerIP(raw string) (string, string) {
 		}
 	}
 
-	u, err := url.Parse(raw)
+	u, err := url.Parse(normalizedForURLParse)
 	if err != nil || !strings.EqualFold(u.Scheme, "mesh") || u.User == nil {
 		return "", ""
 	}

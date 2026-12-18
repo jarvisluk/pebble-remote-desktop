@@ -526,9 +526,131 @@ fun formatOsBadge(os: String): String {
     }
 }
 
+const val CANONICAL_MESH_URL_PREFIX = "pebble://mesh/"
+const val LEGACY_MESH_URL_PREFIX = "mesh://"
+const val LEGACY_TAILCAT_URL_PREFIX = "tailcat://"
+
+fun isAnyMeshUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    return trimmed.startsWith(CANONICAL_MESH_URL_PREFIX, ignoreCase = true) ||
+        trimmed.startsWith(LEGACY_MESH_URL_PREFIX, ignoreCase = true)
+}
+
+fun isLegacyMeshOrTailcatPrefix(raw: String): Boolean {
+    val trimmed = raw.trim()
+    return trimmed.startsWith(LEGACY_MESH_URL_PREFIX, ignoreCase = true) ||
+        trimmed.startsWith(LEGACY_TAILCAT_URL_PREFIX, ignoreCase = true)
+}
+
+fun stripMeshSchemePrefix(raw: String): String? {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.startsWith(CANONICAL_MESH_URL_PREFIX, ignoreCase = true) ->
+            trimmed.substring(CANONICAL_MESH_URL_PREFIX.length)
+        trimmed.startsWith(LEGACY_MESH_URL_PREFIX, ignoreCase = true) ->
+            trimmed.substring(LEGACY_MESH_URL_PREFIX.length)
+        else -> null
+    }
+}
+
+fun canonicalizeMeshUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.startsWith(CANONICAL_MESH_URL_PREFIX, ignoreCase = true)) {
+        return CANONICAL_MESH_URL_PREFIX + trimmed.substring(CANONICAL_MESH_URL_PREFIX.length)
+    }
+    if (trimmed.startsWith(LEGACY_MESH_URL_PREFIX, ignoreCase = true)) {
+        return CANONICAL_MESH_URL_PREFIX + trimmed.substring(LEGACY_MESH_URL_PREFIX.length)
+    }
+    return trimmed
+}
+
+private fun isPrivateLanHostPort(hostPort: String): Boolean {
+    val trimmed = hostPort.trim()
+    if (trimmed.isEmpty()) return false
+    val host = if (trimmed.startsWith("[")) {
+        trimmed.substringAfter("[").substringBefore("]").lowercase()
+    } else {
+        val lastColon = trimmed.lastIndexOf(':')
+        if (lastColon > 0 && trimmed.indexOf(':') == lastColon) {
+            trimmed.substring(0, lastColon).lowercase()
+        } else {
+            trimmed.lowercase()
+        }
+    }
+    if (host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("127.") ||
+        host.startsWith("169.254.") || host.startsWith("100.") || host == "localhost" || host.endsWith(".local")
+    ) {
+        return true
+    }
+    if (host.startsWith("172.")) {
+        val second = host.split('.').getOrNull(1)?.toIntOrNull()
+        if (second != null && second in 16..31) return true
+    }
+    if (host == "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+        return true
+    }
+    return false
+}
+
+fun hasRemoteMeshEndpoint(raw: String): Boolean {
+    val body = stripMeshSchemePrefix(raw) ?: return false
+    val qIdx = body.indexOf('?')
+    val authority = (if (qIdx >= 0) body.substring(0, qIdx) else body).substringBefore('/')
+    val query = if (qIdx >= 0) body.substring(qIdx + 1) else ""
+    val atIdx = authority.indexOf('@')
+    if (atIdx >= 0) {
+        val primaryHost = authority.substring(atIdx + 1).trim()
+        if (primaryHost.isNotEmpty() && !isPrivateLanHostPort(primaryHost)) {
+            return true
+        }
+    }
+    if (query.isEmpty()) return false
+    for (part in query.split('&')) {
+        val eq = part.indexOf('=')
+        if (eq <= 0) continue
+        val key = URLDecoder.decode(part.substring(0, eq), StandardCharsets.UTF_8.name()).lowercase()
+        val value = URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8.name()).trim()
+        if (value.isEmpty()) continue
+        if (key == "relay" || key == "tailcat") return true
+        if (key == "addr" && !isPrivateLanHostPort(value)) return true
+    }
+    return false
+}
+
+fun preferredUpgradedMeshAddress(
+    currentAddress: String,
+    meshEntryLinks: List<String> = emptyList(),
+    directMeshLink: String? = null,
+): String? {
+    val trimmed = currentAddress.trim()
+    if (!isLegacyMeshOrTailcatPrefix(trimmed)) return null
+
+    val currentIsTailcat = trimmed.startsWith(LEGACY_TAILCAT_URL_PREFIX, ignoreCase = true)
+    val currentHasRemote = currentIsTailcat || hasRemoteMeshEndpoint(trimmed)
+
+    val candidates = buildList {
+        if (!directMeshLink.isNullOrBlank()) add(directMeshLink.trim())
+        addAll(meshEntryLinks.map { it.trim() })
+    }.filter { isAnyMeshUrl(it) }.map { canonicalizeMeshUrl(it) }.distinct()
+
+    if (currentHasRemote) {
+        candidates.firstOrNull { hasRemoteMeshEndpoint(it) }?.let { return it }
+        return if (!currentIsTailcat) canonicalizeMeshUrl(trimmed) else null
+    }
+    return candidates.firstOrNull() ?: canonicalizeMeshUrl(trimmed)
+}
+
 fun normalizeMeshHostUrl(raw: String): String {
     val trimmed = raw.trim().trimEnd('/')
     if (trimmed.isEmpty()) return ""
+    if (trimmed.startsWith(CANONICAL_MESH_URL_PREFIX, ignoreCase = true)) {
+        return CANONICAL_MESH_URL_PREFIX + trimmed.substring(CANONICAL_MESH_URL_PREFIX.length)
+    }
+    if (trimmed.startsWith(LEGACY_MESH_URL_PREFIX, ignoreCase = true) ||
+        trimmed.startsWith(LEGACY_TAILCAT_URL_PREFIX, ignoreCase = true)
+    ) {
+        return trimmed
+    }
     return if (trimmed.startsWith("http://", ignoreCase = true) ||
         trimmed.startsWith("https://", ignoreCase = true)
     ) {
@@ -692,7 +814,8 @@ data class ParsedPairingUri(
             } catch (_: Exception) {
                 return Result.failure(IllegalArgumentException("链接格式无效，请检查完整 URI"))
             }
-            if (!"pebble".equals(uri.scheme, ignoreCase = true) ||
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if ((scheme != "pebble" && scheme != "pebble-remote") ||
                 !"pair".equals(uri.host, ignoreCase = true)
             ) {
                 return Result.failure(IllegalArgumentException("链接必须以 pebble://pair? 开头"))
