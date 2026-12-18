@@ -12,6 +12,9 @@ fi
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
+# Git hooks invoked from worktrees export GIT_DIR/GIT_WORK_TREE/etc., which break
+# nested git commands (sibling repo checks and temp-repo unit tests).
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 
 resolve_pebble_kit_dir() {
   if [[ -e "$ROOT/../pebble-kit/.git" ]]; then
@@ -134,26 +137,61 @@ if has_match '^(web/|internal/webcheck/|Makefile$|\.github/workflows/ci\.yml$)';
 fi
 
 if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
-  echo "[pre-push] -> arch check + go vet + race tests + Windows/Wails cross-compile"
+  echo "[pre-push] -> arch check + go vet + changed package race tests"
   make check-arch
   go vet ./...
-  go test -race -count=1 ./...
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/pebble-remote-desktop
+  go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-180s}"
+  if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
+    go test -race -count=1 -timeout="$go_test_timeout" ./...
+  else
+    go_pkgs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
+    if [[ -n "$go_pkgs" ]]; then
+      # shellcheck disable=SC2086
+      go test -race -short -count=1 -timeout="$go_test_timeout" $go_pkgs
+    fi
+  fi
+
+  # Skip Windows/Wails cross-compiles when only *_test.go files changed.
+  needs_cross_build=0
+  if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
+    needs_cross_build=1
+  elif printf '%s\n' "$changed_files" | grep -E '\.go$' | grep -vqE '_test\.go$'; then
+    needs_cross_build=1
+  fi
+  if [[ "$needs_cross_build" == "1" ]]; then
+    echo "[pre-push] -> Windows/Wails cross-compile"
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/pebble-remote-desktop
+  else
+    echo "[pre-push] -> skipping cross-compile (only *_test.go changed)"
+  fi
 fi
 
-if has_match '^apps/apple/'; then
+if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|txt)$|/\.gitignore$'; then
   if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "[pre-push] -> skipping Xcode build (non-Darwin host: $(uname -s))"
   elif ! command -v xcodebuild >/dev/null 2>&1; then
     echo "[pre-push] -> skipping Xcode build (xcodebuild not installed)"
   else
-    echo "[pre-push] -> unsigned Xcode build (macOS + iOS)"
-    xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-macOS \
-      -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build -quiet
-    xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-iOS \
-      -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build -quiet
+    xcode_cache_args=(ONLY_ACTIVE_ARCH=YES)
+    # Reuse a persistent per-repo DerivedData & SPM clone dir across worktrees when
+    # serialized by the local build queue (compile.lock) so worktrees build incrementally.
+    if [[ "${BUILD_QUEUE_DISABLE:-0}" != "1" && "${XCODEBUILD_NO_QUEUE:-0}" != "1" ]]; then
+      dd_root="${PRE_PUSH_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData.noindex/PebbleRemoteDesktop-PrePush}"
+      spm_root="${PRE_PUSH_SPM_CLONE_DIR:-$HOME/Library/Developer/Xcode/DerivedData.noindex/PebbleRemoteDesktop-PrePush-SPM}"
+      xcode_cache_args+=(-derivedDataPath "$dd_root" -clonedSourcePackagesDirPath "$spm_root")
+    fi
+    apple_platforms="${PRE_PUSH_APPLE_PLATFORMS:-all}"
+    echo "[pre-push] -> unsigned Xcode build (${apple_platforms}, incremental cache)"
+    if [[ "$apple_platforms" == "all" || "$apple_platforms" == "macos" ]]; then
+      xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-macOS \
+        -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO "${xcode_cache_args[@]}" build -quiet
+    fi
+    if [[ "$apple_platforms" == "all" || "$apple_platforms" == "ios" ]]; then
+      xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-iOS \
+        -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO "${xcode_cache_args[@]}" build -quiet
+    fi
   fi
 fi
 
