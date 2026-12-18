@@ -119,140 +119,367 @@
     </div>
   </section>
 
-  <section id="stage" class="stage-section wrap" aria-label="交互式远程桌面舞台预览">
-    <div class="stage-shell">
-      <div class="stage-toolbar">
-        <div class="host-tabs" role="tablist" aria-label="演示主机">
-          <button type="button" class="host-tab is-active" role="tab" aria-selected="true" data-host-id="studio">
-            <span class="host-tab-dot" aria-hidden="true"></span>
-            <span>Mac Studio</span>
-            <span class="host-tab-meta">1.2 ms</span>
-          </button>
-          <button type="button" class="host-tab" role="tab" aria-selected="false" data-host-id="gpu">
-            <span class="host-tab-dot is-mesh" aria-hidden="true"></span>
-            <span>Linux GPU</span>
-            <span class="host-tab-meta">11.4 ms</span>
-          </button>
-          <button type="button" class="host-tab" role="tab" aria-selected="false" data-host-id="book">
-            <span class="host-tab-dot" aria-hidden="true"></span>
-            <span>MacBook Pro</span>
-            <span class="host-tab-meta">2.1 ms</span>
-          </button>
+  <section id="stage" class="stage-section wrap" aria-label="交互式 Pebble Remote Desktop 界面预览">
+    <div class="prd-app-frame" id="prd-app-frame">
+      <aside class="prd-side" aria-label="应用侧栏导航">
+        <div class="prd-side-head">
+          <div class="prd-side-brand">
+            <img src="../favicon.svg" width="22" height="22" alt="">
+            <span>Pebble RD</span>
+          </div>
+          <span class="prd-side-badge">网格</span>
         </div>
-        <div class="stage-toolbar-actions">
-          <button id="stage-replay-btn" class="icon-btn" type="button">重播连接动效</button>
+        <nav class="prd-nav" role="tablist" aria-label="工作区视图">
+          <button type="button" class="prd-nav-item" role="tab" aria-selected="false" data-app-view="hosts">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="10" rx="2"/><path d="M6.5 16.5h7M10 13.5v3"/></svg>
+            <span>设备列表</span>
+            <span class="prd-nav-count">3</span>
+          </button>
+          <button type="button" class="prd-nav-item is-active" role="tab" aria-selected="true" data-app-view="desktop">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="15" height="11" rx="2"/><path d="M8.5 8l4 2-4 2V8z" fill="currentColor" stroke="none"/></svg>
+            <span>远程桌面</span>
+            <span class="prd-nav-live" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="prd-nav-item" role="tab" aria-selected="false" data-app-view="vault">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="8.5" width="13" height="8.5" rx="2"/><path d="M6.5 8.5V6.2a3.5 3.5 0 0 1 7 0v2.3"/></svg>
+            <span>密码库</span>
+            <span class="prd-nav-count">4</span>
+          </button>
+          <button type="button" class="prd-nav-item" role="tab" aria-selected="false" data-app-view="settings">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="2.7"/><path d="M10 2.8v1.8M10 15.4v1.8M2.8 10h1.8M15.4 10h1.8M4.9 4.9l1.3 1.3M13.8 13.8l1.3 1.3M15.1 4.9l-1.3 1.3M6.2 13.8l-1.3 1.3"/></svg>
+            <span>设置</span>
+          </button>
+        </nav>
+        <div class="prd-side-foot">
+          <div class="prd-mesh-pill">
+            <span class="prd-mesh-dot" aria-hidden="true"></span>
+            <span>网格 · 3 台设备在线</span>
+          </div>
+          <span class="prd-ver-tag">QUIC v2</span>
         </div>
-      </div>
+      </aside>
 
-      <div id="rd-stage" class="rd-stage" data-state="connecting" data-step="handshake">
-        <div class="connect-overlay" aria-live="polite">
-          <div class="connect-card">
-            <div data-pebble-seed="brand" data-pebble-color="var(--stage-connect)" data-pebble-size="56" data-pebble-busy="true"></div>
-            <p id="connect-title" class="connect-title">Mac Studio · M4 Max</p>
-            <p id="connect-sub" class="connect-sub">Ed25519 + 后量子 mTLS 1.3 握手（34%）</p>
-            <div class="connect-rail-wrap">
-              <div class="connect-rail" role="progressbar" aria-label="远程桌面连接进度">
-                <div id="connect-fill" class="connect-fill"></div>
-              </div>
-              <div class="connect-nodes">
-                <span class="connect-node is-active" data-connect-node="handshake">
-                  <span class="connect-node-dot" aria-hidden="true"></span>
-                  <span>握手验证</span>
-                </span>
-                <span class="connect-node" data-connect-node="decoding">
-                  <span class="connect-node-dot" aria-hidden="true"></span>
-                  <span>硬件解码</span>
-                </span>
-                <span class="connect-node" data-connect-node="ready">
-                  <span class="connect-node-dot" aria-hidden="true"></span>
-                  <span>画面就绪</span>
-                </span>
-              </div>
+      <div class="prd-main">
+        <!-- 视图 1：远程桌面舞台 -->
+        <div class="prd-view is-active" data-view-panel="desktop">
+          <div class="stage-toolbar">
+            <div class="host-tabs" role="tablist" aria-label="演示主机">
+              <button type="button" class="host-tab is-active" role="tab" aria-selected="true" data-host-id="studio">
+                <span class="host-tab-dot" aria-hidden="true"></span>
+                <span>Mac Studio</span>
+                <span class="host-tab-meta">1.2 ms</span>
+              </button>
+              <button type="button" class="host-tab" role="tab" aria-selected="false" data-host-id="gpu">
+                <span class="host-tab-dot is-mesh" aria-hidden="true"></span>
+                <span>Linux GPU</span>
+                <span class="host-tab-meta">11.4 ms</span>
+              </button>
+              <button type="button" class="host-tab" role="tab" aria-selected="false" data-host-id="book">
+                <span class="host-tab-dot" aria-hidden="true"></span>
+                <span>MacBook Pro</span>
+                <span class="host-tab-meta">2.1 ms</span>
+              </button>
+            </div>
+            <div class="stage-toolbar-actions">
+              <button id="stage-replay-btn" class="icon-btn" type="button">重播连接动效</button>
             </div>
           </div>
-        </div>
 
-        <div class="rd-frame">
-          <div class="rd-menubar">
-            <div class="rd-menubar-left">
-              <span class="rd-lock-badge">● mTLS 1.3 已验证</span>
-              <strong id="stage-host-name">Mac Studio · M4 Max</strong>
-            </div>
-            <div class="rd-menubar-right">
-              <span id="stage-transport">局域网直连 · QUIC</span>
-            </div>
-          </div>
-
-          <div class="rd-desktop-grid">
-            <div class="rd-win">
-              <div class="rd-win-head">
-                <span class="rd-traffic" aria-hidden="true"><span></span><span></span><span></span></span>
-                <span id="stage-win-title">pebble-remote-desktop — zsh — 144×38</span>
+          <div id="rd-stage" class="rd-stage" data-state="connecting" data-step="handshake" data-host="studio">
+            <div class="connect-overlay" aria-live="polite">
+              <div class="connect-card">
+                <div data-pebble-seed="brand" data-pebble-color="var(--stage-connect)" data-pebble-size="56" data-pebble-busy="true"></div>
+                <p id="connect-title" class="connect-title">Mac Studio · M4 Max</p>
+                <p id="connect-sub" class="connect-sub">Ed25519 + 后量子 mTLS 1.3 握手（34%）</p>
+                <div class="connect-rail-wrap">
+                  <div class="connect-rail" role="progressbar" aria-label="远程桌面连接进度">
+                    <div id="connect-fill" class="connect-fill"></div>
+                  </div>
+                  <div class="connect-nodes">
+                    <span class="connect-node is-active" data-connect-node="handshake">
+                      <span class="connect-node-dot" aria-hidden="true"></span>
+                      <span>握手验证</span>
+                    </span>
+                    <span class="connect-node" data-connect-node="decoding">
+                      <span class="connect-node-dot" aria-hidden="true"></span>
+                      <span>硬件解码</span>
+                    </span>
+                    <span class="connect-node" data-connect-node="ready">
+                      <span class="connect-node-dot" aria-hidden="true"></span>
+                      <span>画面就绪</span>
+                    </span>
+                  </div>
+                </div>
               </div>
-              <pre class="rd-code"><span class="c-dim">$</span> pebble-remote-desktop status
+            </div>
+
+            <div class="rd-frame">
+              <div class="rd-menubar">
+                <div class="rd-menubar-left">
+                  <span class="rd-lock-badge">● mTLS 1.3 已验证</span>
+                  <strong id="stage-host-name">Mac Studio · M4 Max</strong>
+                </div>
+                <div class="rd-menubar-right">
+                  <span id="stage-transport">局域网直连 · QUIC</span>
+                </div>
+              </div>
+
+              <div class="rd-desktop-grid">
+                <div class="rd-win">
+                  <div class="rd-win-head">
+                    <span class="rd-traffic" aria-hidden="true"><span></span><span></span><span></span></span>
+                    <span id="stage-win-title">pebble-remote-desktop — zsh — 144×38</span>
+                  </div>
+                  <pre class="rd-code"><span class="c-dim">$</span> pebble-remote-desktop status
 <span class="c-green">●</span> transport   <span class="c-blue">QUIC RFC 9221 Datagrams (LAN Direct)</span>
 <span class="c-green">●</span> video       <span class="c-blue">HEVC 4K · 120Hz · Zero-Copy Hardware</span>
 <span class="c-green">●</span> pairing     Ed25519 + Touch ID / Face ID Attested
 <span class="c-green">●</span> vault       ML-KEM-1024 + XChaCha20-Poly1305
 <span class="c-amber">→</span> autofill    Focus-verified, zero-clipboard HID ready</pre>
-            </div>
-            <div class="rd-win">
-              <div class="rd-win-head">
-                <span>实时遥测</span>
-                <span>V2 视频流</span>
+                </div>
+                <div class="rd-win">
+                  <div class="rd-win-head">
+                    <span>实时遥测</span>
+                    <span>V2 视频流</span>
+                  </div>
+                  <div class="rd-telemetry-list">
+                    <div class="rd-telemetry-row">
+                      <span>实时帧率</span>
+                      <strong id="stage-fps">120 fps</strong>
+                    </div>
+                    <div class="rd-telemetry-row">
+                      <span>往返延迟</span>
+                      <strong id="stage-rtt">1.2 ms</strong>
+                    </div>
+                    <div class="rd-telemetry-row">
+                      <span>编解码管线</span>
+                      <strong id="stage-codec">HEVC 4K · ScreenCaptureKit</strong>
+                    </div>
+                    <div class="rd-telemetry-row">
+                      <span>剪贴板暴露</span>
+                      <strong style="color:#30d158">0 字节（原生 HID 直注）</strong>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div class="rd-telemetry-list">
-                <div class="rd-telemetry-row">
-                  <span>实时帧率</span>
-                  <strong id="stage-fps">120 fps</strong>
+
+              <div class="rd-cursor" aria-hidden="true">
+                <svg viewBox="0 0 18 18" fill="none">
+                  <path d="M3 2l12 6.5-5.3 1.5L7.6 15 3 2z" fill="#ffffff" stroke="#111111" stroke-width="1.3" stroke-linejoin="round"/>
+                </svg>
+                <span class="rd-cursor-tag">120Hz · HID</span>
+              </div>
+
+              <div class="rd-dock" aria-hidden="true">
+                <span class="rd-dock-ico is-open" style="background:linear-gradient(135deg,#4f9cf9,#2563eb)">F</span>
+                <span class="rd-dock-ico is-open" style="background:linear-gradient(135deg,#27272a,#09090b)">&gt;_</span>
+                <span class="rd-dock-ico is-open" style="background:linear-gradient(135deg,#5A8EC8,#3b6ea5)">●</span>
+                <span class="rd-dock-ico" style="background:linear-gradient(135deg,#818cf8,#4f46e5)">{ }</span>
+                <span class="rd-dock-ico is-open" style="background:linear-gradient(135deg,#34d399,#059669)">V</span>
+              </div>
+            </div>
+
+            <div id="stage-autofill-card" class="stage-autofill-card" hidden role="dialog" aria-label="零剪贴板密码库自动填充">
+              <div class="stage-autofill-head">
+                <span>密码库 · 零剪贴板自动填充</span>
+                <button id="stage-autofill-close" class="stage-mini-btn" type="button" aria-label="关闭自动填充面板">✕</button>
+              </div>
+              <div class="stage-autofill-row">
+                <div>
+                  <div style="font-weight:600">macOS 系统解锁</div>
+                  <div style="font-size:11px;color:var(--stage-mute)">前台辅助功能焦点已校验</div>
                 </div>
-                <div class="rd-telemetry-row">
-                  <span>往返延迟</span>
-                  <strong id="stage-rtt">1.2 ms</strong>
+                <button id="stage-autofill-exec" class="stage-mini-btn" type="button">安全填充</button>
+              </div>
+              <div class="stage-autofill-row" style="margin-bottom:0">
+                <div>
+                  <div id="stage-totp-code" class="stage-totp-code">482 917</div>
+                  <div style="font-size:11px;color:var(--stage-mute)">RFC 6238 TOTP · <span id="stage-totp-timer">24s</span></div>
                 </div>
-                <div class="rd-telemetry-row">
-                  <span>编解码管线</span>
-                  <strong id="stage-codec">HEVC 4K · ScreenCaptureKit</strong>
-                </div>
-                <div class="rd-telemetry-row">
-                  <span>剪贴板暴露</span>
-                  <strong style="color:#30d158">0 字节（原生 HID 直注）</strong>
+                <button id="stage-totp-copy" class="stage-mini-btn" type="button">复制</button>
+              </div>
+            </div>
+
+            <div class="stage-hud-wrap">
+              <div id="stage-hud" class="stage-hud" role="toolbar" aria-label="舞台悬浮控制条">
+                <button id="hud-collapse-btn" class="hud-btn" type="button" aria-expanded="true" aria-controls="stage-hud-items">收起控制条</button>
+                <div id="stage-hud-items" class="stage-hud-items">
+                  <span class="hud-sep" aria-hidden="true"></span>
+                  <button id="hud-mode-btn" class="hud-btn" type="button" aria-pressed="false">触控板模式</button>
+                  <button id="hud-autofill-btn" class="hud-btn" type="button" aria-expanded="false" aria-controls="stage-autofill-card">密码库与 TOTP</button>
+                  <span class="hud-sep" aria-hidden="true"></span>
+                  <span id="hud-telemetry" class="hud-stat">120 fps · 1.2 ms</span>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        <div id="stage-autofill-card" class="stage-autofill-card" hidden role="dialog" aria-label="零剪贴板密码库自动填充">
-          <div class="stage-autofill-head">
-            <span>密码库 · 零剪贴板自动填充</span>
-            <button id="stage-autofill-close" class="stage-mini-btn" type="button" aria-label="关闭自动填充面板">✕</button>
-          </div>
-          <div class="stage-autofill-row">
+        <!-- 视图 2：设备列表与统一扫码配对 -->
+        <div class="prd-view" data-view-panel="hosts" hidden>
+          <div class="prd-view-head">
             <div>
-              <div style="font-weight:600">macOS 系统解锁</div>
-              <div style="font-size:11px;color:var(--stage-mute)">前台辅助功能焦点已校验</div>
+              <h3>设备列表</h3>
+              <p>统一二维码入网 · 局域网 mDNS 自动发现与 QUIC P2P 网格</p>
             </div>
-            <button id="stage-autofill-exec" class="stage-mini-btn" type="button">安全填充</button>
+            <button id="prd-qr-toggle" class="btn btn-primary btn-sm" type="button">扫码配对设备</button>
           </div>
-          <div class="stage-autofill-row" style="margin-bottom:0">
-            <div>
-              <div id="stage-totp-code" class="stage-totp-code">482 917</div>
-              <div style="font-size:11px;color:var(--stage-mute)">RFC 6238 TOTP · <span id="stage-totp-timer">24s</span></div>
+          <div id="prd-qr-card" class="prd-qr-sheet" hidden>
+            <div class="prd-qr-box" aria-hidden="true">
+              <svg viewBox="0 0 44 44" width="64" height="64" fill="currentColor">
+                <rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="3"/>
+                <rect x="6" y="6" width="4" height="4" rx="1"/>
+                <rect x="30" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="3"/>
+                <rect x="34" y="6" width="4" height="4" rx="1"/>
+                <rect x="2" y="30" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="3"/>
+                <rect x="6" y="34" width="4" height="4" rx="1"/>
+                <rect x="18" y="4" width="4" height="4"/><rect x="22" y="10" width="4" height="4"/>
+                <rect x="18" y="18" width="8" height="8" rx="1.5"/>
+                <rect x="30" y="20" width="4" height="4"/><rect x="36" y="26" width="6" height="4"/>
+                <rect x="20" y="32" width="4" height="8"/><rect x="28" y="34" width="8" height="4"/>
+              </svg>
             </div>
-            <button id="stage-totp-copy" class="stage-mini-btn" type="button">复制</button>
+            <div class="prd-qr-meta">
+              <strong>统一网格入网二维码</strong>
+              <span>支持 iOS / Android / macOS 扫码加入 · 6 位 SAS <code>749 218</code> · 需 Touch ID / Face ID 确认</span>
+            </div>
+          </div>
+          <div class="prd-host-grid">
+            <article class="prd-host-card">
+              <div class="prd-host-top">
+                <span class="prd-host-status"><i class="is-ok"></i> 在线</span>
+                <span class="prd-host-rtt">局域网直连 · 1.2 ms</span>
+              </div>
+              <h4>Mac Studio · M4 Max</h4>
+              <p>macOS arm64 · ScreenCaptureKit · HEVC 4K 120Hz</p>
+              <div class="prd-host-foot">
+                <span class="chip">mTLS 1.3</span>
+                <button type="button" class="btn btn-primary btn-sm" data-connect-host="studio">连接桌面</button>
+              </div>
+            </article>
+            <article class="prd-host-card">
+              <div class="prd-host-top">
+                <span class="prd-host-status"><i class="is-mesh"></i> P2P 网格</span>
+                <span class="prd-host-rtt">QUIC · 11.4 ms</span>
+              </div>
+              <h4>Linux GPU · RTX 5090</h4>
+              <p>Ubuntu x86_64 · NVENC AV1 · Datagrams 120Hz</p>
+              <div class="prd-host-foot">
+                <span class="chip">QUIC P2P</span>
+                <button type="button" class="btn btn-primary btn-sm" data-connect-host="gpu">连接桌面</button>
+              </div>
+            </article>
+            <article class="prd-host-card">
+              <div class="prd-host-top">
+                <span class="prd-host-status"><i class="is-ok"></i> 在线</span>
+                <span class="prd-host-rtt">mDNS 发现 · 2.1 ms</span>
+              </div>
+              <h4>MacBook Pro · Studio Display</h4>
+              <p>macOS arm64 · HEVC Retina · 低功耗模式</p>
+              <div class="prd-host-foot">
+                <span class="chip">已桥接 Pebble</span>
+                <button type="button" class="btn btn-primary btn-sm" data-connect-host="book">连接桌面</button>
+              </div>
+            </article>
           </div>
         </div>
 
-        <div class="stage-hud-wrap">
-          <div id="stage-hud" class="stage-hud" role="toolbar" aria-label="舞台悬浮控制条">
-            <button id="hud-collapse-btn" class="hud-btn" type="button" aria-expanded="true" aria-controls="stage-hud-items">收起控制条</button>
-            <div id="stage-hud-items" class="stage-hud-items">
-              <span class="hud-sep" aria-hidden="true"></span>
-              <button id="hud-mode-btn" class="hud-btn" type="button" aria-pressed="false">触控板模式</button>
-              <button id="hud-autofill-btn" class="hud-btn" type="button" aria-expanded="false" aria-controls="stage-autofill-card">密码库与 TOTP</button>
-              <span class="hud-sep" aria-hidden="true"></span>
-              <span id="hud-telemetry" class="hud-stat">120 fps · 1.2 ms</span>
+        <!-- 视图 3：后量子密码库 -->
+        <div class="prd-view" data-view-panel="vault" hidden>
+          <div class="prd-view-head">
+            <div>
+              <h3>后量子密码库</h3>
+              <p>HKDF-SHA512 + XChaCha20-Poly1305 · X25519 + ML-KEM-1024 跨端同步</p>
+            </div>
+            <span class="prd-pq-badge">零剪贴板直注</span>
+          </div>
+          <div class="prd-vault-split">
+            <div class="prd-vault-list" role="listbox" aria-label="密码库条目">
+              <button type="button" class="prd-vault-row is-active" data-vault-id="admin">
+                <strong>macOS 系统解锁</strong>
+                <span>系统凭据 · Mac Studio</span>
+              </button>
+              <button type="button" class="prd-vault-row" data-vault-id="github">
+                <strong>GitHub · jarvisluk</strong>
+                <span>网站登录 · 已启用 TOTP</span>
+              </button>
+              <button type="button" class="prd-vault-row" data-vault-id="ssh">
+                <strong>rtx-5090-node · Ed25519</strong>
+                <span>SSH 密钥 · 内存临时代理</span>
+              </button>
+              <button type="button" class="prd-vault-row" data-vault-id="apple">
+                <strong>Apple Developer</strong>
+                <span>网站登录 · Passkey + TOTP</span>
+              </button>
+            </div>
+            <div class="prd-vault-detail" id="prd-vault-detail">
+              <div class="prd-vault-detail-hd">
+                <div>
+                  <h4 id="prd-v-title">macOS 系统解锁</h4>
+                  <span id="prd-v-kind" class="chip">system_key · os_password</span>
+                </div>
+                <span class="prd-vault-ok">● 密钥环已自动解锁</span>
+              </div>
+              <div class="prd-vault-field">
+                <span>账号 / 主机</span>
+                <code id="prd-v-user">mac-studio.local</code>
+              </div>
+              <div class="prd-vault-field">
+                <span>密钥内容</span>
+                <div class="prd-vault-secret-row">
+                  <code id="prd-v-secret">••••••••••••••••</code>
+                  <button type="button" class="copy-btn" id="prd-v-reveal">显示</button>
+                </div>
+              </div>
+              <div class="prd-vault-field">
+                <span>RFC 6238 动态口令</span>
+                <div class="prd-vault-secret-row">
+                  <strong class="prd-v-totp" id="prd-v-totp">482 917</strong>
+                  <span class="prd-v-meta" id="prd-v-timer">24s</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 视图 4：设置 -->
+        <div class="prd-view" data-view-panel="settings" hidden>
+          <div class="prd-view-head">
+            <div>
+              <h3>主机与网格设置</h3>
+              <p>共享 pebble-kit 协议、硬件串流管线与零信任安全策略</p>
+            </div>
+          </div>
+          <div class="prd-settings-grid">
+            <div class="prd-set-card">
+              <div class="prd-set-row">
+                <div>
+                  <strong>120Hz 硬件数据报串流</strong>
+                  <span>优先使用 QUIC RFC 9221 Datagrams 消除队头阻塞</span>
+                </div>
+                <button type="button" class="prd-switch is-on" role="switch" aria-checked="true" aria-label="120Hz 硬件数据报串流"></button>
+              </div>
+              <div class="prd-set-row">
+                <div>
+                  <strong>零剪贴板 HID 自动填充</strong>
+                  <span>校验前台辅助功能焦点后直接通过原生 HID 键鼠注入</span>
+                </div>
+                <button type="button" class="prd-switch is-on" role="switch" aria-checked="true" aria-label="零剪贴板 HID 自动填充"></button>
+              </div>
+              <div class="prd-set-row">
+                <div>
+                  <strong>生物识别配对背书</strong>
+                  <span>新设备入网须经 6 位 SAS 核对与 Touch ID / Face ID 确认</span>
+                </div>
+                <button type="button" class="prd-switch is-on" role="switch" aria-checked="true" aria-label="生物识别配对背书"></button>
+              </div>
+              <div class="prd-set-row">
+                <div>
+                  <strong>桥接本机 Pebble 网格</strong>
+                  <span>与本机 Pebble 多智能体守护进程共享身份（--link-pebble）</span>
+                </div>
+                <button type="button" class="prd-switch is-on" role="switch" aria-checked="true" aria-label="桥接本机 Pebble 网格"></button>
+              </div>
             </div>
           </div>
         </div>

@@ -2,6 +2,7 @@ import { mountAllPebbles } from './pebble-avatar.js';
 import { createReleaseManager } from './modules/releases.js';
 
 const THEME_KEY = 'pebble-site-theme';
+const LANG_KEY = 'pebble-site-lang';
 const lang = document.documentElement.lang.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 
 const COPY = {
@@ -202,6 +203,7 @@ function initRemoteStage() {
   function applyHostMeta(hostKey) {
     const h = HOSTS[hostKey] || HOSTS.studio;
     currentHost = hostKey;
+    stage.setAttribute('data-host', hostKey);
     if (hostLabel) hostLabel.textContent = h.name;
     if (connectTitle) connectTitle.textContent = h.name;
     if (transportLabel) transportLabel.textContent = h.transport;
@@ -343,15 +345,159 @@ function initRemoteStage() {
 
   // Subtle live TOTP countdown (pauses when tab is hidden)
   function updateTotpTick() {
-    if (document.hidden || !totpTimerEl) return;
+    if (document.hidden) return;
     const sec = 30 - (Math.floor(Date.now() / 1000) % 30);
-    totpTimerEl.textContent = `${sec}s`;
+    if (totpTimerEl) totpTimerEl.textContent = `${sec}s`;
+    const vaultTimerEl = document.getElementById('prd-v-timer');
+    if (vaultTimerEl) vaultTimerEl.textContent = `${sec}s`;
   }
   updateTotpTick();
   window.setInterval(updateTotpTick, 1000);
 
   // Start initial connect animation cleanly
   runConnectSequence('studio');
+
+  return { runConnectSequence };
+}
+
+function initLangToggle() {
+  const toggle = document.getElementById('lang-toggle');
+  if (!toggle) return;
+  toggle.addEventListener('click', () => {
+    const nextLang = lang === 'zh' ? 'en' : 'zh';
+    try {
+      localStorage.setItem(LANG_KEY, nextLang);
+    } catch {
+      // Ignore storage error
+    }
+  });
+}
+
+function initAppShell(stageApi) {
+  const frame = document.getElementById('prd-app-frame');
+  if (!frame) return;
+
+  const navItems = frame.querySelectorAll('[data-app-view]');
+  const panels = frame.querySelectorAll('[data-view-panel]');
+
+  function setView(viewName) {
+    navItems.forEach((btn) => {
+      const active = btn.getAttribute('data-app-view') === viewName;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    panels.forEach((panel) => {
+      const active = panel.getAttribute('data-view-panel') === viewName;
+      panel.hidden = !active;
+      panel.classList.toggle('is-active', active);
+    });
+  }
+
+  navItems.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-app-view');
+      if (target) setView(target);
+    });
+  });
+
+  // Connect buttons on Computers view jump into Remote Desktop Stage and connect that host
+  frame.querySelectorAll('[data-connect-host]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const hostId = btn.getAttribute('data-connect-host') || 'studio';
+      setView('desktop');
+      if (stageApi && typeof stageApi.runConnectSequence === 'function') {
+        stageApi.runConnectSequence(hostId);
+      }
+    });
+  });
+
+  // Unified QR Pairing toggle on Computers view
+  const qrBtn = document.getElementById('prd-qr-toggle');
+  const qrCard = document.getElementById('prd-qr-card');
+  if (qrBtn && qrCard) {
+    qrBtn.addEventListener('click', () => {
+      qrCard.hidden = !qrCard.hidden;
+    });
+  }
+
+  // Post-Quantum Vault master-detail switcher & reveal toggle
+  const VAULT_ITEMS = {
+    admin: {
+      title: lang === 'zh' ? 'macOS 系统解锁' : 'macOS Admin Unlock',
+      kind: 'system_key · os_password',
+      user: 'mac-studio.local',
+      secret: 'pb-os-unlock-demo-9f2a',
+      totp: '482 917',
+    },
+    github: {
+      title: 'GitHub · jarvisluk',
+      kind: 'website_login · totp',
+      user: 'jarvisluk',
+      secret: 'gh-demo-pass-k8m2x9',
+      totp: '913 405',
+    },
+    ssh: {
+      title: 'rtx-5090-node · Ed25519',
+      kind: 'ssh_key · mlkem768x25519',
+      user: 'ssh-ed25519 AAAAC3NzaC1lZDI1...',
+      secret: 'ephemeral-agent-sock-only',
+      totp: '—',
+    },
+    apple: {
+      title: 'Apple Developer',
+      kind: 'website_login · passkey',
+      user: 'dev@jarvisluk.dev',
+      secret: 'apple-dev-demo-7p3q1w',
+      totp: '604 281',
+    },
+  };
+
+  let activeVaultId = 'admin';
+  let secretRevealed = false;
+  const vTitle = document.getElementById('prd-v-title');
+  const vKind = document.getElementById('prd-v-kind');
+  const vUser = document.getElementById('prd-v-user');
+  const vSecret = document.getElementById('prd-v-secret');
+  const vTotp = document.getElementById('prd-v-totp');
+  const vReveal = document.getElementById('prd-v-reveal');
+  const vRows = frame.querySelectorAll('[data-vault-id]');
+
+  function renderVaultDetail() {
+    const item = VAULT_ITEMS[activeVaultId] || VAULT_ITEMS.admin;
+    if (vTitle) vTitle.textContent = item.title;
+    if (vKind) vKind.textContent = item.kind;
+    if (vUser) vUser.textContent = item.user;
+    if (vSecret) vSecret.textContent = secretRevealed ? item.secret : '••••••••••••••••';
+    if (vTotp) vTotp.textContent = item.totp;
+    if (vReveal) vReveal.textContent = secretRevealed ? (lang === 'zh' ? '隐藏' : 'Hide') : (lang === 'zh' ? '显示' : 'Reveal');
+    vRows.forEach((row) => {
+      row.classList.toggle('is-active', row.getAttribute('data-vault-id') === activeVaultId);
+    });
+  }
+
+  vRows.forEach((row) => {
+    row.addEventListener('click', () => {
+      activeVaultId = row.getAttribute('data-vault-id') || 'admin';
+      secretRevealed = false;
+      renderVaultDetail();
+    });
+  });
+
+  if (vReveal) {
+    vReveal.addEventListener('click', () => {
+      secretRevealed = !secretRevealed;
+      renderVaultDetail();
+    });
+  }
+
+  // Interactive switches in Settings view
+  frame.querySelectorAll('.prd-switch').forEach((sw) => {
+    sw.addEventListener('click', () => {
+      const next = !sw.classList.contains('is-on');
+      sw.classList.toggle('is-on', next);
+      sw.setAttribute('aria-checked', String(next));
+    });
+  });
 }
 
 function initSasDemo() {
@@ -378,11 +524,13 @@ function initSasDemo() {
 
 async function boot() {
   mountAllPebbles(document);
+  initLangToggle();
   initTheme();
   initMobileMenu();
   initNavScroll();
   initCopyButtons();
-  initRemoteStage();
+  const stageApi = initRemoteStage();
+  initAppShell(stageApi);
   initSasDemo();
 
   const releases = createReleaseManager({ lang });
