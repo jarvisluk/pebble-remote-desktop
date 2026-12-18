@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.1.14] - 2026-12-18
+
+### Features
+- **site**: add bilingual Pebble Remote Desktop promo site and Pages workflow (`3f93fbc`)
+- **mesh**: unified QR auto-direction, pull-enroll, per-Mesh profile backup/switch, and Dark Mode contrast fixes (`f3921b9`)
+- **settings**: remove top-level Hosts & Connection section and fold mobile host controls under Network & Membership (`5d110c7`)
+- **apple**: compact custom remote desktop HUD and fullscreen auto-hide (`6f425fa`)
+- **icons**: enlarge Pebble silhouette in macOS menu bar icon (`a25f961`)
+- **desktop**: add Launch at Login toggle and windowless menu-bar startup (`9fc2ddd`)
+- **apple**: reuse Pebble desktop permissions coordinator and drag guide panel (`1e35006`)
+
+### Bug Fixes
+- **apple**: preserve startWithoutWindow UserDefaults key via app-scoped PebbleMacLaunchAtLoginManager (`0e179c8`)
+- **apple**: satisfy nativecheck guards in SmoothHardwareDesktopView (`acc9f50`)
+- **apple**: protect lagGuard telemetry counters under statsLock (`1c914eb`)
+- **security**: enforce same-origin WS proxy validation before upstream dial (`9e6be35`)
+- **macos**: clear contentAspectRatio and guard chrome mutations across native fullscreen transitions (`8e508aa`)
+- **apple**: hide split-view toolbar in remote session and fit macOS window to remote aspect ratio (`724ad57`)
+- **computers**: exclude local host self from Computers list (`89b8a03`)
+- **apple**: use MacDaemonManager stopAndWait/startIfNeeded in platformReloadLocalHostDaemon (`8e51f2b`)
+- **apple**: remove undefined lastSyncedLoopbackTokens reference in RemoteClient (`ce54132`)
+- **auth,macos**: persist loopback local-session token and fix local mesh 401 (`f537d92`)
+- **apple**: use borderless row buttons in grouped settings and forms (`fb8e424`)
+
+### Performance
+- **rd**: R10 zero-alloc server/bridge hot paths, tiered WS pools, and Web/Apple/Android V2 optimizations (`d175913`)
+- **rd**: R9 lock-free SSE/frame caches, pooled JSON/proxy hot paths, and Web/Apple/Android optimizations (`27f93e4`)
+- **rd**: R8 deep server/bridge hot-path allocations, batch WS queue, and web/Apple/Android decode & HID optimizations (`28bf624`)
+- **rd**: R7 deep WS proxy, HTTP/auth hot paths, and web/Apple/Android decode & HID optimizations (`5481cdc`)
+- **rd**: optimize vault/audit storage, HTTP hot paths, SSE/bootstrap coalescing, and native/web HID input (`7055130`)
+- **rd**: optimize unified QR pairing, mesh profile caching/switch, WS proxy ring queue, and native/web decode hot paths (`49d8d4f`)
+- **apple**: eliminate stutter, idle downgrade cascade, and 10-min drift in PebbleRemoteDesktop (`de53c5f`)
+- **apple**: connect remote mesh streams directly to local Pebble host-daemon (:3789) and replace stale sidecar daemons (`21064c4`)
+- **daemon**: 100x V2-aware WS proxy, active-stream frame throttling, and pebble-kit 6b7c1e1 (`32b695f`)
+- **clients**: optimize V2 frame parsing, zero-copy decoding, cached formatters, and hidden-tab polling (`c74ffe6`)
+- **server,bridge**: add SWR singleflight caches, parallel fanout, and zero-alloc hot paths (`10db47c`)
+
+### Refactoring
+- **dedup**: Wave 4 adopt pebble-kit Android DesktopV2WireCore & Apple PebbleMeshPairing (`43a593d`)
+- **dedup**: Wave 3 collapse mesh profiles onto pebble-kit/mesh.ProfileStore and FastLANDiscovery onto PebbleDesktopKit.LANDiscoveryBrowser (`e98bec5`)
+- **rd**: Wave 2 deduplication onto pebble-kit (mDNS, owner auth, speedtest, Android multicast lock) (`8ae381e`)
+- wave 1 deduplication adopting pebble-kit checkkit, paths, diaglog, and MacMenuBarRuntime (`2e5465c`)
+- bump pebble-kit to 4071fb7 and adopt checkkit.FindRepoRoot in guard tests (`4ccb193`)
+- **web**: adopt canonical pebble-motion.css SSOT from pebble-kit (`362f77a`)
+- **kit**: adopt pebble-kit pairing/wailskit, fix autofill/plist/android/CI drift (`d805a9b`)
+
+### Maintenance
+- bump version to 1.1.14 (20) (`14aa2e3`)
+- **bridge**: saturate loopback buffer until PLI in WS proxy backpressure test (`b63d4d6`)
+- **arch**: enforce pebble-kit desktop SSOT deduplication guard and rules (`e1079b5`)
+- **motion**: sync canonical pebble-motion.css from pebble-kit (`8bd6705`)
+
 ## [v1.1.5] - 2026-12-17
 
 ### Features
