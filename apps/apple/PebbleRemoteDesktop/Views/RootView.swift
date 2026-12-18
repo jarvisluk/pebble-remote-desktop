@@ -325,12 +325,23 @@ struct RootView: View {
 
     // MARK: - Wide NavigationSplitView (Pebble Monochrome Sidebar for macOS & iPadOS)
 
+    private var visibleComputersCount: Int {
+        HostConnectView.buildTileItems(
+            hostURLString: client.hostURLString,
+            hostInfo: client.hostInfo,
+            isConnected: client.isConnected,
+            meshPeers: client.meshPeers,
+            reachableHostURLs: client.reachableHostURLs,
+            excludeLocalHostSelf: platformHasLocalHostDaemon && client.isLocalHostLoopback
+        ).count
+    }
+
     private var wideSplitLayout: some View {
         NavigationSplitView {
             VStack(spacing: 0) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
-                        sidebarNavButton(.computers, badgeCount: max(0, client.meshPeers.filter(\.isComputerHost).count))
+                        sidebarNavButton(.computers, badgeCount: visibleComputersCount)
                         sidebarNavButton(.vault, badgeCount: client.vaultItems.count)
                     }
                     .padding(.horizontal, 12)

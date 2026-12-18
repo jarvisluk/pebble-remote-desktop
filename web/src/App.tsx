@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthGate } from './components/AuthGate';
 import { DesktopView } from './components/DesktopView';
-import { HostsView } from './components/HostsView';
+import { buildVisibleHostPeers, HostsView } from './components/HostsView';
 import {
   IconDevices,
   IconMonitor,
@@ -389,8 +389,9 @@ export function App() {
     );
   }
 
+  const visibleHostCount = buildVisibleHostPeers(peers, info, t('currentDevice')).length;
   const navItems: { id: NavRoute; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'hosts', label: t('navHosts'), icon: <IconDevices size={17} />, badge: Math.max(1, peers.length) },
+    { id: 'hosts', label: t('navHosts'), icon: <IconDevices size={17} />, badge: visibleHostCount || undefined },
     { id: 'desktop', label: t('navDesktop'), icon: <IconMonitor size={17} /> },
     { id: 'vault', label: t('navVault'), icon: <IconVault size={17} />, badge: vaultItemCount || undefined },
     { id: 'settings', label: t('navSettings'), icon: <IconSettings size={17} /> },

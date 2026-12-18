@@ -26,6 +26,61 @@ interface HostsViewProps {
   onToast: (title: string, body?: string, variant?: 'ok' | 'error' | 'info') => void;
 }
 
+export function buildVisibleHostPeers(
+  peers: MeshPeer[],
+  info: HostInfo | null,
+  currentDeviceFallback: string,
+): MeshPeer[] {
+  const isLocalHostLoopback = (() => {
+    if (typeof window === 'undefined') return false;
+    const host = (window.location.hostname || '').trim().toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.localhost')
+    );
+  })();
+
+  const selfNodeId = (info?.nodeId || '').trim().toLowerCase();
+  const isSelfPeer = (p: MeshPeer): boolean => {
+    if (p.isSelf) return true;
+    if ((p.desktopTarget || '').trim().toLowerCase() === 'local') return true;
+    if (selfNodeId) {
+      const id = (p.id || '').trim().toLowerCase();
+      const peerId = (p.peerId || '').trim().toLowerCase();
+      if (id === selfNodeId || peerId === selfNodeId) return true;
+    }
+    return false;
+  };
+
+  // When opened on the local machine (Wails desktop shell or loopback browser),
+  // exclude the local computer itself from the connectable Computers list.
+  // When opened from a remote browser, the served host is a remote computer and stays connectable.
+  if (isLocalHostLoopback) {
+    return peers.filter((p) => !isSelfPeer(p));
+  }
+  const hasSelfInPeers = peers.some((p) => p.isSelf);
+  const localPeer: MeshPeer | null =
+    !hasSelfInPeers && info
+      ? {
+          id: info.nodeId || 'local',
+          peerId: info.nodeId || 'local',
+          deviceName: cleanPeerName(info.hostname, currentDeviceFallback),
+          os: info.os,
+          arch: info.arch,
+          joinedAt: '',
+          lastSeenAt: '',
+          online: true,
+          isSelf: true,
+          desktopTarget: 'local',
+        }
+      : null;
+  return localPeer ? [localPeer, ...peers] : peers;
+}
+
 export function HostsView({
   t,
   info,
@@ -120,56 +175,7 @@ export function HostsView({
 
   const missingPerm = hasMissingMacOSPermissions(info?.os, permissions);
 
-  const isLocalHostLoopback = (() => {
-    if (typeof window === 'undefined') return false;
-    const host = (window.location.hostname || '').trim().toLowerCase();
-    return (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host === '[::1]' ||
-      host === '0.0.0.0' ||
-      host.endsWith('.localhost')
-    );
-  })();
-
-  const selfNodeId = (info?.nodeId || '').trim().toLowerCase();
-  const isSelfPeer = (p: MeshPeer): boolean => {
-    if (p.isSelf) return true;
-    if ((p.desktopTarget || '').trim().toLowerCase() === 'local') return true;
-    if (selfNodeId) {
-      const id = (p.id || '').trim().toLowerCase();
-      const peerId = (p.peerId || '').trim().toLowerCase();
-      if (id === selfNodeId || peerId === selfNodeId) return true;
-    }
-    return false;
-  };
-
-  // When opened on the local machine (Wails desktop shell or loopback browser),
-  // exclude the local computer itself from the connectable Computers list.
-  // When opened from a remote browser, the served host is a remote computer and stays connectable.
-  let allPeers: MeshPeer[];
-  if (isLocalHostLoopback) {
-    allPeers = peers.filter((p) => !isSelfPeer(p));
-  } else {
-    const hasSelfInPeers = peers.some((p) => p.isSelf);
-    const localPeer: MeshPeer | null =
-      !hasSelfInPeers && info
-        ? {
-            id: info.nodeId || 'local',
-            peerId: info.nodeId || 'local',
-            deviceName: cleanPeerName(info.hostname, t('currentDevice')),
-            os: info.os,
-            arch: info.arch,
-            joinedAt: '',
-            lastSeenAt: '',
-            online: true,
-            isSelf: true,
-            desktopTarget: 'local',
-          }
-        : null;
-    allPeers = localPeer ? [localPeer, ...peers] : peers;
-  }
+  const allPeers = buildVisibleHostPeers(peers, info, t('currentDevice'));
   const activeInvite = invites[0] || null;
 
   return (

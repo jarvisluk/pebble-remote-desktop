@@ -339,4 +339,30 @@ func TestComputersListExcludesLocalHostSelf(t *testing.T) {
 			t.Errorf("HostsView.tsx missing local-self exclusion guard %q", want)
 		}
 	}
+
+	appleRootViewPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views", "RootView.swift")
+	appleRootViewRaw, err := os.ReadFile(appleRootViewPath)
+	if err != nil {
+		t.Fatalf("read RootView.swift: %v", err)
+	}
+	appleRootView := string(appleRootViewRaw)
+	if !strings.Contains(appleRootView, "HostConnectView.buildTileItems(") {
+		t.Errorf("RootView.swift Computers sidebar badge must derive count from HostConnectView.buildTileItems")
+	}
+	if strings.Contains(appleRootView, "client.meshPeers.filter(\\.isComputerHost).count") {
+		t.Errorf("RootView.swift must not count raw meshPeers (which includes local self) for the Computers sidebar badge")
+	}
+
+	webAppPath := filepath.Join(root, "web", "src", "App.tsx")
+	webAppRaw, err := os.ReadFile(webAppPath)
+	if err != nil {
+		t.Fatalf("read App.tsx: %v", err)
+	}
+	webApp := string(webAppRaw)
+	if !strings.Contains(webApp, "buildVisibleHostPeers(") {
+		t.Errorf("web/src/App.tsx Computers nav badge must derive count from buildVisibleHostPeers")
+	}
+	if strings.Contains(webApp, "Math.max(1, peers.length)") {
+		t.Errorf("web/src/App.tsx must not use raw peers.length (which includes local self) for the Computers nav badge")
+	}
 }
