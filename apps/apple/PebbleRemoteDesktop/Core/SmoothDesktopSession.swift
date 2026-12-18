@@ -1072,7 +1072,7 @@ final class SmoothDesktopSession: ObservableObject {
                         }
                     case .string(let text):
                         if text.contains("\"error\"") {
-                            if let fastDetail = SmoothControlClient.parseVideoErrorFast(text) {
+                            if let fastDetail = SmoothDesktopControlClient.parseVideoErrorFast(text) {
                                 await MainActor.run { [weak self] in
                                     guard let self, self.generation == gen else { return }
                                     self.errorMessage = fastDetail
