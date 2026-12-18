@@ -523,6 +523,125 @@ func appendPeersResponseJSON(b []byte, peers []MeshPeer) []byte {
 	return b
 }
 
+func appendMeshInviteJSON(b []byte, inv *MeshInvite) []byte {
+	b = append(b, `{"id":`...)
+	b = appendJSONString(b, inv.ID)
+	b = append(b, `,"uri":`...)
+	b = appendJSONString(b, inv.URI)
+	b = append(b, `,"hostUrl":`...)
+	b = appendJSONString(b, inv.HostURL)
+	b = append(b, `,"peerId":`...)
+	b = appendJSONString(b, inv.PeerID)
+	b = append(b, `,"hostname":`...)
+	b = appendJSONString(b, inv.Hostname)
+	if inv.MeshID != "" {
+		b = append(b, `,"meshId":`...)
+		b = appendJSONString(b, inv.MeshID)
+	}
+	if inv.MeshSize != 0 {
+		b = append(b, `,"meshSize":`...)
+		b = strconv.AppendInt(b, int64(inv.MeshSize), 10)
+	}
+	b = append(b, `,"createdAt":`...)
+	b = appendJSONString(b, inv.CreatedAt)
+	b = append(b, `,"expiresAt":`...)
+	b = appendJSONString(b, inv.ExpiresAt)
+	b = append(b, `,"ttlSeconds":`...)
+	b = strconv.AppendInt(b, int64(inv.TTLSeconds), 10)
+	b = append(b, `,"maxUses":`...)
+	b = strconv.AppendInt(b, int64(inv.MaxUses), 10)
+	b = append(b, `,"usedCount":`...)
+	b = strconv.AppendInt(b, int64(inv.UsedCount), 10)
+	b = append(b, '}')
+	return b
+}
+
+func appendMeshInvitesListJSON(b []byte, invites []MeshInvite, peers []MeshPeer) []byte {
+	b = append(b, `{"invites":[`...)
+	for i := range invites {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = appendMeshInviteJSON(b, &invites[i])
+	}
+	b = append(b, `],"peers":[`...)
+	for i := range peers {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = appendMeshPeerJSONMode(b, &peers[i], false)
+	}
+	b = append(b, "]}\n"...)
+	return b
+}
+
+func appendPendingJoinRequestJSON(b []byte, req *PendingJoinRequest) []byte {
+	b = append(b, `{"requestId":`...)
+	b = appendJSONString(b, req.ID)
+	b = append(b, `,"inviteId":`...)
+	b = appendJSONString(b, req.InviteID)
+	b = append(b, `,"deviceName":`...)
+	b = appendJSONString(b, req.DeviceName)
+	if req.OS != "" {
+		b = append(b, `,"os":`...)
+		b = appendJSONString(b, req.OS)
+	}
+	if req.Arch != "" {
+		b = append(b, `,"arch":`...)
+		b = appendJSONString(b, req.Arch)
+	}
+	if req.PeerID != "" {
+		b = append(b, `,"peerId":`...)
+		b = appendJSONString(b, req.PeerID)
+	}
+	if req.RemoteAddr != "" {
+		b = append(b, `,"remoteAddr":`...)
+		b = appendJSONString(b, req.RemoteAddr)
+	}
+	if req.HostURL != "" {
+		b = append(b, `,"hostUrl":`...)
+		b = appendJSONString(b, req.HostURL)
+	}
+	if req.Direction != "" {
+		b = append(b, `,"direction":`...)
+		b = appendJSONString(b, req.Direction)
+	}
+	if req.TargetMeshID != "" {
+		b = append(b, `,"targetMeshId":`...)
+		b = appendJSONString(b, req.TargetMeshID)
+	}
+	if req.TargetMeshName != "" {
+		b = append(b, `,"targetMeshName":`...)
+		b = appendJSONString(b, req.TargetMeshName)
+	}
+	if req.TargetHostURL != "" {
+		b = append(b, `,"targetHostUrl":`...)
+		b = appendJSONString(b, req.TargetHostURL)
+	}
+	b = append(b, `,"sasCode":`...)
+	b = appendJSONString(b, req.SASCode)
+	b = append(b, `,"status":`...)
+	b = appendJSONString(b, req.Status)
+	b = append(b, `,"createdAt":`...)
+	b = appendJSONString(b, req.CreatedAt)
+	b = append(b, `,"expiresAt":`...)
+	b = appendJSONString(b, req.ExpiresAt)
+	b = append(b, '}')
+	return b
+}
+
+func appendMeshJoinRequestsListJSON(b []byte, requests []PendingJoinRequest) []byte {
+	b = append(b, `{"requests":[`...)
+	for i := range requests {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = appendPendingJoinRequestJSON(b, &requests[i])
+	}
+	b = append(b, "]}\n"...)
+	return b
+}
+
 func appendPersistedPeersSliceJSON(b []byte, peers []MeshPeer) []byte {
 	b = append(b, `{"version":1,"peers":[`...)
 	for i := range peers {
@@ -1223,16 +1342,7 @@ func (s *Server) handleMeshInvitesList(w http.ResponseWriter, r *http.Request) {
 
 	peers = s.mergePebbleMeshPeers(r.Context(), r, peers)
 
-	resp := meshInvitesListResponse{
-		Invites: invites,
-		Peers:   peers,
-	}
-	encoded, err := json.Marshal(resp)
-	if err != nil {
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	encoded = append(encoded, '\n')
+	encoded := appendMeshInvitesListJSON(make([]byte, 0, 64+len(invites)*256+len(peers)*220), invites, peers)
 	expiresAt := nextExpiry
 	if pebbleLinked {
 		if ttlExp := now.Add(peersRespCacheTTL).UnixNano(); ttlExp < expiresAt {
@@ -1705,13 +1815,7 @@ func (s *Server) handleMeshJoinRequestsList(w http.ResponseWriter, r *http.Reque
 	ver = s.meshPairing.pendingJoinsVersion.Load()
 	s.meshPairing.mu.Unlock()
 
-	resp := meshJoinRequestsListResponse{Requests: requests}
-	encoded, err := json.Marshal(resp)
-	if err != nil {
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	encoded = append(encoded, '\n')
+	encoded := appendMeshJoinRequestsListJSON(make([]byte, 0, 32+len(requests)*256), requests)
 	s.pendingJoinsRespCache.Store(&cachedPendingJoinsRespPayload{
 		jsonBytes:           encoded,
 		nextExpiryNano:      nextExpiry,

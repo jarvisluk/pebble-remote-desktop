@@ -43,6 +43,60 @@ export function encodeQoSFeedback(
   return `{"type":"qos_feedback","rttMs":${safeRtt},"decodeMs":${safeDecode},"decodedFps":${safeFps},"droppedFrames":${safeDrops},"queueDepth":${safeQueue}}`;
 }
 
+/**
+ * Zero-JSON.parse fast extractor for `{"type":"error","error":"..."}` messages
+ * on the V2 video WebSocket. Returns null for non-error or escaped payloads so
+ * callers can fall back to JSON.parse.
+ */
+export function parseVideoErrorFast(raw: string): string | null {
+  if (raw.indexOf('"type":"error"') === -1) return null;
+  const keyIdx = raw.indexOf('"error":');
+  if (keyIdx === -1) return null;
+  let p = keyIdx + 8;
+  const n = raw.length;
+  while (p < n && (raw.charCodeAt(p) === 32 || raw.charCodeAt(p) === 9)) p++;
+  if (p >= n || raw.charCodeAt(p) !== 34) return null; // '"'
+  p++;
+  const start = p;
+  while (p < n) {
+    const ch = raw.charCodeAt(p);
+    if (ch === 34) {
+      return p > start ? raw.slice(start, p) : null;
+    }
+    if (ch === 92 || ch < 32) return null; // backslash or control char -> fallback
+    p++;
+  }
+  return null;
+}
+
+/**
+ * Zero-object-spread fast encoder for keyboard shortcut control messages,
+ * avoiding `Object.keys(msg)` + `{ id: seqId, ...msg }` + `JSON.stringify`.
+ */
+export function encodeShortcutControl(
+  seqId: number,
+  key: string,
+  meta = false,
+  ctrl = false,
+  alt = false,
+  shift = false
+): string {
+  let cleanKey = key;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    if (c < 0x20 || c === 34 || c === 92) {
+      cleanKey = JSON.stringify(key).slice(1, -1);
+      break;
+    }
+  }
+  let out = `{"id":${seqId},"type":"shortcut","key":"${cleanKey}"`;
+  if (meta) out += ',"meta":true';
+  if (ctrl) out += ',"ctrl":true';
+  if (alt) out += ',"alt":true';
+  if (shift) out += ',"shift":true';
+  return out + '}';
+}
+
 const webCodecProbeCache = new Map<boolean, Promise<PreferredCodec>>();
 const webCodecProbeResolved = new Map<boolean, PreferredCodec>();
 
@@ -183,6 +237,30 @@ export class DesktopVideoWorkerClient {
     queueDepth: 0,
     decodeMs: 0,
   };
+  // Pre-allocated scratch envelopes for 60fps worker postMessage & frame_rendered callbacks
+  // (buffer references are cleared immediately after postMessage so detached ArrayBuffers are never retained).
+  private readonly v2PacketMsg: { type: 'v2_packet'; sessionId: number; buf: ArrayBuffer | null } = {
+    type: 'v2_packet',
+    sessionId: 0,
+    buf: null,
+  };
+  private readonly drawJpegMsg: { type: 'draw_jpeg'; reqId: number; buf: ArrayBuffer | null } = {
+    type: 'draw_jpeg',
+    reqId: 0,
+    buf: null,
+  };
+  private readonly transferList: [Transferable] = [null as unknown as Transferable];
+  private readonly frameRenderedScratch: DesktopWorkerFrameRenderedInfo = {
+    codec: 'h264',
+    streamEpoch: 0,
+    isIdle: false,
+    decodeMs: 0,
+    queueDepth: 0,
+    decodedFps: 0,
+    droppedFrames: 0,
+    width: 0,
+    height: 0,
+  };
 
   attachCanvas(canvas: HTMLCanvasElement): boolean {
     if (this.disposed) return false;
@@ -277,12 +355,16 @@ export class DesktopVideoWorkerClient {
     if (!this.worker || this.disposed || this.activeSessionId <= 0 || buf.byteLength === 0) {
       return;
     }
-    const msg: MainToDesktopWorkerMessage = {
-      type: 'v2_packet',
-      sessionId: this.activeSessionId,
-      buf,
-    };
-    this.worker.postMessage(msg, [buf]);
+    const msg = this.v2PacketMsg;
+    msg.sessionId = this.activeSessionId;
+    msg.buf = buf;
+    this.transferList[0] = buf;
+    try {
+      this.worker.postMessage(msg as MainToDesktopWorkerMessage, this.transferList);
+    } finally {
+      msg.buf = null;
+      this.transferList[0] = null as unknown as Transferable;
+    }
   }
 
   /**
@@ -291,12 +373,16 @@ export class DesktopVideoWorkerClient {
    */
   drawJpeg(buf: ArrayBuffer): void {
     if (!this.worker || this.disposed || buf.byteLength === 0) return;
-    const msg: MainToDesktopWorkerMessage = {
-      type: 'draw_jpeg',
-      reqId: ++this.drawReqSeq,
-      buf,
-    };
-    this.worker.postMessage(msg, [buf]);
+    const msg = this.drawJpegMsg;
+    msg.reqId = ++this.drawReqSeq;
+    msg.buf = buf;
+    this.transferList[0] = buf;
+    try {
+      this.worker.postMessage(msg as MainToDesktopWorkerMessage, this.transferList);
+    } finally {
+      msg.buf = null;
+      this.transferList[0] = null as unknown as Transferable;
+    }
   }
 
   getStats(): DesktopWorkerStats {
@@ -354,17 +440,20 @@ export class DesktopVideoWorkerClient {
         this.stats.droppedFrames = msg.droppedFrames;
         this.stats.queueDepth = msg.queueDepth;
         this.stats.decodeMs = msg.decodeMs;
-        this.callbacks?.onFrameRendered?.({
-          codec: msg.codec,
-          streamEpoch: msg.streamEpoch,
-          isIdle: msg.isIdle,
-          decodeMs: msg.decodeMs,
-          queueDepth: msg.queueDepth,
-          decodedFps: msg.decodedFps,
-          droppedFrames: msg.droppedFrames,
-          width: this.lastWidth,
-          height: this.lastHeight,
-        });
+        const onFrame = this.callbacks?.onFrameRendered;
+        if (onFrame) {
+          const info = this.frameRenderedScratch;
+          info.codec = msg.codec;
+          info.streamEpoch = msg.streamEpoch;
+          info.isIdle = msg.isIdle;
+          info.decodeMs = msg.decodeMs;
+          info.queueDepth = msg.queueDepth;
+          info.decodedFps = msg.decodedFps;
+          info.droppedFrames = msg.droppedFrames;
+          info.width = this.lastWidth;
+          info.height = this.lastHeight;
+          onFrame(info);
+        }
         break;
       }
       case 'request_keyframe': {

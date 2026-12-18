@@ -142,8 +142,8 @@ type displaysListResponse struct {
 	Displays []DisplayInfo `json:"displays"`
 }
 
-func appendDisplaysJSON(dst []byte, displays []DisplayInfo) []byte {
-	dst = append(dst, `{"displays":[`...)
+func appendDisplaysArrayJSON(dst []byte, displays []DisplayInfo) []byte {
+	dst = append(dst, '[')
 	for i := range displays {
 		if i > 0 {
 			dst = append(dst, ',')
@@ -161,7 +161,77 @@ func appendDisplaysJSON(dst []byte, displays []DisplayInfo) []byte {
 		dst = strconv.AppendBool(dst, d.Primary)
 		dst = append(dst, '}')
 	}
-	dst = append(dst, "]}\n"...)
+	dst = append(dst, ']')
+	return dst
+}
+
+func appendDisplaysJSON(dst []byte, displays []DisplayInfo) []byte {
+	dst = append(dst, `{"displays":`...)
+	dst = appendDisplaysArrayJSON(dst, displays)
+	dst = append(dst, "}\n"...)
+	return dst
+}
+
+func appendPermissionItemJSON(dst []byte, item *desktop.PermissionItem) []byte {
+	dst = append(dst, `{"id":`...)
+	dst = appendJSONString(dst, item.ID)
+	dst = append(dst, `,"name":`...)
+	dst = appendJSONString(dst, item.Name)
+	dst = append(dst, `,"description":`...)
+	dst = appendJSONString(dst, item.Description)
+	dst = append(dst, `,"status":`...)
+	dst = appendJSONString(dst, item.Status)
+	dst = append(dst, `,"canPrompt":`...)
+	dst = strconv.AppendBool(dst, item.CanPrompt)
+	dst = append(dst, `,"canOpenSettings":`...)
+	dst = strconv.AppendBool(dst, item.CanOpenSettings)
+	if item.NeedsRestart {
+		dst = append(dst, `,"needsRestart":true`...)
+	}
+	dst = append(dst, '}')
+	return dst
+}
+
+func appendDesktopPermissionsResponseJSON(dst []byte, resp desktopPermissionsResponse) []byte {
+	dst = append(dst, '{')
+	needComma := false
+	if p := resp.PermissionsResponse; p != nil {
+		if p.Target != "" {
+			dst = append(dst, `"target":`...)
+			dst = appendJSONString(dst, p.Target)
+			needComma = true
+		}
+		if needComma {
+			dst = append(dst, ',')
+		}
+		dst = append(dst, `"platform":`...)
+		dst = appendJSONString(dst, p.Platform)
+		dst = append(dst, `,"items":[`...)
+		for i := range p.Items {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendPermissionItemJSON(dst, &p.Items[i])
+		}
+		dst = append(dst, ']')
+		if p.NeedsRestart {
+			dst = append(dst, `,"needsRestart":true`...)
+		}
+		if p.Translocated {
+			dst = append(dst, `,"translocated":true`...)
+		}
+		if p.BundlePath != "" {
+			dst = append(dst, `,"bundlePath":`...)
+			dst = appendJSONString(dst, p.BundlePath)
+		}
+		needComma = true
+	}
+	if needComma {
+		dst = append(dst, ',')
+	}
+	dst = append(dst, `"required":`...)
+	dst = strconv.AppendBool(dst, resp.Required)
+	dst = append(dst, "}\n"...)
 	return dst
 }
 
@@ -959,10 +1029,7 @@ func (s *Server) inspectLocalPermissionsCached(ctx context.Context) (*cachedLoca
 		}
 		cloned := cloneLocalPermissionsResponse(resp)
 		normalized := normalizePermissionsResponse(cloned, "local")
-		var localJSON []byte
-		if encoded, mErr := json.Marshal(normalized); mErr == nil {
-			localJSON = append(encoded, '\n')
-		}
+		localJSON := appendDesktopPermissionsResponseJSON(make([]byte, 0, 512), normalized)
 		snap := &cachedLocalPerms{
 			resp:      cloned,
 			summary:   permissionsSummaryFromResponse(cloned),
@@ -1406,11 +1473,7 @@ func (s *Server) loadProxyPermsJSON(target string) ([]byte, bool) {
 
 func (s *Server) storeProxyPermsJSON(target string, resp *desktop.PermissionsResponse) []byte {
 	normalized := normalizePermissionsResponseOwned(resp, target)
-	encoded, err := json.Marshal(normalized)
-	if err != nil {
-		return nil
-	}
-	encoded = append(encoded, '\n')
+	encoded := appendDesktopPermissionsResponseJSON(make([]byte, 0, 512), normalized)
 	entry := &cachedProxyPermsEntry{
 		target:    target,
 		jsonBytes: encoded,

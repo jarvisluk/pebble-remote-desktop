@@ -202,6 +202,14 @@ object DesktopV2Wire {
     }
 
     /**
+     * Single-pass fast extractor for the `"type"` field of incoming V2 WebSocket JSON
+     * control/video text messages, allowing callers to dispatch directly without running
+     * 5-6 redundant full-string `.contains(...)` scans per message.
+     */
+    fun parseMessageTypeFast(raw: String): String? =
+        parseAsciiStringFieldFast(raw, "\"type\"")
+
+    /**
      * Zero-DOM fast parser for periodic `video_qos` and `video_ready` text messages on the
      * video/control WebSocket, avoiding `kotlinx.serialization` JSON tree allocation.
      */

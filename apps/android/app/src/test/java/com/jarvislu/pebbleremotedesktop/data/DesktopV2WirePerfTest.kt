@@ -327,4 +327,16 @@ class DesktopV2WirePerfTest {
         // Escaped error message falls back cleanly to JSON DOM parser.
         assertEquals(null, DesktopV2Wire.parseErrorEventFast("""{"type":"error","error":"bad \"quote\""}"""))
     }
+
+    @Test
+    fun r17SinglePassParseMessageTypeFastParity() {
+        assertEquals("input_ack", DesktopV2Wire.parseMessageTypeFast("""{"type":"input_ack","id":42}"""))
+        assertEquals("pong", DesktopV2Wire.parseMessageTypeFast("""{"type":"pong","ts":1734500000000}"""))
+        assertEquals("video_qos", DesktopV2Wire.parseMessageTypeFast("""{"type":"video_qos","fps":60,"bitrateKbps":4200}"""))
+        assertEquals("meta", DesktopV2Wire.parseMessageTypeFast("""{"type":"meta","imageWidth":2560,"imageHeight":1440}"""))
+        assertEquals("target_state", DesktopV2Wire.parseMessageTypeFast("""{"type":"target_state","state":"offline"}"""))
+        assertEquals("error", DesktopV2Wire.parseMessageTypeFast("""{"type":"error","error":"Capture stalled"}"""))
+        assertEquals(null, DesktopV2Wire.parseMessageTypeFast("""{"fps":60}"""))
+    }
 }
+

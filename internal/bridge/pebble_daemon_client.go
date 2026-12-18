@@ -1577,38 +1577,100 @@ func extractTOTPSecretFast(body []byte) (string, bool) {
 	return val, ok
 }
 
-func extractJSONStringFieldFast(body []byte, keyLiteral string) (string, bool) {
+func extractJSONBytesFieldFast(body []byte, keyLiteral string) ([]byte, bool) {
 	idx := bytes.Index(body, unsafe.Slice(unsafe.StringData(keyLiteral), len(keyLiteral)))
 	if idx < 0 {
-		return "", false
+		return nil, false
 	}
 	p := idx + len(keyLiteral)
 	for p < len(body) && (body[p] == ' ' || body[p] == '\t' || body[p] == '\r' || body[p] == '\n') {
 		p++
 	}
 	if p >= len(body) || body[p] != ':' {
-		return "", false
+		return nil, false
 	}
 	p++
 	for p < len(body) && (body[p] == ' ' || body[p] == '\t' || body[p] == '\r' || body[p] == '\n') {
 		p++
 	}
 	if p >= len(body) || body[p] != '"' {
-		return "", false
+		return nil, false
 	}
 	p++
 	start := p
 	for p < len(body) {
 		c := body[p]
 		if c == '"' {
-			return string(body[start:p]), true
+			return body[start:p], true
 		}
 		if c == '\\' || c < 0x20 {
-			return "", false
+			return nil, false
 		}
 		p++
 	}
-	return "", false
+	return nil, false
+}
+
+func extractJSONStringFieldFast(body []byte, keyLiteral string) (string, bool) {
+	raw, ok := extractJSONBytesFieldFast(body, keyLiteral)
+	if !ok {
+		return "", false
+	}
+	return string(raw), true
+}
+
+func trimASCIIBytesBridge(b []byte) []byte {
+	start := 0
+	for start < len(b) && (b[start] == ' ' || b[start] == '\t' || b[start] == '\r' || b[start] == '\n') {
+		start++
+	}
+	end := len(b)
+	for end > start && (b[end-1] == ' ' || b[end-1] == '\t' || b[end-1] == '\r' || b[end-1] == '\n') {
+		end--
+	}
+	return b[start:end]
+}
+
+// decodeDesktopFrameJSONFast extracts and base64-decodes the "jpegBase64" field
+// directly from raw JSON response bytes without reflection json.Unmarshal or
+// allocating an intermediate string copy of the base64 payload.
+func decodeDesktopFrameJSONFast(body []byte) ([]byte, error) {
+	var src []byte
+	if rawB64Bytes, ok := extractJSONBytesFieldFast(body, `"jpegBase64"`); ok {
+		src = trimASCIIBytesBridge(rawB64Bytes)
+		if idx := bytes.IndexByte(src, ','); idx >= 5 &&
+			(src[0]|0x20) == 'd' && (src[1]|0x20) == 'a' && (src[2]|0x20) == 't' && (src[3]|0x20) == 'a' && src[4] == ':' {
+			src = trimASCIIBytesBridge(src[idx+1:])
+		}
+	} else {
+		var payload struct {
+			JPEGBase64 string `json:"jpegBase64"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, fmt.Errorf("bridge: decode desktop frame json: %w", err)
+		}
+		rawB64 := trimASCIIWhitespaceBridge(payload.JPEGBase64)
+		if idx := strings.IndexByte(rawB64, ','); idx >= 5 && strings.EqualFold(rawB64[:5], "data:") {
+			rawB64 = trimASCIIWhitespaceBridge(rawB64[idx+1:])
+		}
+		src = unsafe.Slice(unsafe.StringData(rawB64), len(rawB64))
+	}
+	if len(src) == 0 {
+		return nil, errors.New("bridge: pebble daemon returned empty jpegBase64")
+	}
+	dst := make([]byte, base64.StdEncoding.DecodedLen(len(src)))
+	n, err := base64.StdEncoding.Decode(dst, src)
+	if err != nil {
+		n, err = base64.RawStdEncoding.Decode(dst, src)
+		if err != nil {
+			return nil, fmt.Errorf("bridge: decode desktop frame base64: %w", err)
+		}
+	}
+	imgBytes := dst[:n]
+	if len(imgBytes) == 0 {
+		return nil, errors.New("bridge: pebble daemon returned empty decoded jpeg")
+	}
+	return imgBytes, nil
 }
 
 // RevealVaultItem calls POST /api/vault/items/{id}/reveal on the linked Pebble daemon.
@@ -1844,33 +1906,7 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 		return out, nil
 	}
 
-	var payload struct {
-		JPEGBase64 string `json:"jpegBase64"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("bridge: decode desktop frame json: %w", err)
-	}
-	rawB64 := trimASCIIWhitespaceBridge(payload.JPEGBase64)
-	if idx := strings.IndexByte(rawB64, ','); idx >= 5 && strings.EqualFold(rawB64[:5], "data:") {
-		rawB64 = trimASCIIWhitespaceBridge(rawB64[idx+1:])
-	}
-	if rawB64 == "" {
-		return nil, errors.New("bridge: pebble daemon returned empty jpegBase64")
-	}
-	src := unsafe.Slice(unsafe.StringData(rawB64), len(rawB64))
-	dst := make([]byte, base64.StdEncoding.DecodedLen(len(src)))
-	n, err := base64.StdEncoding.Decode(dst, src)
-	if err != nil {
-		n, err = base64.RawStdEncoding.Decode(dst, src)
-		if err != nil {
-			return nil, fmt.Errorf("bridge: decode desktop frame base64: %w", err)
-		}
-	}
-	imgBytes := dst[:n]
-	if len(imgBytes) == 0 {
-		return nil, errors.New("bridge: pebble daemon returned empty decoded jpeg")
-	}
-	return imgBytes, nil
+	return decodeDesktopFrameJSONFast(body)
 }
 
 func clonePermissionsResponse(in *desktop.PermissionsResponse) *desktop.PermissionsResponse {
@@ -1904,12 +1940,8 @@ func (c *PebbleDaemonClient) InvalidateDesktopPermissionsCache(target string) {
 	c.permsMu.Unlock()
 }
 
-func (c *PebbleDaemonClient) doDaemonJSON(ctx context.Context, method, reqURL string, reqBody []byte, dst any, op string) error {
-	var bodyReader io.Reader
-	if reqBody != nil {
-		bodyReader = bytes.NewReader(reqBody)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, reqURL, bodyReader)
+func (c *PebbleDaemonClient) doDaemonJSON(ctx context.Context, method, path, rawQuery string, reqBody []byte, dst any, op string) error {
+	req, err := c.newDaemonRequest(ctx, method, path, rawQuery, reqBody)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
@@ -1969,9 +2001,11 @@ func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
 
-		reqURL := c.baseURL + "/api/desktop/permissions?target=" + url.QueryEscape(target)
+		var qBuf [96]byte
+		q := append(qBuf[:0], "target="...)
+		q = appendQueryEscapedFast(q, target)
 		var out desktop.PermissionsResponse
-		if err := c.doDaemonJSON(fetchCtx, http.MethodGet, reqURL, nil, &out, "desktop permissions"); err != nil {
+		if err := c.doDaemonJSON(fetchCtx, http.MethodGet, "/api/desktop/permissions", string(q), nil, &out, "desktop permissions"); err != nil {
 			return nil, err
 		}
 		if out.Target == "" {
@@ -2012,11 +2046,11 @@ func (c *PebbleDaemonClient) RequestDesktopPermission(ctx context.Context, targe
 	}
 	c.InvalidateDesktopPermissionsCache("")
 
-	rawReq := appendDesktopPermissionRequestJSON(make([]byte, 0, 128), target, trimASCIIWhitespaceBridge(permission), openSettings, reset)
+	var reqBuf [128]byte
+	rawReq := appendDesktopPermissionRequestJSON(reqBuf[:0], target, trimASCIIWhitespaceBridge(permission), openSettings, reset)
 
-	reqURL := c.baseURL + "/api/desktop/permissions/request"
 	var out desktop.PermissionRequestResult
-	if err := c.doDaemonJSON(ctx, http.MethodPost, reqURL, rawReq, &out, "desktop permission request"); err != nil {
+	if err := c.doDaemonJSON(ctx, http.MethodPost, "/api/desktop/permissions/request", "", rawReq, &out, "desktop permission request"); err != nil {
 		return nil, err
 	}
 	if out.Items == nil {

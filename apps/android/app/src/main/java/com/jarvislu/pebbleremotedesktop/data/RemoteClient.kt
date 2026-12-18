@@ -1041,53 +1041,60 @@ class RemoteClient(
     }
 
     private fun handleV2TextMessage(text: String, callbacks: V2StreamCallbacks) {
-        // Fast-path: ignore high-frequency HID input acknowledgments without allocating a JSON DOM tree.
-        if (text.contains("\"input_ack\"")) return
-        // Fast-path: parse periodic pong messages without allocating a JSON DOM tree.
-        DesktopV2Wire.parsePongTsFast(text)?.let { ts ->
-            val nowMs = System.currentTimeMillis()
-            val rtt = (nowMs - ts).coerceIn(0L, 10_000L).toInt()
-            callbacks.onRttMs(rtt)
-            val isHigh = rtt >= 150
-            val minInterval = if (isHigh) 5_000L else 15_000L
-            val prev = lastInputRttLogMs.get()
-            if (nowMs - prev >= minInterval && lastInputRttLogMs.compareAndSet(prev, nowMs)) {
-                ClientDiagnosticsLogger.log(
-                    level = if (isHigh) "warn" else "info",
-                    category = "desktop",
-                    message = "desktop_input_rtt (${rtt}ms)",
-                    fields = mapOf("rttMs" to rtt.toString()),
-                )
+        // Single-pass message-type dispatch avoids 5-6 redundant full-string scans on every text frame.
+        when (DesktopV2Wire.parseMessageTypeFast(text)?.lowercase()) {
+            "input_ack" -> return
+            "pong" -> {
+                DesktopV2Wire.parsePongTsFast(text)?.let { ts ->
+                    val nowMs = System.currentTimeMillis()
+                    val rtt = (nowMs - ts).coerceIn(0L, 10_000L).toInt()
+                    callbacks.onRttMs(rtt)
+                    val isHigh = rtt >= 150
+                    val minInterval = if (isHigh) 5_000L else 15_000L
+                    val prev = lastInputRttLogMs.get()
+                    if (nowMs - prev >= minInterval && lastInputRttLogMs.compareAndSet(prev, nowMs)) {
+                        ClientDiagnosticsLogger.log(
+                            level = if (isHigh) "warn" else "info",
+                            category = "desktop",
+                            message = "desktop_input_rtt (${rtt}ms)",
+                            fields = mapOf("rttMs" to rtt.toString()),
+                        )
+                    }
+                    return
+                }
             }
-            return
-        }
-        // Fast-path: parse periodic video_qos / video_ready messages without allocating a JSON DOM tree.
-        DesktopV2Wire.parseVideoTelemetryFast(text)?.let { tel ->
-            callbacks.onTelemetry(tel.codec, tel.fps, tel.bitrateKbps, null, null)
-            return
-        }
-        // Fast-path: parse periodic meta / display_metrics messages without allocating a JSON DOM tree.
-        DesktopV2Wire.parseMetaTelemetryFast(text)?.let { meta ->
-            callbacks.onTelemetry(null, meta.fps, meta.bitrateKbps, meta.width, meta.height)
-            return
-        }
-        // Fast-path: parse target_state messages without allocating a JSON DOM tree.
-        DesktopV2Wire.parseTargetStateFast(text)?.let { ts ->
-            if (ts.state == "permission_denied" || ts.code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) {
-                callbacks.onPermissionDenied(ts.error.ifBlank { "Screen Recording permission required on host." })
-            } else if (ts.state == "offline" || ts.code == DesktopV2Wire.ERR_TARGET_OFFLINE) {
-                callbacks.onError(ts.error.ifBlank { "Target desktop is offline." })
+            "video_qos", "video_ready" -> {
+                DesktopV2Wire.parseVideoTelemetryFast(text)?.let { tel ->
+                    callbacks.onTelemetry(tel.codec, tel.fps, tel.bitrateKbps, null, null)
+                    return
+                }
             }
-            return
-        }
-        // Fast-path: parse error messages without allocating a JSON DOM tree.
-        DesktopV2Wire.parseErrorEventFast(text)?.let { ev ->
-            if (ev.permissionRequired || ev.code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) {
-                callbacks.onPermissionDenied(ev.error.ifBlank { "Screen Recording permission required on host." })
-            } else if (ev.error.isNotBlank()) {
-                callbacks.onError(ev.error)
+            "meta", "display_metrics" -> {
+                DesktopV2Wire.parseMetaTelemetryFast(text)?.let { meta ->
+                    callbacks.onTelemetry(null, meta.fps, meta.bitrateKbps, meta.width, meta.height)
+                    return
+                }
             }
-            return
+            "target_state" -> {
+                DesktopV2Wire.parseTargetStateFast(text)?.let { ts ->
+                    if (ts.state == "permission_denied" || ts.code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) {
+                        callbacks.onPermissionDenied(ts.error.ifBlank { "Screen Recording permission required on host." })
+                    } else if (ts.state == "offline" || ts.code == DesktopV2Wire.ERR_TARGET_OFFLINE) {
+                        callbacks.onError(ts.error.ifBlank { "Target desktop is offline." })
+                    }
+                    return
+                }
+            }
+            "error" -> {
+                DesktopV2Wire.parseErrorEventFast(text)?.let { ev ->
+                    if (ev.permissionRequired || ev.code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) {
+                        callbacks.onPermissionDenied(ev.error.ifBlank { "Screen Recording permission required on host." })
+                    } else if (ev.error.isNotBlank()) {
+                        callbacks.onError(ev.error)
+                    }
+                    return
+                }
+            }
         }
         runCatching {
             val obj = json.parseToJsonElement(text).jsonObject
@@ -1232,14 +1239,18 @@ class RemoteClient(
         }
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
-        return ws.send("""{"type":"mouse_move","x":$nx,"y":$ny,"nx":$nx,"ny":$ny}""")
+        val sx = nx.toString()
+        val sy = ny.toString()
+        return ws.send("""{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy}""")
     }
 
     fun sendMouseDown(nx: Double, ny: Double, button: String = "left"): Boolean {
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
         if (button == "left" || button == "right" || button == "middle") {
-            return ws.send("""{"type":"mouse_down","x":$nx,"y":$ny,"nx":$nx,"ny":$ny,"button":"$button"}""")
+            val sx = nx.toString()
+            val sy = ny.toString()
+            return ws.send("""{"type":"mouse_down","x":$sx,"y":$sy,"nx":$sx,"ny":$sy,"button":"$button"}""")
         }
         return sendHidEvent(
             HidEventPayload(type = "mouse_down", x = nx, y = ny, nx = nx, ny = ny, button = button),
@@ -1250,7 +1261,9 @@ class RemoteClient(
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
         if (button == "left" || button == "right" || button == "middle") {
-            return ws.send("""{"type":"mouse_up","x":$nx,"y":$ny,"nx":$nx,"ny":$ny,"button":"$button"}""")
+            val sx = nx.toString()
+            val sy = ny.toString()
+            return ws.send("""{"type":"mouse_up","x":$sx,"y":$sy,"nx":$sx,"ny":$sy,"button":"$button"}""")
         }
         return sendHidEvent(
             HidEventPayload(type = "mouse_up", x = nx, y = ny, nx = nx, ny = ny, button = button),
@@ -1266,7 +1279,9 @@ class RemoteClient(
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
         if (button == "left" || button == "right" || button == "middle") {
-            return ws.send("""{"type":"$type","x":$nx,"y":$ny,"nx":$nx,"ny":$ny,"button":"$button","clickCount":$clickCount}""")
+            val sx = nx.toString()
+            val sy = ny.toString()
+            return ws.send("""{"type":"$type","x":$sx,"y":$sy,"nx":$sx,"ny":$sy,"button":"$button","clickCount":$clickCount}""")
         }
         return sendHidEvent(
             HidEventPayload(
@@ -1284,7 +1299,11 @@ class RemoteClient(
     fun sendScroll(nx: Double, ny: Double, deltaX: Double, deltaY: Double): Boolean {
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite() || !deltaX.isFinite() || !deltaY.isFinite()) return false
-        return ws.send("""{"type":"scroll","x":$nx,"y":$ny,"nx":$nx,"ny":$ny,"dx":$deltaX,"dy":$deltaY,"deltaX":$deltaX,"deltaY":$deltaY}""")
+        val sx = nx.toString()
+        val sy = ny.toString()
+        val sdx = deltaX.toString()
+        val sdy = deltaY.toString()
+        return ws.send("""{"type":"scroll","x":$sx,"y":$sy,"nx":$sx,"ny":$sy,"dx":$sdx,"dy":$sdy,"deltaX":$sdx,"deltaY":$sdy}""")
     }
 
     fun sendKey(

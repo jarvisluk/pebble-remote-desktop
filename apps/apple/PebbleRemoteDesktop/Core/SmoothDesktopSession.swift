@@ -31,34 +31,51 @@ struct BoundedPingTracker: Sendable {
     static let maxAgeSeconds: TimeInterval = 30.0
 
     private(set) var pending: [UInt64: TimeInterval] = [:]
+    private var oldestSentAt: TimeInterval = .greatestFiniteMagnitude
 
     mutating func recordSent(seq: UInt64, now: TimeInterval) {
         prune(now: now)
         pending[seq] = now
+        if now < oldestSentAt {
+            oldestSentAt = now
+        }
         if pending.count > Self.maxEntries {
             let overflow = pending.count - Self.maxEntries
             let oldestKeys = pending.sorted { $0.value < $1.value }.prefix(overflow).map(\.key)
             for key in oldestKeys {
                 pending.removeValue(forKey: key)
             }
+            recomputeOldest()
         }
     }
 
     mutating func recordPong(seq: UInt64, now: TimeInterval) -> Int? {
         defer { prune(now: now) }
         guard let sent = pending.removeValue(forKey: seq) else { return nil }
+        if pending.isEmpty {
+            oldestSentAt = .greatestFiniteMagnitude
+        } else if sent <= oldestSentAt {
+            recomputeOldest()
+        }
         return max(0, Int(((now - sent) * 1000.0).rounded()))
     }
 
     mutating func prune(now: TimeInterval) {
         guard !pending.isEmpty else { return }
         let cutoff = now - Self.maxAgeSeconds
+        // O(1) fast path: if the oldest recorded ping is still within maxAgeSeconds, nothing can be expired.
+        guard oldestSentAt < cutoff else { return }
         var expired: [UInt64]? = nil
-        for (seq, sentAt) in pending where sentAt < cutoff {
-            if expired == nil {
-                expired = [seq]
-            } else {
-                expired!.append(seq)
+        var nextOldest: TimeInterval = .greatestFiniteMagnitude
+        for (seq, sentAt) in pending {
+            if sentAt < cutoff {
+                if expired == nil {
+                    expired = [seq]
+                } else {
+                    expired!.append(seq)
+                }
+            } else if sentAt < nextOldest {
+                nextOldest = sentAt
             }
         }
         if let expired {
@@ -66,10 +83,20 @@ struct BoundedPingTracker: Sendable {
                 pending.removeValue(forKey: seq)
             }
         }
+        oldestSentAt = nextOldest
+    }
+
+    private mutating func recomputeOldest() {
+        var minTs: TimeInterval = .greatestFiniteMagnitude
+        for (_, sentAt) in pending where sentAt < minTs {
+            minTs = sentAt
+        }
+        oldestSentAt = minTs
     }
 
     mutating func reset() {
         pending.removeAll(keepingCapacity: false)
+        oldestSentAt = .greatestFiniteMagnitude
     }
 }
 
@@ -183,6 +210,15 @@ final class SmoothDesktopControlClient {
                             continue
                         } else if let shape = Self.parseCursorShapeFast(text) {
                             await self?.handleIncomingCursorShapeFast(shape, generation: gen)
+                            continue
+                        } else if let screenState = Self.parseScreenStateFast(text) {
+                            await self?.handleIncomingScreenStateFast(screenState, generation: gen)
+                            continue
+                        } else if let curtain = Self.parseBooleanToggleFast(text, typeNeedle: Self.typeCurtainStateUTF8) {
+                            await self?.handleIncomingCurtainFast(curtain, generation: gen)
+                            continue
+                        } else if let viewOnlyFlag = Self.parseBooleanToggleFast(text, typeNeedle: Self.typeViewOnlyUTF8) {
+                            await self?.handleIncomingViewOnlyFast(viewOnlyFlag, generation: gen)
                             continue
                         }
                         rawData = isFastInputAck ? nil : text.data(using: .utf8)
@@ -434,6 +470,72 @@ final class SmoothDesktopControlClient {
 
     private nonisolated static let typeErrorUTF8: [UInt8] = Array("\"type\":\"error\"".utf8)
     private nonisolated static let errorKeyColonUTF8: [UInt8] = Array("\"error\":".utf8)
+    private nonisolated static let typeScreenStateUTF8: [UInt8] = Array("\"type\":\"screen_state\"".utf8)
+    private nonisolated static let typeCurtainStateUTF8: [UInt8] = Array("\"type\":\"curtain_state\"".utf8)
+    private nonisolated static let typeViewOnlyUTF8: [UInt8] = Array("\"type\":\"view_only\"".utf8)
+    private nonisolated static let lockedKeyUTF8: [UInt8] = Array("\"locked\"".utf8)
+    private nonisolated static let sleepingKeyUTF8: [UInt8] = Array("\"sleeping\"".utf8)
+    private nonisolated static let enabledKeyUTF8: [UInt8] = Array("\"enabled\"".utf8)
+
+    private nonisolated static func parseBoolAfter(_ key: [UInt8], in buf: UnsafeBufferPointer<UInt8>) -> Bool? {
+        guard let idx = findUTF8Needle(key, in: buf) else { return nil }
+        let n = buf.count
+        var p = idx + key.count
+        while p < n && (buf[p] == 32 || buf[p] == 9 || buf[p] == 58) { p += 1 }
+        if p + 4 <= n && buf[p] == 116 && buf[p + 1] == 114 && buf[p + 2] == 117 && buf[p + 3] == 101 { // "true"
+            return true
+        }
+        if p + 5 <= n && buf[p] == 102 && buf[p + 1] == 97 && buf[p + 2] == 108 && buf[p + 3] == 115 && buf[p + 4] == 101 { // "false"
+            return false
+        }
+        return nil
+    }
+
+    /// Zero-JSONSerialization fast parser for `{"type":"screen_state","locked":...,"sleeping":...}` messages.
+    nonisolated static func parseScreenStateFast(_ text: String) -> PebbleDesktopScreenState? {
+        guard text.contains("\"screen_state\"") else { return nil }
+        var mutableText = text
+        return mutableText.withUTF8 { buf in
+            guard findUTF8Needle(typeScreenStateUTF8, in: buf) != nil else { return nil }
+            let locked = parseBoolAfter(lockedKeyUTF8, in: buf) ?? false
+            let sleeping = parseBoolAfter(sleepingKeyUTF8, in: buf) ?? false
+            return PebbleDesktopScreenState(locked: locked, sleeping: sleeping)
+        }
+    }
+
+    /// Zero-JSONSerialization fast parser for boolean toggle control messages (`curtain_state`, `view_only`).
+    private nonisolated static func parseBooleanToggleFast(_ text: String, typeNeedle: [UInt8]) -> Bool? {
+        guard text.contains("\"enabled\"") else { return nil }
+        var mutableText = text
+        return mutableText.withUTF8 { buf in
+            guard findUTF8Needle(typeNeedle, in: buf) != nil else { return nil }
+            return parseBoolAfter(enabledKeyUTF8, in: buf)
+        }
+    }
+
+    private func handleIncomingScreenStateFast(_ next: PebbleDesktopScreenState, generation gen: Int) {
+        guard self.generation == gen else { return }
+        if next != screenState {
+            screenState = next
+            onScreenStateChanged?(next)
+        }
+    }
+
+    private func handleIncomingCurtainFast(_ enabled: Bool, generation gen: Int) {
+        guard self.generation == gen else { return }
+        if enabled != curtainEnabled {
+            curtainEnabled = enabled
+            onCurtainChanged?(enabled)
+        }
+    }
+
+    private func handleIncomingViewOnlyFast(_ enabled: Bool, generation gen: Int) {
+        guard self.generation == gen else { return }
+        if enabled != viewOnly {
+            viewOnly = enabled
+            onViewOnlyChanged?(enabled)
+        }
+    }
 
     /// Zero-JSONSerialization fast parser for `{"type":"error","error":"..."}` video socket messages.
     nonisolated static func parseVideoErrorFast(_ text: String) -> String? {

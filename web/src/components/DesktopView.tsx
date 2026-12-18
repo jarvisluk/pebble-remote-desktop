@@ -7,11 +7,13 @@ import {
   createV2FrameHeader,
   DesktopVideoWorkerClient,
   encodeQoSFeedback,
+  encodeShortcutControl,
   getCachedWebCodec,
   MSG_CODEC_CONFIG,
   MSG_STILL_JPEG,
   MSG_VIDEO_FRAME,
   parseV2FrameInto,
+  parseVideoErrorFast,
   probeBestWebCodec,
   V2WebCodecsDecoder,
   type PreferredCodec,
@@ -813,6 +815,14 @@ export function DesktopView({
             setActiveCodec(fastReadyCodec);
             return;
           }
+          const fastErr = parseVideoErrorFast(data);
+          if (fastErr) {
+            if (!hasFrameRef.current) {
+              setStatus('error');
+              setErrorText(fastErr);
+            }
+            return;
+          }
           try {
             const msg = JSON.parse(data) as {
               type?: string;
@@ -1127,11 +1137,16 @@ export function DesktopView({
   };
 
   const sendShortcut = (key: string, mods: { meta?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } = {}) => {
-    sendControl({
-      type: 'shortcut',
-      key,
-      ...mods,
-    });
+    const ws = controlWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      inputSeqRef.current += 1;
+      const seqId = inputSeqRef.current;
+      sendControlRaw(
+        'shortcut',
+        encodeShortcutControl(seqId, key, Boolean(mods.meta), Boolean(mods.ctrl), Boolean(mods.alt), Boolean(mods.shift)),
+        seqId
+      );
+    }
     setShowKeysPopover(false);
   };
 

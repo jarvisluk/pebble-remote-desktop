@@ -51,6 +51,79 @@ func (s *Server) buildCapabilities() HostCapabilities {
 	}
 }
 
+var defaultVaultStatusJSON = []byte(`{"unlocked":false,"totalItems":0}`)
+
+func appendHostCapabilitiesJSON(dst []byte, c HostCapabilities) []byte {
+	dst = append(dst, `{"hevc":`...)
+	dst = strconv.AppendBool(dst, c.HEVC)
+	dst = append(dst, `,"h264":`...)
+	dst = strconv.AppendBool(dst, c.H264)
+	dst = append(dst, `,"audio":`...)
+	dst = strconv.AppendBool(dst, c.Audio)
+	dst = append(dst, `,"files":`...)
+	dst = strconv.AppendBool(dst, c.Files)
+	dst = append(dst, `,"curtain":`...)
+	dst = strconv.AppendBool(dst, c.Curtain)
+	dst = append(dst, `,"autofill":`...)
+	dst = strconv.AppendBool(dst, c.Autofill)
+	dst = append(dst, `,"pebbleLinked":`...)
+	dst = strconv.AppendBool(dst, c.PebbleLinked)
+	dst = append(dst, '}')
+	return dst
+}
+
+func appendBootstrapResponseJSON(dst []byte, info *infoResponse, caps HostCapabilities, perms PermissionsSummary, peers []MeshPeer, vaultStatusJSON, settingsJSON []byte) []byte {
+	dst = append(dst, `{"info":`...)
+	dst = appendInfoResponseJSON(dst, info)
+	dst = append(dst, `,"capabilities":`...)
+	dst = appendHostCapabilitiesJSON(dst, caps)
+	dst = append(dst, `,"permissions":`...)
+	dst = appendPermissionsSummaryJSON(dst, perms)
+	dst = append(dst, `,"peers":`...)
+	if peers == nil {
+		dst = append(dst, "null"...)
+	} else {
+		dst = append(dst, '[')
+		for i := range peers {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendMeshPeerJSONMode(dst, &peers[i], false)
+		}
+		dst = append(dst, ']')
+	}
+	dst = append(dst, `,"vaultStatus":`...)
+	if len(vaultStatusJSON) > 0 {
+		dst = append(dst, vaultStatusJSON...)
+	} else {
+		dst = append(dst, defaultVaultStatusJSON...)
+	}
+	dst = append(dst, `,"settings":`...)
+	dst = append(dst, settingsJSON...)
+	dst = append(dst, "}\n"...)
+	return dst
+}
+
+func (s *Server) fetchVaultStatusSummaryJSON(ctx context.Context) []byte {
+	if s.pebbleClient != nil {
+		if statusMap, err := s.pebbleClient.FetchVaultStatus(ctx); err == nil && statusMap != nil {
+			if encoded, mErr := json.Marshal(statusMap); mErr == nil {
+				return encoded
+			}
+		}
+	}
+	if s.vault != nil {
+		if snap, err := s.loadVaultStatusCached(); err == nil && snap != nil && len(snap.jsonBytes) > 0 {
+			raw := snap.jsonBytes
+			if raw[len(raw)-1] == '\n' {
+				raw = raw[:len(raw)-1]
+			}
+			return raw
+		}
+	}
+	return defaultVaultStatusJSON
+}
+
 func (s *Server) fetchVaultStatusSummary(ctx context.Context) any {
 	if s.pebbleClient != nil {
 		if statusMap, err := s.pebbleClient.FetchVaultStatus(ctx); err == nil && statusMap != nil {
@@ -125,12 +198,12 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 
 		var (
-			perms       PermissionsSummary
-			displays    []DisplayInfo
-			peers       []MeshPeer
-			vaultStatus any
-			localVer    uint64
-			wg          sync.WaitGroup
+			perms           PermissionsSummary
+			displays        []DisplayInfo
+			peers           []MeshPeer
+			vaultStatusJSON []byte
+			localVer        uint64
+			wg              sync.WaitGroup
 		)
 		wg.Add(4)
 		go func() {
@@ -151,31 +224,32 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		}()
 		go func() {
 			defer wg.Done()
-			vaultStatus = s.fetchVaultStatusSummary(ctx)
+			vaultStatusJSON = s.fetchVaultStatusSummaryJSON(ctx)
 		}()
 		wg.Wait()
 
-		resp := bootstrapResponsePayload{
-			Info: infoResponse{
-				Hostname:     s.hostname,
-				OS:           runtime.GOOS,
-				Arch:         runtime.GOARCH,
-				NodeID:       s.nodeID,
-				Permissions:  perms,
-				Displays:     displays,
-				PebbleLinked: pebbleLinked,
-			},
-			Capabilities: s.buildCapabilities(),
+		info := infoResponse{
+			Hostname:     s.hostname,
+			OS:           runtime.GOOS,
+			Arch:         runtime.GOARCH,
+			NodeID:       s.nodeID,
 			Permissions:  perms,
-			Peers:        peers,
-			VaultStatus:  vaultStatus,
-			Settings:     s.settings.Get(),
+			Displays:     displays,
+			PebbleLinked: pebbleLinked,
 		}
-		encoded, marshalErr := json.Marshal(resp)
-		if marshalErr != nil {
-			return nil, marshalErr
+		settingsRaw := s.settings.JSON()
+		if len(settingsRaw) > 0 && settingsRaw[len(settingsRaw)-1] == '\n' {
+			settingsRaw = settingsRaw[:len(settingsRaw)-1]
 		}
-		encoded = append(encoded, '\n')
+		encoded := appendBootstrapResponseJSON(
+			make([]byte, 0, 512+len(displays)*96+len(peers)*220+len(vaultStatusJSON)+len(settingsRaw)),
+			&info,
+			s.buildCapabilities(),
+			perms,
+			peers,
+			vaultStatusJSON,
+			settingsRaw,
+		)
 		s.bootstrapCache.Store(&cachedBootstrapPayload{
 			jsonBytes:       encoded,
 			expiresAt:       time.Now().Add(bootstrapCacheTTL).UnixNano(),

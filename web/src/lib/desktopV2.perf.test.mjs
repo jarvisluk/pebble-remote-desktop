@@ -13,12 +13,14 @@ import {
   encodeMouseButtonControl,
   encodeMouseMoveControl,
   encodeMouseWheelControl,
+  encodeShortcutControl,
   encodeSimpleControl,
   encodeTextControl,
   isRelevantVideoTextMessage,
   normalizeCanvasCoords,
   normalizeCanvasCoordsInto,
   parseInputAckIdFast,
+  parseVideoErrorFast,
   parseVideoReadyCodecFast,
   parseV2CodecConfig,
   parseV2CodecConfigView,
@@ -954,3 +956,64 @@ test('R16: supportsOffscreenVideoWorker caching and V2WebCodecsDecoder zero-allo
   );
   assert.ok(fastRingMs < legacyRingMs);
 });
+
+test('R17: parseVideoErrorFast & encodeShortcutControl parity and throughput vs JSON.parse/stringify', () => {
+  assert.equal(parseVideoErrorFast('{"type":"error","error":"capture stalled"}'), 'capture stalled');
+  assert.equal(parseVideoErrorFast('{"type":"error","code":"target_offline","error": "Host offline"}'), 'Host offline');
+  assert.equal(parseVideoErrorFast('{"type":"ready","codec":"hevc"}'), null);
+  assert.equal(parseVideoErrorFast('{"type":"error","error":"bad \\"quote\\""}'), null);
+
+  assert.equal(
+    encodeShortcutControl(7, 'c', true, false, false, false),
+    JSON.stringify({ id: 7, type: 'shortcut', key: 'c', meta: true })
+  );
+  assert.equal(
+    encodeShortcutControl(8, 'Tab', false, true, true, true),
+    JSON.stringify({ id: 8, type: 'shortcut', key: 'Tab', ctrl: true, alt: true, shift: true })
+  );
+
+  const errSample = '{"type":"error","code":"capture_stalled","error":"Capture stalled on display 1"}';
+  const N = 200_000;
+  let sink = 0;
+  for (let i = 0; i < 10_000; i++) {
+    sink += JSON.parse(errSample).error.length;
+    sink += (parseVideoErrorFast(errSample) ?? '').length;
+  }
+
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const parsed = JSON.parse(errSample);
+    if (parsed.type === 'error' && parsed.error) sink += parsed.error.length;
+  }
+  const beforeErrMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const msg = parseVideoErrorFast(errSample);
+    if (msg) sink += msg.length;
+  }
+  const afterErrMs = performance.now() - t1;
+
+  const t2 = performance.now();
+  for (let i = 0; i < N; i++) {
+    sink += JSON.stringify({ id: i, type: 'shortcut', key: 'c', meta: true }).length;
+  }
+  const beforeShortcutMs = performance.now() - t2;
+
+  const t3 = performance.now();
+  for (let i = 0; i < N; i++) {
+    sink += encodeShortcutControl(i, 'c', true, false, false, false).length;
+  }
+  const afterShortcutMs = performance.now() - t3;
+
+  assert.ok(sink > 0);
+  console.log(
+    `[WEB BENCH R17] parseVideoErrorFast (${N}): before=${beforeErrMs.toFixed(2)}ms after=${afterErrMs.toFixed(2)}ms speedup=${(beforeErrMs / Math.max(afterErrMs, 0.001)).toFixed(2)}x`
+  );
+  console.log(
+    `[WEB BENCH R17] encodeShortcutControl (${N}): before=${beforeShortcutMs.toFixed(2)}ms after=${afterShortcutMs.toFixed(2)}ms speedup=${(beforeShortcutMs / Math.max(afterShortcutMs, 0.001)).toFixed(2)}x`
+  );
+  assert.ok(afterErrMs < beforeErrMs, 'parseVideoErrorFast should beat JSON.parse');
+  assert.ok(afterShortcutMs < beforeShortcutMs, 'encodeShortcutControl should beat JSON.stringify');
+});
+

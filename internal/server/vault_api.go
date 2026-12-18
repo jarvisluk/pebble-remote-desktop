@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -213,6 +212,76 @@ func (s *Server) getVaultDescriptorsCached() ([]autofill.CredentialDescriptor, e
 	return snap.descriptors, nil
 }
 
+func appendVaultAuditEntryJSON(dst []byte, e *vault.AuditEntry) []byte {
+	dst = append(dst, `{"id":`...)
+	dst = strconv.AppendInt(dst, e.ID, 10)
+	dst = append(dst, `,"itemId":`...)
+	dst = appendJSONString(dst, e.ItemID)
+	dst = append(dst, `,"itemTitle":`...)
+	dst = appendJSONString(dst, e.ItemTitle)
+	dst = append(dst, `,"actorKind":`...)
+	dst = appendJSONString(dst, e.ActorKind)
+	dst = append(dst, `,"actorId":`...)
+	dst = appendJSONString(dst, e.ActorID)
+	if e.CallerCwd != "" {
+		dst = append(dst, `,"callerCwd":`...)
+		dst = appendJSONString(dst, e.CallerCwd)
+	}
+	dst = append(dst, `,"action":`...)
+	dst = appendJSONString(dst, e.Action)
+	dst = append(dst, `,"createdAt":`...)
+	dst = appendJSONString(dst, e.CreatedAt)
+	dst = append(dst, '}')
+	return dst
+}
+
+func appendVaultStatusJSON(dst []byte, status *vault.VaultStatus) []byte {
+	dst = append(dst, `{"unlocked":`...)
+	dst = strconv.AppendBool(dst, status.Unlocked)
+	dst = append(dst, `,"suite":`...)
+	dst = appendJSONString(dst, status.Suite)
+	dst = append(dst, `,"activeKeyId":`...)
+	dst = appendJSONString(dst, status.ActiveKeyID)
+	dst = append(dst, `,"keyCount":`...)
+	dst = strconv.AppendInt(dst, int64(status.KeyCount), 10)
+	dst = append(dst, `,"kemPublicFingerprint":`...)
+	dst = appendJSONString(dst, status.KEMPublicFingerprint)
+	dst = append(dst, `,"totalItems":`...)
+	dst = strconv.AppendInt(dst, int64(status.TotalItems), 10)
+	dst = append(dst, `,"systemKeyCount":`...)
+	dst = strconv.AppendInt(dst, int64(status.SystemKeyCount), 10)
+	dst = append(dst, `,"sshKeyCount":`...)
+	dst = strconv.AppendInt(dst, int64(status.SSHKeyCount), 10)
+	dst = append(dst, `,"websiteLoginCount":`...)
+	dst = strconv.AppendInt(dst, int64(status.WebsiteLoginCount), 10)
+	dst = append(dst, `,"passkeyCount":`...)
+	dst = strconv.AppendInt(dst, int64(status.PasskeyCount), 10)
+	dst = append(dst, `,"externalAgentEnabled":`...)
+	dst = strconv.AppendBool(dst, status.ExternalAgentEnabled)
+	if status.ExternalAgentTokenPath != "" {
+		dst = append(dst, `,"externalAgentTokenPath":`...)
+		dst = appendJSONString(dst, status.ExternalAgentTokenPath)
+	}
+	dst = append(dst, `,"sshAgentSockEnabled":`...)
+	dst = strconv.AppendBool(dst, status.SSHAgentSockEnabled)
+	if status.SSHAgentSockPath != "" {
+		dst = append(dst, `,"sshAgentSockPath":`...)
+		dst = appendJSONString(dst, status.SSHAgentSockPath)
+	}
+	if len(status.RecentAudit) > 0 {
+		dst = append(dst, `,"recentAudit":[`...)
+		for i := range status.RecentAudit {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendVaultAuditEntryJSON(dst, &status.RecentAudit[i])
+		}
+		dst = append(dst, ']')
+	}
+	dst = append(dst, "}\n"...)
+	return dst
+}
+
 func (s *Server) loadVaultStatusCached() (*cachedVaultStatus, error) {
 	now := time.Now().UnixNano()
 	if snap := s.vaultStatusCache.Load(); snap != nil && now < snap.expiresAt {
@@ -223,11 +292,7 @@ func (s *Server) loadVaultStatusCached() (*cachedVaultStatus, error) {
 		if err != nil {
 			return nil, err
 		}
-		encoded, err := json.Marshal(status)
-		if err != nil {
-			return nil, err
-		}
-		encoded = append(encoded, '\n')
+		encoded := appendVaultStatusJSON(make([]byte, 0, 320+len(status.RecentAudit)*160), &status)
 		snap := &cachedVaultStatus{
 			status:    status,
 			jsonBytes: encoded,

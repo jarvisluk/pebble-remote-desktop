@@ -277,6 +277,47 @@ type PermissionsSummary struct {
 	Accessibility   bool   `json:"accessibility"`
 }
 
+func appendPermissionsSummaryJSON(dst []byte, p PermissionsSummary) []byte {
+	dst = append(dst, '{')
+	if p.Platform != "" {
+		dst = append(dst, `"platform":`...)
+		dst = appendJSONString(dst, p.Platform)
+		dst = append(dst, ',')
+	}
+	dst = append(dst, `"required":`...)
+	dst = strconv.AppendBool(dst, p.Required)
+	dst = append(dst, `,"screenRecording":`...)
+	dst = strconv.AppendBool(dst, p.ScreenRecording)
+	dst = append(dst, `,"accessibility":`...)
+	dst = strconv.AppendBool(dst, p.Accessibility)
+	dst = append(dst, '}')
+	return dst
+}
+
+func appendInfoResponseJSON(dst []byte, resp *infoResponse) []byte {
+	dst = append(dst, `{"hostname":`...)
+	dst = appendJSONString(dst, resp.Hostname)
+	dst = append(dst, `,"os":`...)
+	dst = appendJSONString(dst, resp.OS)
+	dst = append(dst, `,"arch":`...)
+	dst = appendJSONString(dst, resp.Arch)
+	dst = append(dst, `,"nodeId":`...)
+	dst = appendJSONString(dst, resp.NodeID)
+	dst = append(dst, `,"permissions":`...)
+	dst = appendPermissionsSummaryJSON(dst, resp.Permissions)
+	dst = append(dst, `,"displays":`...)
+	if resp.Displays == nil {
+		dst = append(dst, "null"...)
+	} else {
+		dst = appendDisplaysArrayJSON(dst, resp.Displays)
+	}
+	if resp.PebbleLinked {
+		dst = append(dst, `,"pebbleLinked":true`...)
+	}
+	dst = append(dst, '}')
+	return dst
+}
+
 func isDarwinPlatform(platform string) bool {
 	return strings.EqualFold(strings.TrimSpace(platform), "darwin")
 }
@@ -841,10 +882,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			Displays:     displays,
 			PebbleLinked: s.pebbleClient != nil,
 		}
-		encoded, marshalErr := json.Marshal(resp)
-		if marshalErr != nil {
-			return nil, marshalErr
-		}
+		encoded := appendInfoResponseJSON(make([]byte, 0, 256+len(displays)*96), &resp)
 		encoded = append(encoded, '\n')
 		s.infoCache.Store(&cachedInfoPayload{
 			jsonBytes:      encoded,
