@@ -224,14 +224,14 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 		return true
 	}
 	if ap, err := netip.ParseAddrPort(addr); err == nil {
-		return ap.Addr().IsLoopback()
+		return ap.Addr().Unmap().IsLoopback()
 	}
 	host := addr
 	if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
 		host = host[1 : len(host)-1]
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip.IsLoopback()
+		return ip.Unmap().IsLoopback()
 	}
 	return false
 }

@@ -90,16 +90,23 @@ final class MacDaemonManager: ObservableObject {
             if let runningVersion = await probeLocalHealthVersion() {
                 let bundledVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if bundledVersion.isEmpty || runningVersion == bundledVersion {
+                let versionMatches = bundledVersion.isEmpty || runningVersion == bundledVersion
+                let tokenValid: Bool
+                if versionMatches, let existingToken = Self.readLocalSessionToken() {
+                    tokenValid = await verifyLocalSessionToken(existingToken, requirePebbleLinked: isLinkedToPebble)
+                } else {
+                    tokenValid = false
+                }
+                if versionMatches && tokenValid {
                     isRunning = true
                     isManagedProcess = false
                     statusText = "Running (External)"
                     starting = false
                     return
                 }
-                // Stale external daemon from an older app bundle is occupying :7890; replace it.
+                // External daemon is outdated, has a mismatched local-session.token, or lacks --link-pebble; replace it.
                 terminateStaleLocalDaemons()
-                for _ in 0..<15 {
+                for _ in 0..<25 {
                     if !(await probeLocalHealth()) { break }
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
@@ -187,7 +194,7 @@ final class MacDaemonManager: ObservableObject {
         startIfNeeded()
     }
 
-    func stopAndWait() async {
+    func stopAndWait(includeExternal: Bool = false) async {
         let runningProc = process
         let wasManaged = isManagedProcess
         stop()
@@ -199,8 +206,19 @@ final class MacDaemonManager: ObservableObject {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
-        if wasManaged {
-            for _ in 0..<15 {
+        if includeExternal {
+            let shouldKillExternal: Bool
+            if runningProc == nil {
+                shouldKillExternal = true
+            } else {
+                shouldKillExternal = await probeLocalHealth()
+            }
+            if shouldKillExternal {
+                terminateStaleLocalDaemons()
+            }
+        }
+        if wasManaged || includeExternal {
+            for _ in 0..<25 {
                 if !(await probeLocalHealth()) {
                     break
                 }
@@ -212,13 +230,16 @@ final class MacDaemonManager: ObservableObject {
     func enablePebbleLinkAndRestart() {
         isLinkedToPebble = true
         UserDefaults.standard.set(true, forKey: Self.linkPebbleKey)
-        restart()
+        Task { @MainActor in
+            await stopAndWait(includeExternal: true)
+            startIfNeeded()
+        }
     }
 
     func enablePebbleLinkAndRestartAsync() async {
         isLinkedToPebble = true
         UserDefaults.standard.set(true, forKey: Self.linkPebbleKey)
-        await stopAndWait()
+        await stopAndWait(includeExternal: true)
         startIfNeeded()
     }
 
@@ -296,7 +317,7 @@ final class MacDaemonManager: ObservableObject {
         return (await probeLocalHealthVersion()) != nil
     }
 
-    func verifyLocalSessionToken(_ token: String) async -> Bool {
+    func verifyLocalSessionToken(_ token: String, requirePebbleLinked: Bool = false) async -> Bool {
         let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let url = URL(string: "\(listenAddress)/api/info") else { return false }
         var req = URLRequest(url: url)
@@ -304,8 +325,15 @@ final class MacDaemonManager: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bearer \(clean)", forHTTPHeaderField: "Authorization")
         do {
-            let (_, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await URLSession.shared.data(for: req)
             if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                if requirePebbleLinked {
+                    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let linked = obj["pebbleLinked"] as? Bool {
+                        return linked
+                    }
+                    return false
+                }
                 return true
             }
         } catch {

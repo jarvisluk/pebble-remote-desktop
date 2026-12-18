@@ -147,11 +147,22 @@ func platformLinkLocalPebbleMesh() async -> (url: String?, token: String?, error
     #if os(macOS)
     let daemon = MacDaemonManager.shared
     await daemon.enablePebbleLinkAndRestartAsync()
-    for _ in 0..<35 {
-        if await daemon.probeLocalHealth(),
-           let token = MacDaemonManager.readLocalSessionToken(),
-           await daemon.verifyLocalSessionToken(token) {
-            return (daemon.listenAddress, token, nil)
+    var healthyAuthFailures = 0
+    var didRecoverRestart = false
+    for _ in 0..<40 {
+        if await daemon.probeLocalHealth() {
+            if let token = MacDaemonManager.readLocalSessionToken(),
+               await daemon.verifyLocalSessionToken(token) {
+                return (daemon.listenAddress, token, nil)
+            }
+            healthyAuthFailures += 1
+            if healthyAuthFailures >= 3 && !didRecoverRestart {
+                didRecoverRestart = true
+                healthyAuthFailures = 0
+                await daemon.stopAndWait(includeExternal: true)
+                daemon.startIfNeeded()
+                continue
+            }
         }
         try? await Task.sleep(nanoseconds: 200_000_000)
     }
@@ -166,11 +177,22 @@ func platformEnsureLocalDaemonRunning() async -> (url: String?, token: String?, 
     #if os(macOS)
     let daemon = MacDaemonManager.shared
     daemon.startIfNeeded()
-    for _ in 0..<35 {
-        if await daemon.probeLocalHealth(),
-           let token = MacDaemonManager.readLocalSessionToken(),
-           await daemon.verifyLocalSessionToken(token) {
-            return (daemon.listenAddress, token, nil)
+    var healthyAuthFailures = 0
+    var didRecoverRestart = false
+    for _ in 0..<40 {
+        if await daemon.probeLocalHealth() {
+            if let token = MacDaemonManager.readLocalSessionToken(),
+               await daemon.verifyLocalSessionToken(token) {
+                return (daemon.listenAddress, token, nil)
+            }
+            healthyAuthFailures += 1
+            if healthyAuthFailures >= 3 && !didRecoverRestart {
+                didRecoverRestart = true
+                healthyAuthFailures = 0
+                await daemon.stopAndWait(includeExternal: true)
+                daemon.startIfNeeded()
+                continue
+            }
         }
         try? await Task.sleep(nanoseconds: 200_000_000)
     }
@@ -194,7 +216,7 @@ func platformResolveLocalPebbleDirectEndpoint() -> (url: URL, token: String)? {
 func platformReloadLocalHostDaemon() async -> (reloaded: Bool, token: String?) {
     #if os(macOS)
     let daemon = MacDaemonManager.shared
-    await daemon.stopAndWait()
+    await daemon.stopAndWait(includeExternal: true)
     daemon.startIfNeeded()
     let deadline = Date().addingTimeInterval(7.0)
     while Date() < deadline {

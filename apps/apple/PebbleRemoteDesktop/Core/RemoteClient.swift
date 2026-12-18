@@ -1285,17 +1285,20 @@ final class RemoteClient: ObservableObject {
         }
 
         var candidates: [String] = []
-        if peer.port != 7890 && !peer.host.isEmpty {
-            candidates.append(Self.normalizeBaseURL("http://\(peer.host):7890"))
+        if !peer.host.isEmpty {
+            let desktopPortURL = Self.normalizeBaseURL("http://\(peer.host):7890")
+            if !desktopPortURL.isEmpty {
+                candidates.append(desktopPortURL)
+            }
+        }
+        if !candidates.contains(where: { $0.lowercased() == primaryURL.lowercased() }) {
+            candidates.append(primaryURL)
         }
         for alt in peer.alternateURLs {
             let norm = Self.normalizeBaseURL(alt)
             if !norm.isEmpty && !candidates.contains(where: { $0.lowercased() == norm.lowercased() }) {
                 candidates.append(norm)
             }
-        }
-        if !candidates.contains(where: { $0.lowercased() == primaryURL.lowercased() }) {
-            candidates.append(primaryURL)
         }
 
         let targetBase: String
@@ -1920,16 +1923,17 @@ final class RemoteClient: ObservableObject {
     }
 
     /// Probes whether a remote Pebble Remote Desktop HTTP daemon (e.g. `:7890`) is reachable.
+    /// Uses the public `/api/health` endpoint so unpaired LAN peers are detected as reachable
+    /// before pairing tokens exist (unlike `/api/info`, which returns 401 when unpaired).
     func probeRemoteDesktopHost(urlString: String, timeout: TimeInterval = 3.0) async -> Bool {
         let normalized = Self.normalizeBaseURL(urlString)
-        guard !normalized.isEmpty, let url = URL(string: normalized + "/api/info") else {
+        guard !normalized.isEmpty, let url = URL(string: normalized + "/api/health") else {
             return false
         }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        applyAuthHeader(to: &req, forHostURL: normalized)
 
         do {
             let (_, response) = try await session.data(for: req)
