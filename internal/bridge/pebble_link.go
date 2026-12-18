@@ -158,13 +158,36 @@ func DiscoverLocalPebble(homeDir string) LocalPebbleInfo {
 	info.BotHubVaultDir = botHubVaultDir
 	info.HasBotHubVaultDir = hasBotHubVaultDir
 
-	// Probe standard locations for an existing Pebble-Bot Mesh identity.
-	for _, sd := range siblingStateDirs {
-		cand := mesh.IdentityPath(sd)
-		if fileExists(cand) {
-			info.MeshIdentityPath = cand
+	// Probe standard locations for an existing Pebble-Bot Mesh identity using
+	// authority-scored canonical directory resolution so active Pebble/bot-hub
+	// directories always win over empty stubs.
+	var canonicalRoots []string
+	if useDefaultPaths {
+		canonicalRoots = paths.DefaultPebbleCandidateDirs(filepath.Join(home, "codespace", "bot-hub"))
+	} else {
+		canonicalRoots = []string{
+			pebbleDir,
+			filepath.Join(home, "Library", "Application Support", "Pebble"),
+			filepath.Join(home, "Library", "Application Support", "bot-hub"),
+			filepath.Join(home, "codespace", "bot-hub"),
+		}
+	}
+	canonicalRes := paths.ResolveCanonicalPebbleDirFromCandidates(canonicalRoots)
+	for _, cand := range canonicalRes.Candidates {
+		if cand.HasIdentity && cand.IdentityPath != "" && fileExists(cand.IdentityPath) {
+			info.MeshIdentityPath = cand.IdentityPath
 			info.HasMeshIdentity = true
 			break
+		}
+	}
+	if !info.HasMeshIdentity {
+		for _, sd := range siblingStateDirs {
+			cand := mesh.IdentityPath(sd)
+			if fileExists(cand) {
+				info.MeshIdentityPath = cand
+				info.HasMeshIdentity = true
+				break
+			}
 		}
 	}
 	if !info.HasMeshIdentity {
@@ -189,6 +212,8 @@ func DiscoverLocalPebble(homeDir string) LocalPebbleInfo {
 	switch {
 	case info.HasMeshIdentity:
 		info.PreferredStateDir = filepath.Dir(info.MeshIdentityPath)
+	case canonicalRes.CanonicalStateDir != "" && dirExists(canonicalRes.CanonicalStateDir):
+		info.PreferredStateDir = canonicalRes.CanonicalStateDir
 	case info.HasPebbleDir:
 		info.PreferredStateDir = pebbleDir
 	case info.HasBotHubVaultDir:

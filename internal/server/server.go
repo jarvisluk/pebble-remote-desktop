@@ -27,6 +27,7 @@ import (
 	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 	"github.com/jarvisluk/pebble-kit/diaglog"
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
@@ -341,6 +342,10 @@ type Server struct {
 	activeMeshName         string
 	meshProfileStoreOnce   sync.Once
 	meshProfileStore       *mesh.ProfileStore
+	meshUpgradeOnce        sync.Once
+	meshMigrator           *upgrade.Migrator
+	peerCardStore          *upgrade.PeerCardStore
+	meshUpgradeInitErr     error
 	settings               *settingsStore
 	events                 *eventBroker
 	diagLogs               *diaglog.Store
@@ -650,6 +655,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/peers", s.handleMeshPeersList)
 	s.mux.HandleFunc("GET /api/hosts", s.handleMeshPeersList)
 	s.mux.HandleFunc("DELETE /api/mesh/peers/{id}", s.handleMeshPeerDelete)
+	s.mux.HandleFunc("GET /api/mesh/upgrade-status", s.handleMeshUpgradeStatus)
+	s.mux.HandleFunc("POST /api/mesh/peer-card", s.handleMeshPeerCard)
 
 	// Embedded Web UI
 	if s.uiFS != nil {
