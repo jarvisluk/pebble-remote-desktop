@@ -282,11 +282,14 @@ struct HostConnectView: View {
         .task {
             await client.refreshInfo()
             await client.refreshMeshPeers()
-            await client.refreshMeshThumbnails()
+            if !client.isConnected && client.connectionState == .disconnected {
+                await client.refreshMeshThumbnails()
+            }
 
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 guard !Task.isCancelled else { break }
+                guard !client.isConnected && client.connectionState == .disconnected else { continue }
                 await client.refreshMeshThumbnails()
             }
         }

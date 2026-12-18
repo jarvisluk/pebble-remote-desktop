@@ -22,89 +22,7 @@ private func smoothCancelWebSocketAsync(_ ws: URLSessionWebSocketTask?, delegate
     }
 }
 
-// MARK: - Smooth Render Lag & GOP Guard (Pure, Testable)
-
-/// Pure decision helper that prevents decode backlog without ever flushing before a P-frame.
-/// Unlike aggressive low-watermark controllers (which flush at >3 packets or 120ms PTS delta
-/// and trigger catastrophic IDR/PLI stutter loops), this guard:
-/// 1. Always drops orphan P-frames via `DesktopGOPContinuityTracker` when waiting for an IDR.
-/// 2. Flushes the display layer ONLY when an IDR arrives with backlog (`>= 3`) OR when severe
-///    decode queue saturation (`>= 8` pending packets) is detected.
-/// 3. Never flushes before enqueueing a P-frame on idle-to-active PTS jumps.
-enum SmoothFrameScheduleDecision: Equatable, Sendable {
-    case enqueue(flushBeforeEnqueue: Bool)
-    case dropAndRequestPLI(flushLayer: Bool, shouldSendPLI: Bool)
-    case dropSilently
-}
-
-struct SmoothRenderLagGuard: Sendable {
-    static let severeBacklogThreshold: Int = 8
-    static let idrCatchupBacklogThreshold: Int = 3
-
-    private(set) var gopTracker = DesktopGOPContinuityTracker()
-    private(set) var droppedFrames: UInt64 = 0
-    private(set) var pliRequests: UInt64 = 0
-    private(set) var catchupFlushes: UInt64 = 0
-
-    mutating func reset() {
-        gopTracker.reset()
-        droppedFrames = 0
-        pliRequests = 0
-        catchupFlushes = 0
-    }
-
-    mutating func markDecoderError(now: TimeInterval) -> Bool {
-        let shouldPLI = gopTracker.recordCorruptionOrDecodeFailure(now: now)
-        if shouldPLI {
-            pliRequests &+= 1
-        }
-        return shouldPLI
-    }
-
-    mutating func evaluate(
-        seq: UInt32,
-        epoch: UInt16,
-        isKeyframe: Bool,
-        isDiscontinuity: Bool,
-        pendingQueueDepth: Int,
-        now: TimeInterval
-    ) -> SmoothFrameScheduleDecision {
-        // Severe backlog on a non-keyframe: shed load and request a clean IDR.
-        if !isKeyframe && pendingQueueDepth >= Self.severeBacklogThreshold {
-            droppedFrames &+= 1
-            let shouldPLI = gopTracker.recordCorruptionOrDecodeFailure(now: now)
-            if shouldPLI {
-                pliRequests &+= 1
-            }
-            catchupFlushes &+= 1
-            return .dropAndRequestPLI(flushLayer: true, shouldSendPLI: shouldPLI)
-        }
-
-        let gopDecision = gopTracker.evaluateFrame(
-            seq: seq,
-            epoch: epoch,
-            isKey: isKeyframe,
-            isDiscontinuity: isDiscontinuity,
-            now: now
-        )
-        if gopDecision.shouldDecode {
-            // Only flush before a keyframe (IDR recovery, discontinuity IDR, or IDR with backlog >= 3).
-            // Never flush right before a P-frame!
-            let flushBeforeIDR = isKeyframe && (gopDecision.shouldFlushBeforeDecode || pendingQueueDepth >= Self.idrCatchupBacklogThreshold)
-            if flushBeforeIDR {
-                catchupFlushes &+= 1
-            }
-            return .enqueue(flushBeforeEnqueue: flushBeforeIDR)
-        } else {
-            droppedFrames &+= 1
-            if gopDecision.shouldRequestPLI {
-                pliRequests &+= 1
-                return .dropAndRequestPLI(flushLayer: gopDecision.shouldFlushBeforeDecode, shouldSendPLI: true)
-            }
-            return .dropSilently
-        }
-    }
-}
+// MARK: - Smooth Render Lag & GOP Guard (delegates to PebbleDesktopKit.DesktopSmoothRenderLagGuard)
 
 // MARK: - Bounded Ping Tracker (Zero 5–10 Min Memory Growth)
 
@@ -298,7 +216,7 @@ final class SmoothDesktopPreviewCache: @unchecked Sendable {
 /// off the main thread, matching `Pebble.app`'s smooth hardware pipeline:
 /// - Monotonic PTS + `kCMSampleAttachmentKey_DisplayImmediately` (zero clock/PTS drift over 36,000+ frames)
 /// - `AVSampleBufferDisplayLayerFailedToDecode` observer + `requiresFlushToResumeDecoding` recovery
-/// - Safe `SmoothRenderLagGuard` (never flushes before a P-frame)
+/// - Safe `DesktopSmoothRenderLagGuard` (never flushes before a P-frame)
 /// - 0 main-thread work per video frame
 final class SmoothVideoDecoderWorker: @unchecked Sendable {
     private let decodeQueue = DispatchQueue(label: "com.pebble.rdp.smooth.decoder", qos: .userInteractive)
@@ -312,7 +230,7 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
     private var activeCodec: DesktopV2Codec?
     private var currentConfigHash: Int = 0
     private var ptsCounter: Int64 = 0
-    private var lagGuard = SmoothRenderLagGuard()
+    private let lagGuard = DesktopSmoothRenderLagGuard()
     private var pendingPackets: Int = 0
     private var consecutiveDecodeFailures: Int = 0
 
@@ -323,9 +241,12 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
     private var catchupFlushesTotal: UInt64 = 0
     private var windowFrames: Int = 0
     private var windowBytes: Int64 = 0
+    private var windowDecodeMsSum: Double = 0
+    private var windowDecodeMsCount: Int = 0
     private var windowStartAt: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var currentFPS: Double = 0
     private var currentBitrateKbps: Int = 0
+    private var currentDecodeMs: Double = 0
     private var videoWidth: Int = 0
     private var videoHeight: Int = 0
     private var decodeQueueWidth: Int = 0
@@ -342,6 +263,8 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
     private var pendingDecodedFrames: UInt64 = 0
     private var pendingWindowFrames: Int = 0
     private var pendingWindowBytes: Int64 = 0
+    private var pendingDecodeMsSum: Double = 0
+    private var pendingDecodeMsCount: Int = 0
     private var pendingLastDecodedAt: TimeInterval = 0
     private var pendingMaxFreezeMs: Int = 0
     private var lastStatsFlushAt: TimeInterval = 0
@@ -358,6 +281,8 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
     struct TelemetrySnapshot: Sendable {
         let fps: Double
         let bitrateKbps: Int
+        let decodeMs: Double
+        let queueDepth: Int
         let width: Int
         let height: Int
         let decodedFrames: UInt64
@@ -430,6 +355,8 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             self.pendingDecodedFrames = 0
             self.pendingWindowFrames = 0
             self.pendingWindowBytes = 0
+            self.pendingDecodeMsSum = 0
+            self.pendingDecodeMsCount = 0
             self.pendingLastDecodedAt = 0
             self.pendingMaxFreezeMs = 0
             self.lastStatsFlushAt = 0
@@ -445,9 +372,12 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             self.catchupFlushesTotal = 0
             self.windowFrames = 0
             self.windowBytes = 0
+            self.windowDecodeMsSum = 0
+            self.windowDecodeMsCount = 0
             self.windowStartAt = ProcessInfo.processInfo.systemUptime
             self.currentFPS = 0
             self.currentBitrateKbps = 0
+            self.currentDecodeMs = 0
             self.lastDecodedAt = 0
             self.lastFreezeMs = 0
             self.hasRenderedFirstFrame = false
@@ -495,18 +425,27 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
 
     func snapshotTelemetry() -> TelemetrySnapshot {
         let now = ProcessInfo.processInfo.systemUptime
+        pendingLock.lock()
+        let queueDepth = pendingPackets
+        pendingLock.unlock()
+
         statsLock.lock()
         let elapsed = now - windowStartAt
         if elapsed >= 1.0 {
             currentFPS = Double(windowFrames) / elapsed
             currentBitrateKbps = Int((Double(windowBytes) * 8.0 / 1000.0) / elapsed)
+            currentDecodeMs = windowDecodeMsCount > 0 ? (windowDecodeMsSum / Double(windowDecodeMsCount)) : 0
             windowFrames = 0
             windowBytes = 0
+            windowDecodeMsSum = 0
+            windowDecodeMsCount = 0
             windowStartAt = now
         }
         let snap = TelemetrySnapshot(
             fps: currentFPS,
             bitrateKbps: currentBitrateKbps,
+            decodeMs: currentDecodeMs,
+            queueDepth: queueDepth,
             width: videoWidth,
             height: videoHeight,
             decodedFrames: decodedFramesTotal,
@@ -624,12 +563,14 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
         let flushes = lagGuard.catchupFlushes
         let lagStatsDirty = (dropped != lastSyncedDropped || plis != lastSyncedPLIs || flushes != lastSyncedFlushes)
 
-        // Accumulate steady-state counters on decodeQueue without touching statsLock.
+        let decodeElapsedMs = max(0, (ProcessInfo.processInfo.systemUptime - now) * 1000.0)
         let prevDecoded = decodeQueueLastFrameAt
         decodeQueueLastFrameAt = now
         pendingDecodedFrames &+= 1
         pendingWindowFrames += 1
         pendingWindowBytes += Int64(payload.count)
+        pendingDecodeMsSum += decodeElapsedMs
+        pendingDecodeMsCount += 1
         pendingLastDecodedAt = now
         if prevDecoded > 0 && decodeQueueStreamingActive {
             let gapMs = Int((now - prevDecoded) * 1000.0)
@@ -668,6 +609,8 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             decodedFramesTotal &+= pendingDecodedFrames
             windowFrames += pendingWindowFrames
             windowBytes += pendingWindowBytes
+            windowDecodeMsSum += pendingDecodeMsSum
+            windowDecodeMsCount += pendingDecodeMsCount
             lastDecodedAt = pendingLastDecodedAt
             if pendingMaxFreezeMs > 0 {
                 lastFreezeMs = max(lastFreezeMs, pendingMaxFreezeMs)
@@ -682,6 +625,8 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
             pendingDecodedFrames = 0
             pendingWindowFrames = 0
             pendingWindowBytes = 0
+            pendingDecodeMsSum = 0
+            pendingDecodeMsCount = 0
             pendingMaxFreezeMs = 0
             lastStatsFlushAt = now
         }
@@ -1276,8 +1221,8 @@ final class SmoothDesktopSession: ObservableObject {
     // Public Published State (strictly discrete or 1 Hz throttled — NEVER mutated per frame!)
     @Published var state: DesktopSessionState = .idle
     @Published var isConnected: Bool = false
-    @Published var tier: DesktopSessionTier = .v2HEVC
-    @Published var codecLabel: String = "HEVC"
+    @Published var tier: DesktopSessionTier = SmoothDesktopSession.preferredInitialTier
+    @Published var codecLabel: String = SmoothDesktopSession.label(for: SmoothDesktopSession.preferredInitialTier)
     @Published var fps: Double = 0
     @Published var effectiveFPS: Double = 0
     @Published var liveBitrateKbps: Int = 0
@@ -1322,6 +1267,8 @@ final class SmoothDesktopSession: ObservableObject {
     let audioClient = DesktopAudioClient()
 
     private let decoderWorker: SmoothVideoDecoderWorker
+    private let networkPathMonitor = DesktopNetworkPathMonitor.shared
+    private let stillCoalescer = LatestStillJPEGCoalescer()
     private var config: PebbleDesktopConnectionConfig?
     private var activeCacheKey: String = ""
     private var generation: Int = 0
@@ -1354,6 +1301,7 @@ final class SmoothDesktopSession: ObservableObject {
     }
 
     init() {
+        DesktopStreamPrewarmer.prewarm()
         self.decoderWorker = SmoothVideoDecoderWorker(displayLayer: displayLayer)
         bindDecoderCallbacks()
         bindControlCallbacks()
@@ -1412,13 +1360,15 @@ final class SmoothDesktopSession: ObservableObject {
             }
         }
 
-        self.tier = .v2HEVC
-        self.codecLabel = "HEVC"
-        self.state = .connecting(tier: .v2HEVC)
+        DesktopStreamPrewarmer.prewarm()
+        let initialTier = Self.preferredInitialTier
+        self.tier = initialTier
+        self.codecLabel = Self.label(for: initialTier)
+        self.state = .connecting(tier: initialTier)
         self.isConnected = false
 
         openControlSocket(config: config)
-        openVideoTier(.v2HEVC, config: config, generation: gen)
+        openVideoTier(initialTier, config: config, generation: gen)
         startTelemetryLoop(generation: gen)
     }
 
@@ -1448,6 +1398,7 @@ final class SmoothDesktopSession: ObservableObject {
         smoothCancelWebSocketAsync(wsToCancel, delegate: delToRelease)
 
         controlClient.disconnect()
+        stillCoalescer.reset()
         if audioEnabled {
             audioClient.stop()
             audioEnabled = false
@@ -1475,8 +1426,14 @@ final class SmoothDesktopSession: ObservableObject {
     func setPreset(_ next: DesktopQualityPreset) {
         guard preset != next else { return }
         preset = next
-        sendVideoJSON(["type": "preset", "preset": next.rawValue])
-        sendVideoRawString(Self.keyframeRequestJSON)
+        let dims = resolvedMaxDimensions(for: next, config: config)
+        let profileJSON = DesktopQoSMessageEncoder.encodeProfileChange(
+            preset: next,
+            maxWidth: dims.width,
+            maxHeight: dims.height
+        )
+        sendVideoRawString(profileJSON)
+        sendVideoRawString(DesktopQoSMessageEncoder.encodeKeyframeRequest())
     }
 
     func setViewOnly(_ enabled: Bool) {
@@ -1505,11 +1462,11 @@ final class SmoothDesktopSession: ObservableObject {
     func switchDisplay(_ displayId: Int) {
         activeDisplayId = displayId
         controlClient.sendSwitchDisplay(displayId)
-        sendVideoRawString(Self.keyframeRequestJSON)
+        sendVideoRawString(DesktopQoSMessageEncoder.encodeKeyframeRequest())
     }
 
     func refreshStream() {
-        sendVideoRawString(Self.keyframeRequestJSON)
+        sendVideoRawString(DesktopQoSMessageEncoder.encodeKeyframeRequest())
     }
 
     func resetZoom() {
@@ -1654,29 +1611,40 @@ final class SmoothDesktopSession: ObservableObject {
         }
 
         decoderWorker.reset(removeImage: false)
-        var items = baseQueryItems(config: config)
-        items.append(URLQueryItem(name: "preset", value: preset.rawValue))
+        stillCoalescer.reset()
+
+        let codecName: String
         switch nextTier {
         case .v2HEVC:
-            items.append(URLQueryItem(name: "codec", value: "hevc"))
+            codecName = "hevc"
         case .v2H264:
-            items.append(URLQueryItem(name: "codec", value: "h264"))
+            codecName = "h264"
         case .v2JPEG:
-            items.append(URLQueryItem(name: "codec", value: "jpeg"))
+            codecName = "jpeg"
         case .degradedPolling:
-            break
+            codecName = "jpeg"
         }
 
-        guard let request = buildWebSocketRequest(
-            baseURL: config.hostURL,
+        let netState = networkPathMonitor.state
+        let dims = resolvedMaxDimensions(for: preset, config: config, networkState: netState)
+        guard var request = DesktopVideoStreamURLBuilder.buildURLRequest(
+            baseURL: config.hostURL.absoluteString,
             path: config.videoPath,
-            queryItems: items,
-            token: config.token
+            target: config.target ?? "",
+            token: config.token,
+            bearerToken: config.token,
+            codec: codecName,
+            preset: preset.rawValue,
+            maxWidth: dims.width,
+            maxHeight: dims.height,
+            isCellular: netState.isCellular,
+            viewOnly: config.viewOnly
         ) else {
             errorMessage = "Invalid desktop stream URL"
             state = .failed(message: "Invalid desktop stream URL")
             return
         }
+        request.timeoutInterval = netState.scaledTimeout(15.0)
 
         let ws = PebbleWebSocketSession.shared.webSocketTask(with: request)
         ws.maximumMessageSize = 16 * 1024 * 1024
@@ -1702,12 +1670,12 @@ final class SmoothDesktopSession: ObservableObject {
 
         // Detached receive loop: decodes binary video packets strictly off the main thread!
         let worker = decoderWorker
+        let coalescer = stillCoalescer
         let isJPEGTier = (nextTier == .v2JPEG)
         let capturedCacheKey = activeCacheKey
         videoReceiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws] in
             var lastRawCodecConfig: Data?
             var lastRawCodecType: DesktopV2Codec?
-            var lastJPEGPreviewStoreUptime: TimeInterval = 0
             while !Task.isCancelled {
                 do {
                     let message = try await ws.receive()
@@ -1729,16 +1697,12 @@ final class SmoothDesktopSession: ObservableObject {
                                 let hdr = packet.header
                                 let payload = packet.payload
                                 if hdr.codec == .jpeg || isJPEGTier {
-                                    if let img = pebbleDecodePlatformImageSync(from: payload) {
-                                        let bytes = Int64(payload.count)
+                                    let bytes = Int64(payload.count)
+                                    coalescer.submit(payload) { [weak self] img in
                                         if !capturedCacheKey.isEmpty {
-                                            let nowUptime = ProcessInfo.processInfo.systemUptime
-                                            if nowUptime - lastJPEGPreviewStoreUptime >= 2.0 {
-                                                lastJPEGPreviewStoreUptime = nowUptime
-                                                SmoothDesktopPreviewCache.shared.store(image: img, imageData: payload, forKey: capturedCacheKey)
-                                            }
+                                            SmoothDesktopPreviewCache.shared.store(image: img, imageData: payload, forKey: capturedCacheKey)
                                         }
-                                        await MainActor.run { [weak self] in
+                                        Task { @MainActor [weak self] in
                                             guard let self, self.generation == gen else { return }
                                             self.stillImage = img
                                             self.jpegWindowFrames += 1
@@ -1827,8 +1791,9 @@ final class SmoothDesktopSession: ObservableObject {
     /// Once streaming, a healthy HEVC/H.264 stream is NEVER downgraded on idle frame gaps.
     private func armFirstFrameTimeout(for activeTier: DesktopSessionTier, config: PebbleDesktopConnectionConfig, generation gen: Int) {
         firstFrameTimeoutTask?.cancel()
+        let timeoutSec = networkPathMonitor.state.scaledTimeout(5.0)
         firstFrameTimeoutTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(timeoutSec * 1_000_000_000))
             guard let self, !Task.isCancelled, self.generation == gen, !self.hasLiveVideoFrame else { return }
             if let fallback = Self.nextFallbackTier(after: activeTier) {
                 self.openVideoTier(fallback, config: config, generation: gen)
@@ -1855,12 +1820,15 @@ final class SmoothDesktopSession: ObservableObject {
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delayNs)
             guard let self, !Task.isCancelled, self.generation == gen else { return }
-            self.openVideoTier(self.tier == .degradedPolling ? .v2HEVC : self.tier, config: config, generation: gen)
+            self.openVideoTier(self.tier == .degradedPolling ? Self.preferredInitialTier : self.tier, config: config, generation: gen)
         }
     }
 
     private func startDegradedPolling(config: PebbleDesktopConnectionConfig, generation gen: Int) {
         pollingTask?.cancel()
+        stillCoalescer.reset()
+        let coalescer = stillCoalescer
+        let capturedCacheKey = activeCacheKey
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.generation == gen else { break }
@@ -1870,19 +1838,27 @@ final class SmoothDesktopSession: ObservableObject {
                     if let token = config.token, !token.isEmpty {
                         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                     }
-                    if let (data, resp) = try? await URLSession.shared.data(for: req),
+                    if let (data, resp) = try? await PebbleWebSocketSession.probe.data(for: req),
                        let http = resp as? HTTPURLResponse,
                        (200...299).contains(http.statusCode),
-                       let img = pebbleDecodePlatformImageSync(from: data) {
-                        SmoothDesktopPreviewCache.shared.store(image: img, imageData: data, forKey: self.activeCacheKey)
-                        self.stillImage = img
-                        self.jpegWindowFrames += 1
-                        self.jpegWindowBytes += Int64(data.count)
-                        if !self.isConnected {
-                            self.isConnected = true
-                            self.hasLiveVideoFrame = true
-                            self.state = .streaming(tier: self.tier)
-                            self.errorMessage = nil
+                       !data.isEmpty {
+                        let bytes = Int64(data.count)
+                        coalescer.submit(data) { [weak self] img in
+                            if !capturedCacheKey.isEmpty {
+                                SmoothDesktopPreviewCache.shared.store(image: img, imageData: data, forKey: capturedCacheKey)
+                            }
+                            Task { @MainActor [weak self] in
+                                guard let self, self.generation == gen else { return }
+                                self.stillImage = img
+                                self.jpegWindowFrames += 1
+                                self.jpegWindowBytes += bytes
+                                if !self.isConnected {
+                                    self.isConnected = true
+                                    self.hasLiveVideoFrame = true
+                                    self.state = .streaming(tier: self.tier)
+                                    self.errorMessage = nil
+                                }
+                            }
                         }
                     }
                 }
@@ -1909,6 +1885,17 @@ final class SmoothDesktopSession: ObservableObject {
                     if abs(self.fps - nextFPS) >= 0.2 { self.fps = nextFPS }
                     if abs(self.effectiveFPS - nextFPS) >= 0.2 { self.effectiveFPS = nextFPS }
                     if self.liveBitrateKbps != nextKbps { self.liveBitrateKbps = nextKbps }
+
+                    if self.tier == .v2JPEG, self.isConnected, self.videoTask != nil {
+                        let qosJSON = DesktopQoSMessageEncoder.encodeQoSFeedback(
+                            rttMs: self.rttMs ?? 0,
+                            decodeMs: 0,
+                            decodedFps: Int(nextFPS.rounded()),
+                            droppedFrames: self.frameDropCount,
+                            queueDepth: 0
+                        )
+                        self.sendVideoRawString(qosJSON)
+                    }
                 } else {
                     let snap = self.decoderWorker.snapshotTelemetry()
                     if abs(self.fps - snap.fps) >= 0.2 { self.fps = snap.fps }
@@ -1920,6 +1907,17 @@ final class SmoothDesktopSession: ObservableObject {
                         self.lastFreezeMs = snap.lastFreezeMs
                     } else if snap.lastFreezeMs == 0 && self.lastFreezeMs != 0 {
                         self.lastFreezeMs = 0
+                    }
+
+                    if self.isConnected, self.videoTask != nil {
+                        let qosJSON = DesktopQoSMessageEncoder.encodeQoSFeedback(
+                            rttMs: self.rttMs ?? 0,
+                            decodeMs: snap.decodeMs,
+                            decodedFps: Int(snap.fps.rounded()),
+                            droppedFrames: snap.droppedFrames,
+                            queueDepth: snap.queueDepth
+                        )
+                        self.sendVideoRawString(qosJSON)
                     }
                 }
             }
@@ -1967,7 +1965,7 @@ final class SmoothDesktopSession: ObservableObject {
 
         decoderWorker.onRequestKeyframe = { [weak self] in
             Task { @MainActor [weak self] in
-                self?.sendVideoRawString(Self.keyframeRequestJSON)
+                self?.sendVideoRawString(DesktopQoSMessageEncoder.encodeKeyframeRequest())
             }
         }
 
@@ -2039,7 +2037,7 @@ final class SmoothDesktopSession: ObservableObject {
             if let token, !token.isEmpty {
                 req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             }
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
+            if let (data, resp) = try? await PebbleWebSocketSession.probe.data(for: req),
                let http = resp as? HTTPURLResponse,
                (200...299).contains(http.statusCode),
                !data.isEmpty {
@@ -2050,17 +2048,31 @@ final class SmoothDesktopSession: ObservableObject {
 
     // MARK: - Helpers
 
-    private static let keyframeRequestJSON = "{\"type\":\"keyframe\"}"
+    private static var preferredInitialTier: DesktopSessionTier {
+        platformSupportsHardwareHEVC() ? .v2HEVC : .v2H264
+    }
+
+    private func resolvedMaxDimensions(
+        for preset: DesktopQualityPreset,
+        config: PebbleDesktopConnectionConfig?,
+        networkState: DesktopNetworkPathState? = nil
+    ) -> (width: Int, height: Int) {
+        let netState = networkState ?? networkPathMonitor.state
+        let defaultW = preset == .crisp ? 3840 : 2560
+        let defaultH = preset == .crisp ? 2160 : 1600
+        let baseW = (preset == .crisp) ? max(config?.maxWidth ?? defaultW, defaultW) : (config?.maxWidth ?? defaultW)
+        let baseH = (preset == .crisp) ? max(config?.maxHeight ?? defaultH, defaultH) : (config?.maxHeight ?? defaultH)
+        if netState.isCellular {
+            return (
+                width: min(baseW, DesktopNetworkPathState.cellularMaxWidth),
+                height: min(baseH, DesktopNetworkPathState.cellularMaxHeight)
+            )
+        }
+        return (width: baseW, height: baseH)
+    }
 
     private func sendVideoRawString(_ text: String) {
         videoTask?.send(.string(text)) { _ in }
-    }
-
-    private func sendVideoJSON(_ obj: [String: Any]) {
-        guard let ws = videoTask,
-              let data = try? JSONSerialization.data(withJSONObject: obj),
-              let text = String(data: data, encoding: .utf8) else { return }
-        ws.send(.string(text)) { _ in }
     }
 
     private func baseQueryItems(config: PebbleDesktopConnectionConfig) -> [URLQueryItem] {
