@@ -4,6 +4,7 @@ import { apiJson, buildWsUrl, getSessionToken, isMacOSPlatform } from '../lib/ap
 import { diagLogger } from '../lib/diagnosticsLogger';
 import {
   CODEC_JPEG,
+  classifyDesktopV2SocketClose,
   createV2FrameHeader,
   DesktopVideoWorkerClient,
   encodeDisplaySwitchControl,
@@ -13,6 +14,7 @@ import {
   MSG_CODEC_CONFIG,
   MSG_STILL_JPEG,
   MSG_VIDEO_FRAME,
+  parseDesktopV2ServerTextError,
   parseV2FrameInto,
   parseVideoTextMessageFast,
   probeBestWebCodec,
@@ -799,6 +801,25 @@ export function DesktopView({
         }
       };
 
+      let fatalStreamError = false;
+      let lastFatalErrorMsg = '';
+      const failStreamFast = (message: string) => {
+        fatalStreamError = true;
+        lastFatalErrorMsg = message;
+        stopHttpFallback();
+        if (qosTimerRef.current !== null) {
+          window.clearInterval(qosTimerRef.current);
+          qosTimerRef.current = null;
+        }
+        setStatus('error');
+        setErrorText(message);
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      };
+
       ws.onmessage = (ev) => {
         if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
         const data = ev.data;
@@ -807,6 +828,16 @@ export function DesktopView({
           return;
         }
         if (typeof data === 'string') {
+          const parsedErr = parseDesktopV2ServerTextError(data);
+          if (parsedErr) {
+            if (parsedErr.isFatal) {
+              failStreamFast(parsedErr.message);
+            } else if (!hasFrameRef.current) {
+              setStatus('error');
+              setErrorText(parsedErr.message);
+            }
+            return;
+          }
           if (!isRelevantVideoTextMessage(data)) return;
           const fastMsg = parseVideoTextMessageFast(data);
           if (fastMsg) {
@@ -849,7 +880,7 @@ export function DesktopView({
       };
 
       ws.onerror = () => {
-        if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
+        if (cancelled || disconnectedRef.current || wsRef.current !== ws || fatalStreamError) return;
         if (chosenCodec !== 'jpeg' && !hasFrameRef.current) {
           downgradeToJpeg('WebSocket hardware stream error');
         } else {
@@ -857,9 +888,15 @@ export function DesktopView({
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
         wsRef.current = null;
+        if (fatalStreamError) return;
+        const classifiedClose = classifyDesktopV2SocketClose(ev.code, ev.reason, lastFatalErrorMsg);
+        if (classifiedClose) {
+          failStreamFast(classifiedClose.message);
+          return;
+        }
         startHttpFallback();
       };
     };

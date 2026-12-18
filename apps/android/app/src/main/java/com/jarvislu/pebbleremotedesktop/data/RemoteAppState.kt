@@ -461,14 +461,8 @@ class RemoteAppState(
         authErrorMessage = null
     }
 
-    private fun isHttp401ErrorMessage(message: String?): Boolean {
-        val m = message?.lowercase() ?: return false
-        return m.contains("http 401") ||
-            m.contains("status 401") ||
-            m.contains("code=401") ||
-            m.contains("(401)") ||
-            (m.contains("unauthorized") && m.contains("401"))
-    }
+    private fun isHttp401ErrorMessage(message: String?): Boolean =
+        DesktopV2WireCore.isHttp401ErrorMessage(message)
 
     private fun handleApiError(e: Throwable): Boolean {
         val is401 = (e is RemoteApiException && e.statusCode == 401) ||
@@ -891,6 +885,7 @@ class RemoteAppState(
         }
         streamStatus = StreamStatus.Connecting
         streamError = null
+        activeCodec = ""
         hasRenderedFrame = false
         rttMs = -1
         streamConnectStartedMs = System.currentTimeMillis()

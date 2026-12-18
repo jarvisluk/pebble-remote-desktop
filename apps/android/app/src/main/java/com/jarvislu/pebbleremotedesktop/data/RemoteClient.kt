@@ -1398,17 +1398,11 @@ internal fun dispatchV2ConnectStageMessage(
     obj: JsonObject,
     callbacks: V2StreamCallbacks,
 ): Boolean {
-    val stage = obj["stage"]?.jsonPrimitive?.content?.lowercase(Locale.ROOT).orEmpty()
-    if (stage != "fatal_error") return false
-    val code = (obj["errorCode"]?.jsonPrimitive?.content
-        ?: obj["code"]?.jsonPrimitive?.content).orEmpty().lowercase(Locale.ROOT)
-    val err = (obj["error"]?.jsonPrimitive?.content
-        ?: obj["message"]?.jsonPrimitive?.content
-        ?: obj["detail"]?.jsonPrimitive?.content).orEmpty()
-    if (code == DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED || code == "permission_denied") {
-        callbacks.onPermissionDenied(err.ifBlank { "Screen Recording permission required on host." })
+    val parsed = DesktopV2WireCore.parseConnectStageFatalFast(obj.toString()) ?: return false
+    if (parsed.isPermissionDenied) {
+        callbacks.onPermissionDenied(parsed.message)
     } else {
-        callbacks.onError(err.ifBlank { code.ifBlank { "Remote desktop stream failed with a fatal error." } })
+        callbacks.onError(parsed.message)
     }
     return true
 }
@@ -1418,28 +1412,13 @@ internal fun dispatchV2VideoSocketClosed(
     reason: String,
     callbacks: V2StreamCallbacks,
 ) {
-    val trimmed = reason.trim()
-    val lower = trimmed.lowercase(Locale.ROOT)
-    if (lower.contains(DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED) || lower.contains("permission_denied")) {
-        callbacks.onPermissionDenied(
-            if (trimmed.isNotBlank() && lower != DesktopV2Wire.ERR_SCREEN_RECORDING_DENIED && lower != "permission_denied") {
-                trimmed
-            } else {
-                "Screen Recording permission required on host."
-            },
-        )
-        return
-    }
-    val isFatalReason = lower.contains(DesktopV2WireCore.ERR_UNSUPPORTED_SLOT) ||
-        lower.contains("unauthorized") ||
-        lower.contains("forbidden") ||
-        lower.contains("fatal_error") ||
-        lower.contains("target_offline") ||
-        lower.contains("too_many_viewers") ||
-        lower.contains("peer_view_disabled") ||
-        lower.contains("self_control_blocked")
-    if (code == 1008 || isFatalReason) {
-        callbacks.onError(trimmed.ifBlank { "Connection rejected by remote host ($code)" })
+    val classified = DesktopV2WireCore.classifySocketClose(code, reason)
+    if (classified != null) {
+        if (classified.isPermissionDenied) {
+            callbacks.onPermissionDenied(classified.message)
+        } else {
+            callbacks.onError(classified.message)
+        }
         return
     }
     callbacks.onClosed()
