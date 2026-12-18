@@ -25,6 +25,8 @@ func TestR11LoopbackAndRemoteIPParity(t *testing.T) {
 		{"[::1]:18790", true},
 		{"[::1]", true},
 		{"::1", true},
+		{"[::ffff:127.0.0.1]:54321", true},
+		{"::ffff:127.0.0.1", true},
 		{"127.0.0.2:18790", true},
 		{"127.0.0.1:99999", false},
 		{"127.0.0.1:abc", false},
