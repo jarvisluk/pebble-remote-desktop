@@ -2050,6 +2050,85 @@ func (c *PebbleDaemonClient) ProxyDesktopRequest(w http.ResponseWriter, r *http.
 	return nil
 }
 
+var desktopInputOKLiteral = []byte(`{"ok":true}`)
+
+// ProxyDesktopInput forwards POST /api/desktop/input directly to the linked Pebble
+// host-daemon without httputil.ReverseProxy overhead. It reuses c.parsedBaseURL,
+// populates req.GetBody for automatic 401 token-refresh retries, and avoids extra
+// heap allocations on standard 200 OK {"ok":true} responses.
+// Returns (statusCode, responseBody, contentType, err). When statusCode == 200 and
+// responseBody == nil, the upstream returned the standard {"ok":true} payload.
+func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery string, bodyBytes []byte) (int, []byte, string, error) {
+	if c == nil || c.baseURL == "" {
+		return 0, nil, "", ErrPebbleDaemonUnreachable
+	}
+	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+		req, reqErr := c.newDaemonRequest(ctx, http.MethodPost, "/api/desktop/input", rawQuery, bodyBytes)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header["Content-Type"] = jsonContentTypeHeader
+		req.Header["Accept"] = jsonAcceptHeader
+		if len(c.hopHeaderSlice) > 0 {
+			req.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
+		} else {
+			req.Header.Set(DesktopProxyHopHeader, "1")
+		}
+		if len(c.originHeaderSlice) > 0 {
+			req.Header["Origin"] = c.originHeaderSlice
+		} else {
+			req.Header.Set("Origin", c.baseURL)
+		}
+		if len(auth.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = auth.authHeaderSlice
+		}
+		return req, nil
+	})
+	if err != nil {
+		return 0, nil, "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return http.StatusUnauthorized, nil, "", ErrPebbleDaemonUnauthorized
+	}
+
+	if resp.StatusCode == http.StatusOK {
+		var stack [256]byte
+		n, readErr := io.ReadFull(io.LimitReader(resp.Body, int64(len(stack))), stack[:])
+		if readErr == nil {
+			// Body >= 256 bytes; drain remainder into pooled buffer.
+			buf := acquireJSONReadBuf()
+			defer releaseJSONReadBuf(buf)
+			_, _ = buf.Write(stack[:n])
+			_, _ = buf.ReadFrom(io.LimitReader(resp.Body, 64*1024))
+			out := make([]byte, buf.Len())
+			copy(out, buf.Bytes())
+			return resp.StatusCode, out, resp.Header.Get("Content-Type"), nil
+		}
+		if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+			trimmed := bytes.TrimSpace(stack[:n])
+			if len(trimmed) == 0 || bytes.Equal(trimmed, desktopInputOKLiteral) {
+				return http.StatusOK, nil, "", nil
+			}
+			out := make([]byte, n)
+			copy(out, stack[:n])
+			return resp.StatusCode, out, resp.Header.Get("Content-Type"), nil
+		}
+		return 0, nil, "", fmt.Errorf("bridge: read desktop input response: %w", readErr)
+	}
+
+	buf := acquireJSONReadBuf()
+	defer releaseJSONReadBuf(buf)
+	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, 64*1024)); err != nil {
+		return 0, nil, "", fmt.Errorf("bridge: read desktop input response: %w", err)
+	}
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return resp.StatusCode, out, resp.Header.Get("Content-Type"), nil
+}
+
 type revealVaultItemTOTPResponse struct {
 	Secret struct {
 		TOTPSecret string `json:"totpSecret"`
@@ -2425,6 +2504,11 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 			req.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
 		} else {
 			req.Header.Set(DesktopProxyHopHeader, "1")
+		}
+		if len(c.originHeaderSlice) > 0 {
+			req.Header["Origin"] = c.originHeaderSlice
+		} else {
+			req.Header.Set("Origin", c.baseURL)
 		}
 		if len(auth.authHeaderSlice) > 0 {
 			req.Header["Authorization"] = auth.authHeaderSlice

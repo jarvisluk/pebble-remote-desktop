@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1532,5 +1534,177 @@ func BenchmarkHandleDesktopFrameMeshProxy(b *testing.B) {
 		if rec.Code != http.StatusOK {
 			b.Fatalf("status = %d", rec.Code)
 		}
+	}
+}
+
+func BenchmarkHandleDesktopInputFallbackProxy(b *testing.B) {
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mockDaemon.Close()
+
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+		Desktop:  &desktop.Engine{},
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL: mockDaemon.URL,
+			Token:   "bench-tok",
+		}),
+	})
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "granted"},
+				{ID: "accessibility", Status: "denied"},
+			},
+		}, nil
+	}
+	h := hostTestHandler(srv)
+	payload := []byte(`{"kind":"mouse_move","x":0.42,"y":0.58}`)
+
+	warmReq := httptest.NewRequest(http.MethodPost, "/api/desktop/input", bytes.NewReader(payload))
+	warmReq.RemoteAddr = "127.0.0.1:12345"
+	warmReq.Header.Set("Content-Type", "application/json")
+	warmRec := httptest.NewRecorder()
+	h.ServeHTTP(warmRec, warmReq)
+	if warmRec.Code != http.StatusOK {
+		b.Fatalf("warm status = %d body=%s", warmRec.Code, warmRec.Body.String())
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/desktop/input", bytes.NewReader(payload))
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			b.Fatalf("status = %d", rec.Code)
+		}
+	}
+}
+
+func TestHandleDesktopPermissionsNonDarwinSkipsPebbleFallback(t *testing.T) {
+	var pebbleCalls atomic.Int32
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pebbleCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"platform":"linux","items":[]}`))
+	}))
+	defer mockDaemon.Close()
+
+	for _, plat := range []string{"linux", "windows"} {
+		t.Run(plat, func(t *testing.T) {
+			pebbleCalls.Store(0)
+			srv := New(Config{
+				Version:  "0.1.0",
+				NodeID:   "host-" + plat,
+				Hostname: plat + ".local",
+				Desktop:  &desktop.Engine{},
+				PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+					BaseURL: mockDaemon.URL,
+					Token:   "tok",
+				}),
+			})
+			srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+				return &desktop.PermissionsResponse{
+					Platform: plat,
+					Items: []desktop.PermissionItem{
+						{ID: "screen_recording", Status: "unsupported"},
+						{ID: "accessibility", Status: "unsupported"},
+					},
+				}, nil
+			}
+			h := hostTestHandler(srv)
+			req := httptest.NewRequest(http.MethodGet, "/api/desktop/permissions?target=local", nil)
+			req.RemoteAddr = "127.0.0.1:12345"
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			if got := pebbleCalls.Load(); got != 0 {
+				t.Fatalf("expected 0 Pebble daemon calls on %s, got %d", plat, got)
+			}
+		})
+	}
+}
+
+func TestHandleDesktopInputFallbackProxyFastAndAuthRetry(t *testing.T) {
+	homeDir := t.TempDir()
+	pebbleDir := filepath.Join(homeDir, ".pebble")
+	if err := os.MkdirAll(pebbleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PEBBLE_API_TOKEN", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(homeDir, "xdg"))
+	cfgPath := filepath.Join(pebbleDir, "agent-vault.token")
+	if err := os.WriteFile(cfgPath, []byte("stale-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	var lastBody atomic.Value
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		lastBody.Store(string(body))
+		if r.Header.Get(bridge.DesktopProxyHopHeader) != "1" {
+			t.Errorf("missing %s header", bridge.DesktopProxyHopHeader)
+		}
+		if calls.Add(1) == 1 {
+			_ = os.WriteFile(cfgPath, []byte("fresh-token-2\n"), 0o600)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer fresh-token-2" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mockDaemon.Close()
+
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+		Desktop:  &desktop.Engine{},
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL: mockDaemon.URL,
+			HomeDir: homeDir,
+		}),
+	})
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "granted"},
+				{ID: "accessibility", Status: "denied"},
+			},
+		}, nil
+	}
+	h := hostTestHandler(srv)
+	payload := `{"kind":"click","x":0.25,"y":0.75}`
+	req := httptest.NewRequest(http.MethodPost, "/api/desktop/input", strings.NewReader(payload))
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 upstream attempts (401 retry), got %d", calls.Load())
+	}
+	if got, _ := lastBody.Load().(string); got != payload {
+		t.Fatalf("retried body = %q, want %q", got, payload)
 	}
 }

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -482,8 +481,8 @@ func readSmallRequestBody(body io.ReadCloser, maxBytes int64, stackBuf []byte) (
 	return combined, nil
 }
 
-func (s *Server) proxyDesktopInput(w http.ResponseWriter, r *http.Request, normTarget string, start time.Time) {
-	err := s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/input")
+func (s *Server) proxyDesktopInputFast(w http.ResponseWriter, r *http.Request, normTarget string, bodyBytes []byte, start time.Time) {
+	status, respBody, contentType, err := s.pebbleClient.ProxyDesktopInput(r.Context(), r.URL.RawQuery, bodyBytes)
 	if dur := time.Since(start); dur >= slowDesktopInputThreshold {
 		fields := map[string]string{
 			"target":    normTarget,
@@ -496,6 +495,25 @@ func (s *Server) proxyDesktopInput(w http.ResponseWriter, r *http.Request, normT
 			fields["err"] = err.Error()
 		}
 		s.logDiag("warn", "desktop", fmt.Sprintf("desktop_input_rtt slow proxied input (%dms)", dur.Milliseconds()), fields)
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return
+		}
+		writeError(w, pebbleDaemonErrorStatus(err), err.Error())
+		return
+	}
+	if status == http.StatusOK && respBody == nil {
+		writePreEncodedJSON(w, http.StatusOK, desktopOKJSON)
+		return
+	}
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.WriteHeader(status)
+	if len(respBody) > 0 {
+		_, _ = w.Write(respBody)
 	}
 }
 
@@ -841,14 +859,21 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
 	start := time.Now()
 
-	// Fast path: when target is already specified in query params (or local desktop engine is absent)
-	// and we should proxy to Pebble daemon, forward r.Body directly without wasting JSON unmarshaling.
-	if (target != "" || (s.desktop == nil && s.sendInputFn == nil)) && s.shouldProxyDesktopToPebble(r, target, true) {
+	// Fast path: when target is already specified in query params or no test sendInputFn override
+	// is installed and we should proxy to Pebble daemon (e.g. local macOS TCC denied), read the
+	// small body into a stack buffer and forward directly without JSON unmarshaling or ReverseProxy.
+	if (target != "" || s.sendInputFn == nil) && s.shouldProxyDesktopToPebble(r, target, true) {
 		normTarget := target
 		if normTarget == "" {
 			normTarget = "local"
 		}
-		s.proxyDesktopInput(w, r, normTarget, start)
+		var stackBuf [512]byte
+		bodyBytes, err := readSmallRequestBody(r.Body, 2<<20, stackBuf[:])
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "failed to read request body")
+			return
+		}
+		s.proxyDesktopInputFast(w, r, normTarget, bodyBytes, start)
 		return
 	}
 
@@ -887,11 +912,7 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.shouldProxyDesktopToPebble(r, target, true) {
-		if len(bodyBytes) > 0 {
-			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-			r.ContentLength = int64(len(bodyBytes))
-		}
-		s.proxyDesktopInput(w, r, normTarget, start)
+		s.proxyDesktopInputFast(w, r, normTarget, bodyBytes, start)
 		return
 	}
 	if isRemoteDesktopTarget(target) {
@@ -1129,6 +1150,18 @@ func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID
 		return s.pebbleClient.FetchDesktopFrameJPEG(ctx, target, maxWidth, quality)
 	}
 
+	// Fast fallback: when local macOS Screen Recording TCC is already known denied,
+	// skip the doomed local capture attempt and query the linked Pebble host-daemon first.
+	triedPebbleFirst := false
+	if s.pebbleClient != nil && !hasHop && windowID == "" && s.frameFn == nil && s.desktop != nil {
+		if snap, pErr := s.inspectLocalPermissionsCached(ctx); pErr == nil && snap != nil && snap.summary.Required && !snap.summary.ScreenRecording {
+			triedPebbleFirst = true
+			if imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(ctx, "local", maxWidth, quality); proxyErr == nil && len(imgBytes) > 0 {
+				return imgBytes, nil
+			}
+		}
+	}
+
 	var localErr error
 	if s.hasDesktopBackend() {
 		jpegBase64, err := s.captureFrameBase64(ctx, windowID, maxWidth, quality)
@@ -1148,7 +1181,7 @@ func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID
 	// Automatic fallback to linked local Pebble host-daemon when local capture fails
 	// (e.g., unsigned CLI binary lacks macOS Screen Recording TCC grant) or is unavailable.
 	// Skip fallback if X-Pebble-Desktop-Hop is already present to prevent proxy loops.
-	if s.pebbleClient != nil && !hasHop {
+	if s.pebbleClient != nil && !hasHop && !triedPebbleFirst {
 		if imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(ctx, "local", maxWidth, quality); proxyErr == nil && len(imgBytes) > 0 {
 			return imgBytes, nil
 		}
@@ -1551,7 +1584,8 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 	}
 	localGranted := corePermissionsGrantedCount(localResp)
 
-	if s.pebbleClient != nil && (localResp == nil || localGranted < 2) {
+	localNeedsFallback := localResp == nil || (snap != nil && snap.summary.Required && localGranted < 2)
+	if s.pebbleClient != nil && localNeedsFallback {
 		if raw, ok := s.loadProxyPermsJSON("local"); ok {
 			writePreEncodedJSON(w, http.StatusOK, raw)
 			return
