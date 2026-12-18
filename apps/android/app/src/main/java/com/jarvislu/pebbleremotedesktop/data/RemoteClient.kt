@@ -822,6 +822,11 @@ class RemoteClient(
             val vWs = httpClient.newWebSocket(
                 videoReq,
                 object : WebSocketListener() {
+                    private var lastCodecConfigPayload: ByteString? = null
+                    private var lastCodecConfigCodec: Int = -1
+                    private var lastCodecConfigW: Int = -1
+                    private var lastCodecConfigH: Int = -1
+
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         if (connectionGen.get() != gen) {
                             runCatching { webSocket.close(1000, "stale") }
@@ -837,11 +842,26 @@ class RemoteClient(
                         val header = DesktopV2Wire.parseHeader(bytes) ?: return
                         when (header.msgType) {
                             DesktopV2Wire.MSG_CODEC_CONFIG -> {
+                                val payloadLen = header.payloadLen.toInt()
+                                if (header.codec == lastCodecConfigCodec &&
+                                    header.width == lastCodecConfigW &&
+                                    header.height == lastCodecConfigH &&
+                                    DesktopV2Wire.matchesRawCodecConfig(bytes, payloadLen, lastCodecConfigPayload)
+                                ) {
+                                    return
+                                }
                                 val cfg = DesktopV2Wire.parseCodecConfig(
                                     bytes,
                                     offset = DesktopV2Wire.HEADER_SIZE,
-                                    length = header.payloadLen.toInt(),
+                                    length = payloadLen,
                                 ) ?: return
+                                lastCodecConfigCodec = header.codec
+                                lastCodecConfigW = header.width
+                                lastCodecConfigH = header.height
+                                lastCodecConfigPayload = bytes.substring(
+                                    DesktopV2Wire.HEADER_SIZE,
+                                    DesktopV2Wire.HEADER_SIZE + payloadLen,
+                                )
                                 callbacks.onCodecConfig(header, cfg)
                             }
 

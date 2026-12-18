@@ -1141,7 +1141,34 @@ type errorResponse struct {
 	Error string `json:"error"`
 }
 
+var errorBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 256)
+		return &b
+	},
+}
+
+func isSimpleJSONString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
 func writeError(w http.ResponseWriter, status int, msg string) {
+	if len(msg) <= 220 && isSimpleJSONString(msg) {
+		bp := errorBufPool.Get().(*[]byte)
+		b := append((*bp)[:0], `{"error":"`...)
+		b = append(b, msg...)
+		b = append(b, "\"}\n"...)
+		writePreEncodedJSON(w, status, b)
+		*bp = b[:0]
+		errorBufPool.Put(bp)
+		return
+	}
 	writeJSON(w, status, errorResponse{Error: msg})
 }
 

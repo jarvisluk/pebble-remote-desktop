@@ -219,6 +219,49 @@ export function encodeKeyControl(
   return `{"id":${id},"type":"${type}","key":${escapeJsonStringFast(key)},"code":${escapeJsonStringFast(code)},"shift":${shift},"ctrl":${ctrl},"alt":${alt},"meta":${meta}}`;
 }
 
+function parseJsonUintFieldFast(raw: string, needle: string): number | undefined {
+  const idx = raw.indexOf(needle);
+  if (idx < 0) return undefined;
+  let pos = idx + needle.length;
+  const len = raw.length;
+  while (pos < len) {
+    const c = raw.charCodeAt(pos);
+    if (c === 32 || c === 9 || c === 10 || c === 13) {
+      pos++;
+      continue;
+    }
+    break;
+  }
+  if (pos >= len) return undefined;
+  const first = raw.charCodeAt(pos);
+  if (first < 48 || first > 57) return undefined;
+  let val = first - 48;
+  pos++;
+  while (pos < len) {
+    const c = raw.charCodeAt(pos);
+    if (c < 48 || c > 57) break;
+    val = val * 10 + (c - 48);
+    pos++;
+  }
+  return val;
+}
+
+/**
+ * Zero-allocation fast-path parser for high-frequency control WS "input_ack" frames.
+ * Returns the numeric ackId/id (or -1 if input_ack has no numeric id) when the payload
+ * is a pure input_ack, or undefined when callers should fall back to JSON.parse.
+ */
+export function parseInputAckIdFast(raw: string): number | undefined {
+  if (!raw.includes('"input_ack"') || raw.includes('"clipboard_data"')) {
+    return undefined;
+  }
+  const ackId = parseJsonUintFieldFast(raw, '"ackId":');
+  if (ackId !== undefined) return ackId;
+  const id = parseJsonUintFieldFast(raw, '"id":');
+  if (id !== undefined) return id;
+  return -1;
+}
+
 export function parseV2CodecConfigView(payload: Uint8Array): V2CodecConfig | null {
   if (payload.byteLength < 4) return null;
   let off = 0;

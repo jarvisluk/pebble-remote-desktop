@@ -127,10 +127,15 @@ func readWSMessagePooledForKind(ctx context.Context, conn *websocket.Conn, kind 
 
 // isWebSocketUpgrade reports whether r is an HTTP WebSocket upgrade request.
 func isWebSocketUpgrade(r *http.Request) bool {
-	if r == nil {
+	if r == nil || len(r.Header) == 0 {
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+	upgVals := r.Header["Upgrade"]
+	if len(upgVals) == 0 {
+		return false
+	}
+	upg := trimASCIIWhitespaceBridge(upgVals[0])
+	if upg != "websocket" && !strings.EqualFold(upg, "websocket") {
 		return false
 	}
 	for _, v := range r.Header["Connection"] {
@@ -143,7 +148,8 @@ func isWebSocketUpgrade(r *http.Request) bool {
 				part = v
 				v = ""
 			}
-			if strings.EqualFold(strings.TrimSpace(part), "upgrade") {
+			part = trimASCIIWhitespaceBridge(part)
+			if part == "Upgrade" || part == "upgrade" || strings.EqualFold(part, "upgrade") {
 				return true
 			}
 		}
@@ -160,11 +166,10 @@ const (
 )
 
 func classifyWSProxyKind(upstreamPath string) wsProxyStreamKind {
-	p := strings.ToLower(upstreamPath)
 	switch {
-	case strings.Contains(p, "control"):
+	case asciiContainsFoldBridge(upstreamPath, "control"):
 		return wsProxyKindControl
-	case strings.Contains(p, "audio"):
+	case asciiContainsFoldBridge(upstreamPath, "audio"):
 		return wsProxyKindAudio
 	default:
 		return wsProxyKindVideo
@@ -544,6 +549,12 @@ func (q *wsProxyQueue) Stats() WSProxyStats {
 func (c *PebbleDaemonClient) buildUpstreamWSURL(upstreamPath, rawQuery string) (string, error) {
 	if c.parsedBaseURL == nil {
 		return "", fmt.Errorf("%w: invalid pebble daemon base URL %q", ErrPebbleDaemonUnreachable, c.baseURL)
+	}
+	if c.wsBaseURL != "" && (upstreamPath == "" || upstreamPath[0] == '/') {
+		if rawQuery == "" {
+			return c.wsBaseURL + upstreamPath, nil
+		}
+		return c.wsBaseURL + upstreamPath + "?" + rawQuery, nil
 	}
 	u := *c.parsedBaseURL
 	switch strings.ToLower(u.Scheme) {

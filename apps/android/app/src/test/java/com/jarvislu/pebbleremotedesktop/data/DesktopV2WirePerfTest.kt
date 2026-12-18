@@ -209,5 +209,13 @@ class DesktopV2WirePerfTest {
         assertNotNull(csd)
         assertEquals((4 + vps.size) + (4 + sps.size) + (4 + pps.size), csd!!.first.size)
         assertEquals(null, csd.second)
+
+        // R11: matchesRawCodecConfig skips parseCodecConfig + CSD rebuild on identical periodic configs
+        val lastPayload = byteString.substring(DesktopV2Wire.HEADER_SIZE, DesktopV2Wire.HEADER_SIZE + payload.size)
+        assertEquals(true, DesktopV2Wire.matchesRawCodecConfig(byteString, payload.size, lastPayload))
+        assertEquals(false, DesktopV2Wire.matchesRawCodecConfig(byteString, payload.size, null))
+        val mutated = payload.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
+        val mutatedFrame = DesktopV2Wire.encodeFrame(header, mutated).toByteString()
+        assertEquals(false, DesktopV2Wire.matchesRawCodecConfig(mutatedFrame, payload.size, lastPayload))
     }
 }

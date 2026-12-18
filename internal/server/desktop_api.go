@@ -113,15 +113,17 @@ func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
 	return displays
 }
 
+var (
+	peerViewDisabledJSON    = []byte("{\"code\":\"peer_view_disabled\",\"error\":\"peer viewing is disabled by host policy\"}\n")
+	peerControlDisabledJSON = []byte("{\"code\":\"peer_control_disabled\",\"error\":\"peer control is disabled by host policy\"}\n")
+)
+
 func (s *Server) requirePeerViewPolicy(w http.ResponseWriter, r *http.Request) bool {
 	if isHostRequest(r) {
 		return true
 	}
 	if !s.settings.Get().AllowPeerView {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer viewing is disabled by host policy",
-			"code":  "peer_view_disabled",
-		})
+		writePreEncodedJSON(w, http.StatusForbidden, peerViewDisabledJSON)
 		return false
 	}
 	return true
@@ -132,13 +134,14 @@ func (s *Server) requirePeerControlPolicy(w http.ResponseWriter, r *http.Request
 		return true
 	}
 	if !s.settings.Get().AllowPeerControl {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer control is disabled by host policy",
-			"code":  "peer_control_disabled",
-		})
+		writePreEncodedJSON(w, http.StatusForbidden, peerControlDisabledJSON)
 		return false
 	}
 	return true
+}
+
+type displaysListResponse struct {
+	Displays []DisplayInfo `json:"displays"`
 }
 
 func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
@@ -165,9 +168,7 @@ func (s *Server) handleDesktopDisplays(w http.ResponseWriter, r *http.Request) {
 		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"displays": displays,
-	})
+	writeJSON(w, http.StatusOK, displaysListResponse{Displays: displays})
 }
 
 const (
@@ -1022,25 +1023,28 @@ type desktopPermissionRequestResponse struct {
 	NotRequired bool   `json:"notRequired,omitempty"`
 }
 
-func normalizePermissionsResponse(resp *desktop.PermissionsResponse, target string) desktopPermissionsResponse {
-	if resp == nil {
-		resp = &desktop.PermissionsResponse{
+func normalizePermissionsResponseOwned(cp *desktop.PermissionsResponse, target string) desktopPermissionsResponse {
+	if cp == nil {
+		cp = &desktop.PermissionsResponse{
 			Platform: runtime.GOOS,
 			Items:    []desktop.PermissionItem{},
 		}
 	}
-	cp := cloneLocalPermissionsResponse(resp)
-	if strings.TrimSpace(cp.Platform) == "" {
+	if trimASCIIWhitespace(cp.Platform) == "" {
 		cp.Platform = runtime.GOOS
 	} else {
-		cp.Platform = strings.ToLower(strings.TrimSpace(cp.Platform))
+		p := trimASCIIWhitespace(cp.Platform)
+		if p != "darwin" && p != "linux" && p != "windows" {
+			p = strings.ToLower(p)
+		}
+		cp.Platform = p
 	}
 	cp.Target = target
 	required := isDarwinPlatform(cp.Platform)
 	if !required {
 		for i := range cp.Items {
-			st := strings.ToLower(strings.TrimSpace(cp.Items[i].Status))
-			if st == "" || st == "unsupported" || st == "not_determined" {
+			st := trimASCIIWhitespace(cp.Items[i].Status)
+			if st == "" || strings.EqualFold(st, "unsupported") || strings.EqualFold(st, "not_determined") {
 				cp.Items[i].Status = "not_required"
 			}
 			cp.Items[i].CanPrompt = false
@@ -1053,6 +1057,13 @@ func normalizePermissionsResponse(resp *desktop.PermissionsResponse, target stri
 		PermissionsResponse: cp,
 		Required:            required,
 	}
+}
+
+func normalizePermissionsResponse(resp *desktop.PermissionsResponse, target string) desktopPermissionsResponse {
+	if resp == nil {
+		return normalizePermissionsResponseOwned(nil, target)
+	}
+	return normalizePermissionsResponseOwned(cloneLocalPermissionsResponse(resp), target)
 }
 
 func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request) {
@@ -1071,13 +1082,13 @@ func (s *Server) handleDesktopPermissions(w http.ResponseWriter, r *http.Request
 			writeError(w, pebbleDaemonErrorStatus(err), err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, normalizePermissionsResponse(resp, target))
+		writeJSON(w, http.StatusOK, normalizePermissionsResponseOwned(resp, target))
 		return
 	}
 
 	if s.pebbleClient != nil {
 		if resp, err := s.pebbleClient.FetchDesktopPermissions(r.Context(), "local"); err == nil && resp != nil {
-			writeJSON(w, http.StatusOK, normalizePermissionsResponse(resp, target))
+			writeJSON(w, http.StatusOK, normalizePermissionsResponseOwned(resp, target))
 			return
 		}
 	}

@@ -15,6 +15,7 @@ import {
   encodeMouseWheelControl,
   normalizeCanvasCoords,
   normalizeCanvasCoordsInto,
+  parseInputAckIdFast,
   parseV2CodecConfig,
   parseV2CodecConfigView,
   parseV2Frame,
@@ -474,4 +475,40 @@ test('R10: V2WebCodecsDecoder.matchesActiveConfig short-circuits identical MSG_C
   } finally {
     globalThis.VideoDecoder = origVideoDecoder;
   }
+});
+
+test('R11: parseInputAckIdFast matches JSON.parse and outperforms it on high-frequency input_ack frames', () => {
+  assert.equal(parseInputAckIdFast('{"type":"input_ack","ackId":42}'), 42);
+  assert.equal(parseInputAckIdFast('{"type":"input_ack","id": 1024}'), 1024);
+  assert.equal(parseInputAckIdFast('{"type":"input_ack"}'), -1);
+  assert.equal(parseInputAckIdFast('{"type":"clipboard_data","text":"hello"}'), undefined);
+  assert.equal(parseInputAckIdFast('{"type":"ready","codec":"hevc"}'), undefined);
+
+  const sample = '{"type":"input_ack","ackId":123456,"ts":1734500000000}';
+  const N = 300_000;
+  let sink = 0;
+  for (let i = 0; i < 10_000; i++) {
+    const m = JSON.parse(sample);
+    sink += m.ackId;
+    sink += parseInputAckIdFast(sample) ?? 0;
+  }
+
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const m = JSON.parse(sample);
+    sink += typeof m.ackId === 'number' ? m.ackId : m.id;
+  }
+  const beforeMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  for (let i = 0; i < N; i++) {
+    sink += parseInputAckIdFast(sample) ?? 0;
+  }
+  const afterMs = performance.now() - t1;
+
+  assert.ok(sink > 0);
+  console.log(
+    `[WEB BENCH R11] parseInputAckIdFast (${N}): before=${beforeMs.toFixed(2)}ms after=${afterMs.toFixed(2)}ms speedup=${(beforeMs / afterMs).toFixed(2)}x`
+  );
+  assert.ok(afterMs < beforeMs, 'parseInputAckIdFast should beat JSON.parse on input_ack frames');
 });

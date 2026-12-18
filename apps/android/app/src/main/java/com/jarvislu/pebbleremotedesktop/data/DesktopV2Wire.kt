@@ -83,6 +83,24 @@ object DesktopV2Wire {
         DesktopV2WireCore.parseCodecConfig(raw, offset, length)
 
     /**
+     * Zero-copy raw byte check for periodic identical MSG_CODEC_CONFIG packets on
+     * an Okio [ByteString], allowing callers to skip [parseCodecConfig] and CSD rebuilds.
+     */
+    fun matchesRawCodecConfig(
+        frame: ByteString,
+        payloadLen: Int,
+        lastPayload: ByteString?,
+    ): Boolean {
+        if (lastPayload == null || payloadLen <= 0 || lastPayload.size != payloadLen) {
+            return false
+        }
+        if (HEADER_SIZE + payloadLen > frame.size) {
+            return false
+        }
+        return frame.rangeEquals(HEADER_SIZE, lastPayload, 0, payloadLen)
+    }
+
+    /**
      * Builds Android MediaCodec `csd-0` (and optional `csd-1` for H.264) in Annex-B format.
      * - HEVC: VPS (32) + SPS (33) + PPS (34) concatenated into `csd-0`.
      * - H.264: SPS (7) in `csd-0`, PPS (8) in `csd-1`.

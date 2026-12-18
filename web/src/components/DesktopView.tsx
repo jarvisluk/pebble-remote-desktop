@@ -15,6 +15,7 @@ import {
   MSG_STILL_JPEG,
   MSG_VIDEO_FRAME,
   normalizeCanvasCoordsInto,
+  parseInputAckIdFast,
   parseV2FrameInto,
   probeBestWebCodec,
   V2WebCodecsDecoder,
@@ -495,13 +496,35 @@ export function DesktopView({
         controlWsRef.current = cws;
         cws.onmessage = (ev) => {
           if (cancelled || disconnectedRef.current || typeof ev.data !== 'string') return;
-          // Fast-path: skip JSON.parse on high-frequency input_ack frames when
-          // no pending RTT sample is being tracked and payload isn't clipboard data.
-          if (
-            pendingInputSentRef.current.size === 0 &&
-            ev.data.includes('"input_ack"') &&
-            !ev.data.includes('"clipboard_data"')
-          ) {
+          const recordAckRtt = (ackId: number) => {
+            const sent = pendingInputSentRef.current.get(ackId);
+            if (!sent) return;
+            pendingInputSentRef.current.delete(ackId);
+            const now = performance.now();
+            const rttMs = Math.round(now - sent.ts);
+            const isSlow = rttMs >= 120;
+            const minInterval = isSlow ? 500 : 2500;
+            if (now - lastInputRttLogRef.current >= minInterval) {
+              lastInputRttLogRef.current = now;
+              diagLogger.log(
+                isSlow ? 'warn' : 'info',
+                'desktop',
+                `desktop_input_rtt target=${target} type=${sent.type} (${rttMs}ms)`,
+                {
+                  target,
+                  type: sent.type,
+                  rttMs: String(rttMs),
+                  transport: 'ws',
+                }
+              );
+            }
+          };
+          // Zero-alloc fast path: handle high-frequency input_ack frames without JSON.parse.
+          const fastAckId = parseInputAckIdFast(ev.data);
+          if (fastAckId !== undefined) {
+            if (fastAckId >= 0 && pendingInputSentRef.current.size > 0) {
+              recordAckRtt(fastAckId);
+            }
             return;
           }
           try {
@@ -514,28 +537,7 @@ export function DesktopView({
             };
             const ackId = typeof msg.ackId === 'number' ? msg.ackId : typeof msg.id === 'number' ? msg.id : undefined;
             if (ackId !== undefined) {
-              const sent = pendingInputSentRef.current.get(ackId);
-              if (sent) {
-                pendingInputSentRef.current.delete(ackId);
-                const now = performance.now();
-                const rttMs = Math.round(now - sent.ts);
-                const isSlow = rttMs >= 120;
-                const minInterval = isSlow ? 500 : 2500;
-                if (now - lastInputRttLogRef.current >= minInterval) {
-                  lastInputRttLogRef.current = now;
-                  diagLogger.log(
-                    isSlow ? 'warn' : 'info',
-                    'desktop',
-                    `desktop_input_rtt target=${target} type=${sent.type} (${rttMs}ms)`,
-                    {
-                      target,
-                      type: sent.type,
-                      rttMs: String(rttMs),
-                      transport: 'ws',
-                    }
-                  );
-                }
-              }
+              recordAckRtt(ackId);
             }
             if (msg.type === 'clipboard_data' && typeof msg.text === 'string') {
               setClipboardText(msg.text);

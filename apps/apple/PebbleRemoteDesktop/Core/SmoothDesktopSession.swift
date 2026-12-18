@@ -815,11 +815,10 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
         pointers.reserveCapacity(sets.count)
         sizes.reserveCapacity(sets.count)
 
-        let pinnedBuffers = sets.map { [UInt8]($0) }
         var formatDesc: CMVideoFormatDescription?
 
         func buildWithPointers(index: Int) -> OSStatus {
-            if index == pinnedBuffers.count {
+            if index == sets.count {
                 switch config.codec {
                 case .h264:
                     guard pointers.count >= 2 else { return kCMFormatDescriptionError_InvalidParameter }
@@ -846,10 +845,12 @@ final class SmoothVideoDecoderWorker: @unchecked Sendable {
                     return kCMFormatDescriptionError_InvalidParameter
                 }
             }
-            return pinnedBuffers[index].withUnsafeBufferPointer { buf in
-                guard let base = buf.baseAddress else { return kCMFormatDescriptionError_InvalidParameter }
+            return sets[index].withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else {
+                    return kCMFormatDescriptionError_InvalidParameter
+                }
                 pointers.append(base)
-                sizes.append(buf.count)
+                sizes.append(rawBuf.count)
                 return buildWithPointers(index: index + 1)
             }
         }
@@ -1617,6 +1618,8 @@ final class SmoothDesktopSession: ObservableObject {
         let isJPEGTier = (nextTier == .v2JPEG)
         let capturedCacheKey = activeCacheKey
         videoReceiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws] in
+            var lastRawCodecConfig: Data?
+            var lastRawCodecType: DesktopV2Codec?
             while !Task.isCancelled {
                 do {
                     let message = try await ws.receive()
@@ -1626,7 +1629,12 @@ final class SmoothDesktopSession: ObservableObject {
                         if let packet = try? DesktopV2Packet.parse(data) {
                             switch packet.header.msgType {
                             case .codecConfig:
+                                if lastRawCodecType == packet.header.codec && lastRawCodecConfig == packet.payload {
+                                    break
+                                }
                                 if let cfg = try? DesktopV2CodecConfig.parse(packet.payload, codec: packet.header.codec) {
+                                    lastRawCodecType = packet.header.codec
+                                    lastRawCodecConfig = packet.payload
                                     worker.handleCodecConfig(cfg)
                                 }
                             case .videoFrame:
@@ -1662,7 +1670,8 @@ final class SmoothDesktopSession: ObservableObject {
                             }
                         }
                     case .string(let text):
-                        if let data = text.data(using: .utf8),
+                        if text.contains("\"error\""),
+                           let data = text.data(using: .utf8),
                            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                            let msgType = obj["type"] as? String,
                            msgType == "error",

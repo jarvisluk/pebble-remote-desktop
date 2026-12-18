@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -303,6 +304,7 @@ var (
 // Its API token is unexported and never logged or serialized.
 type PebbleDaemonClient struct {
 	baseURL           string
+	wsBaseURL         string
 	parsedBaseURL     *url.URL
 	token             string
 	authHeaderVal     string
@@ -400,6 +402,11 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 
 	if u, err := url.Parse(base); err == nil && u.Scheme != "" && u.Host != "" {
 		c.parsedBaseURL = u
+		wsScheme := "ws"
+		if strings.EqualFold(u.Scheme, "https") || strings.EqualFold(u.Scheme, "wss") {
+			wsScheme = "wss"
+		}
+		c.wsBaseURL = wsScheme + "://" + u.Host
 		c.desktopProxy = &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.Out.URL.Scheme = u.Scheme
@@ -660,11 +667,15 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
-	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
-		upReq.Header.Set("Content-Type", ct)
+	if ctVals := r.Header["Content-Type"]; len(ctVals) > 0 {
+		if ct := trimASCIIWhitespaceBridge(ctVals[0]); ct != "" {
+			upReq.Header["Content-Type"] = []string{ct}
+		}
 	}
-	if accept := strings.TrimSpace(r.Header.Get("Accept")); accept != "" {
-		upReq.Header.Set("Accept", accept)
+	if acceptVals := r.Header["Accept"]; len(acceptVals) > 0 {
+		if accept := trimASCIIWhitespaceBridge(acceptVals[0]); accept != "" {
+			upReq.Header["Accept"] = []string{accept}
+		}
 	}
 	if len(c.hopHeaderSlice) > 0 {
 		upReq.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
@@ -684,13 +695,14 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 	}
 	defer resp.Body.Close()
 
-	for _, hdr := range []string{"Content-Type", "Cache-Control"} {
-		if val := resp.Header.Get(hdr); val != "" {
-			w.Header().Set(hdr, val)
-		}
+	wh := w.Header()
+	if ctVals := resp.Header["Content-Type"]; len(ctVals) > 0 && ctVals[0] != "" {
+		wh["Content-Type"] = ctVals
+	} else if len(wh["Content-Type"]) == 0 {
+		wh["Content-Type"] = defaultVaultContentTypeHeader
 	}
-	if w.Header().Get("Content-Type") == "" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if ccVals := resp.Header["Cache-Control"]; len(ccVals) > 0 && ccVals[0] != "" {
+		wh["Cache-Control"] = ccVals
 	}
 	w.WriteHeader(resp.StatusCode)
 	if c.proxyBufPool != nil {
@@ -1293,11 +1305,15 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
-	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
-		upReq.Header.Set("Content-Type", ct)
+	if ctVals := r.Header["Content-Type"]; len(ctVals) > 0 {
+		if ct := trimASCIIWhitespaceBridge(ctVals[0]); ct != "" {
+			upReq.Header["Content-Type"] = []string{ct}
+		}
 	}
-	if accept := strings.TrimSpace(r.Header.Get("Accept")); accept != "" {
-		upReq.Header.Set("Accept", accept)
+	if acceptVals := r.Header["Accept"]; len(acceptVals) > 0 {
+		if accept := trimASCIIWhitespaceBridge(acceptVals[0]); accept != "" {
+			upReq.Header["Accept"] = []string{accept}
+		}
 	}
 	if len(c.authHeaderSlice) > 0 {
 		upReq.Header["Authorization"] = c.authHeaderSlice
@@ -1317,13 +1333,17 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 		c.InvalidateVaultCache()
 	}
 
-	for _, hdr := range []string{"Content-Type", "Content-Disposition", "Cache-Control"} {
-		if val := resp.Header.Get(hdr); val != "" {
-			w.Header().Set(hdr, val)
-		}
+	wh := w.Header()
+	if ctVals := resp.Header["Content-Type"]; len(ctVals) > 0 && ctVals[0] != "" {
+		wh["Content-Type"] = ctVals
+	} else if len(wh["Content-Type"]) == 0 {
+		wh["Content-Type"] = defaultVaultContentTypeHeader
 	}
-	if w.Header().Get("Content-Type") == "" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if cdVals := resp.Header["Content-Disposition"]; len(cdVals) > 0 && cdVals[0] != "" {
+		wh["Content-Disposition"] = cdVals
+	}
+	if ccVals := resp.Header["Cache-Control"]; len(ccVals) > 0 && ccVals[0] != "" {
+		wh["Cache-Control"] = ccVals
 	}
 	w.WriteHeader(resp.StatusCode)
 	if c.proxyBufPool != nil {
@@ -1628,9 +1648,7 @@ func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
 
-		q := url.Values{}
-		q.Set("target", target)
-		reqURL := c.baseURL + "/api/desktop/permissions?" + q.Encode()
+		reqURL := c.baseURL + "/api/desktop/permissions?target=" + url.QueryEscape(target)
 
 		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, reqURL, nil)
 		if err != nil {
@@ -1812,10 +1830,33 @@ func isSingleVaultItemPath(path string) bool {
 // parseMeshLinkPeerIP parses a mesh://<peerIdHex>@<host>:<port>?addr=... link
 // and returns (peerID, ipv4LANIP).
 func parseMeshLinkPeerIP(raw string) (string, string) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	raw = trimASCIIWhitespaceBridge(raw)
+	if len(raw) <= len("mesh://") {
 		return "", ""
 	}
+	// Zero-alloc fast path for standard mesh://<peerID>@<ipv4>:<port>[?...] links.
+	if raw[:7] == "mesh://" || strings.EqualFold(raw[:7], "mesh://") {
+		rest := raw[7:]
+		if at := strings.IndexByte(rest, '@'); at > 0 {
+			userPart := rest[:at]
+			if strings.IndexAny(userPart, ":/?#%") < 0 {
+				afterAt := rest[at+1:]
+				hostEnd := strings.IndexAny(afterAt, "/?#")
+				hostPort := afterAt
+				if hostEnd >= 0 {
+					hostPort = afterAt[:hostEnd]
+				}
+				host := hostPort
+				if colon := strings.LastIndexByte(hostPort, ':'); colon > 0 && strings.IndexByte(hostPort[:colon], ':') < 0 {
+					host = hostPort[:colon]
+				}
+				if ip, err := netip.ParseAddr(host); err == nil && ip.Is4() && !ip.IsLoopback() && !ip.IsUnspecified() {
+					return userPart, host
+				}
+			}
+		}
+	}
+
 	u, err := url.Parse(raw)
 	if err != nil || !strings.EqualFold(u.Scheme, "mesh") || u.User == nil {
 		return "", ""

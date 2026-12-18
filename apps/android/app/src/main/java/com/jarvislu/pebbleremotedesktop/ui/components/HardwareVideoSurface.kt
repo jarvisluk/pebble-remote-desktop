@@ -340,6 +340,15 @@ internal class HardwareDesktopNativeView(
 
     fun enqueueCodecConfig(header: DesktopV2FrameHeader, config: DesktopV2CodecConfig) {
         postDecode {
+            val mime = if (header.isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+            if (codec != null &&
+                configuredMime == mime &&
+                configuredW == header.width &&
+                configuredH == header.height &&
+                config == lastConfig
+            ) {
+                return@postDecode
+            }
             val csd = DesktopV2Wire.buildMediaCodecCsd(config, isHevc = header.isHevc)
             if (csd == null) {
                 notifyDecodeError("Missing SPS/PPS/VPS in V2 CodecConfig")
@@ -349,7 +358,6 @@ internal class HardwareDesktopNativeView(
             lastConfig = config
             val newCsd0 = csd.first
             val newCsd1 = csd.second
-            val mime = if (header.isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
             val changed = configuredMime != mime ||
                 configuredW != header.width ||
                 configuredH != header.height ||

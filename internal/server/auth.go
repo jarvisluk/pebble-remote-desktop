@@ -173,10 +173,74 @@ func trimASCIIWhitespace(s string) string {
 	return s[start:end]
 }
 
+func isValidPortDigits(s string) bool {
+	if len(s) == 0 || len(s) > 5 {
+		return false
+	}
+	v := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		v = v*10 + int(c-'0')
+	}
+	return v <= 65535
+}
+
+func isCanonicalIPv4(s string) bool {
+	if len(s) < 7 || len(s) > 15 {
+		return false
+	}
+	dots := 0
+	partLen := 0
+	val := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			if partLen == 0 || dots == 3 {
+				return false
+			}
+			dots++
+			partLen = 0
+			val = 0
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+		if partLen == 1 && val == 0 {
+			return false // leading zero is non-canonical
+		}
+		partLen++
+		if partLen > 3 {
+			return false
+		}
+		val = val*10 + int(c-'0')
+		if val > 255 {
+			return false
+		}
+	}
+	return dots == 3 && partLen > 0
+}
+
+func isFastLoopbackAddr(addr string) bool {
+	if strings.HasPrefix(addr, "127.0.0.1:") {
+		return isValidPortDigits(addr[len("127.0.0.1:"):])
+	}
+	if strings.HasPrefix(addr, "[::1]:") {
+		return isValidPortDigits(addr[len("[::1]:"):])
+	}
+	return addr == "127.0.0.1" || addr == "::1" || addr == "[::1]"
+}
+
 func isLoopbackRemoteAddr(remoteAddr string) bool {
 	addr := trimASCIIWhitespace(remoteAddr)
 	if addr == "" {
 		return false
+	}
+	if isFastLoopbackAddr(addr) {
+		return true
 	}
 	if ap, err := netip.ParseAddrPort(addr); err == nil {
 		return ap.Addr().IsLoopback()
@@ -195,6 +259,9 @@ func isPrivateOrLoopbackRemoteAddr(remoteAddr string) bool {
 	addr := trimASCIIWhitespace(remoteAddr)
 	if addr == "" {
 		return false
+	}
+	if isFastLoopbackAddr(addr) {
+		return true
 	}
 	var ip netip.Addr
 	if ap, err := netip.ParseAddrPort(addr); err == nil {
@@ -224,6 +291,17 @@ func remoteIPString(remoteAddr string) string {
 	addr := trimASCIIWhitespace(remoteAddr)
 	if addr == "" {
 		return ""
+	}
+	// Zero-alloc fast path for canonical IPv4:port and [::1]:port.
+	if addr == "::1" || addr == "[::1]" || (strings.HasPrefix(addr, "[::1]:") && isValidPortDigits(addr[len("[::1]:"):])) {
+		return "::1"
+	}
+	if colon := strings.LastIndexByte(addr, ':'); colon > 0 {
+		if isValidPortDigits(addr[colon+1:]) && isCanonicalIPv4(addr[:colon]) {
+			return addr[:colon]
+		}
+	} else if isCanonicalIPv4(addr) {
+		return addr
 	}
 	if ap, err := netip.ParseAddrPort(addr); err == nil {
 		return ap.Addr().String()
@@ -297,6 +375,16 @@ func requestScheme(r *http.Request) string {
 	return "http"
 }
 
+func hasOriginSpecialByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '/', '?', '#', '@':
+			return true
+		}
+	}
+	return false
+}
+
 // isSameOrigin checks whether rawOrigin strictly matches the scheme and host:port of r.
 func isSameOrigin(rawOrigin string, r *http.Request) bool {
 	rawOrigin = trimASCIIWhitespace(rawOrigin)
@@ -311,13 +399,19 @@ func isSameOrigin(rawOrigin string, r *http.Request) bool {
 	var originAuthority string
 	var defPort string
 	if r.TLS != nil {
-		if len(rawOrigin) <= len("https://") || !strings.EqualFold(rawOrigin[:len("https://")], "https://") {
+		if len(rawOrigin) <= len("https://") {
+			return false
+		}
+		if rawOrigin[:len("https://")] != "https://" && !strings.EqualFold(rawOrigin[:len("https://")], "https://") {
 			return false
 		}
 		originAuthority = rawOrigin[len("https://"):]
 		defPort = "443"
 	} else {
-		if len(rawOrigin) <= len("http://") || !strings.EqualFold(rawOrigin[:len("http://")], "http://") {
+		if len(rawOrigin) <= len("http://") {
+			return false
+		}
+		if rawOrigin[:len("http://")] != "http://" && !strings.EqualFold(rawOrigin[:len("http://")], "http://") {
 			return false
 		}
 		originAuthority = rawOrigin[len("http://"):]
@@ -325,17 +419,17 @@ func isSameOrigin(rawOrigin string, r *http.Request) bool {
 	}
 
 	// Fast path for standard Origin headers (no path, query, fragment, or userinfo).
-	if strings.IndexAny(originAuthority, "/?#@") < 0 {
+	if !hasOriginSpecialByte(originAuthority) {
 		if originAuthority == "" {
 			return false
 		}
-		if strings.EqualFold(originAuthority, reqHost) {
+		if originAuthority == reqHost || strings.EqualFold(originAuthority, reqHost) {
 			return true
 		}
 		oh, op, ok1 := splitHostPortFast(originAuthority, defPort)
 		rh, rp, ok2 := splitHostPortFast(reqHost, defPort)
 		if ok1 && ok2 {
-			return op == rp && strings.EqualFold(oh, rh)
+			return op == rp && (oh == rh || strings.EqualFold(oh, rh))
 		}
 	}
 
@@ -418,8 +512,8 @@ func allowsQueryToken(r *http.Request) bool {
 
 func extractRequestToken(r *http.Request) string {
 	auth := trimASCIIWhitespace(headerFirstFast(r.Header, "Authorization"))
-	if len(auth) > len("bearer ") && strings.EqualFold(auth[:len("bearer ")], "bearer ") {
-		if tok := trimASCIIWhitespace(auth[len("bearer "):]); tok != "" {
+	if len(auth) > len("Bearer ") && (auth[:len("Bearer ")] == "Bearer " || strings.EqualFold(auth[:len("Bearer ")], "bearer ")) {
+		if tok := trimASCIIWhitespace(auth[len("Bearer "):]); tok != "" {
 			return tok
 		}
 	}

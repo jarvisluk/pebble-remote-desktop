@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
@@ -124,14 +123,57 @@ func (b *eventBroker) publishRawInternal(eventType string, data []byte, disconne
 }
 
 func (b *eventBroker) publishInternal(eventType string, payload any, disconnect bool) int {
-	if b == nil || b.subCount.Load() == 0 {
+	if b == nil {
 		return 0
 	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		data = []byte("{}")
+	snapPtr := b.snap.Load()
+	if snapPtr == nil {
+		return 0
 	}
-	return b.publishRawInternal(eventType, data, disconnect)
+	subs := *snapPtr
+	if len(subs) == 0 {
+		return 0
+	}
+
+	// Single-buffer SSE frame encoding: marshal JSON directly into a pooled encoder
+	// buffer after "event: ...\ndata: ", avoiding separate json.Marshal + buildSSEFrame
+	// double allocation and copy.
+	p := jsonEncPool.Get().(*pooledJSONEncoder)
+	p.buf.Reset()
+	p.buf.WriteString("event: ")
+	p.buf.WriteString(eventType)
+	p.buf.WriteString("\ndata: ")
+	dataStart := p.buf.Len()
+	if err := p.enc.Encode(payload); err != nil {
+		p.buf.Truncate(dataStart)
+		p.buf.WriteString("{}\n")
+	}
+	// json.Encoder.Encode appends a single '\n'; append one more '\n' to terminate the SSE frame.
+	dataEnd := p.buf.Len() - 1
+	p.buf.WriteByte('\n')
+
+	raw := p.buf.Bytes()
+	frame := make([]byte, len(raw))
+	copy(frame, raw)
+	if p.buf.Cap() <= 64<<10 {
+		p.buf.Reset()
+		jsonEncPool.Put(p)
+	}
+
+	ev := sseEvent{
+		Event:      eventType,
+		Data:       frame[dataStart:dataEnd],
+		Frame:      frame,
+		Disconnect: disconnect,
+	}
+	for _, ch := range subs {
+		select {
+		case ch <- ev:
+		default:
+			// Drop for slow consumers so publishers never block.
+		}
+	}
+	return len(subs)
 }
 
 func (s *Server) broadcastEvent(eventType string, payload any) {
