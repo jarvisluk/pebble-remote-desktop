@@ -311,6 +311,7 @@ type cachedPermsEntry struct {
 
 type cachedPeersEntry struct {
 	peers      []PebbleMeshPeer
+	meshID     string
 	expiresAt  int64
 	staleUntil int64
 	refreshing atomic.Bool
@@ -1487,6 +1488,7 @@ func parseDotEnvInto(raw []byte, dst map[string]string) {
 
 type clusterStatusResponse struct {
 	SelfHostID string               `json:"selfHostId"`
+	MeshID     string               `json:"meshId"`
 	Hosts      []clusterHostRecord  `json:"hosts"`
 	Peers      []clusterPeerRecord  `json:"peers"`
 	Mesh       *clusterMeshMetadata `json:"mesh"`
@@ -1570,8 +1572,11 @@ func (c *PebbleDaemonClient) CachedMeshID() string {
 		return ""
 	}
 	snap := c.peersCache.Load()
-	if snap == nil || len(snap.peers) == 0 {
+	if snap == nil {
 		return ""
+	}
+	if mid := strings.TrimSpace(snap.meshID); mid != "" {
+		return mid
 	}
 	for _, p := range snap.peers {
 		if pid := strings.TrimSpace(p.PeerID); pid != "" {
@@ -1686,6 +1691,7 @@ func (c *PebbleDaemonClient) refreshMeshPeers(ctx context.Context) ([]PebbleMesh
 		nowTime := time.Now()
 		c.peersCache.Store(&cachedPeersEntry{
 			peers:      out,
+			meshID:     strings.TrimSpace(status.MeshID),
 			expiresAt:  nowTime.Add(meshPeersCacheTTL).UnixNano(),
 			staleUntil: nowTime.Add(meshPeersCacheStaleTTL).UnixNano(),
 		})
