@@ -197,7 +197,11 @@ final class RemoteClient: ObservableObject {
         let rawRemap = UserDefaults.standard.string(forKey: Self.keyRemapModeDefaultsKey) ?? DesktopKeyRemapMode.auto.rawValue
         self.defaultKeyRemapMode = DesktopKeyRemapMode(rawValue: rawRemap) ?? .auto
 
-        self.biometricLockEnabled = UserDefaults.standard.bool(forKey: Self.biometricLockEnabledDefaultsKey)
+        if UserDefaults.standard.object(forKey: Self.biometricLockEnabledDefaultsKey) != nil {
+            self.biometricLockEnabled = UserDefaults.standard.bool(forKey: Self.biometricLockEnabledDefaultsKey)
+        } else {
+            self.biometricLockEnabled = true
+        }
 
         if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
            let cached = try? Self.sharedJSONDecoder.decode([MeshPeer].self, from: data) {
@@ -2158,10 +2162,18 @@ final class RemoteClient: ObservableObject {
         return nil
     }
 
+    private var cachedOwnerAuthToken: String = ""
+
     private func applyAuthHeader(to req: inout URLRequest, forHostURL: String? = nil) {
         let targetHost = forHostURL ?? hostURLString
         if let token = resolvedSessionToken(for: targetHost), !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if !cachedOwnerAuthToken.isEmpty,
+           let path = req.url?.path,
+           path.hasPrefix("/api/vault/"),
+           req.value(forHTTPHeaderField: "X-Pebble-Owner-Auth-Token") == nil {
+            req.setValue(cachedOwnerAuthToken, forHTTPHeaderField: "X-Pebble-Owner-Auth-Token")
         }
     }
 
@@ -2259,6 +2271,12 @@ final class RemoteClient: ObservableObject {
                 throw RemoteClientError.invalidResponse
             }
             http = retryHTTP
+        }
+        if let nextOwnerToken = http.value(forHTTPHeaderField: "X-Pebble-Owner-Auth-Token")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !nextOwnerToken.isEmpty {
+            cachedOwnerAuthToken = nextOwnerToken
+        } else if http.statusCode == 403, activeReq.url?.path.hasPrefix("/api/vault/") == true {
+            cachedOwnerAuthToken = ""
         }
         guard (200..<300).contains(http.statusCode) else {
             let msg = Self.extractErrorMessage(from: data)

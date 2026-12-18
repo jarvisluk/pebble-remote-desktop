@@ -76,6 +76,8 @@ class RemoteAppState(
         private set
     var allowPeerControl by mutableStateOf(true)
         private set
+    var hostRequireBiometricAutofill by mutableStateOf(true)
+        private set
 
     val themeMode: ThemeMode get() = ThemeMode.fromWire(localSettings.themeMode)
     val dynamicColorEnabled: Boolean get() = localSettings.dynamicColorEnabled
@@ -667,6 +669,7 @@ class RemoteAppState(
                         remoteSettingsSupported = true
                         allowPeerView = remote.allowPeerView
                         allowPeerControl = remote.allowPeerControl
+                        hostRequireBiometricAutofill = remote.requireBiometricAutofill
                         val merged = localSettings.mergeRemote(remote)
                         localSettings = merged
                         storage.saveLocalSettings(merged)
@@ -695,6 +698,7 @@ class RemoteAppState(
                         next.toRemoteSettings(
                             allowPeerView = allowPeerView,
                             allowPeerControl = allowPeerControl,
+                            requireBiometricAutofill = hostRequireBiometricAutofill,
                         ),
                     )
                 }.onSuccess { resp ->

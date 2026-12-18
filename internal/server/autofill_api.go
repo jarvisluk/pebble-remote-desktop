@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -143,6 +145,9 @@ func appendAutofillMatchResponseJSON(dst []byte, focus *autofill.FocusContext, i
 		dst = appendJSONString(dst, c.Reason)
 		dst = append(dst, `,"recommendedMode":`...)
 		dst = appendJSONString(dst, string(c.RecommendedMode))
+		if c.LowConfidence {
+			dst = append(dst, `,"lowConfidence":true`...)
+		}
 		dst = append(dst, '}')
 	}
 	dst = append(dst, `],"ambiguous":`...)
@@ -359,13 +364,21 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerControlPolicy(w, r) {
 		return
 	}
-	if s.proxyAutofillIfNeeded(w, r) {
+	// Buffer the request body so local security gates (RequireSecureField and
+	// RequireBiometricAutofill) ALWAYS run before proxying to a linked daemon or
+	// remote peer, while still preserving the exact JSON payload for proxy forwarding.
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "failed to read request body: "+err.Error())
 		return
 	}
-	if s.autofill == nil {
-		writeError(w, http.StatusServiceUnavailable, "autofill engine is not configured")
+	if len(rawBody) > 1<<20 {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
 		return
 	}
+	r.Body = io.NopCloser(bytes.NewReader(rawBody))
+	r.ContentLength = int64(len(rawBody))
+
 	var req autofillExecuteRequest
 	if err := decodeJSON(r, &req, false); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
@@ -379,6 +392,17 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 		if !s.requireHostOwnerAuth(w, r, "Authorize credential autofill") {
 			return
 		}
+	}
+
+	// Restore body before optional proxy forwarding.
+	r.Body = io.NopCloser(bytes.NewReader(rawBody))
+	r.ContentLength = int64(len(rawBody))
+	if s.proxyAutofillIfNeeded(w, r) {
+		return
+	}
+	if s.autofill == nil {
+		writeError(w, http.StatusServiceUnavailable, "autofill engine is not configured")
+		return
 	}
 
 	targetNode := strings.TrimSpace(req.TargetNodeID)

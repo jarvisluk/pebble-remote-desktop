@@ -20,12 +20,14 @@ struct AutofillSheetView: View {
     @State private var isExecuting: Bool = false
     @State private var executeResult: FillExecuteResult?
 
-    private let fillModes: [(id: String, label: String)] = [
-        ("password_only", "Password"),
-        ("user_pass", "User + Pass"),
-        ("user_pass_totp", "User + Pass + TOTP"),
-        ("totp_only", "TOTP")
-    ]
+    private var fillModes: [(id: String, label: String)] {
+        [
+            ("password_only", PebbleI18n.t("autofill_mode_password", fallback: "Password")),
+            ("user_pass", PebbleI18n.t("autofill_mode_user_pass", fallback: "User + Pass")),
+            ("user_pass_totp", PebbleI18n.t("autofill_mode_user_pass_totp", fallback: "User + Pass + TOTP")),
+            ("totp_only", PebbleI18n.t("autofill_mode_totp", fallback: "TOTP"))
+        ]
+    }
 
     var body: some View {
         NavigationStack {
@@ -60,11 +62,11 @@ struct AutofillSheetView: View {
                 .padding(16)
             }
             .background(PebbleTheme.bgPrimary.ignoresSafeArea())
-            .navigationTitle("Smart Autofill")
+            .navigationTitle(PebbleI18n.t("autofill_title", fallback: "Smart Autofill"))
             .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    Button(PebbleI18n.t("autofill_close", fallback: "Close")) { dismiss() }
                 }
             }
         }
@@ -90,10 +92,10 @@ struct AutofillSheetView: View {
             PebbleMascotView(size: 44, mood: .autofill)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Zero-Clipboard Autofill")
+                Text(PebbleI18n.t("autofill_subtitle", fallback: "Zero-Clipboard HID Direct Injection"))
                     .font(PebbleTheme.headlineFont(.bold))
                     .foregroundStyle(PebbleTheme.textPrimary)
-                Text("Direct HID keystroke injection with live focus verification")
+                Text(PebbleI18n.t("autofill_subtitle_detail", fallback: "Direct HID keystroke injection with live focus verification"))
                     .font(PebbleTheme.captionFont())
                     .foregroundStyle(PebbleTheme.textSecondary)
             }
@@ -101,7 +103,7 @@ struct AutofillSheetView: View {
             Spacer()
 
             PebblePrimaryButton(
-                "Probe Focus",
+                PebbleI18n.t("autofill_probe_focus", fallback: "Probe Focus"),
                 systemImage: "scope",
                 isLoading: isLoading
             ) {
@@ -121,14 +123,16 @@ struct AutofillSheetView: View {
     private func focusContextCard(_ fc: FocusContext) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("LIVE FOCUS CONTEXT")
+                Text(PebbleI18n.t("autofill_live_focus_header", fallback: "LIVE FOCUS CONTEXT"))
                     .font(PebbleTheme.captionFont(.semibold))
                     .foregroundStyle(PebbleTheme.textMuted)
                 Spacer()
                 HStack(spacing: 5) {
                     Image(systemName: isSecureField ? "lock.fill" : "exclamationmark.triangle.fill")
                         .font(.caption2)
-                    Text(isSecureField ? "Secure Password Field" : "Non-Secure Field")
+                    Text(isSecureField
+                        ? PebbleI18n.t("autofill_secure_password_field", fallback: "Secure Password Field")
+                        : PebbleI18n.t("autofill_non_secure_field", fallback: "Non-Secure Field"))
                         .font(PebbleTheme.captionFont(.semibold))
                 }
                 .foregroundStyle(isSecureField ? PebbleTheme.success : PebbleTheme.warning)
@@ -141,14 +145,14 @@ struct AutofillSheetView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                focusRow(label: "App", value: fc.app.isEmpty ? "—" : fc.app)
-                focusRow(label: "Window", value: fc.windowTitle.isEmpty ? "—" : fc.windowTitle)
+                focusRow(label: PebbleI18n.t("autofill_label_app", fallback: "App"), value: fc.app.isEmpty ? "—" : fc.app)
+                focusRow(label: PebbleI18n.t("autofill_label_window", fallback: "Window"), value: fc.windowTitle.isEmpty ? "—" : fc.windowTitle)
                 if !fc.url.isEmpty {
-                    focusRow(label: "URL", value: fc.url, mono: true)
+                    focusRow(label: PebbleI18n.t("autofill_label_url", fallback: "URL"), value: fc.url, mono: true)
                 }
                 focusRow(
-                    label: "Focused Role",
-                    value: fc.focusedRole.isEmpty ? "Unknown" : fc.focusedRole,
+                    label: PebbleI18n.t("autofill_label_focused_role", fallback: "Focused Role"),
+                    value: fc.focusedRole.isEmpty ? PebbleI18n.t("autofill_unknown", fallback: "Unknown") : fc.focusedRole,
                     mono: true
                 )
             }
@@ -180,11 +184,11 @@ struct AutofillSheetView: View {
 
     private var fillOptionsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("FILL MODE")
+            Text(PebbleI18n.t("autofill_fill_mode_upper", fallback: "FILL MODE"))
                 .font(PebbleTheme.captionFont(.semibold))
                 .foregroundStyle(PebbleTheme.textMuted)
 
-            Picker("Fill Mode", selection: $selectedMode) {
+            Picker(PebbleI18n.t("autofill_fill_mode", fallback: "Fill Mode"), selection: $selectedMode) {
                 ForEach(fillModes, id: \.id) { mode in
                     Text(mode.label).tag(mode.id)
                 }
@@ -195,7 +199,7 @@ struct AutofillSheetView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "return")
                         .foregroundStyle(PebbleTheme.accent)
-                    Text("Auto-Submit (Enter)")
+                    Text(PebbleI18n.t("autofill_auto_submit_enter", fallback: "Auto-Submit (Enter)"))
                         .font(PebbleTheme.bodyFont(.medium))
                         .foregroundStyle(PebbleTheme.textPrimary)
                 }
@@ -215,7 +219,7 @@ struct AutofillSheetView: View {
     private func candidatesSection(_ match: MatchResult) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("MATCHED CREDENTIALS (\(match.candidates.count))")
+                Text("\(PebbleI18n.t("autofill_matched_credentials_upper", fallback: "MATCHED CREDENTIALS")) (\(match.candidates.count))")
                     .font(PebbleTheme.captionFont(.semibold))
                     .foregroundStyle(PebbleTheme.textMuted)
                 Spacer()
@@ -231,10 +235,10 @@ struct AutofillSheetView: View {
                     Image(systemName: "person.2.fill")
                         .foregroundStyle(PebbleTheme.warning)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Multi-Account Picker Required")
+                        Text(PebbleI18n.t("autofill_multi_account_title", fallback: "Multi-Account Picker Required"))
                             .font(PebbleTheme.captionFont(.bold))
                             .foregroundStyle(PebbleTheme.warning)
-                        Text("Multiple credentials tied for top match. Explicitly pick the intended account below.")
+                        Text(PebbleI18n.t("autofill_multi_account_desc", fallback: "Multiple credentials tied for top match. Explicitly pick the intended account below."))
                             .font(PebbleTheme.captionFont())
                             .foregroundStyle(PebbleTheme.textSecondary)
                     }
@@ -249,7 +253,7 @@ struct AutofillSheetView: View {
             }
 
             if match.candidates.isEmpty {
-                Text("No matching credentials found in the Vault for this window. Add a credential in the Vault tab or focus a login form and probe again.")
+                Text(PebbleI18n.t("autofill_no_matches_apple", fallback: "No matching credentials found in the Vault for this window. Add a credential in the Vault tab or focus a login form and probe again."))
                     .font(PebbleTheme.captionFont())
                     .foregroundStyle(PebbleTheme.textSecondary)
                     .padding(14)
@@ -302,7 +306,7 @@ struct AutofillSheetView: View {
                                 Text("\(candidate.score)")
                                     .font(AppFont.mono(.secondary, weight: .bold))
                                     .foregroundStyle(PebbleTheme.accent)
-                                Text("score")
+                                Text(PebbleI18n.t("autofill_score", fallback: "score"))
                                     .font(AppFont.font(.caption, weight: .medium))
                                     .foregroundStyle(PebbleTheme.textMuted)
                             }
@@ -329,7 +333,7 @@ struct AutofillSheetView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "hand.raised.fill")
                         .foregroundStyle(PebbleTheme.warning)
-                    Text("Explicit Human Confirmation")
+                    Text(PebbleI18n.t("autofill_confirm_header", fallback: "Explicit Human Confirmation"))
                         .font(PebbleTheme.headlineFont(.bold))
                         .foregroundStyle(PebbleTheme.textPrimary)
                 }
@@ -354,7 +358,7 @@ struct AutofillSheetView: View {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.shield.fill")
                     .foregroundStyle(PebbleTheme.success)
-                Text("Zero-Clipboard HID Direct Injection")
+                Text(PebbleI18n.t("autofill_subtitle", fallback: "Zero-Clipboard HID Direct Injection"))
                     .font(PebbleTheme.captionFont(.bold))
                     .foregroundStyle(PebbleTheme.success)
             }
@@ -363,20 +367,20 @@ struct AutofillSheetView: View {
             .background(PebbleTheme.success.opacity(0.14), in: Capsule())
 
             VStack(alignment: .leading, spacing: 6) {
-                focusRow(label: "Credential", value: candidate.item.title)
+                focusRow(label: PebbleI18n.t("autofill_label_credential", fallback: "Credential"), value: candidate.item.title)
                 if !candidate.item.username.isEmpty {
-                    focusRow(label: "Account", value: candidate.item.username, mono: true)
+                    focusRow(label: PebbleI18n.t("autofill_label_account", fallback: "Account"), value: candidate.item.username, mono: true)
                 }
-                focusRow(label: "Target Node", value: challenge.targetNodeId.isEmpty ? "local" : challenge.targetNodeId, mono: true)
-                focusRow(label: "Fill Mode", value: challenge.mode, mono: true)
-                focusRow(label: "Focus Hash", value: String(challenge.focusHash.prefix(16)), mono: true)
-                focusRow(label: "Auto-Submit", value: autoSubmit ? "Yes (Enter)" : "No")
+                focusRow(label: PebbleI18n.t("autofill_label_target_node", fallback: "Target Node"), value: challenge.targetNodeId.isEmpty ? "local" : challenge.targetNodeId, mono: true)
+                focusRow(label: PebbleI18n.t("autofill_label_mode", fallback: "Fill Mode"), value: challenge.mode, mono: true)
+                focusRow(label: PebbleI18n.t("autofill_label_focus_hash", fallback: "Focus Hash"), value: String(challenge.focusHash.prefix(16)), mono: true)
+                focusRow(label: PebbleI18n.t("autofill_label_auto_submit", fallback: "Auto-Submit"), value: autoSubmit ? PebbleI18n.t("autofill_yes_enter", fallback: "Yes (Enter)") : PebbleI18n.t("autofill_no", fallback: "No"))
             }
             .padding(12)
             .background(PebbleTheme.bgSecondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             HStack(spacing: 10) {
-                Button("Cancel") {
+                Button(PebbleI18n.t("autofill_cancel", fallback: "Cancel")) {
                     activeChallenge = nil
                     selectedCandidate = nil
                 }
@@ -387,7 +391,9 @@ struct AutofillSheetView: View {
                 .contentShape(Capsule())
 
                 PebblePrimaryButton(
-                    remainingTTL == 0 ? "Challenge Expired" : "Confirm & Inject",
+                    remainingTTL == 0
+                        ? PebbleI18n.t("autofill_challenge_expired", fallback: "Challenge Expired")
+                        : PebbleI18n.t("autofill_confirm_inject", fallback: "Confirm & Inject"),
                     systemImage: "checkmark.seal.fill",
                     isLoading: isExecuting,
                     isDisabled: remainingTTL == 0,
@@ -413,12 +419,14 @@ struct AutofillSheetView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.title3)
                     .foregroundStyle(PebbleTheme.success)
-                Text("Autofill Injected Safely")
+                Text(PebbleI18n.t("autofill_injected_safely", fallback: "Autofill Injected Safely"))
                     .font(PebbleTheme.headlineFont(.bold))
                     .foregroundStyle(PebbleTheme.success)
                 Spacer()
                 if let receipt = result.receipt {
-                    Text(receipt.clipboardTouched ? "Clipboard: Touched" : "Clipboard: Untouched")
+                    Text(receipt.clipboardTouched
+                        ? PebbleI18n.t("autofill_clipboard_touched", fallback: "Clipboard: Touched")
+                        : PebbleI18n.t("autofill_clipboard_untouched", fallback: "Clipboard: Untouched"))
                         .font(PebbleTheme.captionFont(.bold))
                         .foregroundStyle(receipt.clipboardTouched ? PebbleTheme.warning : PebbleTheme.success)
                         .padding(.horizontal, 8)
@@ -432,12 +440,12 @@ struct AutofillSheetView: View {
 
             if let receipt = result.receipt {
                 if !receipt.receiptId.isEmpty {
-                    Text("Receipt ID: \(receipt.receiptId)")
+                    Text("\(PebbleI18n.t("autofill_receipt_id", fallback: "Receipt ID")): \(receipt.receiptId)")
                         .font(AppFont.mono(.caption))
                         .foregroundStyle(PebbleTheme.textSecondary)
                 }
                 if !receipt.stepsExecuted.isEmpty {
-                    Text("Steps: \(receipt.stepsExecuted.joined(separator: " → "))")
+                    Text("\(PebbleI18n.t("autofill_steps", fallback: "Steps")): \(receipt.stepsExecuted.joined(separator: " → "))")
                         .font(PebbleTheme.captionFont())
                         .foregroundStyle(PebbleTheme.textSecondary)
                 }
@@ -457,7 +465,7 @@ struct AutofillSheetView: View {
             Image(systemName: "scope")
                 .font(.title2)
                 .foregroundStyle(PebbleTheme.accent)
-            Text("Tap “Probe Live Focus” to inspect the active remote window and rank matching Vault credentials.")
+            Text(PebbleI18n.t("autofill_empty_probe_hint", fallback: "Tap “Probe Live Focus” to inspect the active remote window and rank matching Vault credentials."))
                 .font(PebbleTheme.captionFont())
                 .foregroundStyle(PebbleTheme.textSecondary)
                 .multilineTextAlignment(.center)
@@ -529,12 +537,12 @@ struct AutofillSheetView: View {
         errorMessage = nil
         defer { isExecuting = false }
 
-        if client.biometricLockEnabled {
+        if client.biometricLockEnabled || client.remoteSettings.requireBiometricAutofill {
             let authenticated = await BiometricGuard.authenticate(
-                reason: "Confirm zero-clipboard autofill injection"
+                reason: PebbleI18n.t("autofill_confirm_biometric_reason", fallback: "Confirm zero-clipboard autofill injection")
             )
             guard authenticated else {
-                errorMessage = "\(BiometricGuard.availableBiometry.displayName) verification cancelled."
+                errorMessage = "\(BiometricGuard.availableBiometry.displayName) \(PebbleI18n.t("autofill_biometric_cancelled", fallback: "verification cancelled."))"
                 return
             }
         }
@@ -550,7 +558,7 @@ struct AutofillSheetView: View {
                 activeChallenge = nil
                 selectedCandidate = nil
             } else {
-                errorMessage = res.errorMessage ?? "Autofill execution failed"
+                errorMessage = res.errorMessage ?? PebbleI18n.t("autofill_execution_failed", fallback: "Autofill execution failed")
             }
         } catch {
             errorMessage = error.localizedDescription

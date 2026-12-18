@@ -57,6 +57,8 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
   const [saving, setSaving] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const clipClearTimerRef = useRef<number | null>(null);
+  const clipboardClearSecRef = useRef<number>(60);
 
   const loadItems = useCallback(async () => {
     try {
@@ -96,9 +98,21 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
   }, [selectedId]);
 
   useEffect(() => {
+    let active = true;
+    apiJson<{ clipboardClearSeconds?: number }>('/api/settings')
+      .then((s) => {
+        if (active && typeof s.clipboardClearSeconds === 'number' && s.clipboardClearSeconds >= 0) {
+          clipboardClearSecRef.current = s.clipboardClearSeconds;
+        }
+      })
+      .catch(() => {});
     return () => {
+      active = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+      }
+      if (clipClearTimerRef.current !== null) {
+        window.clearTimeout(clipClearTimerRef.current);
       }
     };
   }, []);
@@ -179,6 +193,28 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
         setCopiedKey((cur) => (cur === key ? null : cur));
         copyTimerRef.current = null;
       }, 1600);
+      // Auto-clear clipboard after clipboardClearSeconds for sensitive credential fields.
+      if (key === 'password' || key === 'totp') {
+        const clearSec = clipboardClearSecRef.current;
+        if (clipClearTimerRef.current !== null) {
+          window.clearTimeout(clipClearTimerRef.current);
+          clipClearTimerRef.current = null;
+        }
+        if (clearSec > 0) {
+          const copiedSnapshot = text;
+          clipClearTimerRef.current = window.setTimeout(async () => {
+            clipClearTimerRef.current = null;
+            try {
+              const current = await navigator.clipboard.readText().catch(() => copiedSnapshot);
+              if (current === copiedSnapshot) {
+                await navigator.clipboard.writeText('');
+              }
+            } catch {
+              // ignore clipboard permission errors when tab is backgrounded
+            }
+          }, clearSec * 1000);
+        }
+      }
       onToast(t('copied'), label, 'ok');
     } catch {
       onToast(t('copy'), 'Clipboard unavailable', 'error');

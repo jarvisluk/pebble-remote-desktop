@@ -167,6 +167,12 @@ export interface VaultItemDTO {
   sshPort?: number;
   envKeys?: string[];
   note?: string;
+  hasRecoveryCodes?: boolean;
+  otpType?: string;
+  passkeyRpId?: string;
+  passkeyCredentialId?: string;
+  passkeyUserHandle?: string;
+  externalSource?: string;
   updatedAt: string;
 }
 
@@ -201,14 +207,20 @@ export interface AutofillFocus {
   probedAt?: string;
 }
 
-export interface AutofillCandidate {
-  itemId: string;
+export interface AutofillCandidateItem {
+  id: string;
   title: string;
   username?: string;
   kind?: string;
+  hasTotp?: boolean;
+}
+
+export interface AutofillCandidate {
+  item: AutofillCandidateItem;
   score?: number;
   reason?: string;
-  hasTotp?: boolean;
+  recommendedMode?: string;
+  lowConfidence?: boolean;
 }
 
 export interface AutofillMatchResponse {
@@ -217,6 +229,8 @@ export interface AutofillMatchResponse {
   match: {
     candidates: AutofillCandidate[];
     ambiguous?: boolean;
+    isOsAuthContext?: boolean;
+    normalizedHost?: string;
   };
 }
 
@@ -230,10 +244,15 @@ export interface AutofillChallenge {
 }
 
 export interface AutofillExecuteResult {
-  ok?: boolean;
-  status?: string;
-  error?: string;
-  filledFields?: string[];
+  success?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  receipt?: {
+    receiptId?: string;
+    filledFields?: string[];
+    clipboardTouched?: boolean;
+    timestamp?: string;
+  };
 }
 
 export interface AuditEvent {

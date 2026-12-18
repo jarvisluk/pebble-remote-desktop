@@ -1,6 +1,7 @@
 package com.jarvislu.pebbleremotedesktop.data
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -90,12 +91,14 @@ object BiometricAuthHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bm = context.getSystemService(BiometricManager::class.java) ?: return false
             val res = bm.canAuthenticate(
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             )
             return res == BiometricManager.BIOMETRIC_SUCCESS
         }
-        return true
+        // API 28-29: require a configured device lock screen (PIN/pattern/password/biometric).
+        val km = context.getSystemService(KeyguardManager::class.java) ?: return false
+        return km.isDeviceSecure
     }
 
     fun authenticateIfNeeded(
@@ -142,7 +145,7 @@ object BiometricAuthHelper {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             )
         } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {

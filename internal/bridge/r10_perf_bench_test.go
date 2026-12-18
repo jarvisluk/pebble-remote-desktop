@@ -21,7 +21,7 @@ func TestR10ApplySnapshotToFocusParity(t *testing.T) {
 		Refs: map[string]desktop.AXRefEntry{
 			"e1": {Role: "AXButton", Name: "Reload", Value: ""},
 			"e2": {Role: "AXTextField", Name: "Address and Search Bar", Value: "https://github.com/login"},
-			"e3": {Role: "AXSecureTextField", Name: "Password", Value: ""},
+			"e3": {Role: "AXSecureTextField", Name: "Password", Value: "", Focused: true},
 		},
 	}
 	var fc autofill.FocusContext

@@ -190,7 +190,7 @@ data class RemoteSettings(
     val curtainEnabled: Boolean = false,
     val allowPeerView: Boolean = true,
     val allowPeerControl: Boolean = true,
-    val requireBiometricAutofill: Boolean = false,
+    val requireBiometricAutofill: Boolean = true,
     val clipboardClearSeconds: Int = 60,
 )
 
@@ -202,7 +202,7 @@ data class LocalAppSettings(
     val trackpadSensitivity: Float = 1.35f,
     val audioEnabled: Boolean = true,
     val curtainEnabled: Boolean = false,
-    val requireBiometricLock: Boolean = false,
+    val requireBiometricLock: Boolean = true,
     val clipboardClearSeconds: Int = 60,
     val screenSecurityEnabled: Boolean = true,
     val themeMode: String = "system",
@@ -211,7 +211,7 @@ data class LocalAppSettings(
     fun toRemoteSettings(
         allowPeerView: Boolean = true,
         allowPeerControl: Boolean = true,
-        requireBiometricAutofill: Boolean = false,
+        requireBiometricAutofill: Boolean = true,
     ): RemoteSettings = RemoteSettings(
         defaultPreset = defaultPreset,
         defaultFps = defaultFps,

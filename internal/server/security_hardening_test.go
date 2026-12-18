@@ -18,6 +18,8 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jarvisluk/pebble-kit/autofill"
 	"github.com/jarvisluk/pebble-kit/desktop"
+	"github.com/jarvisluk/pebble-kit/vault"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func TestWebSocketCSWSHCheckOrigin(t *testing.T) {
@@ -380,6 +382,155 @@ func TestAutofillPolicyEnforcementAndOwnerAuth(t *testing.T) {
 	expRec := doJSON(t, hostH, http.MethodPost, "/api/vault/export", map[string]any{"format": "pebble-vault"})
 	if expRec.Code != http.StatusForbidden {
 		t.Fatalf("vault export with denied owner auth status = %d, want 403", expRec.Code)
+	}
+
+	// P0-4: /reveal, /totp, /otp, and /passkey/assert enforce verifyHostOwnerAuth.
+	revRec := doJSON(t, hostH, http.MethodPost, "/api/vault/items/item_1/reveal", nil)
+	if revRec.Code != http.StatusForbidden {
+		t.Fatalf("vault reveal with denied owner auth status = %d, want 403", revRec.Code)
+	}
+	totpRec := doJSON(t, hostH, http.MethodGet, "/api/vault/items/item_1/totp", nil)
+	if totpRec.Code != http.StatusForbidden {
+		t.Fatalf("vault totp with denied owner auth status = %d, want 403", totpRec.Code)
+	}
+	otpRec := doJSON(t, hostH, http.MethodPost, "/api/vault/otp", map[string]any{"itemId": "item_1"})
+	if otpRec.Code != http.StatusForbidden {
+		t.Fatalf("vault otp with denied owner auth status = %d, want 403", otpRec.Code)
+	}
+	pkRec := doJSON(t, hostH, http.MethodPost, "/api/vault/passkey/assert", map[string]any{"rpId": "example.com"})
+	if pkRec.Code != http.StatusForbidden {
+		t.Fatalf("vault passkey assert with denied owner auth status = %d, want 403", pkRec.Code)
+	}
+}
+
+func TestAutofillExecuteEnforcesPolicyBeforeProxyAndOwnerAuthTokenReuse(t *testing.T) {
+	var proxyCalled atomic.Int32
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/events" {
+			http.NotFound(w, r)
+			return
+		}
+		proxyCalled.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"success": true}})
+	}))
+	defer mockDaemon.Close()
+
+	var authCalls atomic.Int32
+	var denyAuth atomic.Bool
+	denyAuth.Store(true)
+
+	pebbleClient := bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL:    mockDaemon.URL,
+		Token:      "test-token",
+		HTTPClient: mockDaemon.Client(),
+	})
+	srv, cleanup := newVaultTestServerWithPebble(t, pebbleClient)
+	defer cleanup()
+	srv.ownerAuthFn = func(_ context.Context, _ string) error {
+		authCalls.Add(1)
+		if denyAuth.Load() {
+			return ErrOwnerAuthFailed
+		}
+		return nil
+	}
+	hostH := hostTestHandler(srv)
+
+	// P0-3: requireSecureField=false MUST be rejected BEFORE proxying to linked daemon.
+	bypassRec := doJSON(t, hostH, http.MethodPost, "/api/autofill/execute", map[string]any{
+		"challengeId":        "ch_1",
+		"nonce":              "n_1",
+		"itemId":             "item_1",
+		"mode":               "password_only",
+		"confirmedBy":        "user:jarvis",
+		"requireSecureField": false,
+	})
+	if bypassRec.Code != http.StatusForbidden {
+		t.Fatalf("requireSecureField=false with linked daemon status = %d, want 403", bypassRec.Code)
+	}
+	if proxyCalled.Load() != 0 {
+		t.Fatalf("expected proxy NOT to be called when requireSecureField=false, got %d calls", proxyCalled.Load())
+	}
+
+	// P0-3: RequireBiometricAutofill=true MUST be enforced BEFORE proxying to linked daemon.
+	bioRec := doJSON(t, hostH, http.MethodPost, "/api/autofill/execute", map[string]any{
+		"challengeId": "ch_1",
+		"nonce":       "n_1",
+		"itemId":      "item_1",
+		"mode":        "password_only",
+		"confirmedBy": "user:jarvis",
+	})
+	if bioRec.Code != http.StatusForbidden {
+		t.Fatalf("denied owner auth with linked daemon status = %d, want 403", bioRec.Code)
+	}
+	if proxyCalled.Load() != 0 {
+		t.Fatalf("expected proxy NOT to be called when owner auth denied, got %d calls", proxyCalled.Load())
+	}
+
+	// When owner auth succeeds, request is proxied cleanly with intact JSON body.
+	denyAuth.Store(false)
+	okRec := doJSON(t, hostH, http.MethodPost, "/api/autofill/execute", map[string]any{
+		"challengeId": "ch_1",
+		"nonce":       "n_1",
+		"itemId":      "item_1",
+		"mode":        "password_only",
+		"confirmedBy": "user:jarvis",
+	})
+	if okRec.Code != http.StatusOK || proxyCalled.Load() != 1 {
+		t.Fatalf("expected proxied autofill execute 200 (proxyCalls=%d), got %d body=%s", proxyCalled.Load(), okRec.Code, okRec.Body.String())
+	}
+
+	// P0-4 & P1-8: Verify cached owner auth token avoids repeated Touch ID prompts on /reveal, /totp, /otp.
+	srv.pebbleClient = nil
+	authCalls.Store(0)
+	pw := "secret-123"
+	totp := "JBSWY3DPEHPK3PXP"
+	created, err := srv.vault.UpsertItem(vault.UpsertInput{
+		Kind:       vault.KindWebsiteLogin,
+		Title:      "CachedAuthTest",
+		URL:        "https://example.com",
+		Username:   "alice",
+		Password:   &pw,
+		TOTPSecret: &totp,
+	})
+	if err != nil {
+		t.Fatalf("UpsertItem: %v", err)
+	}
+
+	rec1 := doJSON(t, hostH, http.MethodPost, "/api/vault/items/"+created.ID+"/reveal", nil)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("reveal 1 status = %d, body = %s", rec1.Code, rec1.Body.String())
+	}
+	tok := rec1.Header().Get(ownerAuthTokenHeader)
+	if tok == "" {
+		t.Fatalf("expected %s header to be issued", ownerAuthTokenHeader)
+	}
+	if authCalls.Load() != 1 {
+		t.Fatalf("expected 1 owner auth call, got %d", authCalls.Load())
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/vault/items/"+created.ID+"/totp", nil)
+	req2.RemoteAddr = "127.0.0.1:12345"
+	req2.Header.Set("Authorization", "Bearer "+srv.LocalSessionToken())
+	req2.Header.Set(ownerAuthTokenHeader, tok)
+	rec2 := httptest.NewRecorder()
+	hostH.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("totp with cached token status = %d, body = %s", rec2.Code, rec2.Body.String())
+	}
+	if authCalls.Load() != 1 {
+		t.Fatalf("expected cached token to skip re-prompting ownerAuthFn, got %d calls", authCalls.Load())
+	}
+
+	req3 := httptest.NewRequest(http.MethodPost, "/api/vault/otp", strings.NewReader(`{"itemId":"`+created.ID+`"}`))
+	req3.RemoteAddr = "127.0.0.1:12345"
+	req3.Header.Set("Authorization", "Bearer "+srv.LocalSessionToken())
+	req3.Header.Set("Content-Type", "application/json")
+	req3.Header.Set(ownerAuthTokenHeader, tok)
+	rec3 := httptest.NewRecorder()
+	hostH.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK || !strings.Contains(rec3.Body.String(), `"code"`) {
+		t.Fatalf("POST /api/vault/otp status = %d, body = %s", rec3.Code, rec3.Body.String())
 	}
 }
 

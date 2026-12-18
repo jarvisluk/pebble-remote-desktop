@@ -1271,7 +1271,7 @@ export function DesktopView({
       const res = await apiJson<{ challenge: AutofillChallenge }>(`/api/autofill/challenge${q}`, {
         method: 'POST',
         body: JSON.stringify({
-          itemId: candidate.itemId,
+          itemId: candidate.item.id,
           mode: fillMode,
           focus: matchData.focus,
         }),
@@ -1291,20 +1291,23 @@ export function DesktopView({
     setExecutingFill(true);
     try {
       const q = target && target !== 'local' ? `?target=${encodeURIComponent(target)}` : '';
-      const res = await apiJson<{ result?: { ok?: boolean; error?: string } }>(`/api/autofill/execute${q}`, {
-        method: 'POST',
-        body: JSON.stringify({
-          challengeId: pendingChallenge.challenge.challengeId,
-          nonce: pendingChallenge.challenge.nonce,
-          itemId: pendingChallenge.candidate.itemId,
-          mode: fillMode,
-          confirmedBy: 'web-user',
-          submit: autoSubmit,
-        }),
-      });
+      const res = await apiJson<{ result?: { success?: boolean; errorCode?: string; errorMessage?: string } }>(
+        `/api/autofill/execute${q}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            challengeId: pendingChallenge.challenge.challengeId,
+            nonce: pendingChallenge.challenge.nonce,
+            itemId: pendingChallenge.candidate.item.id,
+            mode: fillMode,
+            confirmedBy: 'web-user',
+            submit: autoSubmit,
+          }),
+        }
+      );
       if (disconnectedRef.current) return;
-      if (res.result?.ok === false) {
-        onToast(t('afTitle'), res.result.error || 'Autofill rejected', 'error');
+      if (res.result?.success === false) {
+        onToast(t('afTitle'), res.result.errorMessage || res.result.errorCode || 'Autofill rejected', 'error');
       } else {
         onToast(t('afTitle'), t('afFilledOk'), 'ok');
       }
@@ -1594,10 +1597,13 @@ export function DesktopView({
               {matchData?.match?.candidates?.length ? (
                 <div className="vault-list">
                   {matchData.match.candidates.map((cand) => (
-                    <div key={cand.itemId} className="vault-kv-row">
+                    <div key={cand.item.id} className="vault-kv-row">
                       <div className="vault-kv-info">
-                        <span className="vault-row-title">{cand.title}</span>
-                        <span className="vault-row-sub">{cand.username || cand.reason || '—'}</span>
+                        <span className="vault-row-title">{cand.item.title}</span>
+                        <span className="vault-row-sub">
+                          {cand.item.username || cand.reason || '—'}
+                          {cand.lowConfidence ? ' · low confidence' : ''}
+                        </span>
                       </div>
                       <button
                         type="button"
@@ -1749,7 +1755,7 @@ export function DesktopView({
               <div className="vault-kv-row">
                 <div className="vault-kv-info">
                   <span className="vault-kv-label">{t('vaultFieldTitle')}</span>
-                  <span className="vault-kv-value">{pendingChallenge.candidate.title}</span>
+                  <span className="vault-kv-value">{pendingChallenge.candidate.item.title}</span>
                 </div>
               </div>
               <div className="vault-kv-row">

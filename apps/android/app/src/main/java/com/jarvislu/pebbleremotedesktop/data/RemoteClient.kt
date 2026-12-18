@@ -79,6 +79,8 @@ class RemoteClient(
         explicitNulls = false
     }
 
+    private val ownerAuthTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
@@ -259,6 +261,10 @@ class RemoteClient(
         if (includeAuth && !isUnauthenticatedPath) {
             reqBuilder.withBearerAuth(normalized)
         }
+        val cachedOwnerToken = ownerAuthTokens[normalized]
+        if (!cachedOwnerToken.isNullOrBlank() && path.startsWith("/api/vault/") && !extraHeaders.containsKey("X-Pebble-Owner-Auth-Token")) {
+            reqBuilder.header("X-Pebble-Owner-Auth-Token", cachedOwnerToken)
+        }
         extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
         when (method) {
             "GET" -> reqBuilder.get()
@@ -269,6 +275,12 @@ class RemoteClient(
             else -> reqBuilder.method(method, bodyJson?.toRequestBody(JSON_MEDIA))
         }
         client.newCall(reqBuilder.build()).execute().use { resp ->
+            val nextOwnerToken = resp.header("X-Pebble-Owner-Auth-Token")?.trim()
+            if (!nextOwnerToken.isNullOrEmpty()) {
+                ownerAuthTokens[normalized] = nextOwnerToken
+            } else if (resp.code == 403 && path.startsWith("/api/vault/")) {
+                ownerAuthTokens.remove(normalized)
+            }
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 val errMsg = runCatching {

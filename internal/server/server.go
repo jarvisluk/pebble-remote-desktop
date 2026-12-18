@@ -369,6 +369,8 @@ type Server struct {
 	localSessionTokenBytes []byte
 	hostPIN                string
 	ownerAuthFn            OwnerAuthFunc
+	ownerAuthMu            sync.Mutex
+	ownerAuthTokens        map[string]time.Time
 	peerSessions           *peerSessionTracker
 	desktop                *desktop.Engine
 	desktopV2              *v2.Handler
@@ -715,6 +717,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/vault/items/{id}", s.handleVaultDeleteItem)
 	s.mux.HandleFunc("GET /api/vault/items/{id}/totp", s.handleVaultItemTOTP)
 	s.mux.HandleFunc("POST /api/vault/items/{id}/reveal", s.handleVaultRevealItem)
+	s.mux.HandleFunc("POST /api/vault/otp", s.handleVaultOTP)
+	s.mux.HandleFunc("POST /api/vault/passkey/assert", s.handleVaultPasskeyAssert)
 	s.mux.HandleFunc("POST /api/vault/checkout", s.handleVaultCheckout)
 	s.mux.HandleFunc("GET /api/vault/status", s.handleVaultStatus)
 	s.mux.HandleFunc("POST /api/vault/export", s.handleVaultExport)
@@ -1219,7 +1223,8 @@ var (
 	corsAllowCredentialsHeader = []string{"true"}
 	corsVaryOriginHeader       = []string{"Origin"}
 	corsAllowMethodsHeader     = []string{"GET, POST, PUT, PATCH, DELETE, OPTIONS"}
-	corsAllowHeadersHeader     = []string{"Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN, X-Pebble-Client, X-Pebble-Client-Id, X-Pebble-Protocol"}
+	corsAllowHeadersHeader     = []string{"Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN, X-Pebble-Owner-Auth-Token, X-Pebble-Client, X-Pebble-Client-Id, X-Pebble-Protocol"}
+	corsExposeHeadersHeader    = []string{"X-Pebble-Owner-Auth-Token"}
 )
 
 func lanCORSMiddleware(next http.Handler) http.Handler {
@@ -1240,6 +1245,7 @@ func lanCORSMiddleware(next http.Handler) http.Handler {
 			h["Vary"] = corsVaryOriginHeader
 			h["Access-Control-Allow-Methods"] = corsAllowMethodsHeader
 			h["Access-Control-Allow-Headers"] = corsAllowHeadersHeader
+			h["Access-Control-Expose-Headers"] = corsExposeHeadersHeader
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

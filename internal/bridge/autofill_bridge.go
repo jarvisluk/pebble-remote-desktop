@@ -179,38 +179,64 @@ func asciiContainsFoldBridge(s, substr string) bool {
 	return false
 }
 
+func isAddressBarRef(ref desktop.AXRefEntry) bool {
+	role := trimASCIIWhitespaceBridge(ref.Role)
+	isTextInput := strings.EqualFold(role, "axtextfield") ||
+		strings.EqualFold(role, "axcombobox") ||
+		strings.EqualFold(role, "axsearchfield") ||
+		strings.EqualFold(role, "edit") ||
+		strings.EqualFold(role, "combobox")
+	if !isTextInput {
+		return false
+	}
+	subrole := trimASCIIWhitespaceBridge(ref.Subrole)
+	if asciiContainsFoldBridge(subrole, "url") || asciiContainsFoldBridge(subrole, "searchfield") {
+		return true
+	}
+	return asciiContainsFoldBridge(ref.Name, "address") ||
+		asciiContainsFoldBridge(ref.Name, "url") ||
+		asciiContainsFoldBridge(ref.Name, "location") ||
+		asciiContainsFoldBridge(ref.Name, "omnibox")
+}
+
+func isSecureAXRef(ref desktop.AXRefEntry) bool {
+	role := trimASCIIWhitespaceBridge(ref.Role)
+	subrole := trimASCIIWhitespaceBridge(ref.Subrole)
+	return asciiContainsFoldBridge(role, "securetextfield") ||
+		asciiContainsFoldBridge(role, "password") ||
+		asciiContainsFoldBridge(subrole, "securetextfield") ||
+		asciiContainsFoldBridge(subrole, "password")
+}
+
 func applySnapshotToFocus(fc *autofill.FocusContext, snap *desktop.AXSnapshotResult, includeURL, includeAX bool) {
 	if fc == nil || snap == nil {
 		return
 	}
+	foundFocused := false
 	for _, ref := range snap.Refs {
 		needURL := includeURL && fc.URL == ""
-		needAX := includeAX && !fc.IsSecureField
+		needAX := includeAX && !foundFocused
 		if !needURL && !needAX {
 			break
 		}
 
-		if needURL {
+		// URL MUST come strictly from a browser address-bar / URL-field control,
+		// never from arbitrary page body links (AXLink), static text, or chat inputs.
+		if needURL && isAddressBarRef(ref) {
 			val := trimASCIIWhitespaceBridge(ref.Value)
-			if val != "" {
-				if looksLikeURL(val) {
-					fc.URL = val
-				} else if asciiContainsFoldBridge(ref.Name, "address") || asciiContainsFoldBridge(ref.Name, "url") {
-					fc.URL = val
-				}
+			if val != "" && looksLikeURL(val) {
+				fc.URL = val
 			}
 		}
 
-		if needAX {
-			role := trimASCIIWhitespaceBridge(ref.Role)
-			if asciiContainsFoldBridge(role, "securetextfield") || asciiContainsFoldBridge(role, "password") {
-				fc.FocusedRole = ref.Role
-				fc.FocusedLabel = ref.Name
-				fc.IsSecureField = true
-			} else if fc.FocusedRole == "" && (strings.EqualFold(role, "axtextfield") || strings.EqualFold(role, "axtextarea") || strings.EqualFold(role, "axcombobox")) {
-				fc.FocusedRole = ref.Role
-				fc.FocusedLabel = ref.Name
-			}
+		// AX focus detection MUST only trust the element that actually holds OS focus.
+		// Never mark IsSecureField=true merely because an unfocused password field
+		// exists elsewhere in the same window.
+		if needAX && ref.Focused {
+			foundFocused = true
+			fc.FocusedRole = ref.Role
+			fc.FocusedLabel = ref.Name
+			fc.IsSecureField = isSecureAXRef(ref)
 		}
 	}
 }

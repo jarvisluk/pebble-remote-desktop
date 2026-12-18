@@ -176,27 +176,26 @@ class SecureStorageTest {
         assertEquals("trackpad", merged.defaultTouchMode)
         assertEquals(1.8f, merged.trackpadSensitivity, 0.001f)
 
-        // Remote settings payload never pushes local biometric lock
+        // Remote settings payload defaults requireBiometricAutofill to true to match host policy
         val remotePayload = initial.toRemoteSettings()
-        assertFalse(remotePayload.requireBiometricAutofill)
+        assertTrue(remotePayload.requireBiometricAutofill)
     }
 
     @Test
-    fun biometricLockDefaultsToFalseEvenWithLegacySyncedJson() {
+    fun biometricLockDefaultsToTrueAndRespectsExplicitOverride() {
         val securePrefs = InMemorySharedPreferences()
-        // Simulate legacy JSON where requireBiometricLock=true was synced from remote
         securePrefs.edit()
-            .putString("local_app_settings", """{"requireBiometricLock":true,"defaultFps":60}""")
+            .putString("local_app_settings", """{"requireBiometricLock":false,"defaultFps":60}""")
             .apply()
         val storage = SecureStorage(securePrefs, legacyPrefs = null, cipher = FakeAeadCipher())
 
-        assertFalse(storage.isBiometricLockEnabled())
-        assertFalse(storage.getLocalSettings().requireBiometricLock)
-        assertEquals(60, storage.getLocalSettings().defaultFps)
-
-        storage.setBiometricLockEnabled(true)
         assertTrue(storage.isBiometricLockEnabled())
         assertTrue(storage.getLocalSettings().requireBiometricLock)
+        assertEquals(60, storage.getLocalSettings().defaultFps)
+
+        storage.setBiometricLockEnabled(false)
+        assertFalse(storage.isBiometricLockEnabled())
+        assertFalse(storage.getLocalSettings().requireBiometricLock)
     }
 
     @Test

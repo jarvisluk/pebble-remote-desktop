@@ -693,7 +693,7 @@ struct RemoteSettings: Codable, Equatable, Sendable {
         curtainEnabled: Bool = false,
         allowPeerView: Bool = true,
         allowPeerControl: Bool = true,
-        requireBiometricAutofill: Bool = false,
+        requireBiometricAutofill: Bool = true,
         clipboardClearSeconds: Int = 60
     ) {
         self.defaultPreset = defaultPreset
@@ -714,8 +714,31 @@ struct RemoteSettings: Codable, Equatable, Sendable {
         curtainEnabled = try c.decodeIfPresent(Bool.self, forKey: .curtainEnabled) ?? false
         allowPeerView = try c.decodeIfPresent(Bool.self, forKey: .allowPeerView) ?? true
         allowPeerControl = try c.decodeIfPresent(Bool.self, forKey: .allowPeerControl) ?? true
-        requireBiometricAutofill = try c.decodeIfPresent(Bool.self, forKey: .requireBiometricAutofill) ?? false
+        requireBiometricAutofill = try c.decodeIfPresent(Bool.self, forKey: .requireBiometricAutofill) ?? true
         clipboardClearSeconds = try c.decodeIfPresent(Int.self, forKey: .clipboardClearSeconds) ?? 60
+    }
+}
+
+enum PebbleI18n {
+    private static let table: [String: String] = {
+        let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
+        let resource = lang.hasPrefix("zh") ? "strings-zh" : "strings-en"
+        if let url = Bundle.main.url(forResource: resource, withExtension: "json"),
+           let data = try? Data(contentsOf: url),
+           let dict = try? JSONDecoder().decode([String: String].self, from: data) {
+            return dict
+        }
+        if resource != "strings-en",
+           let url = Bundle.main.url(forResource: "strings-en", withExtension: "json"),
+           let data = try? Data(contentsOf: url),
+           let dict = try? JSONDecoder().decode([String: String].self, from: data) {
+            return dict
+        }
+        return [:]
+    }()
+
+    static func t(_ key: String, fallback: String? = nil) -> String {
+        table[key] ?? fallback ?? key
     }
 }
 

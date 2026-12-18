@@ -233,7 +233,7 @@ func TestDesktopContextProberWithMockedAX(t *testing.T) {
 				WindowID: 42,
 				Refs: map[string]desktop.AXRefEntry{
 					"@e1": {Ref: "@e1", Role: "AXTextField", Name: "Address and Search", Value: "https://github.com/login"},
-					"@e2": {Ref: "@e2", Role: "AXSecureTextField", Name: "Password"},
+					"@e2": {Ref: "@e2", Role: "AXSecureTextField", Name: "Password", Focused: true},
 				},
 			}, nil
 		},
@@ -254,6 +254,48 @@ func TestDesktopContextProberWithMockedAX(t *testing.T) {
 	}
 	if !fc.IsSecureField || fc.FocusedRole != "AXSecureTextField" {
 		t.Fatalf("expected secure field detection, got %+v", fc)
+	}
+}
+
+func TestApplySnapshotIgnoresUnfocusedPasswordAndPageLinks(t *testing.T) {
+	// Window has an unfocused password field and a page-body AXLink with a URL,
+	// while the user's actual focus is on a non-secure chat/search text field.
+	snap := &desktop.AXSnapshotResult{
+		App: "Safari",
+		Refs: map[string]desktop.AXRefEntry{
+			"@e1": {Ref: "@e1", Role: "AXLink", Name: "Login Link", Value: "https://github.com/login"},
+			"@e2": {Ref: "@e2", Role: "AXSecureTextField", Name: "Password", Focused: false},
+			"@e3": {Ref: "@e3", Role: "AXTextField", Name: "Search messages", Focused: true},
+		},
+	}
+	fc := &autofill.FocusContext{}
+	applySnapshotToFocus(fc, snap, true, true)
+
+	if fc.IsSecureField {
+		t.Fatalf("unfocused AXSecureTextField must NOT set IsSecureField=true")
+	}
+	if fc.FocusedRole != "AXTextField" || fc.FocusedLabel != "Search messages" {
+		t.Fatalf("expected focused AXTextField 'Search messages', got role=%q label=%q", fc.FocusedRole, fc.FocusedLabel)
+	}
+	if fc.URL != "" {
+		t.Fatalf("AXLink page-body URL must NOT be adopted as browser address bar URL, got %q", fc.URL)
+	}
+
+	// Verify address-bar role IS accepted, and unfocused password stays false.
+	snap2 := &desktop.AXSnapshotResult{
+		App: "Safari",
+		Refs: map[string]desktop.AXRefEntry{
+			"@e1": {Ref: "@e1", Role: "AXTextField", Name: "Address and Search", Value: "https://example.com/login"},
+			"@e2": {Ref: "@e2", Role: "AXSecureTextField", Name: "Password", Focused: false},
+		},
+	}
+	fc2 := &autofill.FocusContext{}
+	applySnapshotToFocus(fc2, snap2, true, true)
+	if fc2.URL != "https://example.com/login" {
+		t.Fatalf("expected address bar URL https://example.com/login, got %q", fc2.URL)
+	}
+	if fc2.IsSecureField {
+		t.Fatalf("expected IsSecureField=false when no ref has Focused=true")
 	}
 }
 

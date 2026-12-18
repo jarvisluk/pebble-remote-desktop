@@ -319,7 +319,7 @@ class SecureStorage(
     }
 
     fun isBiometricLockEnabled(): Boolean =
-        securePrefs.getBoolean(KEY_LOCAL_BIOMETRIC_LOCK, false)
+        securePrefs.getBoolean(KEY_LOCAL_BIOMETRIC_LOCK, true)
 
     fun setBiometricLockEnabled(enabled: Boolean) {
         securePrefs.edit().putBoolean(KEY_LOCAL_BIOMETRIC_LOCK, enabled).apply()
@@ -332,7 +332,7 @@ class SecureStorage(
         } else {
             runCatching { json.decodeFromString<LocalAppSettings>(raw) }.getOrDefault(LocalAppSettings())
         }
-        // Biometric lock is strictly a local-device preference (default false) and never synced from remote.
+        // Biometric lock defaults to true on-device to align with host policy.
         return base.copy(requireBiometricLock = isBiometricLockEnabled())
     }
 

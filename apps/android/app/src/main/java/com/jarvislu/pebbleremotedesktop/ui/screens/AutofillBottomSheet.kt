@@ -44,6 +44,7 @@ import com.jarvislu.pebbleremotedesktop.data.FillCandidate
 import com.jarvislu.pebbleremotedesktop.data.FillModeOption
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.data.SecureScreenEffect
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
@@ -87,13 +88,13 @@ fun AutofillBottomSheet(
                 PebbleMascot(mood = PebbleMascotMood.Autofill, size = 36.dp, interactive = false)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Smart Autofill",
+                        text = PebbleI18n.t("autofill_title", "Smart Autofill"),
                         color = p.text,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Zero-Clipboard HID Direct Injection",
+                        text = PebbleI18n.t("autofill_subtitle", "Zero-Clipboard HID Direct Injection"),
                         color = p.mute,
                         fontSize = 12.sp,
                     )
@@ -115,8 +116,8 @@ fun AutofillBottomSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            PebbleIcon(PebbleIcons.Refresh, contentDescription = "Probe", tint = p.text2, size = 15.dp)
-                            Text("Probe", color = p.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            PebbleIcon(PebbleIcons.Refresh, contentDescription = PebbleI18n.t("autofill_probe", "Probe"), tint = p.text2, size = 15.dp)
+                            Text(PebbleI18n.t("autofill_probe", "Probe"), color = p.text2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -137,7 +138,7 @@ fun AutofillBottomSheet(
 
                 // Fill Mode Chips + Auto-Submit Toggle
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Fill Mode", color = p.text2, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(PebbleI18n.t("autofill_fill_mode", "Fill Mode"), color = p.text2, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -184,7 +185,7 @@ fun AutofillBottomSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Press Enter after injection", color = p.text2, fontSize = 13.sp)
+                        Text(PebbleI18n.t("autofill_press_enter_after", "Press Enter after injection"), color = p.text2, fontSize = 13.sp)
                         Switch(
                             checked = state.submitAfterFill,
                             onCheckedChange = { state.submitAfterFill = it },
@@ -210,7 +211,7 @@ fun AutofillBottomSheet(
                     ) {
                         PebbleIcon(PebbleIcons.Warning, contentDescription = null, tint = p.busy, size = 18.dp)
                         Text(
-                            text = "Multiple accounts matched this context. Select the exact credential below.",
+                            text = PebbleI18n.t("autofill_multi_account_short", "Multiple accounts matched this context. Select the exact credential below."),
                             color = p.busyInk,
                             fontSize = 12.sp,
                         )
@@ -239,13 +240,13 @@ fun AutofillBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Matched Credentials",
+                        text = PebbleI18n.t("autofill_matched_credentials", "Matched Credentials"),
                         color = p.text2,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "${state.candidates.size} found",
+                        text = "${state.candidates.size} ${PebbleI18n.t("autofill_found_count", "found")}",
                         color = p.mute,
                         fontSize = 12.sp,
                         fontFamily = MonoFont,
@@ -270,7 +271,7 @@ fun AutofillBottomSheet(
                             .padding(16.dp),
                     ) {
                         Text(
-                            text = "No matching credentials found for the active remote focus. Add one in the Vault tab.",
+                            text = PebbleI18n.t("autofill_no_matches_android", "No matching credentials found for the active remote focus. Add one in the Vault tab."),
                             color = p.mute,
                             fontSize = 13.sp,
                         )
@@ -295,9 +296,9 @@ private fun FocusContextCard(state: RemoteAppState) {
     val badgeBg = if (state.isSecureField) p.sage else p.amberBg
     val badgeInk = if (state.isSecureField) p.sageInk else p.busyInk
     val badgeText = when {
-        fc == null -> "Not Probed"
-        state.isSecureField -> "Secure Field"
-        else -> "Non-Secure Field"
+        fc == null -> PebbleI18n.t("autofill_not_probed", "Not Probed")
+        state.isSecureField -> PebbleI18n.t("autofill_secure_field", "Secure Field")
+        else -> PebbleI18n.t("autofill_non_secure_field", "Non-Secure Field")
     }
 
     Column(
@@ -315,7 +316,7 @@ private fun FocusContextCard(state: RemoteAppState) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Active Remote Focus",
+                text = PebbleI18n.t("autofill_active_remote_focus", "Active Remote Focus"),
                 color = p.text2,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -335,14 +336,14 @@ private fun FocusContextCard(state: RemoteAppState) {
             }
         }
 
-        FocusMetaRow("App", fc?.app?.ifBlank { fc.bundleId } ?: "—")
-        FocusMetaRow("Window", fc?.windowTitle?.ifBlank { "—" } ?: "—")
-        FocusMetaRow("URL", fc?.url?.ifBlank { "—" } ?: "—")
+        FocusMetaRow(PebbleI18n.t("autofill_label_app", "App"), fc?.app?.ifBlank { fc.bundleId } ?: "—")
+        FocusMetaRow(PebbleI18n.t("autofill_label_window", "Window"), fc?.windowTitle?.ifBlank { "—" } ?: "—")
+        FocusMetaRow(PebbleI18n.t("autofill_label_url", "URL"), fc?.url?.ifBlank { "—" } ?: "—")
         val role = listOfNotNull(
             fc?.focusedRole?.takeIf { it.isNotBlank() },
             fc?.focusedSubrole?.takeIf { it.isNotBlank() },
         ).joinToString(" / ").ifBlank { "—" }
-        FocusMetaRow("AX Role", role)
+        FocusMetaRow(PebbleI18n.t("autofill_label_ax_role", "AX Role"), role)
     }
 }
 
@@ -395,7 +396,7 @@ private fun CandidateCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = item.title.ifBlank { "Untitled Credential" },
+                    text = item.title.ifBlank { PebbleI18n.t("autofill_untitled_credential", "Untitled Credential") },
                     color = p.text,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -419,7 +420,7 @@ private fun CandidateCard(
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
                 Text(
-                    text = "Score ${candidate.score}",
+                    text = "${PebbleI18n.t("autofill_score_prefix", "Score")} ${candidate.score}",
                     color = p.lilacInk,
                     fontSize = 11.sp,
                     fontFamily = MonoFont,
@@ -434,7 +435,7 @@ private fun CandidateCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = candidate.reason.ifBlank { "Matched active context" },
+                text = candidate.reason.ifBlank { PebbleI18n.t("autofill_matched_context", "Matched active context") },
                 color = p.mute,
                 fontSize = 11.sp,
                 maxLines = 1,
@@ -447,7 +448,7 @@ private fun CandidateCard(
                 colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
                 shape = PebbleDimens.pillShape,
             ) {
-                Text("Fill", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(PebbleI18n.t("autofill_fill_btn", "Fill"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -488,7 +489,7 @@ private fun ChallengeConfirmationStep(
         ) {
             PebbleIcon(PebbleIcons.CheckCircle, contentDescription = null, tint = p.sageInk, size = 18.dp)
             Text(
-                text = "Zero-Clipboard HID Direct Injection",
+                text = PebbleI18n.t("autofill_subtitle", "Zero-Clipboard HID Direct Injection"),
                 color = p.sageInk,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -507,7 +508,7 @@ private fun ChallengeConfirmationStep(
             ) {
                 PebbleIcon(PebbleIcons.Warning, contentDescription = null, tint = p.busy, size = 18.dp)
                 Text(
-                    text = "Focused field is not marked as a secure password input. Verify target before confirming.",
+                    text = PebbleI18n.t("autofill_non_secure_warning", "Focused field is not marked as a secure password input. Verify target before confirming."),
                     color = p.busyInk,
                     fontSize = 12.sp,
                 )
@@ -515,18 +516,18 @@ private fun ChallengeConfirmationStep(
         }
 
         Text(
-            text = "Explicit Human Confirmation",
+            text = PebbleI18n.t("autofill_confirm_header", "Explicit Human Confirmation"),
             color = p.text,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
         )
 
-        FocusMetaRow("Item", item.title.ifBlank { item.id })
-        FocusMetaRow("User", item.username.ifBlank { "—" })
-        FocusMetaRow("Node", challenge.targetNodeId.ifBlank { "local" })
-        FocusMetaRow("Mode", FillModeOption.fromWire(challenge.mode).label)
+        FocusMetaRow(PebbleI18n.t("autofill_label_item", "Item"), item.title.ifBlank { item.id })
+        FocusMetaRow(PebbleI18n.t("autofill_label_user", "User"), item.username.ifBlank { "—" })
+        FocusMetaRow(PebbleI18n.t("autofill_label_node", "Node"), challenge.targetNodeId.ifBlank { "local" })
+        FocusMetaRow(PebbleI18n.t("autofill_label_mode", "Mode"), FillModeOption.fromWire(challenge.mode).label)
         val hash = challenge.focusHash.ifBlank { state.focusHash }
-        FocusMetaRow("Hash", if (hash.isNotBlank()) "${hash.take(16)}…" else "—")
+        FocusMetaRow(PebbleI18n.t("autofill_label_hash", "Hash"), if (hash.isNotBlank()) "${hash.take(16)}…" else "—")
 
         // Live TTL Progress Bar
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -534,9 +535,9 @@ private fun ChallengeConfirmationStep(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Challenge TTL", color = p.mute, fontSize = 11.sp)
+                Text(PebbleI18n.t("autofill_challenge_ttl", "Challenge TTL"), color = p.mute, fontSize = 11.sp)
                 Text(
-                    text = if (expired) "Expired" else String.format(Locale.US, "%.1fs remaining", state.challengeRemainingMs / 1000.0),
+                    text = if (expired) PebbleI18n.t("autofill_expired", "Expired") else String.format(Locale.US, "%.1fs", state.challengeRemainingMs / 1000.0),
                     color = when {
                         expired -> p.danger
                         lowTtl -> p.busy
@@ -571,7 +572,7 @@ private fun ChallengeConfirmationStep(
                 shape = PebbleDimens.pillShape,
                 modifier = Modifier.weight(1f),
             ) {
-                Text("Back", color = p.text2)
+                Text(PebbleI18n.t("autofill_back", "Back"), color = p.text2)
             }
 
             if (expired) {
@@ -581,16 +582,16 @@ private fun ChallengeConfirmationStep(
                     shape = PebbleDimens.pillShape,
                     modifier = Modifier.weight(1.4f),
                 ) {
-                    Text("Re-issue", fontWeight = FontWeight.SemiBold)
+                    Text(PebbleI18n.t("autofill_reissue", "Re-issue"), fontWeight = FontWeight.SemiBold)
                 }
             } else {
                 Button(
                     onClick = {
                         BiometricAuthHelper.authenticateIfNeeded(
                             context = context,
-                            requireLock = state.requireBiometricLock,
-                            title = "Confirm Autofill",
-                            subtitle = "Authenticate to inject ${item.title.ifBlank { item.id }}",
+                            requireLock = state.requireBiometricLock || state.hostRequireBiometricAutofill,
+                            title = PebbleI18n.t("autofill_confirm_biometric_title", "Confirm Autofill"),
+                            subtitle = "${PebbleI18n.t("autofill_confirm_biometric_subtitle", "Authenticate to inject")} ${item.title.ifBlank { item.id }}",
                             onSuccess = { state.executeActiveChallenge() },
                             onError = { err -> state.showToast(err) },
                         )
@@ -601,7 +602,7 @@ private fun ChallengeConfirmationStep(
                     modifier = Modifier.weight(1.4f),
                 ) {
                     Text(
-                        text = if (state.isExecutingChallenge) "Injecting…" else "Confirm & Inject",
+                        text = if (state.isExecutingChallenge) PebbleI18n.t("autofill_injecting", "Injecting…") else PebbleI18n.t("autofill_confirm_inject", "Confirm & Inject"),
                         fontWeight = FontWeight.Bold,
                     )
                 }

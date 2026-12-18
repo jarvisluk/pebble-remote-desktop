@@ -16,23 +16,29 @@ import (
 // VaultItemDTO is the strictly redacted metadata view of a vault item.
 // It never carries passwords, private keys, environment values, or TOTP secrets.
 type VaultItemDTO struct {
-	ID           string   `json:"id"`
-	Kind         string   `json:"kind"`
-	Subtype      string   `json:"subtype"`
-	Subkind      string   `json:"subkind,omitempty"`
-	Title        string   `json:"title"`
-	Username     string   `json:"username"`
-	URL          string   `json:"url"`
-	Hosts        []string `json:"hosts"`
-	TargetNodeID string   `json:"targetNodeId"`
-	HasTOTP      bool     `json:"hasTotp"`
-	HasNote      bool     `json:"hasNote,omitempty"`
-	Tags         []string `json:"tags,omitempty"`
-	SSHHost      string   `json:"sshHost,omitempty"`
-	SSHPort      int      `json:"sshPort,omitempty"`
-	EnvKeys      []string `json:"envKeys,omitempty"`
-	Note         string   `json:"note,omitempty"`
-	UpdatedAt    string   `json:"updatedAt"`
+	ID                  string   `json:"id"`
+	Kind                string   `json:"kind"`
+	Subtype             string   `json:"subtype"`
+	Subkind             string   `json:"subkind,omitempty"`
+	Title               string   `json:"title"`
+	Username            string   `json:"username"`
+	URL                 string   `json:"url"`
+	Hosts               []string `json:"hosts"`
+	TargetNodeID        string   `json:"targetNodeId"`
+	HasTOTP             bool     `json:"hasTotp"`
+	HasNote             bool     `json:"hasNote,omitempty"`
+	HasRecoveryCodes    bool     `json:"hasRecoveryCodes,omitempty"`
+	OTPType             string   `json:"otpType,omitempty"`
+	PasskeyRPID         string   `json:"passkeyRpId,omitempty"`
+	PasskeyCredentialID string   `json:"passkeyCredentialId,omitempty"`
+	PasskeyUserHandle   string   `json:"passkeyUserHandle,omitempty"`
+	ExternalSource      string   `json:"externalSource,omitempty"`
+	Tags                []string `json:"tags,omitempty"`
+	SSHHost             string   `json:"sshHost,omitempty"`
+	SSHPort             int      `json:"sshPort,omitempty"`
+	EnvKeys             []string `json:"envKeys,omitempty"`
+	Note                string   `json:"note,omitempty"`
+	UpdatedAt           string   `json:"updatedAt"`
 }
 
 var emptyStringSlice = []string{}
@@ -43,22 +49,28 @@ func toVaultItemDTO(it vault.ItemSummary) VaultItemDTO {
 		hosts = emptyStringSlice
 	}
 	return VaultItemDTO{
-		ID:           it.ID,
-		Kind:         it.Kind,
-		Subtype:      it.Subkind,
-		Subkind:      it.Subkind,
-		Title:        it.Title,
-		Username:     it.Username,
-		URL:          it.URL,
-		Hosts:        hosts,
-		TargetNodeID: it.TargetNodeID,
-		HasTOTP:      it.HasTOTP,
-		HasNote:      it.HasNote,
-		Tags:         it.Tags,
-		SSHHost:      it.SSHHost,
-		SSHPort:      it.SSHPort,
-		EnvKeys:      it.EnvKeys,
-		UpdatedAt:    it.UpdatedAt,
+		ID:                  it.ID,
+		Kind:                it.Kind,
+		Subtype:             it.Subkind,
+		Subkind:             it.Subkind,
+		Title:               it.Title,
+		Username:            it.Username,
+		URL:                 it.URL,
+		Hosts:               hosts,
+		TargetNodeID:        it.TargetNodeID,
+		HasTOTP:             it.HasTOTP,
+		HasNote:             it.HasNote,
+		HasRecoveryCodes:    it.HasRecoveryCodes,
+		OTPType:             it.OTPType,
+		PasskeyRPID:         it.PasskeyRPID,
+		PasskeyCredentialID: it.PasskeyCredentialID,
+		PasskeyUserHandle:   it.PasskeyUserHandle,
+		ExternalSource:      it.ExternalSource,
+		Tags:                it.Tags,
+		SSHHost:             it.SSHHost,
+		SSHPort:             it.SSHPort,
+		EnvKeys:             it.EnvKeys,
+		UpdatedAt:           it.UpdatedAt,
 	}
 }
 
@@ -145,6 +157,29 @@ func appendVaultItemSummaryJSON(dst []byte, it *vault.ItemSummary) []byte {
 	dst = strconv.AppendBool(dst, it.HasTOTP)
 	if it.HasNote {
 		dst = append(dst, `,"hasNote":true`...)
+	}
+	if it.HasRecoveryCodes {
+		dst = append(dst, `,"hasRecoveryCodes":true`...)
+	}
+	if it.OTPType != "" {
+		dst = append(dst, `,"otpType":`...)
+		dst = appendJSONString(dst, it.OTPType)
+	}
+	if it.PasskeyRPID != "" {
+		dst = append(dst, `,"passkeyRpId":`...)
+		dst = appendJSONString(dst, it.PasskeyRPID)
+	}
+	if it.PasskeyCredentialID != "" {
+		dst = append(dst, `,"passkeyCredentialId":`...)
+		dst = appendJSONString(dst, it.PasskeyCredentialID)
+	}
+	if it.PasskeyUserHandle != "" {
+		dst = append(dst, `,"passkeyUserHandle":`...)
+		dst = appendJSONString(dst, it.PasskeyUserHandle)
+	}
+	if it.ExternalSource != "" {
+		dst = append(dst, `,"externalSource":`...)
+		dst = appendJSONString(dst, it.ExternalSource)
 	}
 	if len(it.Tags) > 0 {
 		dst = append(dst, `,"tags":`...)
@@ -445,6 +480,9 @@ func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVaultRevealItem(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHostOwnerAuthCached(w, r, "Reveal vault credential") {
+		return
+	}
 	if s.proxyVaultToPebble(w, r) {
 		return
 	}
@@ -467,6 +505,62 @@ func (s *Server) handleVaultRevealItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, revealed)
+}
+
+func (s *Server) handleVaultOTP(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHostOwnerAuthCached(w, r, "Generate vault OTP code") {
+		return
+	}
+	if s.proxyVaultToPebble(w, r) {
+		return
+	}
+	if s.vault == nil {
+		writeError(w, http.StatusServiceUnavailable, "vault service is not configured")
+		return
+	}
+	var req vault.OTPRequest
+	if err := decodeJSON(r, &req, false); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	res, err := s.vault.GetOTP(req, "", "owner", "host-owner", "", true)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, vault.ErrItemNotFound) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleVaultPasskeyAssert(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHostOwnerAuthCached(w, r, "Assert vault passkey") {
+		return
+	}
+	if s.proxyVaultToPebble(w, r) {
+		return
+	}
+	if s.vault == nil {
+		writeError(w, http.StatusServiceUnavailable, "vault service is not configured")
+		return
+	}
+	var req vault.PasskeyAssertRequest
+	if err := decodeJSON(r, &req, false); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	res, err := s.vault.AssertPasskeyForCaller(req, "", "owner", "host-owner", "", true)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, vault.ErrItemNotFound) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleVaultCheckout(w http.ResponseWriter, r *http.Request) {
@@ -542,6 +636,9 @@ func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVaultItemTOTP(w http.ResponseWriter, r *http.Request) {
+	if !s.requireHostOwnerAuthCached(w, r, "View vault TOTP code") {
+		return
+	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "item id is required")

@@ -102,6 +102,8 @@ async function refreshLoopbackSessionCookie(): Promise<boolean> {
   return inFlightLoopbackCookieRefresh;
 }
 
+let cachedOwnerAuthToken = '';
+
 export async function apiJson<T>(
   path: string,
   options: RequestInit & { skipAuthTrigger?: boolean } = {}
@@ -115,6 +117,9 @@ export async function apiJson<T>(
   const hasExplicitAuth = headers.has('Authorization');
   if (token && !hasExplicitAuth) {
     headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (cachedOwnerAuthToken && path.startsWith('/api/vault/') && !headers.has('X-Pebble-Owner-Auth-Token')) {
+    headers.set('X-Pebble-Owner-Auth-Token', cachedOwnerAuthToken);
   }
 
   let res = await fetch(path, {
@@ -133,6 +138,13 @@ export async function apiJson<T>(
         headers,
       });
     }
+  }
+
+  const nextOwnerToken = res.headers.get('X-Pebble-Owner-Auth-Token');
+  if (nextOwnerToken) {
+    cachedOwnerAuthToken = nextOwnerToken.trim();
+  } else if (res.status === 403 && path.startsWith('/api/vault/')) {
+    cachedOwnerAuthToken = '';
   }
 
   const text = await res.text();
