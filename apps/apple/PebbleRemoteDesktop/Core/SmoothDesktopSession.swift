@@ -100,7 +100,7 @@ final class SmoothDesktopSession: ObservableObject {
 
     // Interactive Controls & Display State
     @Published var pointerMode: DesktopPointerMode = .directTouch
-    @Published var trackpadSensitivity: Double = 1.35
+    @Published var trackpadSensitivity: Double = 1.0
     @Published var viewport: DesktopViewportState = DesktopViewportState()
     @Published var virtualCursor: DesktopVirtualCursorState = DesktopVirtualCursorState()
     @Published var stickyModifiers: DesktopStickyModifiers = DesktopStickyModifiers()
@@ -370,6 +370,20 @@ final class SmoothDesktopSession: ObservableObject {
 
     func sendClick(x: Double, y: Double, button: String = "left", double: Bool = false) {
         controlClient.sendClick(x: x, y: y, button: button, double: double)
+    }
+
+    func sendClick(x: Double, y: Double, button: String = "left", clickCount: Int) {
+        if clickCount >= 3 {
+            controlClient.sendInput([
+                "type": "click",
+                "x": x,
+                "y": y,
+                "button": button,
+                "clickCount": clickCount,
+            ])
+        } else {
+            controlClient.sendClick(x: x, y: y, button: button, double: clickCount == 2)
+        }
     }
 
     func sendScroll(x: Double, y: Double, dx: Int, dy: Int) {

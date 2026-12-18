@@ -279,22 +279,38 @@ function createMockData() {
     match: {
       candidates: [
         {
-          itemId: 'vault-01',
-          title: 'GitHub Enterprise Production',
-          username: 'engineer@pebble-studio.example.com',
-          kind: 'website_login',
+          item: {
+            id: 'vault-01',
+            kind: 'website_login',
+            title: 'GitHub Enterprise Production',
+            username: 'engineer@pebble-studio.example.com',
+            url: 'https://github.pebble-studio.example.com/login',
+            hosts: ['github.pebble-studio.example.com', 'git.internal'],
+            targetNodeId: 'node-win-01',
+            hasTotp: true,
+            hasNote: true,
+            updatedAt: now,
+          },
           score: 0.98,
           reason: 'Exact host match',
-          hasTotp: true,
+          lowConfidence: false,
         },
         {
-          itemId: 'vault-03',
-          title: 'Windows Workstation Admin',
-          username: 'Administrator',
-          kind: 'system_key',
+          item: {
+            id: 'vault-03',
+            kind: 'system_key',
+            title: 'Windows Workstation Admin',
+            username: 'Administrator',
+            url: '',
+            hosts: ['Studio-Windows-Workstation'],
+            targetNodeId: 'node-win-01',
+            hasTotp: false,
+            hasNote: false,
+            updatedAt: now,
+          },
           score: 0.62,
           reason: 'Host device match',
-          hasTotp: false,
+          lowConfidence: true,
         },
       ],
       ambiguous: false,
@@ -790,17 +806,22 @@ function buildAuditScript({ mode, locale, route, openAutofill }) {
     }
 
     // Wait for React data hydration
+    let hydrated = false;
     for (let i = 0; i < 40; i++) {
       const hasContent =
         (route === '/' && document.querySelector('.host-card')) ||
         (route === '/desktop' && document.querySelector('.desktop-bar')) ||
         (route === '/vault' && document.querySelector('.vault-layout')) ||
         (route === '/settings' && document.querySelector('.settings-grid'));
-      if (hasContent) break;
+      if (hasContent) {
+        hydrated = true;
+        break;
+      }
       await sleep(30);
     }
 
     // 4. Open or close Autofill Drawer on /desktop
+    let autofillMissing = false;
     if (route === '/desktop') {
       const existingDrawer = document.querySelector('.autofill-drawer');
       if (openAutofill && !existingDrawer) {
@@ -812,6 +833,9 @@ function buildAuditScript({ mode, locale, route, openAutofill }) {
             if (document.querySelector('.autofill-drawer')) break;
             await sleep(30);
           }
+        }
+        if (!document.querySelector('.autofill-drawer')) {
+          autofillMissing = true;
         }
       } else if (!openAutofill && existingDrawer) {
         const closeBtn = existingDrawer.querySelector('.autofill-drawer-header .btn-icon');
@@ -852,6 +876,12 @@ function buildAuditScript({ mode, locale, route, openAutofill }) {
     await flushLayout();
 
     const violations = [];
+    if (!hydrated) {
+      violations.push('route-hydration-failed: expected root content for route ' + route + ' did not render');
+    }
+    if (autofillMissing) {
+      violations.push('autofill-drawer-missing: .autofill-drawer failed to open on /desktop');
+    }
 
     const isVisible = (el) => {
       if (!el || !(el instanceof Element)) return false;

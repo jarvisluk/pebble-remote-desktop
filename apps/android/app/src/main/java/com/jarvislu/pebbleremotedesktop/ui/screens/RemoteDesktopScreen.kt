@@ -44,16 +44,21 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -72,9 +77,13 @@ import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -156,15 +165,17 @@ fun RemoteDesktopScreen(
     }
 
     // Pinch-to-zoom & pan state
+    val densityValue = LocalDensity.current.density
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
-    val isZoomed by remember { derivedStateOf { zoomScale > 1.05f } }
+    val isZoomed by remember { derivedStateOf { zoomScale > 1.03f } }
 
     // Virtual cursor for Trackpad mode (normalized 0..1)
     var cursorNormX by remember { mutableFloatStateOf(0.5f) }
     var cursorNormY by remember { mutableFloatStateOf(0.5f) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+    var tapStreakCount by remember { mutableIntStateOf(0) }
 
     fun clampPan(rawPan: Offset, scale: Float): Offset =
         RemoteDesktopZoomMath.clampPan(
@@ -244,18 +255,32 @@ fun RemoteDesktopScreen(
                 .onSizeChanged { containerSize = it }
                 .pointerInput(state) {
                     val slopPx = viewConfiguration.touchSlop
-                    val longPressMs = 450L
+                    val longPressMs = 400L
                     val doubleTapMs = 300L
+                    val tapDragArmMs = 260L
 
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = true)
                         val downPos = firstDown.position
                         val downTime = System.currentTimeMillis()
                         var isMultiTouch = false
-                        var isDragging = false
-                        var longPressFired = false
+                        var isPanningViewport = false
+                        var isRemoteMouseDragging = false
+                        var isTrackpadMoving = false
+                        var longPressArmed = false
+                        var pinchActive = false
                         var lastSinglePos = downPos
+                        var lastMoveMs = downTime
                         var lastDragNorm: Pair<Double, Double>? = null
+
+                        // Tap-and-a-half drag arming (within 260ms of previous tap)
+                        val dragArmedOnDown = !state.isReadOnly &&
+                            lastTapMs > 0L &&
+                            (downTime - lastTapMs) <= tapDragArmMs &&
+                            hypot(
+                                (downPos.x - lastTapPos.x).toDouble(),
+                                (downPos.y - lastTapPos.y).toDouble(),
+                            ) < slopPx * 4
 
                         while (true) {
                             val event = awaitPointerEvent()
@@ -271,11 +296,11 @@ fun RemoteDesktopScreen(
                             }
 
                             if (pressedCount >= 2) {
-                                if (isDragging && state.touchMode == TouchInputMode.Direct && !state.isReadOnly) {
+                                if (isRemoteMouseDragging && !state.isReadOnly) {
                                     lastDragNorm?.let { (nx, ny) ->
                                         state.client.sendMouseUp(nx, ny, button = "left")
                                     }
-                                    isDragging = false
+                                    isRemoteMouseDragging = false
                                     lastDragNorm = null
                                 }
                                 isMultiTouch = true
@@ -284,10 +309,12 @@ fun RemoteDesktopScreen(
                                 val panChange = event.calculatePan()
                                 val centroid = event.calculateCentroid(useCurrent = true)
 
-                                val isPinching = abs(zoomChange - 1f) > 0.015f
-                                if (isPinching || zoomScale > 1.03f) {
+                                if (abs(zoomChange - 1f) > 0.015f) {
+                                    pinchActive = true
+                                }
+                                if (pinchActive) {
                                     val prevScale = zoomScale
-                                    val nextScale = (prevScale * zoomChange).coerceIn(1f, 6f)
+                                    val nextScale = RemoteDesktopZoomMath.clampScale(prevScale * zoomChange)
                                     val ratio = nextScale / prevScale.coerceAtLeast(0.001f)
                                     val centerX = containerSize.width / 2f
                                     val centerY = containerSize.height / 2f
@@ -298,8 +325,9 @@ fun RemoteDesktopScreen(
                                         y = panOffset.y + panChange.y - relY * (ratio - 1f),
                                     )
                                     zoomScale = nextScale
-                                    panOffset = if (nextScale <= 1.001f) Offset.Zero else clampPan(anchoredPan, nextScale)
+                                    panOffset = if (nextScale <= 1.03f) Offset.Zero else clampPan(anchoredPan, nextScale)
                                 } else if (panChange != Offset.Zero && !state.isReadOnly) {
+                                    // Two-finger scroll works at ANY zoom level (parity with Pebble)
                                     val scrollTarget = if (state.touchMode == TouchInputMode.Trackpad) {
                                         cursorNormX.toDouble() to cursorNormY.toDouble()
                                     } else {
@@ -317,17 +345,20 @@ fun RemoteDesktopScreen(
                             }
 
                             if (pressedCount == 0) {
+                                // Snap back near 1.0x
+                                if (zoomScale <= 1.03f && (zoomScale != 1f || panOffset != Offset.Zero)) {
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                }
                                 if (!isMultiTouch && !state.isReadOnly) {
                                     val upTime = System.currentTimeMillis()
-                                    if (isDragging) {
-                                        if (state.touchMode == TouchInputMode.Direct) {
-                                            lastDragNorm?.let { (nx, ny) ->
-                                                state.client.sendMouseUp(nx, ny, button = "left")
-                                            }
+                                    if (isRemoteMouseDragging) {
+                                        lastDragNorm?.let { (nx, ny) ->
+                                            state.client.sendMouseUp(nx, ny, button = "left")
                                         }
-                                    } else if (!longPressFired) {
+                                    } else if (!isPanningViewport && !isTrackpadMoving) {
                                         val heldMs = upTime - downTime
-                                        val isDouble = (upTime - lastTapMs) <= doubleTapMs &&
+                                        val withinMultiTap = (upTime - lastTapMs) <= doubleTapMs &&
                                             hypot(
                                                 (downPos.x - lastTapPos.x).toDouble(),
                                                 (downPos.y - lastTapPos.y).toDouble(),
@@ -340,19 +371,20 @@ fun RemoteDesktopScreen(
                                         }
 
                                         if (target != null) {
-                                            when {
-                                                heldMs >= longPressMs -> {
-                                                    state.client.sendClick(target.first, target.second, button = "right", clickCount = 1)
+                                            if (longPressArmed || heldMs >= longPressMs) {
+                                                state.client.sendClick(target.first, target.second, button = "right", clickCount = 1)
+                                                lastTapMs = 0L
+                                                tapStreakCount = 0
+                                            } else {
+                                                val nextClickCount = if (withinMultiTap) (tapStreakCount + 1).coerceAtMost(3) else 1
+                                                state.client.sendClick(target.first, target.second, button = "left", clickCount = nextClickCount)
+                                                if (nextClickCount >= 3) {
                                                     lastTapMs = 0L
-                                                }
-                                                isDouble -> {
-                                                    state.client.sendClick(target.first, target.second, button = "left", clickCount = 2)
-                                                    lastTapMs = 0L
-                                                }
-                                                else -> {
-                                                    state.client.sendClick(target.first, target.second, button = "left", clickCount = 1)
+                                                    tapStreakCount = 0
+                                                } else {
                                                     lastTapMs = upTime
                                                     lastTapPos = downPos
+                                                    tapStreakCount = nextClickCount
                                                 }
                                             }
                                         }
@@ -364,12 +396,20 @@ fun RemoteDesktopScreen(
                             if (!isMultiTouch && pressedCount == 1) {
                                 val change = firstPressed ?: continue
                                 val pos = change.position
+                                val nowMs = System.currentTimeMillis()
+                                val dtSec = ((nowMs - lastMoveMs).coerceAtLeast(4L)) / 1000f
+                                lastMoveMs = nowMs
+
+                                // View-only mode: single-finger pans zoomed viewport
                                 if (state.isReadOnly) {
                                     if (zoomScale > 1.03f) {
                                         val delta = pos - lastSinglePos
                                         lastSinglePos = pos
-                                        panOffset = clampPan(panOffset + delta, zoomScale)
-                                        change.consume()
+                                        if (delta != Offset.Zero) {
+                                            isPanningViewport = true
+                                            panOffset = clampPan(panOffset + delta, zoomScale)
+                                            change.consume()
+                                        }
                                     }
                                     continue
                                 }
@@ -378,53 +418,88 @@ fun RemoteDesktopScreen(
                                     (pos.x - downPos.x).toDouble(),
                                     (pos.y - downPos.y).toDouble(),
                                 )
-                                val elapsed = System.currentTimeMillis() - downTime
+                                val elapsed = nowMs - downTime
 
-                                if (!isDragging && !longPressFired && elapsed >= longPressMs && distFromDown < slopPx) {
-                                    longPressFired = true
-                                    val target = if (state.touchMode == TouchInputMode.Trackpad) {
-                                        cursorNormX.toDouble() to cursorNormY.toDouble()
-                                    } else {
-                                        mapScreenOffsetToNormalized(pos)
-                                    }
-                                    target?.let { (nx, ny) ->
-                                        state.client.sendClick(nx, ny, button = "right", clickCount = 1)
-                                    }
+                                if (!isPanningViewport && !isRemoteMouseDragging && !isTrackpadMoving &&
+                                    !longPressArmed && elapsed >= longPressMs && distFromDown < slopPx
+                                ) {
+                                    longPressArmed = true
                                     change.consume()
-                                } else if (!longPressFired && distFromDown >= slopPx) {
-                                    if (!isDragging) {
-                                        isDragging = true
-                                        lastSinglePos = pos
-                                        if (state.touchMode == TouchInputMode.Direct) {
-                                            mapScreenOffsetToNormalized(downPos)?.let { (nx, ny) ->
-                                                lastDragNorm = nx to ny
-                                                state.client.sendMouseDown(nx, ny, button = "left")
-                                            }
-                                        }
-                                    }
+                                    continue
+                                }
+
+                                if (distFromDown >= slopPx) {
                                     val delta = pos - lastSinglePos
                                     lastSinglePos = pos
 
                                     if (state.touchMode == TouchInputMode.Trackpad) {
-                                        val cw = containerSize.width.toFloat().coerceAtLeast(1f)
-                                        val ch = containerSize.height.toFloat().coerceAtLeast(1f)
-                                        val fw = state.frameWidth.toFloat().coerceAtLeast(1f)
-                                        val fh = state.frameHeight.toFloat().coerceAtLeast(1f)
-                                        val containerAspect = cw / ch
-                                        val frameAspect = fw / fh
-                                        val fittedW = if (containerAspect > frameAspect) ch * frameAspect else cw
-                                        val fittedH = if (containerAspect > frameAspect) ch else cw / frameAspect
-                                        val gain = state.trackpadSensitivity / zoomScale.coerceAtLeast(1f)
-                                        cursorNormX = (cursorNormX + (delta.x / fittedW.coerceAtLeast(1f)) * gain).coerceIn(0f, 1f)
-                                        cursorNormY = (cursorNormY + (delta.y / fittedH.coerceAtLeast(1f)) * gain).coerceIn(0f, 1f)
-                                        state.client.sendMouseMove(cursorNormX.toDouble(), cursorNormY.toDouble())
-                                    } else {
-                                        mapScreenOffsetToNormalized(pos)?.let { (nx, ny) ->
-                                            lastDragNorm = nx to ny
-                                            state.client.sendMouseMove(nx, ny)
+                                        if (!isTrackpadMoving) {
+                                            isTrackpadMoving = true
+                                            if (dragArmedOnDown || longPressArmed) {
+                                                isRemoteMouseDragging = true
+                                                val nx = cursorNormX.toDouble()
+                                                val ny = cursorNormY.toDouble()
+                                                lastDragNorm = nx to ny
+                                                state.client.sendMouseDown(nx, ny, button = "left")
+                                            }
                                         }
+                                        val (nextX, nextY) = RemoteDesktopZoomMath.stepTrackpadCursor(
+                                            cursorNormX = cursorNormX,
+                                            cursorNormY = cursorNormY,
+                                            deltaPxX = delta.x,
+                                            deltaPxY = delta.y,
+                                            dtSeconds = dtSec,
+                                            density = densityValue,
+                                            sensitivity = state.trackpadSensitivity,
+                                            zoomScale = zoomScale,
+                                            containerWidth = containerSize.width.toFloat(),
+                                            containerHeight = containerSize.height.toFloat(),
+                                            frameWidth = state.frameWidth.toFloat(),
+                                            frameHeight = state.frameHeight.toFloat(),
+                                        )
+                                        cursorNormX = nextX
+                                        cursorNormY = nextY
+                                        if (zoomScale > 1.03f) {
+                                            panOffset = RemoteDesktopZoomMath.ensuringVisible(
+                                                nx = cursorNormX,
+                                                ny = cursorNormY,
+                                                zoomScale = zoomScale,
+                                                panOffset = panOffset,
+                                                containerWidth = containerSize.width.toFloat(),
+                                                containerHeight = containerSize.height.toFloat(),
+                                                frameWidth = state.frameWidth.toFloat(),
+                                                frameHeight = state.frameHeight.toFloat(),
+                                            )
+                                        }
+                                        val nx = cursorNormX.toDouble()
+                                        val ny = cursorNormY.toDouble()
+                                        if (isRemoteMouseDragging) lastDragNorm = nx to ny
+                                        state.client.sendMouseMove(nx, ny)
+                                        change.consume()
+                                    } else {
+                                        // Direct Touch mode (Pebble parity):
+                                        // When zoomed & not drag-armed / long-pressed, single-finger drags PAN the viewport.
+                                        if (!isRemoteMouseDragging && !isPanningViewport) {
+                                            if (zoomScale > 1.03f && !dragArmedOnDown && !longPressArmed) {
+                                                isPanningViewport = true
+                                            } else {
+                                                isRemoteMouseDragging = true
+                                                mapScreenOffsetToNormalized(downPos)?.let { (nx, ny) ->
+                                                    lastDragNorm = nx to ny
+                                                    state.client.sendMouseDown(nx, ny, button = "left")
+                                                }
+                                            }
+                                        }
+                                        if (isPanningViewport) {
+                                            panOffset = clampPan(panOffset + delta, zoomScale)
+                                        } else {
+                                            mapScreenOffsetToNormalized(pos)?.let { (nx, ny) ->
+                                                lastDragNorm = nx to ny
+                                                state.client.sendMouseMove(nx, ny)
+                                            }
+                                        }
+                                        change.consume()
                                     }
-                                    change.consume()
                                 }
                             }
                         }
@@ -741,7 +816,7 @@ fun RemoteDesktopScreen(
             },
         )
 
-        // Floating Soft Keyboard & Modifier Bar with imePadding() — isolated recomposition scope
+        // Floating Direct-Input Soft Keyboard Accessory Strip with imePadding()
         AnimatedVisibility(
             visible = showKeyboardBar,
             enter = fadeIn(PebbleMotion.viewTween(reducedMotion)) +
@@ -754,7 +829,10 @@ fun RemoteDesktopScreen(
                 .imePadding()
                 .padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
-            SoftKeyboardBar(state = state)
+            SoftKeyboardBar(
+                state = state,
+                onDismiss = { showKeyboardBar = false },
+            )
         }
     }
 }
@@ -851,115 +929,203 @@ private fun DesktopStatusPill(
 }
 
 @Composable
-private fun SoftKeyboardBar(state: RemoteAppState) {
+private fun SoftKeyboardBar(
+    state: RemoteAppState,
+    onDismiss: () -> Unit,
+) {
     val p = LocalPalette.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
     var modCmd by remember { mutableStateOf(false) }
     var modCtrl by remember { mutableStateOf(false) }
     var modAlt by remember { mutableStateOf(false) }
     var modShift by remember { mutableStateOf(false) }
-    var typedBuffer by remember { mutableStateOf("") }
 
-    Column(
+    val sentinel = "\u200B"
+    var hiddenField by remember {
+        mutableStateOf(TextFieldValue(text = sentinel, selection = TextRange(sentinel.length)))
+    }
+
+    fun resetMods() {
+        modCmd = false
+        modCtrl = false
+        modAlt = false
+        modShift = false
+    }
+
+    fun sendKeyDirect(key: String) {
+        if (state.isReadOnly) return
+        state.client.sendKey(key, modShift, modCtrl, modAlt, modCmd)
+        resetMods()
+    }
+
+    fun forwardCommittedText(committed: String) {
+        if (state.isReadOnly || committed.isEmpty()) return
+        val hasSticky = modCmd || modCtrl || modAlt || modShift
+        if (hasSticky) {
+            if (committed.length == 1 && committed[0].code in 0x20..0x7E) {
+                val ch = committed[0]
+                val keyName = when (ch) {
+                    '\n', '\r' -> "Enter"
+                    '\t' -> "Tab"
+                    ' ' -> " "
+                    else -> ch.toString()
+                }
+                state.client.sendKey(keyName, modShift, modCtrl, modAlt, modCmd)
+                resetMods()
+                return
+            }
+            resetMods()
+        }
+        var chunk = StringBuilder()
+        fun flushChunk() {
+            if (chunk.isNotEmpty()) {
+                state.client.sendTypeText(chunk.toString())
+                chunk = StringBuilder()
+            }
+        }
+        for (ch in committed) {
+            when (ch) {
+                '\n', '\r' -> {
+                    flushChunk()
+                    state.client.sendKey("Enter")
+                }
+                '\t' -> {
+                    flushChunk()
+                    state.client.sendKey("Tab")
+                }
+                else -> chunk.append(ch)
+            }
+        }
+        flushChunk()
+    }
+
+    LaunchedEffect(Unit) {
+        if (!state.isReadOnly) {
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            keyboardController?.hide()
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(p.card.copy(alpha = 0.94f))
             .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
+        // Zero-footprint direct-input IME bridge (no visible draft box or Submit button)
+        if (!state.isReadOnly) {
+            BasicTextField(
+                value = hiddenField,
+                onValueChange = { next ->
+                    val raw = next.text
+                    // Backspace pressed when buffer only contains sentinel
+                    if (!raw.startsWith(sentinel)) {
+                        sendKeyDirect("Backspace")
+                        hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
+                        return@BasicTextField
+                    }
+                    // Keep composing IME text (e.g. Pinyin) in hidden buffer until committed
+                    if (next.composition != null) {
+                        hiddenField = next
+                        return@BasicTextField
+                    }
+                    val committed = raw.removePrefix(sentinel)
+                    if (committed.isNotEmpty()) {
+                        forwardCommittedText(committed)
+                    }
+                    hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
+                },
+                singleLine = false,
+                textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+                cursorBrush = SolidColor(Color.Transparent),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Default,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { sendKeyDirect("Enter") },
+                    onSend = { sendKeyDirect("Enter") },
+                    onGo = { sendKeyDirect("Enter") },
+                    onSearch = { sendKeyDirect("Enter") },
+                ),
+                modifier = Modifier
+                    .size(1.dp)
+                    .alpha(0f)
+                    .focusRequester(focusRequester)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.key) {
+                            Key.Enter, Key.NumPadEnter -> {
+                                sendKeyDirect("Enter")
+                                true
+                            }
+                            Key.Backspace -> {
+                                if (hiddenField.composition == null && hiddenField.text == sentinel) {
+                                    sendKeyDirect("Backspace")
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            Key.Tab -> {
+                                sendKeyDirect("Tab")
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            ModifierKeyChip("⌘ Cmd", modCmd) { modCmd = !modCmd }
-            ModifierKeyChip("⌃ Ctrl", modCtrl) { modCtrl = !modCtrl }
-            ModifierKeyChip("⌥ Alt", modAlt) { modAlt = !modAlt }
-            ModifierKeyChip("⇧ Shift", modShift) { modShift = !modShift }
-
-            SpecialKeyChip("Esc") { if (!state.isReadOnly) state.client.sendKey("Escape", modShift, modCtrl, modAlt, modCmd) }
-            SpecialKeyChip("Tab") { if (!state.isReadOnly) state.client.sendKey("Tab", modShift, modCtrl, modAlt, modCmd) }
-            SpecialKeyChip("Enter") { if (!state.isReadOnly) state.client.sendKey("Enter", modShift, modCtrl, modAlt, modCmd) }
-            SpecialKeyChip("Bksp") { if (!state.isReadOnly) state.client.sendKey("Backspace", modShift, modCtrl, modAlt, modCmd) }
-            SpecialKeyChip("↑") { if (!state.isReadOnly) state.client.sendKey("ArrowUp", modShift, modCtrl, modAlt, modCmd) }
-            SpecialKeyChip("↓") { if (!state.isReadOnly) state.client.sendKey("ArrowDown", modShift, modCtrl, modAlt, modCmd) }
-            SpecialKeyChip("←") { if (!state.isReadOnly) state.client.sendKey("ArrowLeft", modShift, modCtrl, modAlt, modCmd) }
-            SpecialKeyChip("→") { if (!state.isReadOnly) state.client.sendKey("ArrowRight", modShift, modCtrl, modAlt, modCmd) }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(PebbleDimens.rowShape)
-                    .background(p.s1)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (typedBuffer.isEmpty()) {
-                    Text(
-                        text = if (state.isReadOnly) "Read-only mode active" else "Type text to send via V2 HID…",
-                        color = p.mute,
-                        fontSize = 13.sp,
-                    )
-                }
-                BasicTextField(
-                    value = typedBuffer,
-                    onValueChange = { typedBuffer = it },
-                    enabled = !state.isReadOnly,
-                    singleLine = true,
-                    textStyle = TextStyle(color = p.text, fontSize = 14.sp),
-                    cursorBrush = SolidColor(p.brand),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(
-                        onSend = {
-                            if (!state.isReadOnly && typedBuffer.isNotEmpty()) {
-                                if (modCmd || modCtrl || modAlt) {
-                                    state.client.sendKey(typedBuffer.last().toString(), modShift, modCtrl, modAlt, modCmd)
-                                } else {
-                                    state.client.sendTypeText(typedBuffer)
-                                }
-                                typedBuffer = ""
-                            }
-                        },
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            SpecialKeyChip("✕") {
+                keyboardController?.hide()
+                onDismiss()
             }
+            ModifierKeyChip("⌘", modCmd) { modCmd = !modCmd }
+            ModifierKeyChip("⌃", modCtrl) { modCtrl = !modCtrl }
+            ModifierKeyChip("⌥", modAlt) { modAlt = !modAlt }
+            ModifierKeyChip("⇧", modShift) { modShift = !modShift }
 
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(PebbleDimens.rowShape)
-                    .background(p.brand)
-                    .clickable(enabled = !state.isReadOnly) {
-                        if (typedBuffer.isNotEmpty()) {
-                            if (modCmd || modCtrl || modAlt) {
-                                state.client.sendKey(typedBuffer.last().toString(), modShift, modCtrl, modAlt, modCmd)
-                            } else {
-                                state.client.sendTypeText(typedBuffer)
-                            }
-                            typedBuffer = ""
-                        } else {
-                            state.client.sendKey("Enter", modShift, modCtrl, modAlt, modCmd)
-                        }
-                    }
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (typedBuffer.isEmpty()) "Enter" else "Send",
-                    color = p.eye,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            SpecialKeyChip("Esc") { sendKeyDirect("Escape") }
+            SpecialKeyChip("Tab") { sendKeyDirect("Tab") }
+            SpecialKeyChip("↵") { sendKeyDirect("Enter") }
+            SpecialKeyChip("⌫") { sendKeyDirect("Backspace") }
+            SpecialKeyChip("Del") { sendKeyDirect("Delete") }
+            SpecialKeyChip("↑") { sendKeyDirect("ArrowUp") }
+            SpecialKeyChip("↓") { sendKeyDirect("ArrowDown") }
+            SpecialKeyChip("←") { sendKeyDirect("ArrowLeft") }
+            SpecialKeyChip("→") { sendKeyDirect("ArrowRight") }
+            SpecialKeyChip("Home") { sendKeyDirect("Home") }
+            SpecialKeyChip("End") { sendKeyDirect("End") }
+            SpecialKeyChip("PgUp") { sendKeyDirect("PageUp") }
+            SpecialKeyChip("PgDn") { sendKeyDirect("PageDown") }
+            SpecialKeyChip("⌃⌥⌫") {
+                if (!state.isReadOnly) {
+                    state.client.sendKey("Delete", shift = false, ctrl = true, alt = true, meta = false)
+                    resetMods()
+                }
+            }
+            SpecialKeyChip("Rel") {
+                if (!state.isReadOnly) {
+                    resetMods()
+                    state.client.sendReleaseAll()
+                }
             }
         }
     }

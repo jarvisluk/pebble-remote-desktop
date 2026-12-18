@@ -193,7 +193,7 @@ final class RemoteClient: ObservableObject {
         self.defaultPointerMode = DesktopPointerMode(rawValue: rawPointer) ?? .directTouch
 
         let savedSensitivity = UserDefaults.standard.double(forKey: Self.trackpadSensitivityDefaultsKey)
-        self.trackpadSensitivity = savedSensitivity > 0 ? min(max(savedSensitivity, 0.5), 2.5) : 1.35
+        self.trackpadSensitivity = savedSensitivity > 0 ? min(max(savedSensitivity, 0.5), 2.5) : 1.0
 
         let rawRemap = UserDefaults.standard.string(forKey: Self.keyRemapModeDefaultsKey) ?? DesktopKeyRemapMode.auto.rawValue
         self.defaultKeyRemapMode = DesktopKeyRemapMode(rawValue: rawRemap) ?? .auto

@@ -1617,10 +1617,12 @@ export function DesktopView({
               </div>
               {matchData?.match?.candidates?.length ? (
                 <div className="vault-list">
-                  {matchData.match.candidates.map((cand) => (
+                  {matchData.match.candidates
+                    .filter((cand) => Boolean(cand?.item?.id))
+                    .map((cand) => (
                     <div key={cand.item.id} className="vault-kv-row">
                       <div className="vault-kv-info">
-                        <span className="vault-row-title">{cand.item.title}</span>
+                        <span className="vault-row-title">{cand.item.title || cand.item.id}</span>
                         <span className="vault-row-sub">
                           {cand.item.username || cand.reason || '—'}
                           {cand.lowConfidence ? ' · low confidence' : ''}

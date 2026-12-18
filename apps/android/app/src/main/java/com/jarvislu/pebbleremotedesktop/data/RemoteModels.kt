@@ -204,7 +204,7 @@ data class LocalAppSettings(
     val defaultPreset: String = "auto",
     val defaultFps: Int = 60,
     val defaultTouchMode: String = "direct",
-    val trackpadSensitivity: Float = 1.35f,
+    val trackpadSensitivity: Float = 1.0f,
     val audioEnabled: Boolean = true,
     val curtainEnabled: Boolean = false,
     val requireBiometricLock: Boolean = true,

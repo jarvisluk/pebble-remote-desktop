@@ -790,7 +790,11 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     private var twoFingerGesture: DesktopTwoFingerGesture = .undetermined
     private var pinchBaseScale: CGFloat = 1.0
     private var lastPanPoint: CGPoint = .zero
+    private var lastTrackpadMoveAt: TimeInterval = 0
+    private var isViewportPanActive: Bool = false
     private var isDirectDragActive: Bool = false
+    private var isTrackpadDragActive: Bool = false
+    private var isLongPressDragActive: Bool = false
     private var lastDirectDragNorm: (Double, Double)?
     private var resignActiveObserver: NSObjectProtocol?
 
@@ -852,12 +856,23 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         moveFlushWorkItem?.cancel()
         moveFlushWorkItem = nil
         moveCoalescer.reset()
+        lastTrackpadMoveAt = 0
+        isViewportPanActive = false
+        isLongPressDragActive = false
         if isDirectDragActive {
             isDirectDragActive = false
             if let last = lastDirectDragNorm {
                 session?.sendMouseUp(x: last.0, y: last.1, button: "left")
             }
             lastDirectDragNorm = nil
+        }
+        if isTrackpadDragActive {
+            isTrackpadDragActive = false
+            if let session {
+                session.virtualCursor.isDragging = false
+                let pos = session.virtualCursor.normalizedPosition
+                session.sendMouseUp(x: Double(pos.x), y: Double(pos.y), button: "left")
+            }
         }
         session?.sendReleaseAll()
     }
@@ -914,6 +929,11 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
 
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressDrag(_:)))
+        longPress.minimumPressDuration = DesktopSingleFingerGesture.longPressDragDelay
+        longPress.allowableMovement = 14
+        longPress.delegate = self
+
         let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
         twoFingerPan.minimumNumberOfTouches = 2
         twoFingerPan.maximumNumberOfTouches = 2
@@ -927,6 +947,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         addGestureRecognizer(singleTap)
         addGestureRecognizer(twoFingerTap)
         addGestureRecognizer(pan)
+        addGestureRecognizer(longPress)
         addGestureRecognizer(twoFingerPan)
         addGestureRecognizer(pinch)
         addGestureRecognizer(hover)
@@ -942,6 +963,113 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         (gestureRecognizer is UIPinchGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
             || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
+    }
+
+    private func updateTrackpadCursor(from lastPt: CGPoint, to pt: CGPoint, now: TimeInterval, isDrag: Bool) {
+        guard let session else { return }
+        let fitRect = DesktopLetterboxCoordinateMapper.fittedVideoRect(in: bounds.size, aspect: remoteAspect)
+        let denomW = Double(max(fitRect.width > 1 ? fitRect.width : bounds.width, 1))
+        let denomH = Double(max(fitRect.height > 1 ? fitRect.height : bounds.height, 1))
+        let dt: Double? = lastTrackpadMoveAt > 0 ? (now - lastTrackpadMoveAt) : nil
+        lastTrackpadMoveAt = now
+        let cur = session.virtualCursor.normalizedPosition
+        let next = DesktopTrackpadCursorMath.step(
+            nx: Double(cur.x),
+            ny: Double(cur.y),
+            dx: Double(pt.x - lastPt.x),
+            dy: Double(pt.y - lastPt.y),
+            contentWidth: denomW,
+            contentHeight: denomH,
+            viewportScale: Double(currentViewport.scale),
+            dt: dt,
+            sensitivity: session.trackpadSensitivity
+        )
+        session.virtualCursor.normalizedPosition = CGPoint(x: next.nx, y: next.ny)
+        session.virtualCursor.isDragging = isDrag
+        if currentViewport.isZoomed {
+            let screenPt = DesktopLetterboxCoordinateMapper.normalizedToViewport(
+                normalizedPoint: CGPoint(x: next.nx, y: next.ny),
+                containerSize: bounds.size,
+                remoteAspect: remoteAspect,
+                viewport: currentViewport
+            )
+            let nextVp = DesktopAnchoredZoomHelper.ensuringVisible(
+                state: currentViewport,
+                screenPoint: screenPt,
+                containerSize: bounds.size,
+                remoteAspect: remoteAspect
+            )
+            if nextVp != currentViewport {
+                applyViewport(nextVp)
+                session.viewport = nextVp
+            }
+        }
+        sendCoalescedMove(x: next.nx, y: next.ny, buttons: isDrag ? DesktopPointerButtonMask.left : 0)
+    }
+
+    @objc private func handleLongPressDrag(_ gr: UILongPressGestureRecognizer) {
+        guard !viewOnly, let session else { return }
+        let pt = gr.location(in: self)
+        let now = ProcessInfo.processInfo.systemUptime
+        switch gr.state {
+        case .began:
+            isLongPressDragActive = true
+            pebbleTriggerDesktopHaptic(.dragStart)
+            if pointerMode == .trackpad {
+                isTrackpadDragActive = true
+                lastPanPoint = pt
+                lastTrackpadMoveAt = now
+                session.virtualCursor.isDragging = true
+                let pos = session.virtualCursor.normalizedPosition
+                moveFlushWorkItem?.cancel()
+                moveFlushWorkItem = nil
+                moveCoalescer.recordSent(buttons: DesktopPointerButtonMask.left, point: pos, now: now)
+                session.sendMouseDown(x: Double(pos.x), y: Double(pos.y), button: "left")
+            } else if let (nx, ny) = normalizedPoint(in: pt, clamp: false) {
+                isDirectDragActive = true
+                lastDirectDragNorm = (nx, ny)
+                moveFlushWorkItem?.cancel()
+                moveFlushWorkItem = nil
+                moveCoalescer.recordSent(buttons: DesktopPointerButtonMask.left, point: CGPoint(x: nx, y: ny), now: now)
+                session.sendMouseDown(x: nx, y: ny, button: "left")
+            }
+        case .changed:
+            if pointerMode == .trackpad, isTrackpadDragActive {
+                updateTrackpadCursor(from: lastPanPoint, to: pt, now: now, isDrag: true)
+                lastPanPoint = pt
+            } else if isDirectDragActive, let (nx, ny) = normalizedPoint(in: pt, clamp: true) {
+                lastDirectDragNorm = (nx, ny)
+                sendCoalescedMove(x: nx, y: ny, buttons: DesktopPointerButtonMask.left)
+            }
+        case .ended, .cancelled, .failed:
+            isLongPressDragActive = false
+            lastTrackpadMoveAt = 0
+            if isTrackpadDragActive {
+                isTrackpadDragActive = false
+                session.virtualCursor.isDragging = false
+                moveFlushWorkItem?.cancel()
+                moveFlushWorkItem = nil
+                let pos = session.virtualCursor.normalizedPosition
+                if let finalPt = moveCoalescer.flushIfMoved(to: pos, now: now) {
+                    session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+                }
+                session.sendMouseUp(x: Double(pos.x), y: Double(pos.y), button: "left")
+            } else if isDirectDragActive {
+                isDirectDragActive = false
+                let finalNorm = normalizedPoint(in: pt, clamp: true) ?? lastDirectDragNorm
+                lastDirectDragNorm = nil
+                if let (nx, ny) = finalNorm {
+                    moveFlushWorkItem?.cancel()
+                    moveFlushWorkItem = nil
+                    if let finalPt = moveCoalescer.flushIfMoved(to: CGPoint(x: nx, y: ny), now: now) {
+                        session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+                    }
+                    session.sendMouseUp(x: nx, y: ny, button: "left")
+                }
+            }
+        default:
+            break
+        }
     }
 
     private func normalizedPoint(in point: CGPoint, clamp: Bool) -> (Double, Double)? {
@@ -992,14 +1120,23 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             becomeFirstResponder()
         }
         let loc = gr.location(in: self)
-        let isDouble = doubleTapTracker.registerTap(at: loc)
+        let now = ProcessInfo.processInfo.systemUptime
         if pointerMode == .trackpad {
+            let cursorKeyPt = CGPoint(
+                x: session.virtualCursor.normalizedPosition.x * 1000,
+                y: session.virtualCursor.normalizedPosition.y * 1000
+            )
+            let clicks = doubleTapTracker.registerTapCount(at: cursorKeyPt, now: now)
             let x = Double(session.virtualCursor.normalizedPosition.x)
             let y = Double(session.virtualCursor.normalizedPosition.y)
-            session.sendClick(x: x, y: y, button: "left", double: isDouble)
+            pebbleTriggerDesktopHaptic(.tap)
+            session.sendClick(x: x, y: y, button: "left", clickCount: clicks)
             session.triggerTapRipple(at: CGPoint(x: x, y: y), isRightClick: false)
         } else if let (nx, ny) = normalizedPoint(in: loc, clamp: false) {
-            session.sendClick(x: nx, y: ny, button: "left", double: isDouble)
+            let contentKeyPt = CGPoint(x: nx * Double(bounds.width), y: ny * Double(bounds.height))
+            let clicks = doubleTapTracker.registerTapCount(at: contentKeyPt, now: now)
+            pebbleTriggerDesktopHaptic(.tap)
+            session.sendClick(x: nx, y: ny, button: "left", clickCount: clicks)
             session.triggerTapRipple(at: CGPoint(x: nx, y: ny), isRightClick: false)
         }
     }
@@ -1018,34 +1155,105 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     }
 
     @objc private func handlePan(_ gr: UIPanGestureRecognizer) {
-        guard !viewOnly, let session else { return }
+        guard let session else { return }
         let pt = gr.location(in: self)
+        let now = ProcessInfo.processInfo.systemUptime
+
+        // Single-finger screen panning when zoomed in View-Only mode (both direct & trackpad)
+        // OR in Direct Touch mode when zoomed (unless armed via tap-and-a-half / long-press drag).
         if pointerMode == .trackpad {
+            if viewOnly {
+                switch gr.state {
+                case .began:
+                    isViewportPanActive = currentViewport.isZoomed
+                    lastPanPoint = pt
+                case .changed:
+                    guard isViewportPanActive, currentViewport.isZoomed else { return }
+                    let delta = CGSize(width: pt.x - lastPanPoint.x, height: pt.y - lastPanPoint.y)
+                    lastPanPoint = pt
+                    let next = DesktopAnchoredZoomHelper.panned(
+                        state: currentViewport,
+                        by: delta,
+                        containerSize: bounds.size,
+                        remoteAspect: remoteAspect
+                    )
+                    applyViewport(next)
+                    session.viewport = next
+                case .ended, .cancelled, .failed:
+                    isViewportPanActive = false
+                default:
+                    break
+                }
+                return
+            }
+
             switch gr.state {
             case .began:
                 lastPanPoint = pt
+                lastTrackpadMoveAt = now
+                let armDrag = doubleTapTracker.isWithinTapDragWindow(at: pt, now: now, ignoreDistance: true)
+                if armDrag {
+                    isTrackpadDragActive = true
+                    pebbleTriggerDesktopHaptic(.dragStart)
+                    session.virtualCursor.isDragging = true
+                    let pos = session.virtualCursor.normalizedPosition
+                    moveFlushWorkItem?.cancel()
+                    moveFlushWorkItem = nil
+                    moveCoalescer.recordSent(buttons: DesktopPointerButtonMask.left, point: pos, now: now)
+                    session.sendMouseDown(x: Double(pos.x), y: Double(pos.y), button: "left")
+                }
             case .changed:
-                let fitRect = DesktopLetterboxCoordinateMapper.fittedVideoRect(in: bounds.size, aspect: remoteAspect)
-                let denomW = max(fitRect.width > 1 ? fitRect.width : bounds.width, 1)
-                let denomH = max(fitRect.height > 1 ? fitRect.height : bounds.height, 1)
-                let gain = max(session.trackpadSensitivity, 0.5) / max(currentViewport.scale, 1.0)
-                let dx = (pt.x - lastPanPoint.x) / denomW * gain
-                let dy = (pt.y - lastPanPoint.y) / denomH * gain
+                updateTrackpadCursor(from: lastPanPoint, to: pt, now: now, isDrag: isTrackpadDragActive)
                 lastPanPoint = pt
-                let nx = min(max(session.virtualCursor.normalizedPosition.x + dx, 0.0), 1.0)
-                let ny = min(max(session.virtualCursor.normalizedPosition.y + dy, 0.0), 1.0)
-                session.virtualCursor.normalizedPosition = CGPoint(x: nx, y: ny)
-                sendCoalescedMove(x: Double(nx), y: Double(ny), buttons: 0)
+            case .ended, .cancelled, .failed:
+                lastTrackpadMoveAt = 0
+                if isTrackpadDragActive {
+                    isTrackpadDragActive = false
+                    session.virtualCursor.isDragging = false
+                    moveFlushWorkItem?.cancel()
+                    moveFlushWorkItem = nil
+                    let pos = session.virtualCursor.normalizedPosition
+                    if let finalPt = moveCoalescer.flushIfMoved(to: pos, now: now) {
+                        session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+                    }
+                    session.sendMouseUp(x: Double(pos.x), y: Double(pos.y), button: "left")
+                }
             default:
                 break
             }
-        } else {
-            switch gr.state {
-            case .began:
+            return
+        }
+
+        // Direct Touch mode: aligned 1:1 with Pebble (`DesktopSingleFingerGesture.classifyDirectMove`)
+        switch gr.state {
+        case .began:
+            lastPanPoint = pt
+            let contentKeyPt: CGPoint = {
+                if let (nx, ny) = normalizedPoint(in: pt, clamp: true) {
+                    return CGPoint(x: nx * Double(bounds.width), y: ny * Double(bounds.height))
+                }
+                return pt
+            }()
+            let armDrag = doubleTapTracker.isWithinTapDragWindow(at: contentKeyPt, now: now, ignoreDistance: false)
+            switch DesktopSingleFingerGesture.classifyDirectMove(
+                isZoomed: currentViewport.isZoomed,
+                readOnly: viewOnly,
+                longPressDragActive: isLongPressDragActive,
+                armDrag: armDrag
+            ) {
+            case .viewportPan:
+                isViewportPanActive = true
+                isDirectDragActive = false
+                lastDirectDragNorm = nil
+            case .mouseDrag:
+                isViewportPanActive = false
                 guard let (nx, ny) = normalizedPoint(in: pt, clamp: false) else {
                     isDirectDragActive = false
                     lastDirectDragNorm = nil
                     return
+                }
+                if armDrag {
+                    pebbleTriggerDesktopHaptic(.dragStart)
                 }
                 isDirectDragActive = true
                 lastDirectDragNorm = (nx, ny)
@@ -1054,32 +1262,50 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                 moveCoalescer.recordSent(
                     buttons: DesktopPointerButtonMask.left,
                     point: CGPoint(x: nx, y: ny),
-                    now: ProcessInfo.processInfo.systemUptime
+                    now: now
                 )
                 session.sendMouseDown(x: nx, y: ny, button: "left")
-            case .changed:
-                guard isDirectDragActive, let (nx, ny) = normalizedPoint(in: pt, clamp: true) else { return }
-                lastDirectDragNorm = (nx, ny)
-                sendCoalescedMove(x: nx, y: ny, buttons: DesktopPointerButtonMask.left)
-            case .ended, .cancelled, .failed:
-                guard isDirectDragActive else { return }
+            case .ignore:
+                isViewportPanActive = false
                 isDirectDragActive = false
-                let finalNorm = normalizedPoint(in: pt, clamp: true) ?? lastDirectDragNorm
                 lastDirectDragNorm = nil
-                if let (nx, ny) = finalNorm {
-                    moveFlushWorkItem?.cancel()
-                    moveFlushWorkItem = nil
-                    if let finalPt = moveCoalescer.flushIfMoved(
-                        to: CGPoint(x: nx, y: ny),
-                        now: ProcessInfo.processInfo.systemUptime
-                    ) {
-                        session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
-                    }
-                    session.sendMouseUp(x: nx, y: ny, button: "left")
-                }
-            default:
-                break
             }
+        case .changed:
+            if isViewportPanActive {
+                let delta = CGSize(width: pt.x - lastPanPoint.x, height: pt.y - lastPanPoint.y)
+                lastPanPoint = pt
+                let next = DesktopAnchoredZoomHelper.panned(
+                    state: currentViewport,
+                    by: delta,
+                    containerSize: bounds.size,
+                    remoteAspect: remoteAspect
+                )
+                applyViewport(next)
+                session.viewport = next
+                return
+            }
+            guard isDirectDragActive, let (nx, ny) = normalizedPoint(in: pt, clamp: true) else { return }
+            lastDirectDragNorm = (nx, ny)
+            sendCoalescedMove(x: nx, y: ny, buttons: DesktopPointerButtonMask.left)
+        case .ended, .cancelled, .failed:
+            isViewportPanActive = false
+            guard isDirectDragActive else { return }
+            isDirectDragActive = false
+            let finalNorm = normalizedPoint(in: pt, clamp: true) ?? lastDirectDragNorm
+            lastDirectDragNorm = nil
+            if let (nx, ny) = finalNorm {
+                moveFlushWorkItem?.cancel()
+                moveFlushWorkItem = nil
+                if let finalPt = moveCoalescer.flushIfMoved(
+                    to: CGPoint(x: nx, y: ny),
+                    now: now
+                ) {
+                    session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+                }
+                session.sendMouseUp(x: nx, y: ny, button: "left")
+            }
+        default:
+            break
         }
     }
 
@@ -1091,13 +1317,13 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
         switch gr.state {
         case .began:
-            if currentViewport.isZoomed {
-                twoFingerGesture = .zoomPan
-            } else {
+            // When two fingers drag in parallel without pinching, send remote scroll even when zoomed
+            // (matching Pebble); pinch sets twoFingerGesture = .zoomPan when scale actually changes.
+            if twoFingerGesture != .zoomPan {
                 twoFingerGesture = .scroll
             }
         case .changed:
-            if currentViewport.isZoomed && twoFingerGesture == .zoomPan {
+            if twoFingerGesture == .zoomPan && currentViewport.isZoomed {
                 let next = DesktopAnchoredZoomHelper.panned(
                     state: currentViewport,
                     by: CGSize(width: trans.x, height: trans.y),
@@ -1144,7 +1370,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             applyViewport(next)
             session.viewport = next
         case .ended, .cancelled, .failed:
-            if currentViewport.scale < 1.05 {
+            if currentViewport.scale < 1.03 {
                 var resetVp = currentViewport
                 resetVp.reset()
                 applyViewport(resetVp)
@@ -1239,7 +1465,6 @@ struct SmoothMobileKeyBar: View {
     let session: SmoothDesktopSession
     var showTextInput: Bool = true
 
-    @State private var inputText: String = ""
     @State private var stickyModifiers = DesktopStickyModifiers()
     @State private var showFnRow: Bool = false
 
@@ -1262,25 +1487,17 @@ struct SmoothMobileKeyBar: View {
     var body: some View {
         VStack(spacing: 8) {
             if showTextInput {
-                HStack(spacing: 8) {
-                    TextField("Type text to send…", text: $inputText)
-                        .textFieldStyle(.plain)
-                        .font(.subheadline)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.10), in: Capsule())
-                        .onSubmit {
-                            sendInputText()
-                        }
-
-                    Button("Send") {
-                        sendInputText()
+                PebbleDirectKeyboardBridge(
+                    isActive: showTextInput,
+                    onCommitText: { text in
+                        sendDirectText(text)
+                    },
+                    onSpecialKey: { key in
+                        session.sendKey(key: key)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(inputText.isEmpty)
-                }
+                )
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
             }
 
             if showFnRow {
@@ -1380,20 +1597,22 @@ struct SmoothMobileKeyBar: View {
             .buttonStyle(.plain)
     }
 
-    private func sendInputText() {
-        let trimmed = inputText
-        guard !trimmed.isEmpty else { return }
+    private func sendDirectText(_ text: String) {
+        guard !text.isEmpty else { return }
         if !session.stickyModifiers.isEmpty,
-           trimmed.count == 1,
-           let ch = trimmed.first,
+           text.count == 1,
+           let ch = text.first,
            ch.isASCII {
-            session.sendKey(key: trimmed.lowercased())
+            if ch == " " {
+                session.sendKey(key: "Space")
+            } else {
+                session.sendKey(key: text.lowercased())
+            }
         } else {
             if !session.stickyModifiers.isEmpty {
                 session.stickyModifiers.clear()
             }
-            session.sendTypeText(trimmed)
+            session.sendTypeText(text)
         }
-        inputText = ""
     }
 }
