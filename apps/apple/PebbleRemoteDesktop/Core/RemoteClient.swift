@@ -99,6 +99,7 @@ final class RemoteClient: ObservableObject {
     @Published var trackpadSensitivity: Double {
         didSet {
             UserDefaults.standard.set(trackpadSensitivity, forKey: Self.trackpadSensitivityDefaultsKey)
+            desktopSession.trackpadSensitivity = min(max(trackpadSensitivity, 0.5), 2.5)
         }
     }
     @Published var defaultKeyRemapMode: DesktopKeyRemapMode {
@@ -208,6 +209,7 @@ final class RemoteClient: ObservableObject {
             self.meshPeers = Self.deduplicatedComputerPeers(cached)
         }
 
+        self.desktopSession.trackpadSensitivity = min(max(self.trackpadSensitivity, 0.5), 2.5)
         applyLocalPreferencesToSession()
         bindDesktopSession()
         configurePermissionsCoordinator()
@@ -732,6 +734,7 @@ final class RemoteClient: ObservableObject {
             remoteSettings = fetched
             settingsSyncNotice = nil
             persistLocalSettings(fetched)
+            self.desktopSession.trackpadSensitivity = min(max(self.trackpadSensitivity, 0.5), 2.5)
             applyLocalPreferencesToSession()
         } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
             settingsSyncNotice = "宿主机版本较旧，仅保存本地偏好"
@@ -743,6 +746,7 @@ final class RemoteClient: ObservableObject {
     func saveSettings(_ updated: RemoteSettings) async {
         remoteSettings = updated
         persistLocalSettings(updated)
+        self.desktopSession.trackpadSensitivity = min(max(self.trackpadSensitivity, 0.5), 2.5)
         applyLocalPreferencesToSession()
 
         if desktopSession.isConnected {

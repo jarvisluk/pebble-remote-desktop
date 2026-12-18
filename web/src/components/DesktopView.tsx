@@ -111,6 +111,7 @@ export function DesktopView({
   const mouseCoalescerRef = useRef<DesktopInputCoalescer | null>(null);
   const lastSentMoveRef = useRef({ valid: false, nx: 0, ny: 0 });
   const wheelRafRef = useRef(0);
+  const composingRef = useRef(false);
   const pendingWheelRef = useRef({ active: false, clientX: 0, clientY: 0, deltaX: 0, deltaY: 0 });
   const normCoordScratchRef = useRef({ x: 0, y: 0 });
   const canvasRectRef = useRef<DOMRect | null>(null);
@@ -968,8 +969,16 @@ export function DesktopView({
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
     document.addEventListener('fullscreenchange', onFs);
+    const onWindowBlur = () => {
+      const ws = controlWsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        inputSeqRef.current += 1;
+        ws.send(encodeSimpleControl(inputSeqRef.current, 'release_all'));
+      }
+    };
     window.addEventListener('resize', invalidateRect, { passive: true });
     window.addEventListener('scroll', invalidateRect, { passive: true, capture: true });
+    window.addEventListener('blur', onWindowBlur);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && canvasRef.current) {
       ro = new ResizeObserver(invalidateRect);
@@ -979,6 +988,7 @@ export function DesktopView({
       document.removeEventListener('fullscreenchange', onFs);
       window.removeEventListener('resize', invalidateRect);
       window.removeEventListener('scroll', invalidateRect, true);
+      window.removeEventListener('blur', onWindowBlur);
       ro?.disconnect();
     };
   }, []);
@@ -1137,10 +1147,14 @@ export function DesktopView({
     wheelRafRef.current = 0;
     const w = pendingWheelRef.current;
     if (!w.active) return;
-    w.active = false;
-    const dx = Math.round(w.deltaX);
-    const dy = Math.round(w.deltaY);
-    if (dx === 0 && dy === 0) return;
+    const dx = Math.trunc(w.deltaX);
+    const dy = Math.trunc(w.deltaY);
+    if (dx === 0 && dy === 0) {
+      return;
+    }
+    w.deltaX -= dx;
+    w.deltaY -= dy;
+    w.active = Math.abs(w.deltaX) > 0.001 || Math.abs(w.deltaY) > 0.001;
     const coords = fillNormCoords(w.clientX, w.clientY);
     const ws = controlWsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1175,6 +1189,9 @@ export function DesktopView({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    if (composingRef.current || e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229) {
+      return;
+    }
     e.preventDefault();
     const ws = controlWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -1188,6 +1205,9 @@ export function DesktopView({
   };
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    if (composingRef.current || e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229) {
+      return;
+    }
     e.preventDefault();
     const ws = controlWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;

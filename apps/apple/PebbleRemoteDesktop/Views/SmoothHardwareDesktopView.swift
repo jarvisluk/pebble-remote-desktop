@@ -234,6 +234,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     private var moveCoalescer = DesktopAdaptiveMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
     private var moveFlushWorkItem: DispatchWorkItem?
     private var heldButtonsMask: Int = 0
+    private var handledKeyEquivalentCodes: Set<UInt16> = []
     private var currentViewport = DesktopViewportState()
     private var windowResignObserver: NSObjectProtocol?
 
@@ -250,6 +251,15 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             guard oldValue != viewOnly else { return }
             cursorController.isInputActive = !viewOnly
             window?.invalidateCursorRects(for: self)
+            if viewOnly {
+                releaseHeldModifiers()
+                cancelPendingMoveFlush()
+                moveCoalescer.reset()
+                heldButtonsMask = 0
+                handledKeyEquivalentCodes.removeAll()
+                scrollAccumulator.reset()
+                session?.sendReleaseAll()
+            }
         }
     }
 
@@ -566,6 +576,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             if mods.contains("Meta") && (lowerKey == "q" || lowerKey == "h") {
                 return super.performKeyEquivalent(with: event)
             }
+            handledKeyEquivalentCodes.insert(event.keyCode)
             session?.sendKey(key: key, modifiers: mods)
             return true
         }
@@ -593,6 +604,9 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func keyUp(with event: NSEvent) {
         guard !viewOnly else { return }
+        if handledKeyEquivalentCodes.remove(event.keyCode) != nil {
+            return
+        }
         let mods = Self.modifierNames(from: event.modifierFlags)
         if let key = DesktopMacKeyCodeMapper.keyName(
             for: event.keyCode,
@@ -698,6 +712,14 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             session?.sendKey(key: "ArrowUp", modifiers: [])
         case #selector(moveDown(_:)):
             session?.sendKey(key: "ArrowDown", modifiers: [])
+        case #selector(moveToBeginningOfLine(_:)):
+            session?.sendKey(key: "Home", modifiers: [])
+        case #selector(moveToEndOfLine(_:)):
+            session?.sendKey(key: "End", modifiers: [])
+        case #selector(pageUp(_:)):
+            session?.sendKey(key: "PageUp", modifiers: [])
+        case #selector(pageDown(_:)):
+            session?.sendKey(key: "PageDown", modifiers: [])
         default:
             break
         }
@@ -769,6 +791,8 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     private var pinchBaseScale: CGFloat = 1.0
     private var lastPanPoint: CGPoint = .zero
     private var isDirectDragActive: Bool = false
+    private var lastDirectDragNorm: (Double, Double)?
+    private var resignActiveObserver: NSObjectProtocol?
 
     override var canBecomeFirstResponder: Bool { true }
 
@@ -800,6 +824,15 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         stillImageView.frame = containerView.bounds
         containerView.addSubview(stillImageView)
 
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.releaseActiveInputState()
+        }
+
         installGestures()
     }
 
@@ -809,7 +842,24 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     }
 
     deinit {
+        if let obs = resignActiveObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         moveFlushWorkItem?.cancel()
+    }
+
+    private func releaseActiveInputState() {
+        moveFlushWorkItem?.cancel()
+        moveFlushWorkItem = nil
+        moveCoalescer.reset()
+        if isDirectDragActive {
+            isDirectDragActive = false
+            if let last = lastDirectDragNorm {
+                session?.sendMouseUp(x: last.0, y: last.1, button: "left")
+            }
+            lastDirectDragNorm = nil
+        }
+        session?.sendReleaseAll()
     }
 
     override func layoutSubviews() {
@@ -872,11 +922,21 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         pinch.delegate = self
         twoFingerPan.delegate = self
 
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+
         addGestureRecognizer(singleTap)
         addGestureRecognizer(twoFingerTap)
         addGestureRecognizer(pan)
         addGestureRecognizer(twoFingerPan)
         addGestureRecognizer(pinch)
+        addGestureRecognizer(hover)
+    }
+
+    @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
+        guard !viewOnly, gr.state == .began || gr.state == .changed else { return }
+        if let (nx, ny) = normalizedPoint(in: gr.location(in: self), clamp: false) {
+            sendCoalescedMove(x: nx, y: ny, buttons: 0)
+        }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -965,8 +1025,12 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             case .began:
                 lastPanPoint = pt
             case .changed:
-                let dx = (pt.x - lastPanPoint.x) / max(bounds.width, 1) * 1.4
-                let dy = (pt.y - lastPanPoint.y) / max(bounds.height, 1) * 1.4
+                let fitRect = DesktopLetterboxCoordinateMapper.fittedVideoRect(in: bounds.size, aspect: remoteAspect)
+                let denomW = max(fitRect.width > 1 ? fitRect.width : bounds.width, 1)
+                let denomH = max(fitRect.height > 1 ? fitRect.height : bounds.height, 1)
+                let gain = max(session.trackpadSensitivity, 0.5) / max(currentViewport.scale, 1.0)
+                let dx = (pt.x - lastPanPoint.x) / denomW * gain
+                let dy = (pt.y - lastPanPoint.y) / denomH * gain
                 lastPanPoint = pt
                 let nx = min(max(session.virtualCursor.normalizedPosition.x + dx, 0.0), 1.0)
                 let ny = min(max(session.virtualCursor.normalizedPosition.y + dy, 0.0), 1.0)
@@ -980,9 +1044,11 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             case .began:
                 guard let (nx, ny) = normalizedPoint(in: pt, clamp: false) else {
                     isDirectDragActive = false
+                    lastDirectDragNorm = nil
                     return
                 }
                 isDirectDragActive = true
+                lastDirectDragNorm = (nx, ny)
                 moveFlushWorkItem?.cancel()
                 moveFlushWorkItem = nil
                 moveCoalescer.recordSent(
@@ -993,11 +1059,14 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                 session.sendMouseDown(x: nx, y: ny, button: "left")
             case .changed:
                 guard isDirectDragActive, let (nx, ny) = normalizedPoint(in: pt, clamp: true) else { return }
+                lastDirectDragNorm = (nx, ny)
                 sendCoalescedMove(x: nx, y: ny, buttons: DesktopPointerButtonMask.left)
             case .ended, .cancelled, .failed:
                 guard isDirectDragActive else { return }
                 isDirectDragActive = false
-                if let (nx, ny) = normalizedPoint(in: pt, clamp: true) {
+                let finalNorm = normalizedPoint(in: pt, clamp: true) ?? lastDirectDragNorm
+                lastDirectDragNorm = nil
+                if let (nx, ny) = finalNorm {
                     moveFlushWorkItem?.cancel()
                     moveFlushWorkItem = nil
                     if let finalPt = moveCoalescer.flushIfMoved(
@@ -1172,6 +1241,7 @@ struct SmoothMobileKeyBar: View {
 
     @State private var inputText: String = ""
     @State private var stickyModifiers = DesktopStickyModifiers()
+    @State private var showFnRow: Bool = false
 
     private let quickKeys: [(label: String, key: String)] = [
         ("Esc", "Escape"),
@@ -1180,6 +1250,11 @@ struct SmoothMobileKeyBar: View {
         ("↑", "ArrowUp"),
         ("↓", "ArrowDown"),
         ("→", "ArrowRight"),
+        ("Home", "Home"),
+        ("End", "End"),
+        ("PgUp", "PageUp"),
+        ("PgDn", "PageDown"),
+        ("Del", "Delete"),
         ("⌫", "Backspace"),
         ("↵", "Enter"),
     ]
@@ -1208,6 +1283,35 @@ struct SmoothMobileKeyBar: View {
                 }
             }
 
+            if showFnRow {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Button("⌃⌥⌫") {
+                            session.stickyModifiers.clear()
+                            session.sendKey(key: "Delete", modifiers: ["Control", "Alt"])
+                        }
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                        .buttonStyle(.plain)
+
+                        ForEach(1...12, id: \.self) { num in
+                            Button("F\(num)") {
+                                session.sendKey(key: "F\(num)")
+                            }
+                            .font(.caption.monospaced().weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     modifierChip("Ctrl", active: stickyModifiers.control) {
@@ -1222,6 +1326,20 @@ struct SmoothMobileKeyBar: View {
                     modifierChip("Shift", active: stickyModifiers.shift) {
                         session.stickyModifiers.shift.toggle()
                     }
+
+                    modifierChip("Fn", active: showFnRow) {
+                        showFnRow.toggle()
+                    }
+
+                    Button("Release") {
+                        session.sendReleaseAll()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+                    .buttonStyle(.plain)
 
                     Divider()
                         .frame(height: 18)
@@ -1265,7 +1383,17 @@ struct SmoothMobileKeyBar: View {
     private func sendInputText() {
         let trimmed = inputText
         guard !trimmed.isEmpty else { return }
-        session.sendTypeText(trimmed)
+        if !session.stickyModifiers.isEmpty,
+           trimmed.count == 1,
+           let ch = trimmed.first,
+           ch.isASCII {
+            session.sendKey(key: trimmed.lowercased())
+        } else {
+            if !session.stickyModifiers.isEmpty {
+                session.stickyModifiers.clear()
+            }
+            session.sendTypeText(trimmed)
+        }
         inputText = ""
     }
 }

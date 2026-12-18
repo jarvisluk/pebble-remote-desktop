@@ -286,9 +286,19 @@ fun RemoteDesktopScreen(
 
                                 val isPinching = abs(zoomChange - 1f) > 0.015f
                                 if (isPinching || zoomScale > 1.03f) {
-                                    val nextScale = (zoomScale * zoomChange).coerceIn(1f, 6f)
+                                    val prevScale = zoomScale
+                                    val nextScale = (prevScale * zoomChange).coerceIn(1f, 6f)
+                                    val ratio = nextScale / prevScale.coerceAtLeast(0.001f)
+                                    val centerX = containerSize.width / 2f
+                                    val centerY = containerSize.height / 2f
+                                    val relX = centroid.x - centerX - panOffset.x
+                                    val relY = centroid.y - centerY - panOffset.y
+                                    val anchoredPan = Offset(
+                                        x = panOffset.x + panChange.x - relX * (ratio - 1f),
+                                        y = panOffset.y + panChange.y - relY * (ratio - 1f),
+                                    )
                                     zoomScale = nextScale
-                                    panOffset = clampPan(panOffset + panChange, nextScale)
+                                    panOffset = if (nextScale <= 1.001f) Offset.Zero else clampPan(anchoredPan, nextScale)
                                 } else if (panChange != Offset.Zero && !state.isReadOnly) {
                                     val scrollTarget = if (state.touchMode == TouchInputMode.Trackpad) {
                                         cursorNormX.toDouble() to cursorNormY.toDouble()
@@ -381,9 +391,10 @@ fun RemoteDesktopScreen(
                                         state.client.sendClick(nx, ny, button = "right", clickCount = 1)
                                     }
                                     change.consume()
-                                } else if (distFromDown >= slopPx) {
+                                } else if (!longPressFired && distFromDown >= slopPx) {
                                     if (!isDragging) {
                                         isDragging = true
+                                        lastSinglePos = pos
                                         if (state.touchMode == TouchInputMode.Direct) {
                                             mapScreenOffsetToNormalized(downPos)?.let { (nx, ny) ->
                                                 lastDragNorm = nx to ny
@@ -397,9 +408,15 @@ fun RemoteDesktopScreen(
                                     if (state.touchMode == TouchInputMode.Trackpad) {
                                         val cw = containerSize.width.toFloat().coerceAtLeast(1f)
                                         val ch = containerSize.height.toFloat().coerceAtLeast(1f)
+                                        val fw = state.frameWidth.toFloat().coerceAtLeast(1f)
+                                        val fh = state.frameHeight.toFloat().coerceAtLeast(1f)
+                                        val containerAspect = cw / ch
+                                        val frameAspect = fw / fh
+                                        val fittedW = if (containerAspect > frameAspect) ch * frameAspect else cw
+                                        val fittedH = if (containerAspect > frameAspect) ch else cw / frameAspect
                                         val gain = state.trackpadSensitivity / zoomScale.coerceAtLeast(1f)
-                                        cursorNormX = (cursorNormX + (delta.x / cw) * gain).coerceIn(0f, 1f)
-                                        cursorNormY = (cursorNormY + (delta.y / ch) * gain).coerceIn(0f, 1f)
+                                        cursorNormX = (cursorNormX + (delta.x / fittedW.coerceAtLeast(1f)) * gain).coerceIn(0f, 1f)
+                                        cursorNormY = (cursorNormY + (delta.y / fittedH.coerceAtLeast(1f)) * gain).coerceIn(0f, 1f)
                                         state.client.sendMouseMove(cursorNormX.toDouble(), cursorNormY.toDouble())
                                     } else {
                                         mapScreenOffsetToNormalized(pos)?.let { (nx, ny) ->

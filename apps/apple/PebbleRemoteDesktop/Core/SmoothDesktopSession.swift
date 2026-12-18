@@ -100,6 +100,7 @@ final class SmoothDesktopSession: ObservableObject {
 
     // Interactive Controls & Display State
     @Published var pointerMode: DesktopPointerMode = .directTouch
+    @Published var trackpadSensitivity: Double = 1.35
     @Published var viewport: DesktopViewportState = DesktopViewportState()
     @Published var virtualCursor: DesktopVirtualCursorState = DesktopVirtualCursorState()
     @Published var stickyModifiers: DesktopStickyModifiers = DesktopStickyModifiers()
@@ -425,6 +426,11 @@ final class SmoothDesktopSession: ObservableObject {
 
     func sendUnlock(password: String) {
         controlClient.sendUnlock(password: password)
+    }
+
+    func sendReleaseAll() {
+        stickyModifiers.clear()
+        controlClient.sendReleaseAll()
     }
 
     // MARK: - Video Stream Management (NO Destructive 1500ms Idle Downgrade!)
