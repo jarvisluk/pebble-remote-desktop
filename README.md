@@ -9,7 +9,7 @@ Standalone remote desktop, encrypted credential vault, and zero-clipboard autofi
 - **`pebble-kit/desktop`** — Live screen capture, display metrics, macOS privacy permission checks, Accessibility inspection, and native HID mouse/keyboard injection.
 - **`pebble-kit/vault`** — Post-quantum hybrid encrypted credential storage (`website_login`, `system_key` with `os_password`/`api_env`, `ssh_key`) and RFC 6238 TOTP generation.
 - **`pebble-kit/autofill`** — Challenge-bound, focus-verified, fail-closed, zero-clipboard autofill engine.
-- **`pebble-kit/mesh`** — Persistent post-quantum node identity for record signing and node identification.
+- **`pebble-kit/mesh`** — Persistent post-quantum node identity plus multi-protocol mesh transport (`QUIC/UDP`, `Tailcat`, `T2 TCP/TLS 443 + Yamux`, `T3 WSS + Yamux`, `T4 HTTP/2 & L7` streaming fallback, 5-stage Happy Eyeballs racing, and dual-lane `LaneBulk`/`LaneMedia` diagnostics).
 
 ### Repository Layout
 

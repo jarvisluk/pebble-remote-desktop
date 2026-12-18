@@ -104,7 +104,7 @@
     </div>
     <h1>超低延迟 120Hz 远程桌面，生而零信任。</h1>
     <p class="hero-sub">
-      通过局域网直连或内置纯 Go QUIC P2P 网格，在 macOS、iOS、Android 与 Web 间流畅串流硬件加速桌面——配合 Touch ID / Face ID 配对与零剪贴板后量子密码库自动填充。
+      通过局域网/USB 直连或内置纯 Go 多协议网格（QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 与 L7 自动回落），在 macOS、iOS、Android 与 Web 间流畅串流硬件加速桌面——配合 Touch ID / Face ID 配对与零剪贴板后量子密码库自动填充。
     </p>
     <div class="hero-cta">
       <a id="hero-download-btn" class="btn btn-primary" href="https://github.com/jarvisluk/pebble-remote-desktop/releases">下载最新 Release</a>
@@ -278,11 +278,11 @@
       </article>
       <article class="card">
         <span class="card-bar" style="--card-accent:#16a34a"></span>
-        <h3>局域网直连与 QUIC P2P 网格</h3>
-        <p>局域网内通过 mDNS 自动发现实现 1–2ms 超低延迟直连，跨网通过内置纯 Go QUIC P2P 网格穿透 NAT，无需外部 VPN 或系统 TUN 驱动。</p>
+        <h3>局域网直连与多协议 P2P 网格</h3>
+        <p>局域网内通过 mDNS 自动发现实现 1–2ms 超低延迟直连，跨网通过 5 阶段 Happy Eyeballs 竞速自动在 WAN QUIC/UDP、Tailcat、TCP/TLS 443、WSS 与 HTTP/2 / L7 流式回落间切换，无需外部 VPN 或系统 TUN 驱动。</p>
         <div class="card-meta-row">
-          <span class="chip">LAN mDNS</span>
-          <span class="chip">纯 Go QUIC</span>
+          <span class="chip">LAN · QUIC · WSS</span>
+          <span class="chip">H2/L7 自动回落</span>
         </div>
       </article>
       <article class="card">
@@ -459,7 +459,7 @@
       </details>
       <details class="faq-item">
         <summary class="faq-q">需要安装 Tailscale、第三方 VPN 或配置路由器端口映射吗？</summary>
-        <div class="faq-a"><p>不需要。内置纯 Go 用户态 QUIC P2P 网格，支持局域网 mDNS 自动发现与 NAT 穿透，无需系统 TUN 驱动、外部 VPN 守护进程或开放防火墙端口。</p></div>
+        <div class="faq-a"><p>不需要。内置纯 Go 多协议网格，支持 5 阶段 Happy Eyeballs 竞速自动在局域网/USB 直连、WAN QUIC/UDP、Tailcat、TCP/TLS 443 + Yamux、WSS + Yamux 与 HTTP/2 / L7 流式回落间切换，无需系统 TUN 驱动、外部 VPN 守护进程或开放防火墙端口。</p></div>
       </details>
       <details class="faq-item">
         <summary class="faq-q">零剪贴板密码库与 TOTP 自动填充如何保障安全？</summary>

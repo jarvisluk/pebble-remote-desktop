@@ -73,7 +73,7 @@
           "name": "Does it require a third-party VPN or port forwarding?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Pebble Remote Desktop embeds a pure-Go userland QUIC P2P mesh with LAN mDNS auto-discovery and NAT traversal—no OS TUN driver, no external VPN daemon, and no open firewall ports."
+            "text": "No. Pebble Remote Desktop embeds a pure-Go multi-protocol mesh with 5-stage Happy Eyeballs racing across LAN/USB direct, WAN QUIC/UDP, Tailcat, TCP/TLS 443 + Yamux, WSS + Yamux, and HTTP/2 & L7 streaming fallback—zero OS TUN drivers, zero external VPN daemons, and zero open firewall ports."
           }
         },
         {
@@ -350,8 +350,8 @@
         <h3>LAN Direct &amp; QUIC P2P Mesh</h3>
         <p>Auto-discovers nearby machines over mDNS for sub-2ms LAN streaming and punches through NAT over a built-in pure-Go QUIC mesh—no OS TUN driver or third-party VPN.</p>
         <div class="card-meta-row">
-          <span class="chip">LAN mDNS</span>
-          <span class="chip">Pure-Go QUIC</span>
+          <span class="chip">LAN · QUIC · WSS</span>
+          <span class="chip">H2/L7 Failover</span>
         </div>
       </article>
       <article class="card">
@@ -528,7 +528,7 @@
       </details>
       <details class="faq-item">
         <summary class="faq-q">Does it require Tailscale, a VPN, or router port forwarding?</summary>
-        <div class="faq-a"><p>No. Pebble Remote Desktop embeds a pure-Go userland QUIC P2P mesh with LAN mDNS auto-discovery and NAT traversal—zero OS TUN drivers, zero external VPN daemons, and zero open firewall ports.</p></div>
+        <div class="faq-a"><p>No. Pebble Remote Desktop embeds a pure-Go multi-protocol mesh with 5-stage Happy Eyeballs racing across LAN/USB direct, WAN QUIC/UDP, Tailcat, TCP/TLS 443 + Yamux, WSS + Yamux, and HTTP/2 &amp; L7 streaming fallback—zero OS TUN drivers, zero external VPN daemons, and zero open firewall ports.</p></div>
       </details>
       <details class="faq-item">
         <summary class="faq-q">How does zero-clipboard Vault &amp; TOTP autofill protect my passwords?</summary>
