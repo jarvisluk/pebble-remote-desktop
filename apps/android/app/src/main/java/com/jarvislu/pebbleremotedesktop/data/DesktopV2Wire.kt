@@ -164,6 +164,101 @@ object DesktopV2Wire {
         return sb.toString()
     }
 
+    data class VideoTelemetryFast(
+        val codec: String?,
+        val fps: Int?,
+        val bitrateKbps: Int?,
+    )
+
+    private fun parseIntFieldFast(raw: String, key: String): Int? {
+        val idx = raw.indexOf(key)
+        if (idx < 0) return null
+        var pos = idx + key.length
+        val n = raw.length
+        while (pos < n && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == ':')) pos++
+        if (pos >= n || raw[pos] !in '0'..'9') return null
+        var value = 0
+        while (pos < n && raw[pos] in '0'..'9') {
+            value = value * 10 + (raw[pos] - '0')
+            pos++
+        }
+        return value
+    }
+
+    private fun parseAsciiStringFieldFast(raw: String, key: String): String? {
+        val idx = raw.indexOf(key)
+        if (idx < 0) return null
+        var pos = idx + key.length
+        val n = raw.length
+        while (pos < n && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == ':')) pos++
+        if (pos >= n || raw[pos] != '"') return null
+        val start = pos + 1
+        val end = raw.indexOf('"', start)
+        if (end < 0) return null
+        for (i in start until end) {
+            if (raw[i] == '\\') return null
+        }
+        return raw.substring(start, end)
+    }
+
+    /**
+     * Zero-DOM fast parser for periodic `video_qos` and `video_ready` text messages on the
+     * video/control WebSocket, avoiding `kotlinx.serialization` JSON tree allocation.
+     */
+    fun parseVideoTelemetryFast(raw: String): VideoTelemetryFast? {
+        if (!raw.contains("\"video_qos\"") && !raw.contains("\"video_ready\"")) return null
+        val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
+        if (!type.equals("video_qos", ignoreCase = true) && !type.equals("video_ready", ignoreCase = true)) {
+            return null
+        }
+        val codec = parseAsciiStringFieldFast(raw, "\"codec\"")?.uppercase()?.ifBlank { null }
+        val fps = parseIntFieldFast(raw, "\"fps\"")
+        val bitrate = parseIntFieldFast(raw, "\"bitrateKbps\"")
+        return VideoTelemetryFast(codec = codec, fps = fps, bitrateKbps = bitrate)
+    }
+
+    /**
+     * Fast JSON encoder for `{"type":"text_input","text":"..."}` avoiding `HidEventPayload`
+     * allocation and `kotlinx.serialization` reflection overhead.
+     */
+    fun encodeTextInputFast(text: String): String {
+        var needsEscape = false
+        for (i in text.indices) {
+            val c = text[i]
+            if (c < ' ' || c == '"' || c == '\\') {
+                needsEscape = true
+                break
+            }
+        }
+        if (!needsEscape) {
+            return """{"type":"text_input","text":"$text"}"""
+        }
+        val sb = StringBuilder(text.length + 32)
+        sb.append("""{"type":"text_input","text":"""")
+        for (i in text.indices) {
+            when (val c = text[i]) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (c < ' ') {
+                    sb.append("\\u00")
+                    val hi = (c.code ushr 4) and 0xF
+                    val lo = c.code and 0xF
+                    sb.append(if (hi < 10) ('0' + hi) else ('a' + (hi - 10)))
+                    sb.append(if (lo < 10) ('0' + lo) else ('a' + (lo - 10)))
+                } else {
+                    sb.append(c)
+                }
+            }
+        }
+        sb.append("\"}")
+        return sb.toString()
+    }
+
     /**
      * Builds Android MediaCodec `csd-0` (and optional `csd-1` for H.264) in Annex-B format.
      * - HEVC: VPS (32) + SPS (33) + PPS (34) concatenated into `csd-0`.

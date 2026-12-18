@@ -974,6 +974,10 @@ final class SmoothDesktopControlClient {
                             } else {
                                 lastInputAckHopUptime = now
                             }
+                        } else if let pong = Self.parsePongFieldsFast(text) {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            await self?.handleIncomingPongFast(seq: pong.seq, clientTs: pong.clientTs, nowUptime: now, generation: gen)
+                            continue
                         }
                         rawData = isFastInputAck ? nil : text.data(using: .utf8)
                     case .data(let data):
@@ -1112,6 +1116,67 @@ final class SmoothDesktopControlClient {
                 let clientTs = Int64(Date().timeIntervalSince1970 * 1000.0)
                 self.task?.send(.string("{\"type\":\"ping\",\"seq\":\(seq),\"clientTs\":\(clientTs)}")) { _ in }
             }
+        }
+    }
+
+    /// Zero-JSONSerialization fast parser for periodic `{"type":"pong","seq":...,"clientTs":...}`
+    /// control messages on the background receive loop.
+    private nonisolated static func parsePongFieldsFast(_ text: String) -> (seq: UInt64?, clientTs: Int64?)? {
+        guard text.contains("\"pong\"") else { return nil }
+        let bytes = Array(text.utf8)
+        let n = bytes.count
+        guard n >= 15 else { return nil }
+
+        func findNeedle(_ needle: [UInt8]) -> Int? {
+            let m = needle.count
+            guard m <= n else { return nil }
+            var i = 0
+            while i <= n - m {
+                var matched = true
+                var j = 0
+                while j < m {
+                    if bytes[i + j] != needle[j] {
+                        matched = false
+                        break
+                    }
+                    j += 1
+                }
+                if matched { return i }
+                i += 1
+            }
+            return nil
+        }
+
+        func parseUInt64After(_ key: [UInt8]) -> UInt64? {
+            guard let idx = findNeedle(key) else { return nil }
+            var p = idx + key.count
+            while p < n && (bytes[p] == 32 || bytes[p] == 9 || bytes[p] == 58) { p += 1 }
+            guard p < n, bytes[p] >= 48 && bytes[p] <= 57 else { return nil }
+            var val: UInt64 = 0
+            while p < n && bytes[p] >= 48 && bytes[p] <= 57 {
+                val = val &* 10 &+ UInt64(bytes[p] - 48)
+                p += 1
+            }
+            return val
+        }
+
+        let seq = parseUInt64After([34, 115, 101, 113, 34]) // "seq"
+        let clientTsRaw = parseUInt64After([34, 99, 108, 105, 101, 110, 116, 84, 115, 34]) // "clientTs"
+        let clientTs = clientTsRaw.map { Int64(bitPattern: $0) }
+        guard seq != nil || clientTs != nil else { return nil }
+        return (seq, clientTs)
+    }
+
+    private func handleIncomingPongFast(seq: UInt64?, clientTs: Int64?, nowUptime: TimeInterval, generation gen: Int) {
+        guard self.generation == gen else { return }
+        if let seq, let rtt = pingTracker.recordPong(seq: seq, now: nowUptime) {
+            rttMs = rtt
+            onRTTChanged?(rtt)
+        } else if let clientTs {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            let rtt = max(0, Int(nowMs - clientTs))
+            rttMs = rtt
+            onRTTChanged?(rtt)
         }
     }
 

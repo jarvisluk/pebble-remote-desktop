@@ -1057,6 +1057,11 @@ class RemoteClient(
             }
             return
         }
+        // Fast-path: parse periodic video_qos / video_ready messages without allocating a JSON DOM tree.
+        DesktopV2Wire.parseVideoTelemetryFast(text)?.let { tel ->
+            callbacks.onTelemetry(tel.codec, tel.fps, tel.bitrateKbps, null, null)
+            return
+        }
         runCatching {
             val obj = json.parseToJsonElement(text).jsonObject
             when (obj["type"]?.jsonPrimitive?.content?.lowercase().orEmpty()) {
@@ -1283,7 +1288,7 @@ class RemoteClient(
 
     fun sendTypeText(text: String): Boolean {
         if (text.isEmpty()) return false
-        return sendHidEvent(HidEventPayload(type = "text_input", text = text))
+        return controlWebSocket.get()?.send(DesktopV2Wire.encodeTextInputFast(text)) == true
     }
 
     fun sendReleaseAll(): Boolean = controlWebSocket.get()?.send("""{"type":"release_all"}""") == true

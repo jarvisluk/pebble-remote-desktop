@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,12 +96,29 @@ type settingsStore struct {
 	cached   atomic.Pointer[cachedSettings]
 }
 
+func appendHostSettingsJSON(dst []byte, s HostSettings) []byte {
+	dst = append(dst, `{"defaultPreset":`...)
+	dst = appendJSONString(dst, s.DefaultPreset)
+	dst = append(dst, `,"defaultFps":`...)
+	dst = strconv.AppendInt(dst, int64(s.DefaultFPS), 10)
+	dst = append(dst, `,"audioEnabled":`...)
+	dst = strconv.AppendBool(dst, s.AudioEnabled)
+	dst = append(dst, `,"curtainEnabled":`...)
+	dst = strconv.AppendBool(dst, s.CurtainEnabled)
+	dst = append(dst, `,"allowPeerView":`...)
+	dst = strconv.AppendBool(dst, s.AllowPeerView)
+	dst = append(dst, `,"allowPeerControl":`...)
+	dst = strconv.AppendBool(dst, s.AllowPeerControl)
+	dst = append(dst, `,"requireBiometricAutofill":`...)
+	dst = strconv.AppendBool(dst, s.RequireBiometricAutofill)
+	dst = append(dst, `,"clipboardClearSeconds":`...)
+	dst = strconv.AppendInt(dst, int64(s.ClipboardClearSeconds), 10)
+	dst = append(dst, "}\n"...)
+	return dst
+}
+
 func encodeSettingsJSON(s HostSettings) []byte {
-	b, err := json.Marshal(s)
-	if err != nil {
-		return []byte("{}\n")
-	}
-	return append(b, '\n')
+	return appendHostSettingsJSON(make([]byte, 0, 224), s)
 }
 
 func newSettingsStore(dataDir string) *settingsStore {
@@ -271,12 +289,16 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	updated, err := s.settings.Patch(patch)
-	if err != nil {
+	if _, err := s.settings.Patch(patch); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	s.bootstrapCache.Store(nil)
-	s.broadcastEvent("settings_changed", updated)
-	writePreEncodedJSON(w, http.StatusOK, s.settings.JSON())
+	rawJSON := s.settings.JSON()
+	eventJSON := rawJSON
+	if len(eventJSON) > 0 && eventJSON[len(eventJSON)-1] == '\n' {
+		eventJSON = eventJSON[:len(eventJSON)-1]
+	}
+	s.broadcastRawEvent("settings_changed", eventJSON)
+	writePreEncodedJSON(w, http.StatusOK, rawJSON)
 }

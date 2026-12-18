@@ -10,6 +10,8 @@ import {
   encodeMouseButtonControl,
   encodeMouseMoveControl,
   encodeMouseWheelControl,
+  encodeSimpleControl,
+  encodeTextControl,
   getCachedWebCodec,
   isRelevantVideoTextMessage,
   MSG_CODEC_CONFIG,
@@ -17,6 +19,7 @@ import {
   MSG_VIDEO_FRAME,
   normalizeCanvasCoordsInto,
   parseInputAckIdFast,
+  parseVideoReadyCodecFast,
   parseV2FrameInto,
   probeBestWebCodec,
   V2WebCodecsDecoder,
@@ -658,6 +661,12 @@ export function DesktopView({
         }
         if (typeof data === 'string') {
           if (!isRelevantVideoTextMessage(data)) return;
+          const fastReadyCodec = parseVideoReadyCodecFast(data);
+          if (fastReadyCodec) {
+            activeCodecRef.current = fastReadyCodec;
+            setActiveCodec(fastReadyCodec);
+            return;
+          }
           try {
             const msg = JSON.parse(data) as {
               type?: string;
@@ -805,6 +814,15 @@ export function DesktopView({
     inputSeqRef.current += 1;
     const seqId = inputSeqRef.current;
     const msgType = typeof msg.type === 'string' ? msg.type : 'input';
+    const keys = Object.keys(msg);
+    if (keys.length === 1 && typeof msg.type === 'string') {
+      sendControlRaw(msgType, encodeSimpleControl(seqId, msgType), seqId);
+      return;
+    }
+    if (keys.length === 2 && typeof msg.type === 'string' && typeof msg.text === 'string') {
+      sendControlRaw(msgType, encodeTextControl(seqId, msgType, msg.text), seqId);
+      return;
+    }
     sendControlRaw(msgType, JSON.stringify({ id: seqId, ...msg }), seqId);
   }, [sendControlRaw]);
 

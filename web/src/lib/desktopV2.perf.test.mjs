@@ -13,10 +13,13 @@ import {
   encodeMouseButtonControl,
   encodeMouseMoveControl,
   encodeMouseWheelControl,
+  encodeSimpleControl,
+  encodeTextControl,
   isRelevantVideoTextMessage,
   normalizeCanvasCoords,
   normalizeCanvasCoordsInto,
   parseInputAckIdFast,
+  parseVideoReadyCodecFast,
   parseV2CodecConfig,
   parseV2CodecConfigView,
   parseV2Frame,
@@ -556,5 +559,67 @@ test('R12: isRelevantVideoTextMessage skips JSON.parse on periodic pong/qos/meta
   assert.equal(sink, 0);
   console.log(
     `[WEB BENCH R12] isRelevantVideoTextMessage (${N}): before=${beforeMs.toFixed(2)}ms after=${afterMs.toFixed(2)}ms speedup=${(beforeMs / Math.max(afterMs, 0.001)).toFixed(2)}x`
+  );
+});
+
+test('R14: parseVideoReadyCodecFast, encodeSimpleControl, and encodeTextControl match JSON parity', () => {
+  assert.equal(parseVideoReadyCodecFast('{"type":"ready","codec":"hevc"}'), 'hevc');
+  assert.equal(parseVideoReadyCodecFast('{"type":"ready","codec":"H264"}'), 'h264');
+  assert.equal(parseVideoReadyCodecFast('{"type": "ready", "codec": "jpeg"}'), 'jpeg');
+  assert.equal(parseVideoReadyCodecFast('{"type":"error","error":"failed"}'), null);
+  assert.equal(parseVideoReadyCodecFast('{"type":"ready","codec":"av1"}'), null);
+
+  assert.deepEqual(JSON.parse(encodeSimpleControl(7, 'release_all')), { id: 7, type: 'release_all' });
+  assert.deepEqual(JSON.parse(encodeSimpleControl(8, 'clipboard_get')), { id: 8, type: 'clipboard_get' });
+  assert.deepEqual(JSON.parse(encodeTextControl(9, 'clipboard_set', 'hello world')), {
+    id: 9,
+    type: 'clipboard_set',
+    text: 'hello world',
+  });
+  assert.deepEqual(JSON.parse(encodeTextControl(10, 'clipboard_set', 'line1\n"quoted"\\slash')), {
+    id: 10,
+    type: 'clipboard_set',
+    text: 'line1\n"quoted"\\slash',
+  });
+
+  const N = 200_000;
+  const readySample = '{"type":"ready","codec":"hevc","fps":60}';
+  let sink = 0;
+  for (let i = 0; i < 10_000; i++) {
+    sink += (JSON.parse(readySample).codec?.length ?? 0) + (parseVideoReadyCodecFast(readySample)?.length ?? 0);
+  }
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const m = JSON.parse(readySample);
+    if (m.type === 'ready' && m.codec) sink += m.codec.length;
+  }
+  const beforeReadyMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const c = parseVideoReadyCodecFast(readySample);
+    if (c) sink += c.length;
+  }
+  const afterReadyMs = performance.now() - t1;
+
+  const t2 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const msg = { type: 'clipboard_set', text: 'hello pebble remote desktop' };
+    sink += JSON.stringify({ id: i, ...msg }).length;
+  }
+  const beforeCtrlMs = performance.now() - t2;
+
+  const t3 = performance.now();
+  for (let i = 0; i < N; i++) {
+    sink += encodeTextControl(i, 'clipboard_set', 'hello pebble remote desktop').length;
+  }
+  const afterCtrlMs = performance.now() - t3;
+
+  assert.ok(sink > 0);
+  console.log(
+    `[WEB BENCH R14] parseVideoReadyCodecFast (${N}): before=${beforeReadyMs.toFixed(2)}ms after=${afterReadyMs.toFixed(2)}ms speedup=${(beforeReadyMs / Math.max(afterReadyMs, 0.001)).toFixed(2)}x`
+  );
+  console.log(
+    `[WEB BENCH R14] encodeTextControl (${N}): before=${beforeCtrlMs.toFixed(2)}ms after=${afterCtrlMs.toFixed(2)}ms speedup=${(beforeCtrlMs / Math.max(afterCtrlMs, 0.001)).toFixed(2)}x`
   );
 });

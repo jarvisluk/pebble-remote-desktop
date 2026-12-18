@@ -357,18 +357,14 @@ func (s *Server) handleVaultItemTOTP(w http.ResponseWriter, r *http.Request) {
 
 	var totpRaw string
 	if s.pebbleClient != nil {
-		revealedMap, statusCode, err := s.pebbleClient.RevealVaultItem(r.Context(), id)
+		rawSecret, statusCode, err := s.pebbleClient.RevealVaultItemTOTP(r.Context(), id)
 		if err == nil {
 			if statusCode == http.StatusNotFound {
 				writeError(w, http.StatusNotFound, "vault item not found")
 				return
 			}
 			if statusCode >= 200 && statusCode < 300 {
-				if sec, ok := revealedMap["secret"].(map[string]any); ok {
-					if raw, ok := sec["totpSecret"].(string); ok {
-						totpRaw = strings.TrimSpace(raw)
-					}
-				}
+				totpRaw = trimASCIIWhitespace(rawSecret)
 				if totpRaw == "" {
 					writeError(w, http.StatusBadRequest, "vault item does not have TOTP configured")
 					return

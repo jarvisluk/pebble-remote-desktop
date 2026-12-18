@@ -240,4 +240,28 @@ class DesktopV2WirePerfTest {
         assertEquals(null, DesktopV2Wire.encodeKeyTapFast("\""))
         assertEquals(null, DesktopV2Wire.encodeKeyTapFast("\\"))
     }
+
+    @Test
+    fun r14FastVideoTelemetryParserAndTextInputEncoderParity() {
+        val qos = DesktopV2Wire.parseVideoTelemetryFast("""{"type":"video_qos","codec":"hevc","fps":60,"bitrateKbps":4200}""")
+        assertNotNull(qos)
+        assertEquals("HEVC", qos!!.codec)
+        assertEquals(60, qos.fps)
+        assertEquals(4200, qos.bitrateKbps)
+
+        val ready = DesktopV2Wire.parseVideoTelemetryFast("""{"type": "video_ready", "codec": "h264", "fps": 30}""")
+        assertNotNull(ready)
+        assertEquals("H264", ready!!.codec)
+        assertEquals(30, ready.fps)
+        assertEquals(null, ready.bitrateKbps)
+
+        assertEquals(null, DesktopV2Wire.parseVideoTelemetryFast("""{"type":"error","error":"video_qos failed"}"""))
+        assertEquals(null, DesktopV2Wire.parseVideoTelemetryFast("""{"type":"pong","ts":12345}"""))
+
+        assertEquals("""{"type":"text_input","text":"hello world"}""", DesktopV2Wire.encodeTextInputFast("hello world"))
+        assertEquals(
+            """{"type":"text_input","text":"a\"b\\c\nd\te"}""",
+            DesktopV2Wire.encodeTextInputFast("a\"b\\c\nd\te"),
+        )
+    }
 }

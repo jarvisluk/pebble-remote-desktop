@@ -145,10 +145,7 @@ func (s *Server) handleMeshProfilesList(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleMeshProfileSwitch(w http.ResponseWriter, r *http.Request) {
 	if !isHostRequest(r) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "host session required",
-			"code":  "host_only",
-		})
+		writePreEncodedJSON(w, http.StatusForbidden, hostOnlyErrorJSON)
 		return
 	}
 	meshID := strings.TrimSpace(r.PathValue("meshId"))

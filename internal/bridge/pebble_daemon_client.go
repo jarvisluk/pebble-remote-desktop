@@ -675,13 +675,52 @@ func (c *PebbleDaemonClient) FetchVaultItemCount(ctx context.Context) (int, bool
 // Pebble host-daemon with Authorization: Bearer <token> and DesktopProxyHopHeader.
 // On transport failure, r.Body is restored and ErrPebbleDaemonUnreachable is returned
 // without writing to w so callers may fall back locally when appropriate.
+// newDaemonRequest constructs an *http.Request targeting the local Pebble host-daemon
+// by cloning c.parsedBaseURL directly instead of concatenating baseURL + path + query
+// and re-running url.Parse on every request.
+func (c *PebbleDaemonClient) newDaemonRequest(ctx context.Context, method, path, rawQuery string, bodyBytes []byte) (*http.Request, error) {
+	if c.parsedBaseURL != nil {
+		u := *c.parsedBaseURL
+		u.Path = path
+		u.RawPath = ""
+		u.RawQuery = rawQuery
+		req := (&http.Request{
+			Method:     method,
+			URL:        &u,
+			Proto:      "HTTP/1.1",
+			ProtoMajor: 1,
+			ProtoMinor: 1,
+			Header:     make(http.Header, 4),
+			Host:       u.Host,
+		}).WithContext(ctx)
+		if len(bodyBytes) > 0 {
+			req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			req.ContentLength = int64(len(bodyBytes))
+			b := bodyBytes
+			req.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(b)), nil
+			}
+		}
+		return req, nil
+	}
+	targetURL := c.baseURL + path
+	if rawQuery != "" {
+		targetURL += "?" + rawQuery
+	}
+	var reqBody io.Reader
+	if len(bodyBytes) > 0 {
+		reqBody = bytes.NewReader(bodyBytes)
+	}
+	return http.NewRequestWithContext(ctx, method, targetURL, reqBody)
+}
+
 func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http.Request) error {
 	if c == nil || c.baseURL == "" {
 		return ErrPebbleDaemonUnreachable
 	}
 
 	var bodyBytes []byte
-	if r.Body != nil {
+	if r.Body != nil && r.Body != http.NoBody {
 		var err error
 		bodyBytes, err = readProxyRequestBody(r.Body, maxVaultProxyBodyBytes)
 		_ = r.Body.Close()
@@ -691,17 +730,7 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 
-	targetURL := c.baseURL + r.URL.Path
-	if r.URL.RawQuery != "" {
-		targetURL += "?" + r.URL.RawQuery
-	}
-
-	var reqBody io.Reader
-	if len(bodyBytes) > 0 {
-		reqBody = bytes.NewReader(bodyBytes)
-	}
-
-	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, reqBody)
+	upReq, err := c.newDaemonRequest(r.Context(), r.Method, r.URL.Path, r.URL.RawQuery, bodyBytes)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
@@ -1026,12 +1055,13 @@ func (c *PebbleDaemonClient) normalizeMeshPeers(status *clusterStatusResponse, p
 	records := status.Peers
 	if len(records) == 0 && len(status.Hosts) > 0 {
 		records = make([]clusterPeerRecord, 0, len(status.Hosts))
-		for _, h := range status.Hosts {
-			id := strings.TrimSpace(h.HostID)
+		for i := range status.Hosts {
+			h := &status.Hosts[i]
+			id := trimASCIIWhitespaceBridge(h.HostID)
 			if id == "" {
-				id = strings.TrimSpace(h.ID)
+				id = trimASCIIWhitespaceBridge(h.ID)
 			}
-			dt := strings.TrimSpace(h.DesktopTarget)
+			dt := trimASCIIWhitespaceBridge(h.DesktopTarget)
 			if dt == "" {
 				if h.IsSelf || (status.SelfHostID != "" && id == status.SelfHostID) {
 					dt = "local"
@@ -1063,22 +1093,23 @@ func (c *PebbleDaemonClient) normalizeMeshPeers(status *clusterStatusResponse, p
 
 	selfMeshPeerID := ""
 	if status.Mesh != nil {
-		selfMeshPeerID = strings.TrimSpace(status.Mesh.PeerID)
+		selfMeshPeerID = trimASCIIWhitespaceBridge(status.Mesh.PeerID)
 	}
 
 	out := make([]PebbleMeshPeer, 0, len(records))
-	for _, rec := range records {
+	for i := range records {
+		rec := &records[i]
 		if rec.IsClientDevice {
 			continue
 		}
-		sourceKind := strings.TrimSpace(rec.SourceKind)
+		sourceKind := trimASCIIWhitespaceBridge(rec.SourceKind)
 		if sourceKind != "" && !strings.EqualFold(sourceKind, "host") {
 			continue
 		}
 
-		id := strings.TrimSpace(rec.ID)
+		id := trimASCIIWhitespaceBridge(rec.ID)
 		if id == "" {
-			id = strings.TrimSpace(rec.HostID)
+			id = trimASCIIWhitespaceBridge(rec.HostID)
 		}
 		if id == "" {
 			continue
@@ -1086,9 +1117,9 @@ func (c *PebbleDaemonClient) normalizeMeshPeers(status *clusterStatusResponse, p
 
 		isSelf := rec.IsSelf || (status.SelfHostID != "" && id == status.SelfHostID)
 
-		peerID := strings.TrimSpace(rec.PeerID)
+		peerID := trimASCIIWhitespaceBridge(rec.PeerID)
 		if peerID == "" {
-			peerID = strings.TrimSpace(rec.MeshPeerID)
+			peerID = trimASCIIWhitespaceBridge(rec.MeshPeerID)
 		}
 		if peerID == "" && isSelf && selfMeshPeerID != "" {
 			peerID = selfMeshPeerID
@@ -1097,12 +1128,12 @@ func (c *PebbleDaemonClient) normalizeMeshPeers(status *clusterStatusResponse, p
 			peerID = id
 		}
 
-		name := strings.TrimSpace(rec.Name)
+		name := trimASCIIWhitespaceBridge(rec.Name)
 		if name == "" {
 			name = id
 		}
 
-		desktopTarget := strings.TrimSpace(rec.DesktopTarget)
+		desktopTarget := trimASCIIWhitespaceBridge(rec.DesktopTarget)
 		if desktopTarget == "" {
 			if isSelf {
 				desktopTarget = "local"
@@ -1111,13 +1142,13 @@ func (c *PebbleDaemonClient) normalizeMeshPeers(status *clusterStatusResponse, p
 			}
 		}
 
-		hostURL := strings.TrimSpace(rec.HostURL)
+		hostURL := trimASCIIWhitespaceBridge(rec.HostURL)
 		if isSelf {
 			if hostURL == "" {
 				hostURL = c.baseURL
 			}
 		} else if hostURL == "" {
-			lanIP := strings.TrimSpace(rec.LANIP)
+			lanIP := trimASCIIWhitespaceBridge(rec.LANIP)
 			if lanIP == "" {
 				if ip, ok := peerIPs[peerID]; ok {
 					lanIP = ip
@@ -1126,7 +1157,11 @@ func (c *PebbleDaemonClient) normalizeMeshPeers(status *clusterStatusResponse, p
 				}
 			}
 			if lanIP != "" {
-				hostURL = "http://" + net.JoinHostPort(lanIP, c.remoteDesktopPort)
+				if strings.IndexByte(lanIP, ':') >= 0 {
+					hostURL = "http://" + net.JoinHostPort(lanIP, c.remoteDesktopPort)
+				} else {
+					hostURL = "http://" + lanIP + ":" + c.remoteDesktopPort
+				}
 			}
 		}
 
@@ -1134,15 +1169,15 @@ func (c *PebbleDaemonClient) normalizeMeshPeers(status *clusterStatusResponse, p
 			ID:               id,
 			PeerID:           peerID,
 			DeviceName:       name,
-			OS:               strings.TrimSpace(rec.OS),
-			Arch:             strings.TrimSpace(rec.Arch),
+			OS:               trimASCIIWhitespaceBridge(rec.OS),
+			Arch:             trimASCIIWhitespaceBridge(rec.Arch),
 			Online:           rec.Online,
 			IsSelf:           isSelf,
 			HostURL:          hostURL,
 			DesktopTarget:    desktopTarget,
 			AllowPeerView:    rec.AllowPeerView,
 			AllowPeerControl: rec.AllowPeerControl,
-			LastSeenAt:       strings.TrimSpace(rec.LastSyncAt),
+			LastSeenAt:       trimASCIIWhitespaceBridge(rec.LastSyncAt),
 			Source:           "pebble-mesh",
 		})
 	}
@@ -1321,7 +1356,7 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 	}
 
 	var bodyBytes []byte
-	if r.Body != nil {
+	if r.Body != nil && r.Body != http.NoBody {
 		var err error
 		bodyBytes, err = readProxyRequestBody(r.Body, maxVaultProxyBodyBytes)
 		_ = r.Body.Close()
@@ -1461,13 +1496,67 @@ func (c *PebbleDaemonClient) ProxyDesktopRequest(w http.ResponseWriter, r *http.
 	return nil
 }
 
+type revealVaultItemTOTPResponse struct {
+	Secret struct {
+		TOTPSecret string `json:"totpSecret"`
+	} `json:"secret"`
+}
+
+// RevealVaultItemTOTP calls POST /api/vault/items/{id}/reveal on the linked Pebble
+// daemon and decodes only secret.totpSecret into a minimal typed struct, avoiding
+// full map[string]any tree allocations on TOTP refreshes.
+func (c *PebbleDaemonClient) RevealVaultItemTOTP(ctx context.Context, id string) (string, int, error) {
+	if c == nil || c.baseURL == "" {
+		return "", 0, ErrPebbleDaemonUnreachable
+	}
+	path := "/api/vault/items/" + url.PathEscape(id) + "/reveal"
+	req, err := c.newDaemonRequest(ctx, http.MethodPost, path, "", nil)
+	if err != nil {
+		return "", 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	if len(c.authHeaderSlice) > 0 {
+		req.Header["Authorization"] = c.authHeaderSlice
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", resp.StatusCode, nil
+	}
+
+	buf := jsonReadBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
+	if readErr != nil {
+		if buf.Cap() <= 256*1024 {
+			buf.Reset()
+			jsonReadBufPool.Put(buf)
+		}
+		return "", resp.StatusCode, readErr
+	}
+	var out revealVaultItemTOTPResponse
+	err = json.Unmarshal(buf.Bytes(), &out)
+	if buf.Cap() <= 256*1024 {
+		buf.Reset()
+		jsonReadBufPool.Put(buf)
+	}
+	if err != nil {
+		return "", resp.StatusCode, err
+	}
+	return out.Secret.TOTPSecret, resp.StatusCode, nil
+}
+
 // RevealVaultItem calls POST /api/vault/items/{id}/reveal on the linked Pebble daemon.
 func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (map[string]any, int, error) {
 	if c == nil || c.baseURL == "" {
 		return nil, 0, ErrPebbleDaemonUnreachable
 	}
-	targetURL := c.baseURL + "/api/vault/items/" + url.PathEscape(id) + "/reveal"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, nil)
+	path := "/api/vault/items/" + url.PathEscape(id) + "/reveal"
+	req, err := c.newDaemonRequest(ctx, http.MethodPost, path, "", nil)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
@@ -1981,7 +2070,13 @@ func parseDaemonHTTPError(statusCode int, body []byte) *PebbleDaemonHTTPError {
 }
 
 func (c *PebbleDaemonClient) getJSON(ctx context.Context, path string, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	reqPath := path
+	reqQuery := ""
+	if qIdx := strings.IndexByte(path, '?'); qIdx >= 0 {
+		reqPath = path[:qIdx]
+		reqQuery = path[qIdx+1:]
+	}
+	req, err := c.newDaemonRequest(ctx, http.MethodGet, reqPath, reqQuery, nil)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}

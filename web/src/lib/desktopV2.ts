@@ -480,3 +480,52 @@ export function isRelevantVideoTextMessage(raw: string): boolean {
   if (raw.length < 10) return false;
   return raw.indexOf('"ready"') !== -1 || raw.indexOf('"error"') !== -1;
 }
+
+/**
+ * Zero-allocation fast parser for `{"type":"ready","codec":"hevc"|"h264"|"jpeg"}`
+ * text messages on the video WebSocket, avoiding `JSON.parse`.
+ */
+export function parseVideoReadyCodecFast(raw: string): PreferredCodec | null {
+  if (raw.indexOf('"ready"') === -1) return null;
+  const codecKeyIdx = raw.indexOf('"codec"');
+  if (codecKeyIdx < 0) return null;
+  let pos = codecKeyIdx + 7;
+  const len = raw.length;
+  while (pos < len) {
+    const c = raw.charCodeAt(pos);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 58) {
+      pos++;
+      continue;
+    }
+    break;
+  }
+  if (pos >= len || raw.charCodeAt(pos) !== 34) return null;
+  const start = pos + 1;
+  const end = raw.indexOf('"', start);
+  if (end < 0) return null;
+  const valLen = end - start;
+  if (valLen !== 4) return null;
+  const rawCodec = raw.slice(start, end);
+  if (rawCodec === 'hevc' || rawCodec === 'HEVC') return 'hevc';
+  if (rawCodec === 'h264' || rawCodec === 'H264') return 'h264';
+  if (rawCodec === 'jpeg' || rawCodec === 'JPEG') return 'jpeg';
+  const lower = rawCodec.toLowerCase();
+  if (lower === 'hevc' || lower === 'h264' || lower === 'jpeg') return lower;
+  return null;
+}
+
+/**
+ * Fast-path JSON encoder for zero-argument control messages (`release_all`, `clipboard_get`, `lock_screen`)
+ * without intermediate object spread or `JSON.stringify`.
+ */
+export function encodeSimpleControl(id: number, type: string): string {
+  return `{"id":${id},"type":${escapeJsonStringFast(type)}}`;
+}
+
+/**
+ * Fast-path JSON encoder for single-text-payload control messages (`clipboard_set`, `type_text`)
+ * without intermediate object spread or `JSON.stringify` reflection on common ASCII strings.
+ */
+export function encodeTextControl(id: number, type: string, text: string): string {
+  return `{"id":${id},"type":${escapeJsonStringFast(type)},"text":${escapeJsonStringFast(text)}}`;
+}
