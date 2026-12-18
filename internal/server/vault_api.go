@@ -1,13 +1,16 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jarvisluk/pebble-kit/autofill"
 	"github.com/jarvisluk/pebble-kit/vault"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 // VaultItemDTO is the strictly redacted metadata view of a vault item.
@@ -92,6 +95,79 @@ type vaultItemsListResponse struct {
 	Items []VaultItemDTO `json:"items"`
 }
 
+func (s *Server) invalidateVaultCaches() {
+	s.vaultItemsCache.Store(nil)
+	s.vaultStatusCache.Store(nil)
+	s.bootstrapCache.Store(nil)
+	s.diagnosticsCache.Store(nil)
+}
+
+func (s *Server) loadVaultItemsCached() (*cachedVaultItems, error) {
+	now := time.Now().UnixNano()
+	if snap := s.vaultItemsCache.Load(); snap != nil && now < snap.expiresAt {
+		return snap, nil
+	}
+	return s.vaultItemsFlight.Do("vault-items", func() (*cachedVaultItems, error) {
+		items, err := s.vault.ListItems("", "", "")
+		if err != nil {
+			return nil, err
+		}
+		out := make([]VaultItemDTO, len(items))
+		for i, it := range items {
+			out[i] = toVaultItemDTO(it)
+		}
+		encoded, err := json.Marshal(vaultItemsListResponse{Items: out})
+		if err != nil {
+			return nil, err
+		}
+		encoded = append(encoded, '\n')
+		snap := &cachedVaultItems{
+			items:         items,
+			jsonBytes:     encoded,
+			contentLength: contentLengthHeader(len(encoded)),
+			expiresAt:     time.Now().Add(vaultCacheTTL).UnixNano(),
+		}
+		s.vaultItemsCache.Store(snap)
+		return snap, nil
+	})
+}
+
+func (s *Server) getVaultDescriptorsCached() ([]autofill.CredentialDescriptor, error) {
+	snap, err := s.loadVaultItemsCached()
+	if err != nil {
+		return nil, err
+	}
+	snap.descriptorsOnce.Do(func() {
+		snap.descriptors = bridge.VaultItemsToDescriptors(snap.items)
+	})
+	return snap.descriptors, nil
+}
+
+func (s *Server) loadVaultStatusCached() (*cachedVaultStatus, error) {
+	now := time.Now().UnixNano()
+	if snap := s.vaultStatusCache.Load(); snap != nil && now < snap.expiresAt {
+		return snap, nil
+	}
+	return s.vaultStatusFlight.Do("vault-status", func() (*cachedVaultStatus, error) {
+		status, err := s.vault.Status()
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(status)
+		if err != nil {
+			return nil, err
+		}
+		encoded = append(encoded, '\n')
+		snap := &cachedVaultStatus{
+			status:    status,
+			jsonBytes: encoded,
+			expiresAt: time.Now().Add(vaultCacheTTL).UnixNano(),
+		}
+		s.vaultStatusCache.Store(snap)
+		return snap, nil
+	})
+}
+
 func (s *Server) handleVaultListItems(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
 		return
@@ -102,6 +178,15 @@ func (s *Server) handleVaultListItems(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "kind"))
 	query := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "q"))
+	if kind == "" && query == "" {
+		snap, err := s.loadVaultItemsCached()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writePreEncodedJSONWithLength(w, http.StatusOK, snap.jsonBytes, snap.contentLength)
+		return
+	}
 	items, err := s.vault.ListItems(kind, query, "")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -114,10 +199,16 @@ func (s *Server) handleVaultListItems(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, vaultItemsListResponse{Items: out})
 }
 
-func (s *Server) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
+func (s *Server) upsertVaultItem(w http.ResponseWriter, r *http.Request, overrideID string) {
+	action := "created"
+	successStatus := http.StatusCreated
+	if overrideID != "" {
+		action = "updated"
+		successStatus = http.StatusOK
+	}
 	if s.proxyVaultToPebble(w, r) {
-		s.bootstrapCache.Store(nil)
-		s.broadcastEvent("vault_changed", map[string]any{"action": "created"})
+		s.invalidateVaultCaches()
+		s.broadcastEvent("vault_changed", map[string]any{"action": action})
 		return
 	}
 	if s.vault == nil {
@@ -129,68 +220,15 @@ func (s *Server) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}
-	subkind := strings.TrimSpace(req.Subtype)
-	if subkind == "" {
-		subkind = strings.TrimSpace(req.Subkind)
-	}
-	created, err := s.vault.UpsertItem(vault.UpsertInput{
-		ID:           req.ID,
-		Kind:         req.Kind,
-		Subkind:      subkind,
-		Title:        req.Title,
-		URL:          req.URL,
-		Hosts:        req.Hosts,
-		Username:     req.Username,
-		Password:     req.Password,
-		Env:          req.Env,
-		GenerateSSH:  req.GenerateSSH,
-		PrivateKey:   req.PrivateKey,
-		Passphrase:   req.Passphrase,
-		SSHHost:      req.SSHHost,
-		SSHPort:      req.SSHPort,
-		TOTPSecret:   req.TOTPSecret,
-		Note:         req.Note,
-		TargetNodeID: req.TargetNodeID,
-		Tags:         req.Tags,
-	})
-	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, vault.ErrInvalidKind) || errors.Is(err, vault.ErrInvalidInput) {
-			status = http.StatusBadRequest
-		}
-		writeError(w, status, err.Error())
-		return
-	}
-	s.bootstrapCache.Store(nil)
-	s.broadcastEvent("vault_changed", map[string]any{"action": "created", "id": created.ID})
-	writeJSON(w, http.StatusCreated, toVaultItemDTO(created))
-}
-
-func (s *Server) handleVaultUpdateItem(w http.ResponseWriter, r *http.Request) {
-	if s.proxyVaultToPebble(w, r) {
-		s.bootstrapCache.Store(nil)
-		s.broadcastEvent("vault_changed", map[string]any{"action": "updated"})
-		return
-	}
-	if s.vault == nil {
-		writeError(w, http.StatusServiceUnavailable, "vault service is not configured")
-		return
-	}
-	id := strings.TrimSpace(r.PathValue("id"))
-	if id == "" {
-		writeError(w, http.StatusBadRequest, "item id is required")
-		return
-	}
-	var req createVaultItemRequest
-	if err := decodeJSON(r, &req, false); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
-		return
+	id := req.ID
+	if overrideID != "" {
+		id = overrideID
 	}
 	subkind := strings.TrimSpace(req.Subtype)
 	if subkind == "" {
 		subkind = strings.TrimSpace(req.Subkind)
 	}
-	updated, err := s.vault.UpsertItem(vault.UpsertInput{
+	item, err := s.vault.UpsertItem(vault.UpsertInput{
 		ID:           id,
 		Kind:         req.Kind,
 		Subkind:      subkind,
@@ -218,14 +256,32 @@ func (s *Server) handleVaultUpdateItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
-	s.bootstrapCache.Store(nil)
-	s.broadcastEvent("vault_changed", map[string]any{"action": "updated", "id": updated.ID})
-	writeJSON(w, http.StatusOK, toVaultItemDTO(updated))
+	s.invalidateVaultCaches()
+	s.broadcastEvent("vault_changed", map[string]any{"action": action, "id": item.ID})
+	writeJSON(w, successStatus, toVaultItemDTO(item))
+}
+
+func (s *Server) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
+	s.upsertVaultItem(w, r, "")
+}
+
+func (s *Server) handleVaultUpdateItem(w http.ResponseWriter, r *http.Request) {
+	if s.proxyVaultToPebble(w, r) {
+		s.invalidateVaultCaches()
+		s.broadcastEvent("vault_changed", map[string]any{"action": "updated"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "item id is required")
+		return
+	}
+	s.upsertVaultItem(w, r, id)
 }
 
 func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
-		s.bootstrapCache.Store(nil)
+		s.invalidateVaultCaches()
 		s.broadcastEvent("vault_changed", map[string]any{"action": "deleted"})
 		return
 	}
@@ -246,7 +302,7 @@ func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.bootstrapCache.Store(nil)
+	s.invalidateVaultCaches()
 	s.broadcastEvent("vault_changed", map[string]any{"action": "deleted", "id": id})
 	writePreEncodedJSON(w, http.StatusOK, desktopOKJSON)
 }
@@ -291,12 +347,12 @@ func (s *Server) handleVaultStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "vault service is not configured")
 		return
 	}
-	status, err := s.vault.Status()
+	snap, err := s.loadVaultStatusCached()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, status)
+	writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
 }
 
 func (s *Server) handleVaultExport(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +381,7 @@ func (s *Server) handleVaultExport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
-		s.bootstrapCache.Store(nil)
+		s.invalidateVaultCaches()
 		s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
 		return
 	}
@@ -343,7 +399,7 @@ func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.bootstrapCache.Store(nil)
+	s.invalidateVaultCaches()
 	s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
 	writeJSON(w, http.StatusOK, res)
 }

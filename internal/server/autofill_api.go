@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
-	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func (s *Server) proxyAutofillIfNeeded(w http.ResponseWriter, r *http.Request) bool {
@@ -52,11 +51,6 @@ type autofillExecuteResponse struct {
 
 type autofillAuditResponse struct {
 	Events []autofill.AuditEvent `json:"events"`
-}
-
-type autofillPolicyErrorResponse struct {
-	Error string `json:"error"`
-	Code  string `json:"code"`
 }
 
 func (s *Server) handleAutofillProbe(w http.ResponseWriter, r *http.Request) {
@@ -130,13 +124,11 @@ func (s *Server) handleAutofillMatch(w http.ResponseWriter, r *http.Request) {
 		focus = probed
 	}
 
-	items, err := s.vault.ListItems("", "", "")
+	descriptors, err := s.getVaultDescriptorsCached()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-
-	descriptors := bridge.VaultItemsToDescriptors(items)
 	match := autofill.MatchCandidates(focus, descriptors)
 	if match.Candidates == nil {
 		match.Candidates = []autofill.FillCandidate{}
@@ -229,10 +221,7 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.RequireSecureField != nil && !*req.RequireSecureField {
-		writeJSON(w, http.StatusForbidden, autofillPolicyErrorResponse{
-			Error: "client cannot override requireSecureField host policy",
-			Code:  "secure_field_policy_violation",
-		})
+		writeCodeError(w, http.StatusForbidden, "secure_field_policy_violation", "client cannot override requireSecureField host policy")
 		return
 	}
 	if s.settings.Get().RequireBiometricAutofill {

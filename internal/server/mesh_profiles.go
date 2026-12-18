@@ -119,6 +119,7 @@ func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshPro
 	if err != nil {
 		return MeshProfileSwitchResult{}, err
 	}
+	s.invalidateVaultCaches()
 	if strings.TrimSpace(s.dataDir) != "" && s.events != nil && s.events.subCount.Load() > 0 {
 		s.broadcastEvent("peers_updated", map[string]any{
 			"reason":   "mesh_profile_switched",

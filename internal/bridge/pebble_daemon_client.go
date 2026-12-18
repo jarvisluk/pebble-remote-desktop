@@ -322,9 +322,8 @@ type PebbleDaemonClient struct {
 	lastPerms   atomic.Pointer[lastPermsEntry]
 	permsFlight flightGroup[*desktop.PermissionsResponse]
 
-	peersCache      atomic.Pointer[cachedPeersEntry]
-	peersFlight     flightGroup[[]PebbleMeshPeer]
-	peersRefreshing atomic.Bool
+	peersCache  atomic.Pointer[cachedPeersEntry]
+	peersFlight flightGroup[[]PebbleMeshPeer]
 
 	vaultMu     sync.RWMutex
 	vaultCache  map[string]cachedVaultResponse
@@ -576,14 +575,11 @@ func cloneShallowMap(in map[string]any) map[string]any {
 	return out
 }
 
-func (c *PebbleDaemonClient) fetchVaultStatusCached(ctx context.Context) (*cachedVaultStatusEntry, error) {
-	if c == nil || c.baseURL == "" {
-		return nil, ErrPebbleDaemonUnreachable
-	}
+func (c *PebbleDaemonClient) tryCachedVaultStatus() *cachedVaultStatusEntry {
 	now := time.Now().UnixNano()
 	if snap := c.vaultStatusCache.Load(); snap != nil {
 		if now < snap.expiresAt {
-			return snap, nil
+			return snap
 		}
 		if now < snap.staleUntil {
 			if snap.refreshing.CompareAndSwap(false, true) {
@@ -592,8 +588,18 @@ func (c *PebbleDaemonClient) fetchVaultStatusCached(ctx context.Context) (*cache
 					_, _ = c.refreshVaultStatus(context.Background())
 				}(snap)
 			}
-			return snap, nil
+			return snap
 		}
+	}
+	return nil
+}
+
+func (c *PebbleDaemonClient) fetchVaultStatusCached(ctx context.Context) (*cachedVaultStatusEntry, error) {
+	if c == nil || c.baseURL == "" {
+		return nil, ErrPebbleDaemonUnreachable
+	}
+	if snap := c.tryCachedVaultStatus(); snap != nil {
+		return snap, nil
 	}
 	return c.refreshVaultStatus(ctx)
 }
@@ -640,20 +646,8 @@ func (c *PebbleDaemonClient) TryCachedVaultItemCount() (count int, valid bool, h
 	if c == nil || c.baseURL == "" {
 		return 0, false, true
 	}
-	now := time.Now().UnixNano()
-	if snap := c.vaultStatusCache.Load(); snap != nil {
-		if now < snap.expiresAt {
-			return snap.totalItems, snap.status != nil, true
-		}
-		if now < snap.staleUntil {
-			if snap.refreshing.CompareAndSwap(false, true) {
-				go func(e *cachedVaultStatusEntry) {
-					defer e.refreshing.Store(false)
-					_, _ = c.refreshVaultStatus(context.Background())
-				}(snap)
-			}
-			return snap.totalItems, snap.status != nil, true
-		}
+	if snap := c.tryCachedVaultStatus(); snap != nil {
+		return snap.totalItems, snap.status != nil, true
 	}
 	return 0, false, false
 }
@@ -714,48 +708,60 @@ func (c *PebbleDaemonClient) newDaemonRequest(ctx context.Context, method, path,
 	return http.NewRequestWithContext(ctx, method, targetURL, reqBody)
 }
 
-func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http.Request) error {
-	if c == nil || c.baseURL == "" {
-		return ErrPebbleDaemonUnreachable
-	}
+func acquireJSONReadBuf() *bytes.Buffer {
+	buf := jsonReadBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
 
+func releaseJSONReadBuf(buf *bytes.Buffer) {
+	if buf != nil && buf.Cap() <= 256*1024 {
+		buf.Reset()
+		jsonReadBufPool.Put(buf)
+	}
+}
+
+func copyTrimmedHeader(dst, src http.Header, key string) {
+	vals := src[key]
+	if len(vals) == 0 {
+		return
+	}
+	trimmed := trimASCIIWhitespaceBridge(vals[0])
+	if trimmed == "" {
+		return
+	}
+	if trimmed == vals[0] {
+		dst[key] = vals[:1]
+	} else {
+		dst[key] = []string{trimmed}
+	}
+}
+
+func (c *PebbleDaemonClient) doProxyRequest(r *http.Request, method string, addHop bool, errOp string) (*http.Response, error) {
 	var bodyBytes []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		var err error
 		bodyBytes, err = readProxyRequestBody(r.Body, maxVaultProxyBodyBytes)
 		_ = r.Body.Close()
 		if err != nil {
-			return fmt.Errorf("bridge: read autofill request body: %w", err)
+			return nil, fmt.Errorf("bridge: read %s request body: %w", errOp, err)
 		}
+		// Restore immediately in case caller inspects body after an error.
 		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 
-	upReq, err := c.newDaemonRequest(r.Context(), r.Method, r.URL.Path, r.URL.RawQuery, bodyBytes)
+	upReq, err := c.newDaemonRequest(r.Context(), method, r.URL.Path, r.URL.RawQuery, bodyBytes)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
-	if ctVals := r.Header["Content-Type"]; len(ctVals) > 0 {
-		if ct := trimASCIIWhitespaceBridge(ctVals[0]); ct != "" {
-			if ct == ctVals[0] {
-				upReq.Header["Content-Type"] = ctVals[:1]
-			} else {
-				upReq.Header["Content-Type"] = []string{ct}
-			}
+	copyTrimmedHeader(upReq.Header, r.Header, "Content-Type")
+	copyTrimmedHeader(upReq.Header, r.Header, "Accept")
+	if addHop {
+		if len(c.hopHeaderSlice) > 0 {
+			upReq.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
+		} else {
+			upReq.Header.Set(DesktopProxyHopHeader, "1")
 		}
-	}
-	if acceptVals := r.Header["Accept"]; len(acceptVals) > 0 {
-		if accept := trimASCIIWhitespaceBridge(acceptVals[0]); accept != "" {
-			if accept == acceptVals[0] {
-				upReq.Header["Accept"] = acceptVals[:1]
-			} else {
-				upReq.Header["Accept"] = []string{accept}
-			}
-		}
-	}
-	if len(c.hopHeaderSlice) > 0 {
-		upReq.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
-	} else {
-		upReq.Header.Set(DesktopProxyHopHeader, "1")
 	}
 	if len(c.authHeaderSlice) > 0 {
 		upReq.Header["Authorization"] = c.authHeaderSlice
@@ -766,15 +772,22 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 		if bodyBytes != nil {
 			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		}
-		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
 	}
-	defer resp.Body.Close()
+	return resp, nil
+}
 
+func (c *PebbleDaemonClient) writeProxyResponse(w http.ResponseWriter, resp *http.Response, includeDisposition bool) {
 	wh := w.Header()
 	if ctVals := resp.Header["Content-Type"]; len(ctVals) > 0 && ctVals[0] != "" {
 		wh["Content-Type"] = ctVals
 	} else if len(wh["Content-Type"]) == 0 {
 		wh["Content-Type"] = defaultVaultContentTypeHeader
+	}
+	if includeDisposition {
+		if cdVals := resp.Header["Content-Disposition"]; len(cdVals) > 0 && cdVals[0] != "" {
+			wh["Content-Disposition"] = cdVals
+		}
 	}
 	if ccVals := resp.Header["Cache-Control"]; len(ccVals) > 0 && ccVals[0] != "" {
 		wh["Cache-Control"] = ccVals
@@ -787,6 +800,23 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 	} else {
 		_, _ = io.Copy(w, resp.Body)
 	}
+}
+
+// ProxyAutofillRequest forwards an /api/autofill/* HTTP request to the linked
+// Pebble host-daemon with Authorization: Bearer <token> and DesktopProxyHopHeader.
+// On transport failure, r.Body is restored and ErrPebbleDaemonUnreachable is returned
+// without writing to w so callers may fall back locally when appropriate.
+func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http.Request) error {
+	if c == nil || c.baseURL == "" {
+		return ErrPebbleDaemonUnreachable
+	}
+	resp, err := c.doProxyRequest(r, r.Method, true, "autofill")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	c.writeProxyResponse(w, resp, false)
 	return nil
 }
 
@@ -796,6 +826,13 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 //  3. $XDG_CONFIG_HOME/bot-hub/config/bots.json -> http.apiToken (when XDG_CONFIG_HOME is set)
 //  4. ~/.config/bot-hub/config/bots.json -> http.apiToken
 //  5. ~/.pebble/agent-vault.token
+func tryBotHubConfigInBase(base string) string {
+	if tok := readCachedTokenFile(filepath.Join(base, "Pebble", "config", "bots.json"), true); tok != "" {
+		return tok
+	}
+	return readCachedTokenFile(filepath.Join(base, "bot-hub", "config", "bots.json"), true)
+}
+
 func DiscoverPebbleAPIToken(homeDir string) string {
 	if envTok := strings.TrimSpace(os.Getenv("PEBBLE_API_TOKEN")); envTok != "" {
 		return envTok
@@ -809,32 +846,24 @@ func DiscoverPebbleAPIToken(homeDir string) string {
 		}
 	}
 
-	var configCandidates []string
 	if useDefaultPaths {
 		for _, dir := range paths.CandidateSiblingDirs(paths.AppPebbleRemoteDesktop) {
-			configCandidates = append(configCandidates, filepath.Join(dir, "config", "bots.json"))
+			if tok := readCachedTokenFile(filepath.Join(dir, "config", "bots.json"), true); tok != "" {
+				return tok
+			}
 		}
 	} else if home != "" {
-		configCandidates = append(configCandidates,
-			filepath.Join(home, "Library", "Application Support", "Pebble", "config", "bots.json"),
-			filepath.Join(home, "Library", "Application Support", "bot-hub", "config", "bots.json"),
-		)
+		if tok := tryBotHubConfigInBase(filepath.Join(home, "Library", "Application Support")); tok != "" {
+			return tok
+		}
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-		configCandidates = append(configCandidates,
-			filepath.Join(xdg, "Pebble", "config", "bots.json"),
-			filepath.Join(xdg, "bot-hub", "config", "bots.json"),
-		)
+		if tok := tryBotHubConfigInBase(xdg); tok != "" {
+			return tok
+		}
 	}
 	if home != "" {
-		configCandidates = append(configCandidates,
-			filepath.Join(home, ".config", "Pebble", "config", "bots.json"),
-			filepath.Join(home, ".config", "bot-hub", "config", "bots.json"),
-		)
-	}
-
-	for _, path := range configCandidates {
-		if tok := readBotHubAPIToken(path); tok != "" {
+		if tok := tryBotHubConfigInBase(filepath.Join(home, ".config")); tok != "" {
 			return tok
 		}
 	}
@@ -846,30 +875,76 @@ func DiscoverPebbleAPIToken(homeDir string) string {
 		agentTokPath = filepath.Join(home, ".pebble", "agent-vault.token")
 	}
 	if agentTokPath != "" {
-		if raw, err := os.ReadFile(agentTokPath); err == nil {
-			if tok := strings.TrimSpace(string(raw)); tok != "" {
-				return tok
-			}
+		if tok := readCachedTokenFile(agentTokPath, false); tok != "" {
+			return tok
 		}
 	}
 
 	return ""
 }
 
-func readBotHubAPIToken(path string) string {
+type cachedTokenFile struct {
+	modTimeNano int64
+	size        int64
+	parseJSON   bool
+	token       string
+}
+
+const maxTokenFileCacheEntries = 32
+
+var (
+	tokenFileCacheMu sync.RWMutex
+	tokenFileCache   map[string]cachedTokenFile
+)
+
+func readCachedTokenFile(path string, parseJSON bool) string {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return ""
+	}
+	modNano := st.ModTime().UnixNano()
+	size := st.Size()
+
+	tokenFileCacheMu.RLock()
+	if entry, ok := tokenFileCache[path]; ok && entry.modTimeNano == modNano && entry.size == size && entry.parseJSON == parseJSON {
+		tokenFileCacheMu.RUnlock()
+		return entry.token
+	}
+	tokenFileCacheMu.RUnlock()
+
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
-	var cfg struct {
-		HTTP struct {
-			APIToken string `json:"apiToken"`
-		} `json:"http"`
+	var tok string
+	if parseJSON {
+		var cfg struct {
+			HTTP struct {
+				APIToken string `json:"apiToken"`
+			} `json:"http"`
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return ""
+		}
+		tok = strings.TrimSpace(cfg.HTTP.APIToken)
+	} else {
+		tok = strings.TrimSpace(string(raw))
 	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return ""
+
+	tokenFileCacheMu.Lock()
+	if tokenFileCache == nil {
+		tokenFileCache = make(map[string]cachedTokenFile, 8)
+	} else if len(tokenFileCache) >= maxTokenFileCacheEntries {
+		clear(tokenFileCache)
 	}
-	return strings.TrimSpace(cfg.HTTP.APIToken)
+	tokenFileCache[path] = cachedTokenFile{
+		modTimeNano: modNano,
+		size:        size,
+		parseJSON:   parseJSON,
+		token:       tok,
+	}
+	tokenFileCacheMu.Unlock()
+	return tok
 }
 
 type clusterStatusResponse struct {
@@ -1078,8 +1153,7 @@ func (c *PebbleDaemonClient) normalizeMeshPeers(status *clusterStatusResponse, p
 				OS:               h.OS,
 				Arch:             h.Arch,
 				Online:           h.Online,
-				IsSelf:           h.IsSelf || (status.SelfHostID != "" && id == status.SelfHostID),
-				IsClientDevice:   false,
+				IsSelf:           h.IsSelf,
 				AllowPeerView:    h.AllowPeerView,
 				AllowPeerControl: h.AllowPeerControl,
 				DesktopTarget:    dt,
@@ -1195,6 +1269,23 @@ func (c *PebbleDaemonClient) InvalidateVaultCache() {
 	c.vaultMu.Lock()
 	c.vaultCache = nil
 	c.vaultMu.Unlock()
+}
+
+func putBoundedTTLCache[K comparable, V any](m *map[K]V, initCap, maxItems int, key K, val V, expiresAt func(V) int64) {
+	if *m == nil {
+		*m = make(map[K]V, initCap)
+	} else if len(*m) >= maxItems {
+		nowNano := time.Now().UnixNano()
+		for k, v := range *m {
+			if nowNano >= expiresAt(v) {
+				delete(*m, k)
+			}
+		}
+		if len(*m) >= maxItems {
+			clear(*m)
+		}
+	}
+	(*m)[key] = val
 }
 
 func isCacheableVaultRead(r *http.Request) bool {
@@ -1324,20 +1415,7 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 			}
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				c.vaultMu.Lock()
-				if c.vaultCache == nil {
-					c.vaultCache = make(map[string]cachedVaultResponse, 8)
-				} else if len(c.vaultCache) >= maxVaultCacheItems {
-					nowNano := time.Now().UnixNano()
-					for k, v := range c.vaultCache {
-						if nowNano >= v.expiresAt {
-							delete(c.vaultCache, k)
-						}
-					}
-					if len(c.vaultCache) >= maxVaultCacheItems {
-						clear(c.vaultCache)
-					}
-				}
-				c.vaultCache[cacheKey] = res
+				putBoundedTTLCache(&c.vaultCache, 8, maxVaultCacheItems, cacheKey, res, func(v cachedVaultResponse) int64 { return v.expiresAt })
 				c.vaultMu.Unlock()
 				c.lastVault.Store(&lastVaultEntry{key: cacheKey, entry: res})
 			}
@@ -1355,66 +1433,14 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 		c.InvalidateVaultCache()
 	}
 
-	var bodyBytes []byte
-	if r.Body != nil && r.Body != http.NoBody {
-		var err error
-		bodyBytes, err = readProxyRequestBody(r.Body, maxVaultProxyBodyBytes)
-		_ = r.Body.Close()
-		if err != nil {
-			return fmt.Errorf("bridge: read vault request body: %w", err)
-		}
-		// Restore immediately in case caller inspects body after an error.
-		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-	}
-
 	method := r.Method
 	if method == http.MethodPut && isSingleVaultItemPath(r.URL.Path) {
 		method = http.MethodPatch
 	}
 
-	targetURL := c.baseURL + r.URL.Path
-	if r.URL.RawQuery != "" {
-		targetURL += "?" + r.URL.RawQuery
-	}
-
-	var reqBody io.Reader
-	if len(bodyBytes) > 0 {
-		reqBody = bytes.NewReader(bodyBytes)
-	}
-
-	upReq, err := http.NewRequestWithContext(r.Context(), method, targetURL, reqBody)
+	resp, err := c.doProxyRequest(r, method, false, "vault")
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	if ctVals := r.Header["Content-Type"]; len(ctVals) > 0 {
-		if ct := trimASCIIWhitespaceBridge(ctVals[0]); ct != "" {
-			if ct == ctVals[0] {
-				upReq.Header["Content-Type"] = ctVals[:1]
-			} else {
-				upReq.Header["Content-Type"] = []string{ct}
-			}
-		}
-	}
-	if acceptVals := r.Header["Accept"]; len(acceptVals) > 0 {
-		if accept := trimASCIIWhitespaceBridge(acceptVals[0]); accept != "" {
-			if accept == acceptVals[0] {
-				upReq.Header["Accept"] = acceptVals[:1]
-			} else {
-				upReq.Header["Accept"] = []string{accept}
-			}
-		}
-	}
-	if len(c.authHeaderSlice) > 0 {
-		upReq.Header["Authorization"] = c.authHeaderSlice
-	}
-
-	resp, err := c.httpClient.Do(upReq)
-	if err != nil {
-		// Restore r.Body so local fallback can decode it cleanly.
-		if bodyBytes != nil {
-			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-		}
-		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return err
 	}
 	defer resp.Body.Close()
 
@@ -1422,26 +1448,7 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 		c.InvalidateVaultCache()
 	}
 
-	wh := w.Header()
-	if ctVals := resp.Header["Content-Type"]; len(ctVals) > 0 && ctVals[0] != "" {
-		wh["Content-Type"] = ctVals
-	} else if len(wh["Content-Type"]) == 0 {
-		wh["Content-Type"] = defaultVaultContentTypeHeader
-	}
-	if cdVals := resp.Header["Content-Disposition"]; len(cdVals) > 0 && cdVals[0] != "" {
-		wh["Content-Disposition"] = cdVals
-	}
-	if ccVals := resp.Header["Cache-Control"]; len(ccVals) > 0 && ccVals[0] != "" {
-		wh["Cache-Control"] = ccVals
-	}
-	w.WriteHeader(resp.StatusCode)
-	if c.proxyBufPool != nil {
-		copyBuf := c.proxyBufPool.Get()
-		_, _ = io.CopyBuffer(w, resp.Body, copyBuf)
-		c.proxyBufPool.Put(copyBuf)
-	} else {
-		_, _ = io.Copy(w, resp.Body)
-	}
+	c.writeProxyResponse(w, resp, true)
 	return nil
 }
 
@@ -1569,23 +1576,13 @@ func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (ma
 	}
 	defer resp.Body.Close()
 
-	buf := jsonReadBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	_, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
-	if readErr != nil {
-		if buf.Cap() <= 256*1024 {
-			buf.Reset()
-			jsonReadBufPool.Put(buf)
-		}
+	buf := acquireJSONReadBuf()
+	defer releaseJSONReadBuf(buf)
+	if _, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)); readErr != nil {
 		return nil, resp.StatusCode, readErr
 	}
 	var out map[string]any
-	err = json.Unmarshal(buf.Bytes(), &out)
-	if buf.Cap() <= 256*1024 {
-		buf.Reset()
-		jsonReadBufPool.Put(buf)
-	}
-	if err != nil {
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
 		return nil, resp.StatusCode, err
 	}
 	return out, resp.StatusCode, nil
@@ -1636,8 +1633,8 @@ func readProxyRequestBody(r io.Reader, limit int64) ([]byte, error) {
 	if probeErr != nil && probeErr != io.EOF {
 		return nil, probeErr
 	}
-	buf := jsonReadBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
+	buf := acquireJSONReadBuf()
+	defer releaseJSONReadBuf(buf)
 	buf.Write(stackBuf[:n])
 	if probeN > 0 {
 		buf.Write(probe[:probeN])
@@ -1645,19 +1642,11 @@ func readProxyRequestBody(r io.Reader, limit int64) ([]byte, error) {
 	}
 	if probeErr == nil && rem > 0 {
 		if _, err := buf.ReadFrom(io.LimitReader(r, rem)); err != nil {
-			if buf.Cap() <= 256*1024 {
-				buf.Reset()
-				jsonReadBufPool.Put(buf)
-			}
 			return nil, err
 		}
 	}
 	out := make([]byte, buf.Len())
 	copy(out, buf.Bytes())
-	if buf.Cap() <= 256*1024 {
-		buf.Reset()
-		jsonReadBufPool.Put(buf)
-	}
 	return out, nil
 }
 
@@ -1717,20 +1706,7 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 			expiresAt: time.Now().Add(daemonFrameCacheTTL).UnixNano(),
 		}
 		c.frameMu.Lock()
-		if c.frameCache == nil {
-			c.frameCache = make(map[daemonFrameKey]cachedDaemonFrame, 8)
-		} else if len(c.frameCache) >= maxDaemonFrameItems {
-			nowNano := time.Now().UnixNano()
-			for k, v := range c.frameCache {
-				if nowNano >= v.expiresAt {
-					delete(c.frameCache, k)
-				}
-			}
-			if len(c.frameCache) >= maxDaemonFrameItems {
-				clear(c.frameCache)
-			}
-		}
-		c.frameCache[key] = entry
+		putBoundedTTLCache(&c.frameCache, 8, maxDaemonFrameItems, key, entry, func(v cachedDaemonFrame) int64 { return v.expiresAt })
 		c.frameMu.Unlock()
 		c.lastFrame.Store(&lastDaemonFrameEntry{key: key, entry: entry})
 		return imgBytes, nil
@@ -1874,6 +1850,44 @@ func (c *PebbleDaemonClient) InvalidateDesktopPermissionsCache(target string) {
 	c.permsMu.Unlock()
 }
 
+func (c *PebbleDaemonClient) doDaemonJSON(ctx context.Context, method, reqURL string, reqBody []byte, dst any, op string) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		bodyReader = bytes.NewReader(reqBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, reqURL, bodyReader)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	if reqBody != nil {
+		req.Header["Content-Type"] = jsonContentTypeHeader
+	}
+	req.Header["Accept"] = jsonAcceptHeader
+	if len(c.authHeaderSlice) > 0 {
+		req.Header["Authorization"] = c.authHeaderSlice
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	buf := acquireJSONReadBuf()
+	defer releaseJSONReadBuf(buf)
+	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)); err != nil {
+		return fmt.Errorf("bridge: read %s response: %w", op, err)
+	}
+	body := buf.Bytes()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return parseDaemonHTTPError(resp.StatusCode, body)
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		return fmt.Errorf("bridge: decode %s response: %w", op, err)
+	}
+	return nil
+}
+
 // FetchDesktopPermissions queries GET /api/desktop/permissions?target=<target>
 // on the linked Pebble host-daemon, cached per target (2s TTL) with singleflight dedup.
 func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target string) (*desktop.PermissionsResponse, error) {
@@ -1902,49 +1916,9 @@ func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target
 		defer cancel()
 
 		reqURL := c.baseURL + "/api/desktop/permissions?target=" + url.QueryEscape(target)
-
-		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, reqURL, nil)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-		}
-		req.Header["Accept"] = jsonAcceptHeader
-		if len(c.authHeaderSlice) > 0 {
-			req.Header["Authorization"] = c.authHeaderSlice
-		}
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-		}
-		defer resp.Body.Close()
-
-		buf := jsonReadBufPool.Get().(*bytes.Buffer)
-		buf.Reset()
-		_, err = buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
-		if err != nil {
-			if buf.Cap() <= 256*1024 {
-				buf.Reset()
-				jsonReadBufPool.Put(buf)
-			}
-			return nil, fmt.Errorf("bridge: read desktop permissions response: %w", err)
-		}
-		body := buf.Bytes()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			httpErr := parseDaemonHTTPError(resp.StatusCode, body)
-			if buf.Cap() <= 256*1024 {
-				buf.Reset()
-				jsonReadBufPool.Put(buf)
-			}
-			return nil, httpErr
-		}
 		var out desktop.PermissionsResponse
-		err = json.Unmarshal(body, &out)
-		if buf.Cap() <= 256*1024 {
-			buf.Reset()
-			jsonReadBufPool.Put(buf)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("bridge: decode desktop permissions response: %w", err)
+		if err := c.doDaemonJSON(fetchCtx, http.MethodGet, reqURL, nil, &out, "desktop permissions"); err != nil {
+			return nil, err
 		}
 		if out.Target == "" {
 			out.Target = target
@@ -2001,49 +1975,9 @@ func (c *PebbleDaemonClient) RequestDesktopPermission(ctx context.Context, targe
 	}
 
 	reqURL := c.baseURL + "/api/desktop/permissions/request"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(rawReq))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	req.Header["Content-Type"] = jsonContentTypeHeader
-	req.Header["Accept"] = jsonAcceptHeader
-	if len(c.authHeaderSlice) > 0 {
-		req.Header["Authorization"] = c.authHeaderSlice
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	defer resp.Body.Close()
-
-	buf := jsonReadBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	_, err = buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
-	if err != nil {
-		if buf.Cap() <= 256*1024 {
-			buf.Reset()
-			jsonReadBufPool.Put(buf)
-		}
-		return nil, fmt.Errorf("bridge: read desktop permission request response: %w", err)
-	}
-	body := buf.Bytes()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		httpErr := parseDaemonHTTPError(resp.StatusCode, body)
-		if buf.Cap() <= 256*1024 {
-			buf.Reset()
-			jsonReadBufPool.Put(buf)
-		}
-		return nil, httpErr
-	}
 	var out desktop.PermissionRequestResult
-	err = json.Unmarshal(body, &out)
-	if buf.Cap() <= 256*1024 {
-		buf.Reset()
-		jsonReadBufPool.Put(buf)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("bridge: decode desktop permission request response: %w", err)
+	if err := c.doDaemonJSON(ctx, http.MethodPost, reqURL, rawReq, &out, "desktop permission request"); err != nil {
+		return nil, err
 	}
 	if out.Items == nil {
 		out.Items = []desktop.PermissionItem{}
@@ -2094,22 +2028,12 @@ func (c *PebbleDaemonClient) getJSON(ctx context.Context, path string, dst any) 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("bridge: pebble daemon %s returned status %d", path, resp.StatusCode)
 	}
-	buf := jsonReadBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	_, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
-	if readErr != nil {
-		if buf.Cap() <= 256*1024 {
-			buf.Reset()
-			jsonReadBufPool.Put(buf)
-		}
+	buf := acquireJSONReadBuf()
+	defer releaseJSONReadBuf(buf)
+	if _, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)); readErr != nil {
 		return fmt.Errorf("bridge: read %s response: %w", path, readErr)
 	}
-	err = json.Unmarshal(buf.Bytes(), dst)
-	if buf.Cap() <= 256*1024 {
-		buf.Reset()
-		jsonReadBufPool.Put(buf)
-	}
-	if err != nil {
+	if err := json.Unmarshal(buf.Bytes(), dst); err != nil {
 		return fmt.Errorf("bridge: decode %s response: %w", path, err)
 	}
 	return nil

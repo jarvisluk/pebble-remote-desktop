@@ -33,9 +33,9 @@ const (
 	wsProxyAudioWriteTimeout   = 2 * time.Second
 	wsProxyDialTimeout         = 10 * time.Second
 
-	wsProxyKeepaliveInterval = 20 * time.Second
-	wsProxyPingTimeout       = 10 * time.Second
-	wsProxyPLIMinInterval    = 250 * time.Millisecond
+	wsProxyKeepaliveInterval   = 20 * time.Second
+	wsProxyPingTimeout         = 10 * time.Second
+	wsProxyPLIMinInterval      = 250 * time.Millisecond
 	wsProxySmallInitBufBytes   = 2 * 1024
 	wsProxySmallMaxPooledBytes = 16 * 1024
 )
@@ -106,10 +106,6 @@ func releaseWSFrameBuf(buf *bytes.Buffer) {
 		buf.Reset()
 		wsVideoFrameBufPool.Put(buf)
 	}
-}
-
-func readWSMessagePooled(ctx context.Context, conn *websocket.Conn) (websocket.MessageType, *bytes.Buffer, error) {
-	return readWSMessagePooledForKind(ctx, conn, wsProxyKindVideo)
 }
 
 func readWSMessagePooledForKind(ctx context.Context, conn *websocket.Conn, kind wsProxyStreamKind) (websocket.MessageType, *bytes.Buffer, error) {
@@ -725,19 +721,7 @@ func (c *PebbleDaemonClient) buildProxyWSHeaders(r *http.Request) http.Header {
 	upHeaders[DesktopProxyHopHeader] = c.hopHeaderSlice
 	upHeaders["Origin"] = c.originHeaderSlice
 	for _, hdr := range proxyForwardWSHeaderKeys {
-		vals := r.Header[hdr]
-		if len(vals) == 0 {
-			continue
-		}
-		trimmed := trimASCIIWhitespaceBridge(vals[0])
-		if trimmed == "" {
-			continue
-		}
-		if trimmed == vals[0] {
-			upHeaders[hdr] = vals[:1]
-		} else {
-			upHeaders[hdr] = []string{trimmed}
-		}
+		copyTrimmedHeader(upHeaders, r.Header, hdr)
 	}
 	return upHeaders
 }
@@ -905,40 +889,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer shutdown()
-		var batch [16]wsQueuedFrame
-		for {
-			for {
-				n, eof := downQ.PopBatch(batch[:])
-				if n == 0 {
-					if eof {
-						return
-					}
-					break
-				}
-				downDeadline.arm(writeTimeout)
-				for i := 0; i < n; i++ {
-					item := batch[i]
-					batch[i] = wsQueuedFrame{}
-					err := clientConn.Write(sessionCtx, item.msgType, item.buf.Bytes())
-					releaseWSFrameBuf(item.buf)
-					if err != nil {
-						downDeadline.disarm()
-						for j := i + 1; j < n; j++ {
-							releaseWSFrameBuf(batch[j].buf)
-							batch[j] = wsQueuedFrame{}
-						}
-						return
-					}
-				}
-				downDeadline.disarm()
-			}
-			select {
-			case <-sessionCtx.Done():
-				return
-			case <-downQ.Notify():
-			}
-		}
+		runWSProxyWriter(sessionCtx, downQ, clientConn, &downDeadline, writeTimeout, shutdown)
 	}()
 
 	// 3. Client reader: immediately forwards HID/control/PLI/ping from client to upQ.
@@ -959,40 +910,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		defer shutdown()
-		var batch [16]wsQueuedFrame
-		for {
-			for {
-				n, eof := upQ.PopBatch(batch[:])
-				if n == 0 {
-					if eof {
-						return
-					}
-					break
-				}
-				upDeadline.arm(wsProxyControlWriteTimeout)
-				for i := 0; i < n; i++ {
-					item := batch[i]
-					batch[i] = wsQueuedFrame{}
-					err := upstreamConn.Write(sessionCtx, item.msgType, item.buf.Bytes())
-					releaseWSFrameBuf(item.buf)
-					if err != nil {
-						upDeadline.disarm()
-						for j := i + 1; j < n; j++ {
-							releaseWSFrameBuf(batch[j].buf)
-							batch[j] = wsQueuedFrame{}
-						}
-						return
-					}
-				}
-				upDeadline.disarm()
-			}
-			select {
-			case <-sessionCtx.Done():
-				return
-			case <-upQ.Notify():
-			}
-		}
+		runWSProxyWriter(sessionCtx, upQ, upstreamConn, &upDeadline, wsProxyControlWriteTimeout, shutdown)
 	}()
 
 	// 5. Keepalive ping & write-deadline watchdog loop: detects stalled writes and half-open TCP drops.
@@ -1030,4 +948,41 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 
 	wg.Wait()
 	return nil
+}
+
+func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn, dl *wsWriteDeadline, writeTimeout time.Duration, shutdown func()) {
+	defer shutdown()
+	var batch [16]wsQueuedFrame
+	for {
+		for {
+			n, eof := q.PopBatch(batch[:])
+			if n == 0 {
+				if eof {
+					return
+				}
+				break
+			}
+			dl.arm(writeTimeout)
+			for i := 0; i < n; i++ {
+				item := batch[i]
+				batch[i] = wsQueuedFrame{}
+				err := conn.Write(ctx, item.msgType, item.buf.Bytes())
+				releaseWSFrameBuf(item.buf)
+				if err != nil {
+					dl.disarm()
+					for j := i + 1; j < n; j++ {
+						releaseWSFrameBuf(batch[j].buf)
+						batch[j] = wsQueuedFrame{}
+					}
+					return
+				}
+			}
+			dl.disarm()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-q.Notify():
+		}
+	}
 }

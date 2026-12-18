@@ -227,10 +227,6 @@ func isRemoteDesktopTarget(target string) bool {
 	return t != "" && !strings.EqualFold(t, "local")
 }
 
-func isRemoteMeshTarget(target string) bool {
-	return isRemoteDesktopTarget(target)
-}
-
 func hasDesktopProxyHop(r *http.Request) bool {
 	return r != nil && trimASCIIWhitespace(headerFirstFast(r.Header, bridge.DesktopProxyHopHeader)) != ""
 }
@@ -242,7 +238,7 @@ func (s *Server) shouldProxyDesktopToPebble(r *http.Request, target string, requ
 	if hasDesktopProxyHop(r) {
 		return false
 	}
-	if isRemoteMeshTarget(target) {
+	if isRemoteDesktopTarget(target) {
 		return true
 	}
 	if s.desktop == nil {
@@ -355,7 +351,7 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 		}
 		return
 	}
-	if isRemoteMeshTarget(target) {
+	if isRemoteDesktopTarget(target) {
 		sessionStatus = "error"
 		sessionErr = "pebble host-daemon is not linked for remote target"
 		writeError(w, http.StatusServiceUnavailable, sessionErr)
@@ -396,6 +392,23 @@ func readSmallRequestBody(body io.ReadCloser, maxBytes int64, stackBuf []byte) (
 	return combined, nil
 }
 
+func (s *Server) proxyDesktopInput(w http.ResponseWriter, r *http.Request, normTarget string, start time.Time) {
+	err := s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/input")
+	if dur := time.Since(start); dur >= slowDesktopInputThreshold {
+		fields := map[string]string{
+			"target":    normTarget,
+			"transport": "proxy",
+			"durMs":     strconv.FormatInt(dur.Milliseconds(), 10),
+			"status":    "ok",
+		}
+		if err != nil {
+			fields["status"] = "error"
+			fields["err"] = err.Error()
+		}
+		s.logDiag("warn", "desktop", fmt.Sprintf("desktop_input_rtt slow proxied input (%dms)", dur.Milliseconds()), fields)
+	}
+}
+
 func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerControlPolicy(w, r) {
 		return
@@ -411,20 +424,7 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 		if normTarget == "" {
 			normTarget = "local"
 		}
-		err := s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/input")
-		if dur := time.Since(start); dur >= slowDesktopInputThreshold {
-			fields := map[string]string{
-				"target":    normTarget,
-				"transport": "proxy",
-				"durMs":     strconv.FormatInt(dur.Milliseconds(), 10),
-				"status":    "ok",
-			}
-			if err != nil {
-				fields["status"] = "error"
-				fields["err"] = err.Error()
-			}
-			s.logDiag("warn", "desktop", fmt.Sprintf("desktop_input_rtt slow proxied input (%dms)", dur.Milliseconds()), fields)
-		}
+		s.proxyDesktopInput(w, r, normTarget, start)
 		return
 	}
 
@@ -460,23 +460,10 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 			r.ContentLength = int64(len(bodyBytes))
 		}
-		err := s.pebbleClient.ProxyDesktopRequest(w, r, "/api/desktop/input")
-		if dur := time.Since(start); dur >= slowDesktopInputThreshold {
-			fields := map[string]string{
-				"target":    normTarget,
-				"transport": "proxy",
-				"durMs":     strconv.FormatInt(dur.Milliseconds(), 10),
-				"status":    "ok",
-			}
-			if err != nil {
-				fields["status"] = "error"
-				fields["err"] = err.Error()
-			}
-			s.logDiag("warn", "desktop", fmt.Sprintf("desktop_input_rtt slow proxied input (%dms)", dur.Milliseconds()), fields)
-		}
+		s.proxyDesktopInput(w, r, normTarget, start)
 		return
 	}
-	if isRemoteMeshTarget(target) {
+	if isRemoteDesktopTarget(target) {
 		writeError(w, http.StatusServiceUnavailable, "pebble host-daemon is not linked for remote target")
 		return
 	}
@@ -741,6 +728,32 @@ type frameQueryParams struct {
 	display  string
 }
 
+func unescapeQueryComponent(s string) string {
+	if strings.IndexAny(s, "%+") >= 0 {
+		if unesc, err := url.QueryUnescape(s); err == nil {
+			return unesc
+		}
+	}
+	return s
+}
+
+func clampMaxWidth(raw string, fallback int) int {
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	if parsed < 320 {
+		return 320
+	}
+	if parsed > 3840 {
+		return 3840
+	}
+	return parsed
+}
+
 // parseFrameQueryParams extracts target, maxWidth/maxDim, quality, and display
 // in a single zero-allocation scan over rawQuery.
 func parseFrameQueryParams(rawQuery string, defaultMaxWidth, defaultQuality int) frameQueryParams {
@@ -777,84 +790,62 @@ func parseFrameQueryParams(rawQuery string, defaultMaxWidth, defaultQuality int)
 			k = pair[:eq]
 			v = pair[eq+1:]
 		}
-		if strings.IndexAny(k, "%+") >= 0 {
-			if unesc, err := url.QueryUnescape(k); err == nil {
-				k = unesc
-			}
-		}
+		k = unescapeQueryComponent(k)
 		switch k {
 		case "target":
 			if !hasTarget {
 				hasTarget = true
-				if strings.IndexAny(v, "%+") >= 0 {
-					if unesc, err := url.QueryUnescape(v); err == nil {
-						v = unesc
-					}
-				}
-				out.target = trimASCIIWhitespace(v)
+				out.target = trimASCIIWhitespace(unescapeQueryComponent(v))
 			}
 		case "maxWidth":
 			if !hasMaxWidth {
 				hasMaxWidth = true
-				if strings.IndexAny(v, "%+") >= 0 {
-					if unesc, err := url.QueryUnescape(v); err == nil {
-						v = unesc
-					}
-				}
-				if raw := trimASCIIWhitespace(v); raw != "" {
-					if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-						if parsed < 320 {
-							parsed = 320
-						} else if parsed > 3840 {
-							parsed = 3840
-						}
-						out.maxWidth = parsed
-					}
-				}
+				out.maxWidth = clampMaxWidth(trimASCIIWhitespace(unescapeQueryComponent(v)), defaultMaxWidth)
 			}
 		case "maxDim":
 			if !hasMaxDim {
 				hasMaxDim = true
-				if strings.IndexAny(v, "%+") >= 0 {
-					if unesc, err := url.QueryUnescape(v); err == nil {
-						v = unesc
-					}
-				}
-				maxDimRaw = trimASCIIWhitespace(v)
+				maxDimRaw = trimASCIIWhitespace(unescapeQueryComponent(v))
 			}
 		case "quality":
 			if !hasQuality {
 				hasQuality = true
-				if strings.IndexAny(v, "%+") >= 0 {
-					if unesc, err := url.QueryUnescape(v); err == nil {
-						v = unesc
-					}
-				}
-				out.quality = parseQualityParam(v, defaultQuality)
+				out.quality = parseQualityParam(unescapeQueryComponent(v), defaultQuality)
 			}
 		case "display":
 			if !hasDisplay {
 				hasDisplay = true
-				if strings.IndexAny(v, "%+") >= 0 {
-					if unesc, err := url.QueryUnescape(v); err == nil {
-						v = unesc
-					}
-				}
-				out.display = trimASCIIWhitespace(v)
+				out.display = trimASCIIWhitespace(unescapeQueryComponent(v))
 			}
 		}
 	}
 	if !hasMaxWidth && maxDimRaw != "" {
-		if parsed, err := strconv.Atoi(maxDimRaw); err == nil && parsed > 0 {
-			if parsed < 320 {
-				parsed = 320
-			} else if parsed > 3840 {
-				parsed = 3840
-			}
-			out.maxWidth = parsed
-		}
+		out.maxWidth = clampMaxWidth(maxDimRaw, defaultMaxWidth)
 	}
 	return out
+}
+
+func (s *Server) refreshFrameAsync(entry *cachedFrameEntry, key frameCacheKey, target, windowID string, maxWidth, quality int, hasHop bool) {
+	if !entry.refreshing.CompareAndSwap(false, true) {
+		return
+	}
+	if !s.trackBG() {
+		entry.refreshing.Store(false)
+		return
+	}
+	go func() {
+		defer s.bgWG.Done()
+		defer entry.refreshing.Store(false)
+		parentCtx := s.closeCtx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		bgCtx, cancel := context.WithTimeout(parentCtx, 2*time.Second)
+		defer cancel()
+		if imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop); err == nil && len(imgBytes) > 0 {
+			s.storeFrameCache(key, imgBytes)
+		}
+	}()
 }
 
 func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
@@ -923,25 +914,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		if age <= otherTargetActiveStreamStaleTTL.Nanoseconds() {
 			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader
 			writeJPEGFrame(w, entry.jpeg)
-			if entry.refreshing.CompareAndSwap(false, true) {
-				if s.trackBG() {
-					go func(e *cachedFrameEntry, k frameCacheKey) {
-						defer s.bgWG.Done()
-						defer e.refreshing.Store(false)
-						parentCtx := s.closeCtx
-						if parentCtx == nil {
-							parentCtx = context.Background()
-						}
-						bgCtx, cancel := context.WithTimeout(parentCtx, 2*time.Second)
-						defer cancel()
-						if imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop); err == nil && len(imgBytes) > 0 {
-							s.storeFrameCache(k, imgBytes)
-						}
-					}(entry, key)
-				} else {
-					entry.refreshing.Store(false)
-				}
-			}
+			s.refreshFrameAsync(entry, key, target, windowID, maxWidth, quality, hasHop)
 			return
 		}
 	}
@@ -953,25 +926,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		}
 		if now < entry.staleUntil {
 			writeJPEGFrame(w, entry.jpeg)
-			if entry.refreshing.CompareAndSwap(false, true) {
-				if s.trackBG() {
-					go func(e *cachedFrameEntry, k frameCacheKey) {
-						defer s.bgWG.Done()
-						defer e.refreshing.Store(false)
-						parentCtx := s.closeCtx
-						if parentCtx == nil {
-							parentCtx = context.Background()
-						}
-						bgCtx, cancel := context.WithTimeout(parentCtx, 2*time.Second)
-						defer cancel()
-						if imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop); err == nil && len(imgBytes) > 0 {
-							s.storeFrameCache(k, imgBytes)
-						}
-					}(entry, key)
-				} else {
-					entry.refreshing.Store(false)
-				}
-			}
+			s.refreshFrameAsync(entry, key, target, windowID, maxWidth, quality, hasHop)
 			return
 		}
 	}
@@ -1243,10 +1198,7 @@ func (s *Server) handleDesktopPermissionRequest(w http.ResponseWriter, r *http.R
 			}
 		}
 		if !found && len(norm.Items) > 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": "unknown permission id " + strconv.Quote(permID),
-				"code":  "unknown_permission",
-			})
+			writeCodeError(w, http.StatusBadRequest, "unknown_permission", "unknown permission id "+strconv.Quote(permID))
 			return
 		}
 		writeJSON(w, http.StatusOK, desktopPermissionRequestResponse{
