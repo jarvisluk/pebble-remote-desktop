@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
+# GENERATED FROM pebble-kit/tooling/release/publish-manifest.sh
+# DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-tooling.sh to update.
 set -euo pipefail
+
+# Repo-parameterized constants (substituted by pebble-kit/scripts/sync-tooling.sh).
+DEFAULT_REPO="jarvisluk/pebble-remote-desktop"
+TMP_PREFIX="pebble-rd-update-manifest.XXXXXX"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -40,7 +46,7 @@ if [ -z "$REPO" ]; then
   if [[ "$CLEAN_URL" =~ github\.com[:/]([^/]+/[^/]+)$ ]]; then
     REPO="${BASH_REMATCH[1]}"
   else
-    REPO="jarvisluk/pebble-remote-desktop"
+    REPO="$DEFAULT_REPO"
   fi
 fi
 
@@ -49,7 +55,7 @@ if ! command -v gh >/dev/null 2>&1; then
   exit 1
 fi
 
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pebble-rd-update-manifest.XXXXXX")"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${TMP_PREFIX}")"
 chmod 700 "$TMP_DIR"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
