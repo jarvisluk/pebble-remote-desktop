@@ -991,13 +991,13 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
     val p = LocalPalette.current
     if (state.streamStatus == StreamStatus.Connecting) {
         val hasNegotiatedCodec = state.activeCodec.isNotBlank() && !state.activeCodec.equals("auto", ignoreCase = true)
-        val phase = when {
-            state.hasRenderedFrame -> PebbleConnectPhase.Ready
-            hasNegotiatedCodec -> PebbleConnectPhase.Decoding
-            else -> PebbleConnectPhase.Handshake
-        }
-        val label = if (hasNegotiatedCodec) {
-            "Decoding ${state.activeCodec.uppercase(Locale.US)}…"
+        val phase = PebbleConnectPhase.forSessionState(
+            isStreaming = state.hasRenderedFrame,
+            isWaitingFirstFrame = hasNegotiatedCodec,
+            isReconnecting = false,
+        )
+        val label = if (phase == PebbleConnectPhase.Decoding) {
+            "Waiting for ${state.activeCodec.uppercase(Locale.US)} frame…"
         } else {
             "Connecting V2 Stream…"
         }

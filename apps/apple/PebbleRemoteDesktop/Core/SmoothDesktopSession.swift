@@ -29,103 +29,18 @@ private func smoothCancelWebSocketAsync(_ ws: URLSessionWebSocketTask?, delegate
 typealias SmoothDesktopPreviewCache = PebbleDesktopPreviewCache
 typealias SmoothVideoDecoderWorker = PebbleVideoDecoderWorker
 
-// MARK: - Fatal Video Error Classifier
+// MARK: - Fatal Video Error Classifier (delegates to PebbleDesktopKit.DesktopV2ErrorClassifier SSOT)
 
-struct SmoothDesktopParsedVideoError: Equatable, Sendable {
-    let code: String
-    let message: String
-    let isFatal: Bool
-}
+typealias SmoothDesktopParsedVideoError = DesktopV2ParsedVideoError
 
+/// Delegates fatal WS error classification ("screen_recording_denied", "unsupported_slot",
+/// "unauthorized", "fatal_error", closeCode == .policyViolation, etc.) to
+/// `PebbleDesktopKit.DesktopV2ErrorClassifier` (SSOT).
 enum SmoothDesktopSessionErrorClassifier {
-    static let fatalErrorCodes: Set<String> = [
-        "screen_recording_denied",
-        "permission_denied",
-        "unsupported_slot",
-        "unauthorized",
-        "forbidden",
-        "fatal_error",
-        "target_offline",
-        "too_many_viewers",
-        "peer_view_disabled",
-        "self_control_blocked",
-    ]
+    static let fatalErrorCodes: Set<String> = DesktopV2ErrorClassifier.fatalErrorCodes
 
     static func parseServerTextMessage(_ text: String) -> SmoothDesktopParsedVideoError? {
-        guard text.contains("\"error\"")
-            || text.contains("\"connect_stage\"")
-            || text.contains("\"target_state\"")
-            || text.contains("\"fatal_error\"")
-            || text.contains("\"permissionRequired\"")
-            || text.contains("\"screen_recording_denied\"") else {
-            return nil
-        }
-        guard let data = text.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let msgType = (obj["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-            return nil
-        }
-
-        switch msgType {
-        case "error":
-            let rawCode = ((obj["code"] as? String) ?? (obj["errorCode"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let retryable = obj["retryable"] as? Bool
-            let permissionRequired = (obj["permissionRequired"] as? Bool) == true
-            let effectiveCode = rawCode.isEmpty && permissionRequired ? "screen_recording_denied" : rawCode
-            let fatal = permissionRequired
-                || retryable == false
-                || isFatalCodeOrMessage(code: effectiveCode, message: rawMessage)
-            let display = humanReadableMessage(rawMessage: rawMessage, code: effectiveCode)
-            return SmoothDesktopParsedVideoError(code: effectiveCode, message: display, isFatal: fatal)
-
-        case "connect_stage":
-            let stage = ((obj["stage"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            guard stage == "fatal_error" else { return nil }
-            let rawCode = ((obj["errorCode"] as? String) ?? (obj["code"] as? String) ?? "fatal_error")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let display = humanReadableMessage(rawMessage: rawMessage, code: rawCode)
-            return SmoothDesktopParsedVideoError(code: rawCode, message: display, isFatal: true)
-
-        case "target_state":
-            let stateStr = ((obj["state"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            let rawCode = ((obj["code"] as? String) ?? (obj["errorCode"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let permissionRequired = (obj["permissionRequired"] as? Bool) == true || stateStr == "permission_denied"
-            let isOffline = stateStr == "offline"
-            guard permissionRequired || isOffline || !rawCode.isEmpty || !rawMessage.isEmpty else {
-                return nil
-            }
-            let effectiveCode: String = {
-                if !rawCode.isEmpty { return rawCode }
-                if permissionRequired { return "screen_recording_denied" }
-                if isOffline { return "target_offline" }
-                return ""
-            }()
-            let retryable = obj["retryable"] as? Bool
-            let fatal = permissionRequired
-                || isOffline
-                || retryable == false
-                || isFatalCodeOrMessage(code: effectiveCode, message: rawMessage)
-            let display = humanReadableMessage(rawMessage: rawMessage, code: effectiveCode)
-            return SmoothDesktopParsedVideoError(code: effectiveCode, message: display, isFatal: fatal)
-
-        default:
-            return nil
-        }
+        DesktopV2ErrorClassifier.parseServerTextMessage(text)
     }
 
     static func classifyClose(
@@ -133,85 +48,27 @@ enum SmoothDesktopSessionErrorClassifier {
         reason: Data?,
         existingErrorMessage: String?
     ) -> SmoothDesktopParsedVideoError? {
-        let reasonStr = reason
-            .flatMap { String(data: $0, encoding: .utf8) }?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let reasonLower = reasonStr.lowercased()
-        let existingTrimmed = existingErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-        let isPolicyViolation = (closeCode == .policyViolation)
-        let reasonIsFatal = isFatalCodeOrMessage(code: reasonLower, message: reasonStr)
-        let existingIsFatal = !existingTrimmed.isEmpty && isFatalCodeOrMessage(code: "", message: existingTrimmed)
-
-        guard isPolicyViolation || reasonIsFatal || existingIsFatal else {
-            return nil
+        // Explicit policyViolation (1008) & fatal close reason classification via PebbleDesktopKit SSOT.
+        if closeCode == .policyViolation {
+            return DesktopV2ErrorClassifier.classifyClose(
+                closeCode: .policyViolation,
+                reason: reason,
+                existingErrorMessage: existingErrorMessage
+            )
         }
-
-        let effectiveCode: String = {
-            if !reasonLower.isEmpty { return reasonLower }
-            if isPolicyViolation { return "policy_violation" }
-            return ""
-        }()
-
-        let message: String = {
-            if !existingTrimmed.isEmpty && existingTrimmed.lowercased() != effectiveCode {
-                return existingTrimmed
-            }
-            return humanReadableMessage(rawMessage: reasonStr, code: effectiveCode)
-        }()
-
-        return SmoothDesktopParsedVideoError(code: effectiveCode, message: message, isFatal: true)
+        return DesktopV2ErrorClassifier.classifyClose(
+            closeCode: closeCode,
+            reason: reason,
+            existingErrorMessage: existingErrorMessage
+        )
     }
 
     static func isFatalCodeOrMessage(code: String, message: String) -> Bool {
-        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !normalizedCode.isEmpty && fatalErrorCodes.contains(normalizedCode) {
-            return true
-        }
-        let lowerMsg = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lowerMsg.contains("fatal_error") || lowerMsg.contains("unsupported_slot") {
-            return true
-        }
-        if case .fatal = DesktopSessionFSM.classifyError(message, code: normalizedCode.isEmpty ? nil : normalizedCode) {
-            return true
-        }
-        return false
+        DesktopV2ErrorClassifier.isFatalCodeOrMessage(code: code, message: message)
     }
 
     static func humanReadableMessage(rawMessage: String, code: String) -> String {
-        let trimmedMsg = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !trimmedMsg.isEmpty && trimmedMsg.lowercased() != normalizedCode {
-            return trimmedMsg
-        }
-        switch normalizedCode {
-        case "screen_recording_denied":
-            return "Screen Recording permission is required on the remote host."
-        case "permission_denied":
-            return "Permission denied by the remote host."
-        case "unsupported_slot":
-            return "Requested desktop display slot is not supported by the remote host."
-        case "unauthorized":
-            return "Authentication failed or pairing expired. Please re-pair with the remote host."
-        case "forbidden":
-            return "Access forbidden by the remote host."
-        case "target_offline":
-            return "Target desktop is offline."
-        case "too_many_viewers":
-            return "Too many active viewers connected to the remote host."
-        case "peer_view_disabled":
-            return "Remote desktop viewing is disabled on this host."
-        case "self_control_blocked":
-            return "Cannot connect a host to itself."
-        case "fatal_error":
-            return "Remote desktop stream failed with a fatal error."
-        case "policy_violation":
-            return "Connection rejected by remote host (policy violation)."
-        default:
-            if !trimmedMsg.isEmpty { return trimmedMsg }
-            if !normalizedCode.isEmpty { return normalizedCode }
-            return "Desktop stream error"
-        }
+        DesktopV2ErrorClassifier.humanReadableMessage(rawMessage: rawMessage, code: code)
     }
 }
 

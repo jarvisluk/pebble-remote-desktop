@@ -830,10 +830,12 @@ private struct StageConnectingBanner: View {
 
     private static func phase(for state: DesktopSessionState) -> PebbleConnectPhase {
         switch state {
-        case .connecting, .reconnecting:
-            return .handshake
+        case .connecting:
+            return PebbleConnectPhase.forSessionState(isStreaming: false, isWaitingFirstFrame: false, isReconnecting: false)
+        case .reconnecting:
+            return PebbleConnectPhase.forSessionState(isStreaming: false, isWaitingFirstFrame: false, isReconnecting: true)
         case .streaming:
-            return .ready
+            return PebbleConnectPhase.forSessionState(isStreaming: true, isWaitingFirstFrame: false, isReconnecting: false)
         case .idle, .failed:
             return .handshake
         }

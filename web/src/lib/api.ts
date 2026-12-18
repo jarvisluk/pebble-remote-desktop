@@ -72,14 +72,15 @@ export class ApiError extends Error {
   }
 }
 
+import { isLoopbackHostname } from './desktopV2WireCore';
+
 let inFlightLoopbackCookieRefresh: Promise<boolean> | null = null;
 
 function isLoopbackWindowOrigin(): boolean {
   if (typeof window === 'undefined' || !window.location) {
     return false;
   }
-  const host = (window.location.hostname || '').toLowerCase();
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  return isLoopbackHostname(window.location.hostname);
 }
 
 async function refreshLoopbackSessionCookie(): Promise<boolean> {
