@@ -1503,16 +1503,22 @@ final class RemoteClient: ObservableObject {
         }
     }
 
+    private struct JoinRequestActionResponse: Decodable {
+        var ok: Bool?
+        var status: String?
+        var requestId: String?
+    }
+
     func approveHostJoinRequest(_ requestID: String) async throws {
         let escaped = requestID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestID
-        let _: [String: String] = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/approve")
+        let _: JoinRequestActionResponse = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/approve")
         pendingHostJoinRequests.removeAll { $0.id == requestID }
         await refreshMeshPeers()
     }
 
     func rejectHostJoinRequest(_ requestID: String) async throws {
         let escaped = requestID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestID
-        let _: [String: String] = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/reject")
+        let _: JoinRequestActionResponse = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/reject")
         pendingHostJoinRequests.removeAll { $0.id == requestID }
     }
 
