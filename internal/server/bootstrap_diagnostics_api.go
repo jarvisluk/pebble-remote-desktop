@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"net/http"
 	"runtime"
@@ -106,10 +105,8 @@ func appendBootstrapResponseJSON(dst []byte, info *infoResponse, caps HostCapabi
 
 func (s *Server) fetchVaultStatusSummaryJSON(ctx context.Context) []byte {
 	if s.pebbleClient != nil {
-		if statusMap, err := s.pebbleClient.FetchVaultStatus(ctx); err == nil && statusMap != nil {
-			if encoded, mErr := json.Marshal(statusMap); mErr == nil {
-				return encoded
-			}
+		if raw, err := s.pebbleClient.FetchVaultStatusRawJSON(ctx); err == nil && len(raw) > 0 {
+			return raw
 		}
 	}
 	if s.vault != nil {

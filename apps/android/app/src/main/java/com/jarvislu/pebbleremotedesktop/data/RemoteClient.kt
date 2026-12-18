@@ -31,6 +31,7 @@ import okio.ByteString
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -1055,8 +1056,23 @@ class RemoteClient(
     }
 
     private fun handleV2TextMessage(text: String, callbacks: V2StreamCallbacks) {
-        // Single-pass message-type dispatch avoids 5-6 redundant full-string scans on every text frame.
-        when (DesktopV2Wire.parseMessageTypeFast(text)?.lowercase()) {
+        // Single-pass message-type dispatch without per-frame `.lowercase()` String/Locale allocation:
+        // canonical wire types are already lowercase ASCII; only normalize if an uppercase char is present.
+        val rawType = DesktopV2Wire.parseMessageTypeFast(text)
+        val msgType = if (rawType == null) {
+            null
+        } else {
+            var hasUpper = false
+            for (i in 0 until rawType.length) {
+                val c = rawType[i]
+                if (c in 'A'..'Z') {
+                    hasUpper = true
+                    break
+                }
+            }
+            if (hasUpper) rawType.lowercase(Locale.ROOT) else rawType
+        }
+        when (msgType) {
             "input_ack" -> return
             "pong" -> {
                 DesktopV2Wire.parsePongTsFast(text)?.let { ts ->
@@ -1234,7 +1250,8 @@ class RemoteClient(
     }
 
     fun sendCurtainMode(enabled: Boolean): Boolean {
-        return controlWebSocket.get()?.send("""{"type":"curtain","enabled":$enabled}""") == true
+        val payload = if (enabled) """{"type":"curtain","enabled":true}""" else """{"type":"curtain","enabled":false}"""
+        return controlWebSocket.get()?.send(payload) == true
     }
 
     fun sendHidEvent(event: HidEventPayload): Boolean {

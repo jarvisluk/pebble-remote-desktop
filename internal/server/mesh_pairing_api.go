@@ -1271,12 +1271,12 @@ func (s *Server) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Request)
 	s.meshPairing.mu.Unlock()
 
 	if s.events != nil && s.events.subCount.Load() > 0 {
-		s.broadcastEvent("peers_updated", map[string]any{"reason": "invite_created", "inviteId": cp.ID})
+		var evBuf [128]byte
+		s.broadcastRawEvent("peers_updated", appendPeersUpdatedInviteEventJSON(evBuf[:0], "invite_created", cp.ID))
 	}
 
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"invite": cp,
-	})
+	var respBuf [512]byte
+	writePreEncodedJSON(w, http.StatusCreated, appendMeshInviteCreatedJSON(respBuf[:0], &cp))
 }
 
 func (s *Server) handleMeshInviteDelete(w http.ResponseWriter, r *http.Request) {
@@ -1296,7 +1296,10 @@ func (s *Server) handleMeshInviteDelete(w http.ResponseWriter, r *http.Request) 
 	s.meshPairing.invitesVersion.Add(1)
 	s.meshPairing.mu.Unlock()
 
-	s.broadcastEvent("peers_updated", map[string]any{"reason": "invite_revoked", "inviteId": id})
+	if s.events != nil && s.events.subCount.Load() > 0 {
+		var evBuf [128]byte
+		s.broadcastRawEvent("peers_updated", appendPeersUpdatedInviteEventJSON(evBuf[:0], "invite_revoked", id))
+	}
 
 	writePreEncodedJSON(w, http.StatusOK, desktopOKJSON)
 }
@@ -1547,10 +1550,8 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			Direction:     "pull",
 			Peers:         mergedPeers,
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":    "approved",
-			"bootstrap": bootstrap,
-		})
+		raw := appendMeshJoinApprovedJSON(make([]byte, 0, 512+len(mergedPeers)*256), "", &bootstrap)
+		writePreEncodedJSON(w, http.StatusOK, raw)
 		return
 	}
 	s.meshPairing.mu.Unlock()
@@ -1624,13 +1625,8 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status":    "pending",
-		"requestId": pending.ID,
-		"sasCode":   pending.SASCode,
-		"pollNonce": pollNonce,
-		"expiresAt": pending.ExpiresAt,
-	})
+	var respBuf [384]byte
+	writePreEncodedJSON(w, http.StatusAccepted, appendMeshJoinPendingJSON(respBuf[:0], pending.ID, pending.SASCode, pollNonce, "", pending.ExpiresAt))
 }
 
 func (s *Server) handleMeshLANJoin(w http.ResponseWriter, r *http.Request) {
@@ -1731,14 +1727,8 @@ func (s *Server) handleMeshLANJoin(w http.ResponseWriter, r *http.Request) {
 
 	s.broadcastEvent("pairing_request", eventPayload)
 
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"status":      "pending",
-		"requestId":   pending.ID,
-		"sasCode":     pending.SASCode,
-		"pollNonce":   pollNonce,
-		"inviterName": inviterName,
-		"expiresAt":   pending.ExpiresAt,
-	})
+	var respBuf [448]byte
+	writePreEncodedJSON(w, http.StatusAccepted, appendMeshJoinPendingJSON(respBuf[:0], pending.ID, pending.SASCode, pollNonce, inviterName, pending.ExpiresAt))
 }
 
 var (
@@ -1757,6 +1747,83 @@ type joinRequestApprovedPollResponse struct {
 	Status    string         `json:"status"`
 	RequestID string         `json:"requestId"`
 	Bootstrap *MeshBootstrap `json:"bootstrap"`
+}
+
+func appendPeersUpdatedInviteEventJSON(dst []byte, reason, inviteID string) []byte {
+	dst = append(dst, `{"inviteId":`...)
+	dst = appendJSONString(dst, inviteID)
+	dst = append(dst, `,"reason":`...)
+	dst = appendJSONString(dst, reason)
+	return append(dst, '}')
+}
+
+func appendMeshInviteCreatedJSON(dst []byte, inv *MeshInvite) []byte {
+	dst = append(dst, `{"invite":`...)
+	dst = appendMeshInviteJSON(dst, inv)
+	return append(dst, "}\n"...)
+}
+
+func appendMeshBootstrapJSON(dst []byte, bs *MeshBootstrap) []byte {
+	if bs == nil {
+		return append(dst, "null"...)
+	}
+	dst = append(dst, `{"meshId":`...)
+	dst = appendJSONString(dst, bs.MeshID)
+	dst = append(dst, `,"inviterPeerId":`...)
+	dst = appendJSONString(dst, bs.InviterPeerID)
+	dst = append(dst, `,"inviterName":`...)
+	dst = appendJSONString(dst, bs.InviterName)
+	dst = append(dst, `,"hostUrl":`...)
+	dst = appendJSONString(dst, bs.HostURL)
+	dst = append(dst, `,"sessionToken":`...)
+	dst = appendJSONString(dst, bs.SessionToken)
+	dst = append(dst, `,"role":`...)
+	dst = appendJSONString(dst, bs.Role)
+	if bs.Direction != "" {
+		dst = append(dst, `,"direction":`...)
+		dst = appendJSONString(dst, bs.Direction)
+	}
+	dst = append(dst, `,"peers":`...)
+	if bs.Peers == nil {
+		dst = append(dst, "null"...)
+	} else {
+		dst = append(dst, '[')
+		for i := range bs.Peers {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendMeshPeerJSONMode(dst, &bs.Peers[i], false)
+		}
+		dst = append(dst, ']')
+	}
+	return append(dst, '}')
+}
+
+func appendMeshJoinApprovedJSON(dst []byte, requestID string, bs *MeshBootstrap) []byte {
+	dst = append(dst, `{"status":"approved"`...)
+	if requestID != "" {
+		dst = append(dst, `,"requestId":`...)
+		dst = appendJSONString(dst, requestID)
+	}
+	dst = append(dst, `,"bootstrap":`...)
+	dst = appendMeshBootstrapJSON(dst, bs)
+	return append(dst, "}\n"...)
+}
+
+func appendMeshJoinPendingJSON(dst []byte, requestID, sasCode, pollNonce, inviterName, expiresAt string) []byte {
+	dst = append(dst, `{"status":"pending","requestId":`...)
+	dst = appendJSONString(dst, requestID)
+	dst = append(dst, `,"sasCode":`...)
+	dst = appendJSONString(dst, sasCode)
+	dst = append(dst, `,"pollNonce":`...)
+	dst = appendJSONString(dst, pollNonce)
+	if inviterName != "" {
+		dst = append(dst, `,"inviterName":`...)
+		dst = appendJSONString(dst, inviterName)
+	}
+	dst = append(dst, `,"expiresAt":`...)
+	dst = appendJSONString(dst, expiresAt)
+	return append(dst, "}\n"...)
 }
 
 func appendJoinPollResponseJSON(dst []byte, status, requestID, sasCode, expiresAt string) []byte {
@@ -1954,11 +2021,12 @@ func (s *Server) handleMeshJoinRequestPoll(w http.ResponseWriter, r *http.Reques
 	}
 
 	if status == "approved" {
-		writeJSON(w, http.StatusOK, joinRequestApprovedPollResponse{
-			Status:    status,
-			RequestID: id,
-			Bootstrap: bs,
-		})
+		estPeers := 0
+		if bs != nil {
+			estPeers = len(bs.Peers)
+		}
+		raw := appendMeshJoinApprovedJSON(make([]byte, 0, 512+estPeers*256), id, bs)
+		writePreEncodedJSON(w, http.StatusOK, raw)
 		return
 	}
 

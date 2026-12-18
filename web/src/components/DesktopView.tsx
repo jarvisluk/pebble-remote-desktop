@@ -6,6 +6,7 @@ import {
   CODEC_JPEG,
   createV2FrameHeader,
   DesktopVideoWorkerClient,
+  encodeDisplaySwitchControl,
   encodeQoSFeedback,
   encodeShortcutControl,
   getCachedWebCodec,
@@ -13,7 +14,7 @@ import {
   MSG_STILL_JPEG,
   MSG_VIDEO_FRAME,
   parseV2FrameInto,
-  parseVideoErrorFast,
+  parseVideoTextMessageFast,
   probeBestWebCodec,
   V2WebCodecsDecoder,
   type PreferredCodec,
@@ -34,7 +35,6 @@ import {
   isRelevantVideoTextMessage,
   normalizeCanvasCoordsInto,
   parseInputAckIdFast,
-  parseVideoReadyCodecFast,
 } from '../lib/desktopVideoWorkerCore';
 import type {
   AuditEvent,
@@ -808,17 +808,14 @@ export function DesktopView({
         }
         if (typeof data === 'string') {
           if (!isRelevantVideoTextMessage(data)) return;
-          const fastReadyCodec = parseVideoReadyCodecFast(data);
-          if (fastReadyCodec) {
-            activeCodecRef.current = fastReadyCodec;
-            setActiveCodec(fastReadyCodec);
-            return;
-          }
-          const fastErr = parseVideoErrorFast(data);
-          if (fastErr) {
-            if (!hasFrameRef.current) {
+          const fastMsg = parseVideoTextMessageFast(data);
+          if (fastMsg) {
+            if (fastMsg.kind === 'ready') {
+              activeCodecRef.current = fastMsg.codec;
+              setActiveCodec(fastMsg.codec);
+            } else if (!hasFrameRef.current) {
               setStatus('error');
-              setErrorText(fastErr);
+              setErrorText(fastMsg.error);
             }
             return;
           }
@@ -981,14 +978,26 @@ export function DesktopView({
     inputSeqRef.current += 1;
     const seqId = inputSeqRef.current;
     const msgType = typeof msg.type === 'string' ? msg.type : 'input';
-    const keys = Object.keys(msg);
-    if (keys.length === 1 && typeof msg.type === 'string') {
-      sendControlRaw(msgType, encodeSimpleControl(seqId, msgType), seqId);
-      return;
-    }
-    if (keys.length === 2 && typeof msg.type === 'string' && typeof msg.text === 'string') {
-      sendControlRaw(msgType, encodeTextControl(seqId, msgType, msg.text), seqId);
-      return;
+    if (typeof msg.type === 'string') {
+      let keyCount = 0;
+      for (const _ in msg) {
+        keyCount++;
+        if (keyCount > 2) break;
+      }
+      if (keyCount === 1) {
+        sendControlRaw(msgType, encodeSimpleControl(seqId, msgType), seqId);
+        return;
+      }
+      if (keyCount === 2) {
+        if (typeof msg.text === 'string') {
+          sendControlRaw(msgType, encodeTextControl(seqId, msgType, msg.text), seqId);
+          return;
+        }
+        if (msgType === 'switch_display' && (typeof msg.displayId === 'string' || typeof msg.displayId === 'number')) {
+          sendControlRaw(msgType, encodeDisplaySwitchControl(seqId, msg.displayId), seqId);
+          return;
+        }
+      }
     }
     sendControlRaw(msgType, JSON.stringify({ id: seqId, ...msg }), seqId);
   }, [sendControlRaw]);

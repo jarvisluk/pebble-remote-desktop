@@ -9,6 +9,7 @@ import {
   V2_WIRE_VERSION,
   createJpegBlob,
   createV2FrameHeader,
+  encodeDisplaySwitchControl,
   encodeKeyControl,
   encodeMouseButtonControl,
   encodeMouseMoveControl,
@@ -22,6 +23,7 @@ import {
   parseInputAckIdFast,
   parseVideoErrorFast,
   parseVideoReadyCodecFast,
+  parseVideoTextMessageFast,
   parseV2CodecConfig,
   parseV2CodecConfigView,
   parseV2Frame,
@@ -1015,5 +1017,83 @@ test('R17: parseVideoErrorFast & encodeShortcutControl parity and throughput vs 
   );
   assert.ok(afterErrMs < beforeErrMs, 'parseVideoErrorFast should beat JSON.parse');
   assert.ok(afterShortcutMs < beforeShortcutMs, 'encodeShortcutControl should beat JSON.stringify');
+});
+
+test('R18: parseVideoTextMessageFast & encodeDisplaySwitchControl parity and throughput', () => {
+  assert.deepEqual(
+    parseVideoTextMessageFast('{"type":"ready","codec":"hevc"}'),
+    { kind: 'ready', codec: 'hevc' }
+  );
+  assert.deepEqual(
+    parseVideoTextMessageFast('{"type":"ready","codec":"H264"}'),
+    { kind: 'ready', codec: 'h264' }
+  );
+  assert.deepEqual(
+    parseVideoTextMessageFast('{"type":"error","code":"target_offline","error":"Host offline"}'),
+    { kind: 'error', error: 'Host offline' }
+  );
+  assert.equal(parseVideoTextMessageFast('{"type":"pong","ts":12345}'), null);
+  assert.equal(parseVideoTextMessageFast('{"type":"error","error":"bad \\"quote\\""}'), null);
+
+  assert.equal(
+    encodeDisplaySwitchControl(19, 'display-2'),
+    JSON.stringify({ id: 19, type: 'switch_display', displayId: 'display-2' })
+  );
+  assert.equal(
+    encodeDisplaySwitchControl(20, 2),
+    JSON.stringify({ id: 20, type: 'switch_display', displayId: 2 })
+  );
+
+  const samples = [
+    '{"type":"ready","codec":"hevc"}',
+    '{"type":"error","code":"capture_stalled","error":"Capture stalled on display 1"}',
+  ];
+  const N = 200_000;
+  let sink = 0;
+  for (let i = 0; i < 10_000; i++) {
+    const s = samples[i & 1];
+    sink += (parseVideoReadyCodecFast(s) || parseVideoErrorFast(s) || '').length;
+    const m = parseVideoTextMessageFast(s);
+    if (m) sink += m.kind === 'ready' ? m.codec.length : m.error.length;
+  }
+
+  const t0 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const s = samples[i & 1];
+    const parsed = JSON.parse(s);
+    if (parsed.type === 'ready' && parsed.codec) sink += parsed.codec.length;
+    else if (parsed.type === 'error' && parsed.error) sink += parsed.error.length;
+  }
+  const beforeParseMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const m = parseVideoTextMessageFast(samples[i & 1]);
+    if (m) sink += m.kind === 'ready' ? m.codec.length : m.error.length;
+  }
+  const afterParseMs = performance.now() - t1;
+
+  const t2 = performance.now();
+  for (let i = 0; i < N; i++) {
+    const msg = { type: 'switch_display', displayId: 'display-2' };
+    sink += JSON.stringify({ id: i, ...msg }).length;
+  }
+  const beforeSwitchMs = performance.now() - t2;
+
+  const t3 = performance.now();
+  for (let i = 0; i < N; i++) {
+    sink += encodeDisplaySwitchControl(i, 'display-2').length;
+  }
+  const afterSwitchMs = performance.now() - t3;
+
+  assert.ok(sink > 0);
+  console.log(
+    `[WEB BENCH R18] parseVideoTextMessageFast (${N}): before=${beforeParseMs.toFixed(2)}ms after=${afterParseMs.toFixed(2)}ms speedup=${(beforeParseMs / Math.max(afterParseMs, 0.001)).toFixed(2)}x`
+  );
+  console.log(
+    `[WEB BENCH R18] encodeDisplaySwitchControl (${N}): before=${beforeSwitchMs.toFixed(2)}ms after=${afterSwitchMs.toFixed(2)}ms speedup=${(beforeSwitchMs / Math.max(afterSwitchMs, 0.001)).toFixed(2)}x`
+  );
+  assert.ok(afterParseMs < beforeParseMs, 'parseVideoTextMessageFast should beat JSON.parse');
+  assert.ok(afterSwitchMs < beforeSwitchMs, 'encodeDisplaySwitchControl should beat spread+JSON.stringify');
 });
 

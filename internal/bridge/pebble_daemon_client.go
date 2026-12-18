@@ -240,11 +240,29 @@ type cachedPingEntry struct {
 }
 
 type cachedVaultStatusEntry struct {
+	rawJSON    []byte
+	statusOnce sync.Once
 	status     map[string]any
+	statusErr  error
 	totalItems int
 	expiresAt  int64
 	staleUntil int64
 	refreshing atomic.Bool
+}
+
+func (e *cachedVaultStatusEntry) parsedStatus() (map[string]any, error) {
+	if e == nil || len(e.rawJSON) == 0 {
+		return nil, nil
+	}
+	e.statusOnce.Do(func() {
+		var out map[string]any
+		if err := json.Unmarshal(e.rawJSON, &out); err != nil {
+			e.statusErr = err
+			return
+		}
+		e.status = out
+	})
+	return e.status, e.statusErr
 }
 
 type cachedVaultResponse struct {
@@ -649,6 +667,42 @@ func (c *PebbleDaemonClient) refreshPing(ctx context.Context) (bool, error) {
 	})
 }
 
+// extractJSONIntFieldFast extracts a non-negative integer value for a known JSON key
+// (e.g. `"totalItems"`) directly from raw JSON bytes without reflection json.Unmarshal.
+func extractJSONIntFieldFast(body []byte, keyLiteral string) (int, bool) {
+	idx := bytes.Index(body, unsafe.Slice(unsafe.StringData(keyLiteral), len(keyLiteral)))
+	if idx < 0 {
+		return 0, false
+	}
+	p := idx + len(keyLiteral)
+	for p < len(body) && (body[p] == ' ' || body[p] == '\t' || body[p] == '\r' || body[p] == '\n') {
+		p++
+	}
+	if p >= len(body) || body[p] != ':' {
+		return 0, false
+	}
+	p++
+	for p < len(body) && (body[p] == ' ' || body[p] == '\t' || body[p] == '\r' || body[p] == '\n') {
+		p++
+	}
+	if p >= len(body) || body[p] < '0' || body[p] > '9' {
+		return 0, false
+	}
+	val := 0
+	for p < len(body) && body[p] >= '0' && body[p] <= '9' {
+		val = val*10 + int(body[p]-'0')
+		p++
+	}
+	if p < len(body) && (body[p] == '.' || body[p] == 'e' || body[p] == 'E') {
+		return 0, false
+	}
+	return val, true
+}
+
+func extractVaultTotalItemsFast(rawJSON []byte) (int, bool) {
+	return extractJSONIntFieldFast(rawJSON, `"totalItems"`)
+}
+
 func extractVaultTotalItems(statusMap map[string]any) int {
 	if statusMap == nil {
 		return 0
@@ -714,20 +768,41 @@ func (c *PebbleDaemonClient) refreshVaultStatus(ctx context.Context) (*cachedVau
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
 
-		var out map[string]any
-		if err := c.getJSON(fetchCtx, "/api/vault/status", &out); err != nil {
+		raw, err := c.getRawJSON(fetchCtx, "/api/vault/status")
+		if err != nil {
 			return nil, err
 		}
+		trimmed := trimASCIIBytesBridge(raw)
+		if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' || !json.Valid(trimmed) {
+			return nil, fmt.Errorf("bridge: decode /api/vault/status response: invalid JSON object")
+		}
+
+		totalItems, ok := extractVaultTotalItemsFast(trimmed)
 		nowTime := time.Now()
 		entry := &cachedVaultStatusEntry{
-			status:     out,
-			totalItems: extractVaultTotalItems(out),
+			rawJSON:    trimmed,
+			totalItems: totalItems,
 			expiresAt:  nowTime.Add(vaultReadCacheTTL).UnixNano(),
 			staleUntil: nowTime.Add(vaultStatusStaleTTL).UnixNano(),
+		}
+		if !ok {
+			if statusMap, parseErr := entry.parsedStatus(); parseErr == nil {
+				entry.totalItems = extractVaultTotalItems(statusMap)
+			}
 		}
 		c.vaultStatusCache.Store(entry)
 		return entry, nil
 	})
+}
+
+// FetchVaultStatusRawJSON returns the cached raw JSON object bytes from GET /api/vault/status
+// without unmarshaling into a map[string]any or re-marshaling via reflection.
+func (c *PebbleDaemonClient) FetchVaultStatusRawJSON(ctx context.Context) ([]byte, error) {
+	entry, err := c.fetchVaultStatusCached(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return entry.rawJSON, nil
 }
 
 // FetchVaultStatus queries GET /api/vault/status on the linked Pebble host-daemon.
@@ -738,7 +813,11 @@ func (c *PebbleDaemonClient) FetchVaultStatus(ctx context.Context) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	return cloneShallowMap(entry.status), nil
+	statusMap, parseErr := entry.parsedStatus()
+	if parseErr != nil {
+		return nil, parseErr
+	}
+	return cloneShallowMap(statusMap), nil
 }
 
 // TryCachedVaultItemCount checks the lock-free vault status cache without blocking on network I/O.
@@ -749,7 +828,7 @@ func (c *PebbleDaemonClient) TryCachedVaultItemCount() (count int, valid bool, h
 		return 0, false, true
 	}
 	if snap := c.tryCachedVaultStatus(); snap != nil {
-		return snap.totalItems, snap.status != nil, true
+		return snap.totalItems, len(snap.rawJSON) > 0, true
 	}
 	return 0, false, false
 }
@@ -761,7 +840,7 @@ func (c *PebbleDaemonClient) FetchVaultItemCount(ctx context.Context) (int, bool
 		return count, valid
 	}
 	entry, err := c.fetchVaultStatusCached(ctx)
-	if err != nil || entry == nil || entry.status == nil {
+	if err != nil || entry == nil || len(entry.rawJSON) == 0 {
 		return 0, false
 	}
 	return entry.totalItems, true
@@ -2352,6 +2431,41 @@ func parseDaemonHTTPError(statusCode int, body []byte) *PebbleDaemonHTTPError {
 		Message:    msg,
 		Code:       strings.TrimSpace(errResp.Code),
 	}
+}
+
+func (c *PebbleDaemonClient) getRawJSON(ctx context.Context, path string) ([]byte, error) {
+	reqPath := path
+	reqQuery := ""
+	if qIdx := strings.IndexByte(path, '?'); qIdx >= 0 {
+		reqPath = path[:qIdx]
+		reqQuery = path[qIdx+1:]
+	}
+	req, err := c.newDaemonRequest(ctx, http.MethodGet, reqPath, reqQuery, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	req.Header["Accept"] = jsonAcceptHeader
+	if len(c.authHeaderSlice) > 0 {
+		req.Header["Authorization"] = c.authHeaderSlice
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("bridge: pebble daemon %s returned status %d", path, resp.StatusCode)
+	}
+	buf := acquireJSONReadBuf()
+	defer releaseJSONReadBuf(buf)
+	if _, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)); readErr != nil {
+		return nil, fmt.Errorf("bridge: read %s response: %w", path, readErr)
+	}
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return out, nil
 }
 
 func (c *PebbleDaemonClient) getJSON(ctx context.Context, path string, dst any) error {

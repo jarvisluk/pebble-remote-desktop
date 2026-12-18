@@ -3,11 +3,158 @@ package server
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
 )
+
+var autofillJSONBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1024)
+		return &b
+	},
+}
+
+func appendFocusContextJSON(dst []byte, fc *autofill.FocusContext) []byte {
+	dst = append(dst, `{"app":`...)
+	dst = appendJSONString(dst, fc.App)
+	if fc.BundleID != "" {
+		dst = append(dst, `,"bundleId":`...)
+		dst = appendJSONString(dst, fc.BundleID)
+	}
+	if fc.PID != 0 {
+		dst = append(dst, `,"pid":`...)
+		dst = strconv.AppendInt(dst, int64(fc.PID), 10)
+	}
+	if fc.WindowID != 0 {
+		dst = append(dst, `,"windowId":`...)
+		dst = strconv.AppendUint(dst, uint64(fc.WindowID), 10)
+	}
+	if fc.WindowTitle != "" {
+		dst = append(dst, `,"windowTitle":`...)
+		dst = appendJSONString(dst, fc.WindowTitle)
+	}
+	if fc.URL != "" {
+		dst = append(dst, `,"url":`...)
+		dst = appendJSONString(dst, fc.URL)
+	}
+	if fc.FocusedRole != "" {
+		dst = append(dst, `,"focusedRole":`...)
+		dst = appendJSONString(dst, fc.FocusedRole)
+	}
+	if fc.FocusedSubrole != "" {
+		dst = append(dst, `,"focusedSubrole":`...)
+		dst = appendJSONString(dst, fc.FocusedSubrole)
+	}
+	if fc.FocusedLabel != "" {
+		dst = append(dst, `,"focusedLabel":`...)
+		dst = appendJSONString(dst, fc.FocusedLabel)
+	}
+	dst = append(dst, `,"isSecureField":`...)
+	dst = strconv.AppendBool(dst, fc.IsSecureField)
+	if fc.TargetNodeID != "" {
+		dst = append(dst, `,"targetNodeId":`...)
+		dst = appendJSONString(dst, fc.TargetNodeID)
+	}
+	dst = append(dst, `,"probedAt":"`...)
+	dst = fc.ProbedAt.AppendFormat(dst, time.RFC3339Nano)
+	return append(dst, `"}`...)
+}
+
+func appendCredentialDescriptorJSON(dst []byte, d *autofill.CredentialDescriptor) []byte {
+	dst = append(dst, `{"id":`...)
+	dst = appendJSONString(dst, d.ID)
+	dst = append(dst, `,"kind":`...)
+	dst = appendJSONString(dst, d.Kind)
+	if d.Subkind != "" {
+		dst = append(dst, `,"subkind":`...)
+		dst = appendJSONString(dst, d.Subkind)
+	}
+	dst = append(dst, `,"title":`...)
+	dst = appendJSONString(dst, d.Title)
+	if d.Subtitle != "" {
+		dst = append(dst, `,"subtitle":`...)
+		dst = appendJSONString(dst, d.Subtitle)
+	}
+	if d.URL != "" {
+		dst = append(dst, `,"url":`...)
+		dst = appendJSONString(dst, d.URL)
+	}
+	if len(d.Hosts) > 0 {
+		dst = append(dst, `,"hosts":`...)
+		dst = appendJSONStringSlice(dst, d.Hosts)
+	}
+	if d.Username != "" {
+		dst = append(dst, `,"username":`...)
+		dst = appendJSONString(dst, d.Username)
+	}
+	if d.TargetNodeID != "" {
+		dst = append(dst, `,"targetNodeId":`...)
+		dst = appendJSONString(dst, d.TargetNodeID)
+	}
+	dst = append(dst, `,"hasTotp":`...)
+	dst = strconv.AppendBool(dst, d.HasTOTP)
+	if len(d.Tags) > 0 {
+		dst = append(dst, `,"tags":`...)
+		dst = appendJSONStringSlice(dst, d.Tags)
+	}
+	dst = append(dst, `,"autoApprove":`...)
+	dst = strconv.AppendBool(dst, d.AutoApprove)
+	if d.UsageCount != 0 {
+		dst = append(dst, `,"usageCount":`...)
+		dst = strconv.AppendInt(dst, int64(d.UsageCount), 10)
+	}
+	if d.LastUsedAt != "" {
+		dst = append(dst, `,"lastUsedAt":`...)
+		dst = appendJSONString(dst, d.LastUsedAt)
+	}
+	return append(dst, '}')
+}
+
+func appendAutofillProbeResponseJSON(dst []byte, focus *autofill.FocusContext, isSecure bool, focusHash string) []byte {
+	dst = append(dst, `{"focus":`...)
+	dst = appendFocusContextJSON(dst, focus)
+	dst = append(dst, `,"isSecureField":`...)
+	dst = strconv.AppendBool(dst, isSecure)
+	dst = append(dst, `,"focusHash":`...)
+	dst = appendJSONString(dst, focusHash)
+	return append(dst, "}\n"...)
+}
+
+func appendAutofillMatchResponseJSON(dst []byte, focus *autofill.FocusContext, isSecure bool, match *autofill.MatchResult) []byte {
+	dst = append(dst, `{"focus":`...)
+	dst = appendFocusContextJSON(dst, focus)
+	dst = append(dst, `,"isSecureField":`...)
+	dst = strconv.AppendBool(dst, isSecure)
+	dst = append(dst, `,"match":{"candidates":[`...)
+	for i := range match.Candidates {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		c := &match.Candidates[i]
+		dst = append(dst, `{"item":`...)
+		dst = appendCredentialDescriptorJSON(dst, &c.Item)
+		dst = append(dst, `,"score":`...)
+		dst = strconv.AppendInt(dst, int64(c.Score), 10)
+		dst = append(dst, `,"reason":`...)
+		dst = appendJSONString(dst, c.Reason)
+		dst = append(dst, `,"recommendedMode":`...)
+		dst = appendJSONString(dst, string(c.RecommendedMode))
+		dst = append(dst, '}')
+	}
+	dst = append(dst, `],"ambiguous":`...)
+	dst = strconv.AppendBool(dst, match.Ambiguous)
+	dst = append(dst, `,"isOsAuthContext":`...)
+	dst = strconv.AppendBool(dst, match.IsOSAuthContext)
+	if match.NormalizedHost != "" {
+		dst = append(dst, `,"normalizedHost":`...)
+		dst = appendJSONString(dst, match.NormalizedHost)
+	}
+	return append(dst, "}}\n"...)
+}
 
 func (s *Server) proxyAutofillIfNeeded(w http.ResponseWriter, r *http.Request) bool {
 	target := trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "target"))
@@ -72,11 +219,13 @@ func (s *Server) handleAutofillProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	isSecure := autofill.IsSecureField(focus)
 	focus.IsSecureField = isSecure
-	writeJSON(w, http.StatusOK, autofillProbeResponse{
-		Focus:         focus,
-		IsSecureField: isSecure,
-		FocusHash:     focus.FocusHash(),
-	})
+	bufPtr := autofillJSONBufPool.Get().(*[]byte)
+	raw := appendAutofillProbeResponseJSON((*bufPtr)[:0], &focus, isSecure, focus.FocusHash())
+	writePreEncodedJSON(w, http.StatusOK, raw)
+	if cap(raw) <= 64<<10 {
+		*bufPtr = raw[:0]
+		autofillJSONBufPool.Put(bufPtr)
+	}
 }
 
 type autofillMatchRequest struct {
@@ -137,11 +286,13 @@ func (s *Server) handleAutofillMatch(w http.ResponseWriter, r *http.Request) {
 	isSecure := autofill.IsSecureField(focus)
 	focus.IsSecureField = isSecure
 
-	writeJSON(w, http.StatusOK, autofillMatchResponse{
-		Focus:         focus,
-		IsSecureField: isSecure,
-		Match:         match,
-	})
+	bufPtr := autofillJSONBufPool.Get().(*[]byte)
+	raw := appendAutofillMatchResponseJSON((*bufPtr)[:0], &focus, isSecure, &match)
+	writePreEncodedJSON(w, http.StatusOK, raw)
+	if cap(raw) <= 64<<10 {
+		*bufPtr = raw[:0]
+		autofillJSONBufPool.Put(bufPtr)
+	}
 }
 
 type autofillChallengeRequest struct {
