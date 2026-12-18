@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# GENERATED FROM pebble-kit/tooling/release/update-manifest.py
+# DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-tooling.sh to update.
 from __future__ import annotations
 
 import argparse

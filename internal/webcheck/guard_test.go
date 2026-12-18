@@ -151,7 +151,7 @@ func TestWebNoHardcodedHexOrFontPxOutsideTokens(t *testing.T) {
 		if walkErr != nil || d.IsDir() {
 			return walkErr
 		}
-		if strings.ToLower(filepath.Ext(d.Name())) != ".css" || d.Name() == "tokens.css" || d.Name() == "pebble-motion.css" {
+		if strings.ToLower(filepath.Ext(d.Name())) != ".css" || d.Name() == "tokens.css" || d.Name() == "tokensCore.css" || d.Name() == "pebble-motion.css" {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
@@ -240,7 +240,14 @@ func TestWebTokensWCAGContrast(t *testing.T) {
 		}
 		t.Fatalf("read tokens.css: %v", err)
 	}
-	light, dark := parseTokensCSS(string(raw))
+	var combined strings.Builder
+	corePath := filepath.Join(root, "web", "src", "styles", "tokensCore.css")
+	if coreRaw, err := os.ReadFile(corePath); err == nil {
+		combined.Write(coreRaw)
+		combined.WriteByte('\n')
+	}
+	combined.Write(raw)
+	light, dark := parseTokensCSS(combined.String())
 
 	pairs := []struct {
 		fg, bg string
