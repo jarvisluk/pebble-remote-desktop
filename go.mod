@@ -4,7 +4,7 @@ go 1.27.1
 
 require (
 	github.com/coder/websocket v1.8.15
-	github.com/jarvisluk/pebble-kit v0.0.0-20261218114035-8c9e4618087e
+	github.com/jarvisluk/pebble-kit v0.0.0-20261218120456-beb198972c12
 	github.com/wailsapp/wails/v3 v3.1.0
 )
 
@@ -14,6 +14,7 @@ require (
 	github.com/fxamacker/cbor/v2 v2.9.3 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
+	github.com/hashicorp/yamux v0.1.2 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/pkg/sftp v1.13.11 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect

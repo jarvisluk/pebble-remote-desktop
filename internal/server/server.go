@@ -27,6 +27,7 @@ import (
 	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 	"github.com/jarvisluk/pebble-kit/diaglog"
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh/pathmgr"
 	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
@@ -391,6 +392,10 @@ type Server struct {
 	meshLocalPeerID        atomic.Pointer[string]
 	meshUpgradeStatusCache atomic.Pointer[cachedMeshUpgradeStatusPayload]
 	peerCardsVersion       atomic.Uint64
+	pathManagerOnce        sync.Once
+	pathManager            *pathmgr.PathManager
+	driverRegistryOnce     sync.Once
+	driverRegistry         *mesh.DriverRegistry
 	settings               *settingsStore
 	events                 *eventBroker
 	diagLogs               *diaglog.Store
@@ -718,6 +723,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/mesh/peers/{id}", s.handleMeshPeerDelete)
 	s.mux.HandleFunc("GET /api/mesh/upgrade-status", s.handleMeshUpgradeStatus)
 	s.mux.HandleFunc("POST /api/mesh/peer-card", s.handleMeshPeerCard)
+	s.mux.HandleFunc("GET /api/mesh/transport-status", s.handleMeshTransportStatus)
 
 	// Embedded Web UI
 	if s.uiFS != nil {

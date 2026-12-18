@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jarvisluk/pebble-kit/desktop/mediaqueue"
 	"github.com/jarvisluk/pebble-kit/desktop/v2splice"
 	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 )
@@ -24,10 +26,11 @@ const (
 	wsProxyMaxPooledBytes = 4 << 20  // Do not retain oversized buffers in sync.Pool
 	wsProxyInitBufBytes   = 64 << 10 // 64 KiB initial pooled frame buffer
 
-	wsProxyVideoDeltaCap    = v2splice.DefaultDeltaCap // 4 (~67ms at 60fps); prevents multi-second P-frame bufferbloat
-	wsProxyVideoPriorityCap = 256                      // Text control/handshake/pong messages on video WS
-	wsProxyControlQueueCap  = 512                      // HID + control messages on control WS
-	wsProxyAudioQueueCap    = 8                        // ~160ms of 20ms PCM packets; drop-oldest under backpressure
+	wsProxyVideoDeltaCap    = mediaqueue.DefaultMaxQueuedDeltas // 2; single source of truth from pebble-kit/desktop/mediaqueue
+	wsProxyVideoMaxFrameAge = mediaqueue.DefaultMaxFrameAge     // 80ms; prevents stale P-frame bufferbloat
+	wsProxyVideoPriorityCap = 256                               // Text control/handshake/pong messages on video WS
+	wsProxyControlQueueCap  = 512                               // HID + control messages on control WS
+	wsProxyAudioQueueCap    = 8                                 // ~160ms of 20ms PCM packets; drop-oldest under backpressure
 
 	wsProxyVideoWriteTimeout   = 5 * time.Second
 	wsProxyControlWriteTimeout = 3 * time.Second
@@ -36,7 +39,7 @@ const (
 
 	wsProxyKeepaliveInterval   = 20 * time.Second
 	wsProxyPingTimeout         = 10 * time.Second
-	wsProxyPLIMinInterval      = v2splice.DefaultPLIMinInterval
+	wsProxyPLIMinInterval      = mediaqueue.DefaultPLICooldown // 250ms
 	wsProxyCongestionCooldown  = v2splice.DefaultCongestionCooldown
 	wsProxySmallInitBufBytes   = 2 * 1024
 	wsProxySmallMaxPooledBytes = 16 * 1024
@@ -274,14 +277,23 @@ func (r *wsFrameRing) drain(fn func(wsQueuedFrame)) {
 }
 
 type wsProxyQueue struct {
-	mu       sync.Mutex
-	kind     wsProxyStreamKind
-	priority wsFrameRing
-	videoQ   *v2splice.VideoQueue
-	deltas   wsFrameRing
-	eof      bool
-	closed   bool
-	notifyCh chan struct{}
+	mu               sync.Mutex
+	kind             wsProxyStreamKind
+	priority         wsFrameRing
+	pendingConfig    wsQueuedFrame
+	hasPendingConfig bool
+	videoQ           *mediaqueue.MediaVideoSendQueue
+	queuedDeltaBytes uint64
+	onPLI            func(reason string)
+	onPLIBytes       func([]byte)
+	onCongestion     func(v2splice.CongestionInfo)
+	lastCongestionAt time.Time
+	nowFn            func() time.Time
+	pendingPLIReason string
+	deltas           wsFrameRing // used only for audio stream drop-oldest ring
+	eof              bool
+	closed           bool
+	notifyCh         chan struct{}
 
 	framesForwarded  atomic.Uint64
 	priorityFrames   atomic.Uint64
@@ -291,35 +303,59 @@ type wsProxyQueue struct {
 }
 
 func newWSProxyQueue(kind wsProxyStreamKind) *wsProxyQueue {
-	return newWSProxyQueueWithCallbacks(kind, nil, nil)
+	return newWSProxyQueueInternal(kind, nil, nil, nil, nil)
 }
 
 func newWSProxyQueueWithCallbacks(kind wsProxyStreamKind, onPLI func([]byte), onCongestion func(v2splice.CongestionInfo)) *wsProxyQueue {
+	return newWSProxyQueueInternal(kind, nil, onPLI, onCongestion, nil)
+}
+
+func newWSProxyQueueWithHooks(kind wsProxyStreamKind, onPLI func(reason string), nowFn func() time.Time) *wsProxyQueue {
+	return newWSProxyQueueInternal(kind, onPLI, nil, nil, nowFn)
+}
+
+func newWSProxyQueueInternal(
+	kind wsProxyStreamKind,
+	onPLI func(reason string),
+	onPLIBytes func([]byte),
+	onCongestion func(v2splice.CongestionInfo),
+	nowFn func() time.Time,
+) *wsProxyQueue {
 	prioCap := wsProxyVideoPriorityCap
 	deltaCap := 1
-	var videoQ *v2splice.VideoQueue
 	switch kind {
 	case wsProxyKindControl:
 		prioCap = wsProxyControlQueueCap
 	case wsProxyKindAudio:
 		prioCap = wsProxyVideoPriorityCap
 		deltaCap = wsProxyAudioQueueCap
-	default:
-		videoQ = v2splice.NewVideoQueue(v2splice.Options{
-			DeltaCap:           wsProxyVideoDeltaCap,
-			PLIMinInterval:     wsProxyPLIMinInterval,
-			CongestionCooldown: wsProxyCongestionCooldown,
-			OnPLI:              onPLI,
-			OnCongestion:       onCongestion,
+	}
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	q := &wsProxyQueue{
+		kind:         kind,
+		priority:     newWSFrameRing(prioCap),
+		onPLI:        onPLI,
+		onPLIBytes:   onPLIBytes,
+		onCongestion: onCongestion,
+		nowFn:        nowFn,
+		notifyCh:     make(chan struct{}, 1),
+	}
+	if kind == wsProxyKindVideo {
+		q.videoQ = mediaqueue.NewMediaVideoSendQueue(mediaqueue.VideoQueueConfig{
+			MaxQueuedDeltas: wsProxyVideoDeltaCap,
+			MaxFrameAge:     wsProxyVideoMaxFrameAge,
+			PLICooldown:     wsProxyPLIMinInterval,
+			Now:             nowFn,
+			OnRequestPLI: func(reason string) {
+				q.pendingPLIReason = reason
+			},
 		})
+	} else {
+		q.deltas = newWSFrameRing(deltaCap)
 	}
-	return &wsProxyQueue{
-		kind:     kind,
-		priority: newWSFrameRing(prioCap),
-		videoQ:   videoQ,
-		deltas:   newWSFrameRing(deltaCap),
-		notifyCh: make(chan struct{}, 1),
-	}
+	return q
 }
 
 func (q *wsProxyQueue) signalLocked() {
@@ -334,10 +370,18 @@ func (q *wsProxyQueue) Notify() <-chan struct{} {
 }
 
 // Enqueue classifies and enqueues a pooled frame without blocking the reader.
-// For video streams, V2 frames are delegated to pebble-kit/desktop/v2splice.VideoQueue
-// which enforces CodecConfig > IDR > bounded deltas, 150ms PLI throttling with
-// canonical v2wire.PLIRequestJSON ({"type":"keyframe"}), and 250ms congestion callbacks.
+// For video streams, returns needPLI=true when delta overflow or age shedding
+// triggers a PLI request via pebble-kit/desktop/mediaqueue (emitting canonical
+// v2wire.PLIRequestJSON = {"type":"keyframe"} and optional congestion callbacks).
 func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer) (needPLI bool) {
+	var (
+		pliReason      string
+		onPLI          func(string)
+		onPLIBytes     func([]byte)
+		onCongestion   func(v2splice.CongestionInfo)
+		fireCongestion bool
+		congInfo       v2splice.CongestionInfo
+	)
 	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
@@ -377,32 +421,96 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 
 	v2Type := data[1]
 	flags := data[3]
-	if v2Type != v2wire.MsgCodecConfig && v2Type != v2wire.MsgVideoFrame && v2Type != v2wire.MsgStillJPEG {
-		q.enqueuePriorityLocked(msgType, buf)
-		q.mu.Unlock()
-		return false
-	}
-
-	frameBytes := make([]byte, len(data))
-	copy(frameBytes, data)
-	frameLen := uint64(len(frameBytes))
-	videoQ := q.videoQ
-	q.mu.Unlock()
-
-	releaseWSFrameBuf(buf)
-
-	res := videoQ.Push(frameBytes)
-	if res.DroppedDeltas > 0 {
-		q.orphanBytesSaved.Add(uint64(res.DroppedDeltas) * frameLen)
-	}
-	if res.Enqueued {
-		if v2Type == v2wire.MsgCodecConfig || v2Type == v2wire.MsgStillJPEG ||
-			(v2Type == v2wire.MsgVideoFrame && (flags&v2wire.FlagKey) != 0) {
-			q.keyframes.Add(1)
+	switch {
+	case v2Type == v2wire.MsgCodecConfig:
+		if q.hasPendingConfig {
+			releaseWSFrameBuf(q.pendingConfig.buf)
 		}
+		q.pendingConfig = wsQueuedFrame{msgType: msgType, buf: buf}
+		q.hasPendingConfig = true
+		q.keyframes.Add(1)
 		q.signalLocked()
+
+	case (v2Type == v2wire.MsgVideoFrame && (flags&v2wire.FlagKey) != 0) || v2Type == v2wire.MsgStillJPEG:
+		payload := make([]byte, len(data))
+		copy(payload, data)
+		releaseWSFrameBuf(buf)
+		if q.queuedDeltaBytes > 0 {
+			q.orphanBytesSaved.Add(q.queuedDeltaBytes)
+			q.queuedDeltaBytes = 0
+		}
+		q.videoQ.Enqueue(mediaqueue.VideoFrame{
+			Data:       payload,
+			IsKeyFrame: true,
+		})
+		q.keyframes.Add(1)
+		q.signalLocked()
+
+	case v2Type == v2wire.MsgVideoFrame:
+		// Inter-predicted delta P-frame: delegate bounded queueing, age shedding,
+		// awaitingIDR state, and PLI cooldown to pebble-kit/desktop/mediaqueue.
+		var beforeShed uint64
+		if q.onCongestion != nil {
+			beforeShed = q.videoQ.Stats().ShedFrames
+		}
+		seq := binary.BigEndian.Uint32(data[16:20])
+		payload := make([]byte, len(data))
+		copy(payload, data)
+		releaseWSFrameBuf(buf)
+		if q.videoQ.Enqueue(mediaqueue.VideoFrame{
+			Data:       payload,
+			IsKeyFrame: false,
+			Seq:        uint64(seq),
+		}) {
+			q.queuedDeltaBytes += uint64(len(payload))
+			q.signalLocked()
+		} else {
+			saved := uint64(len(payload))
+			if q.queuedDeltaBytes > 0 {
+				saved += q.queuedDeltaBytes
+				q.queuedDeltaBytes = 0
+			}
+			q.orphanBytesSaved.Add(saved)
+			if q.onCongestion != nil {
+				afterStats := q.videoQ.Stats()
+				if afterStats.ShedFrames > beforeShed {
+					now := q.nowFn()
+					if q.lastCongestionAt.IsZero() || now.Sub(q.lastCongestionAt) >= wsProxyCongestionCooldown {
+						q.lastCongestionAt = now
+						onCongestion = q.onCongestion
+						fireCongestion = true
+						congInfo = v2splice.CongestionInfo{
+							DroppedDeltas: afterStats.ShedFrames - beforeShed,
+							TotalDropped:  afterStats.ShedFrames + afterStats.DroppedWhileAwaitingIDR,
+							Seq:           seq,
+							At:            now,
+						}
+					}
+				}
+			}
+		}
+		pliReason = q.pendingPLIReason
+		q.pendingPLIReason = ""
+		onPLI = q.onPLI
+		onPLIBytes = q.onPLIBytes
+
+	default:
+		q.enqueuePriorityLocked(msgType, buf)
 	}
-	return res.ShouldSendPLI
+
+	q.mu.Unlock()
+	if pliReason != "" {
+		if onPLI != nil {
+			onPLI(pliReason)
+		}
+		if onPLIBytes != nil {
+			onPLIBytes(pliRequestPayload)
+		}
+	}
+	if fireCongestion && onCongestion != nil {
+		onCongestion(congInfo)
+	}
+	return pliReason != ""
 }
 
 func (q *wsProxyQueue) enqueuePriorityLocked(msgType websocket.MessageType, buf *bytes.Buffer) {
@@ -419,12 +527,30 @@ func (q *wsProxyQueue) popOneLocked() (wsQueuedFrame, bool) {
 	if item, ok := q.priority.pop(); ok {
 		return item, true
 	}
+	if q.hasPendingConfig {
+		item := q.pendingConfig
+		q.pendingConfig = wsQueuedFrame{}
+		q.hasPendingConfig = false
+		return item, true
+	}
 	if q.videoQ != nil {
-		if raw, ok := q.videoQ.Pop(); ok {
+		if vf, ok := q.videoQ.TryDequeue(); ok {
+			if !vf.IsKeyFrame {
+				if uint64(len(vf.Data)) <= q.queuedDeltaBytes {
+					q.queuedDeltaBytes -= uint64(len(vf.Data))
+				} else {
+					q.queuedDeltaBytes = 0
+				}
+			}
 			buf := acquireWSFrameBuf()
-			_, _ = buf.Write(raw)
+			_, _ = buf.Write(vf.Data)
 			return wsQueuedFrame{msgType: websocket.MessageBinary, buf: buf}, true
 		}
+		if q.queuedDeltaBytes > 0 {
+			q.orphanBytesSaved.Add(q.queuedDeltaBytes)
+			q.queuedDeltaBytes = 0
+		}
+		return wsQueuedFrame{}, false
 	}
 	if item, ok := q.deltas.pop(); ok {
 		return item, true
@@ -435,7 +561,19 @@ func (q *wsProxyQueue) popOneLocked() (wsQueuedFrame, bool) {
 func (q *wsProxyQueue) PopNext() (wsQueuedFrame, bool) {
 	q.mu.Lock()
 	item, ok := q.popOneLocked()
+	pliReason := q.pendingPLIReason
+	q.pendingPLIReason = ""
+	onPLI := q.onPLI
+	onPLIBytes := q.onPLIBytes
 	q.mu.Unlock()
+	if pliReason != "" {
+		if onPLI != nil {
+			onPLI(pliReason)
+		}
+		if onPLIBytes != nil {
+			onPLIBytes(pliRequestPayload)
+		}
+	}
 	if ok {
 		q.framesForwarded.Add(1)
 	}
@@ -456,7 +594,19 @@ func (q *wsProxyQueue) PopBatch(dst []wsQueuedFrame) (int, bool) {
 		n++
 	}
 	eof := n == 0 && (q.eof || q.closed)
+	pliReason := q.pendingPLIReason
+	q.pendingPLIReason = ""
+	onPLI := q.onPLI
+	onPLIBytes := q.onPLIBytes
 	q.mu.Unlock()
+	if pliReason != "" {
+		if onPLI != nil {
+			onPLI(pliReason)
+		}
+		if onPLIBytes != nil {
+			onPLIBytes(pliRequestPayload)
+		}
+	}
 	if n > 0 {
 		q.framesForwarded.Add(uint64(n))
 	}
@@ -483,32 +633,37 @@ func (q *wsProxyQueue) Close() {
 	q.priority.drain(func(f wsQueuedFrame) {
 		releaseWSFrameBuf(f.buf)
 	})
+	if q.hasPendingConfig {
+		releaseWSFrameBuf(q.pendingConfig.buf)
+		q.pendingConfig = wsQueuedFrame{}
+		q.hasPendingConfig = false
+	}
 	if q.videoQ != nil {
 		q.videoQ.Close()
+		q.queuedDeltaBytes = 0
+	} else {
+		q.deltas.drain(func(f wsQueuedFrame) {
+			releaseWSFrameBuf(f.buf)
+		})
 	}
-	q.deltas.drain(func(f wsQueuedFrame) {
-		releaseWSFrameBuf(f.buf)
-	})
 	q.signalLocked()
 	q.mu.Unlock()
 }
 
 func (q *wsProxyQueue) Stats() WSProxyStats {
-	deltasDropped := q.deltasDropped.Load()
-	var plisSent uint64
-	if q.videoQ != nil {
-		vs := q.videoQ.Stats()
-		deltasDropped += vs.DroppedDeltas
-		plisSent = vs.PLIsSent
-	}
-	return WSProxyStats{
+	stats := WSProxyStats{
 		FramesForwarded:  q.framesForwarded.Load(),
 		PriorityFrames:   q.priorityFrames.Load(),
 		Keyframes:        q.keyframes.Load(),
-		DeltasDropped:    deltasDropped,
+		DeltasDropped:    q.deltasDropped.Load(),
 		OrphanBytesSaved: q.orphanBytesSaved.Load(),
-		PLIsSent:         plisSent,
 	}
+	if q.videoQ != nil {
+		vqStats := q.videoQ.Stats()
+		stats.DeltasDropped = vqStats.ShedFrames + vqStats.DroppedWhileAwaitingIDR
+		stats.PLIsSent = vqStats.PLITriggered
+	}
+	return stats
 }
 
 func (c *PebbleDaemonClient) buildUpstreamWSURL(upstreamPath, rawQuery string) (string, error) {
@@ -798,21 +953,17 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	// Upstream queue: client -> upstream (HID/control/PLI/ping; always strict priority).
 	upQ := newWSProxyQueue(wsProxyKindControl)
 
-	sendPLI := func(payload []byte) {
-		if len(payload) == 0 {
-			payload = pliRequestPayload
-		}
+	sendPLI := func(_ string) {
 		buf := acquireWSSmallFrameBuf()
-		_, _ = buf.Write(payload)
+		_, _ = buf.Write(pliRequestPayload)
 		upQ.Enqueue(websocket.MessageText, buf)
 	}
 
 	// Downstream queue: upstream (host-daemon) -> client (PebbleRemoteDesktop.app).
-	// Uses pebble-kit/desktop/v2splice.VideoQueue (HID/text > CodecConfig > IDR > bounded deltas)
-	// with unified 150ms PLI throttling ({"type":"keyframe"}) and 250ms congestion callbacks.
-	downQ := newWSProxyQueueWithCallbacks(kind, sendPLI, func(v2splice.CongestionInfo) {
-		// Immediate event-driven congestion hook (250ms cooldown); PLI is emitted via sendPLI.
-	})
+	// Uses V2 frame-aware scheduling backed by pebble-kit/desktop/mediaqueue
+	// (HID/text > CodecConfig > IDR > bounded deltas with 80ms max age & 250ms PLI cooldown)
+	// and emits canonical v2wire.PLIRequestJSON ({"type":"keyframe"}).
+	downQ := newWSProxyQueueWithHooks(kind, sendPLI, nil)
 
 	var (
 		closeOnce sync.Once
