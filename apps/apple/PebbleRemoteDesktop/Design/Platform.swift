@@ -213,6 +213,15 @@ func platformResolveLocalPebbleDirectEndpoint() -> (url: URL, token: String)? {
 }
 
 @MainActor
+func platformIsLocalDaemonStarting() -> Bool {
+    #if os(macOS)
+    return MacDaemonManager.shared.isStarting
+    #else
+    return false
+    #endif
+}
+
+@MainActor
 func platformReloadLocalHostDaemon() async -> (reloaded: Bool, token: String?) {
     #if os(macOS)
     let daemon = MacDaemonManager.shared

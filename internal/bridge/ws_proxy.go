@@ -837,10 +837,10 @@ var proxyForwardWSHeaderKeys = [4]string{
 	"User-Agent",
 }
 
-func (c *PebbleDaemonClient) buildProxyWSHeaders(r *http.Request) http.Header {
+func (c *PebbleDaemonClient) buildProxyWSHeadersWithAuth(r *http.Request, auth *daemonAuthState) http.Header {
 	upHeaders := make(http.Header, 8)
-	if len(c.authHeaderSlice) > 0 {
-		upHeaders["Authorization"] = c.authHeaderSlice
+	if auth != nil && len(auth.authHeaderSlice) > 0 {
+		upHeaders["Authorization"] = auth.authHeaderSlice
 	}
 	upHeaders[DesktopProxyHopHeader] = c.hopHeaderSlice
 	upHeaders["Origin"] = c.originHeaderSlice
@@ -848,6 +848,10 @@ func (c *PebbleDaemonClient) buildProxyWSHeaders(r *http.Request) http.Header {
 		copyTrimmedHeader(upHeaders, r.Header, hdr)
 	}
 	return upHeaders
+}
+
+func (c *PebbleDaemonClient) buildProxyWSHeaders(r *http.Request) http.Header {
+	return c.buildProxyWSHeadersWithAuth(r, c.currentAuthState())
 }
 
 func parseWSSubprotocolsFast(h http.Header) []string {
@@ -889,27 +893,53 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		return err
 	}
 
-	upHeaders := c.buildProxyWSHeaders(r)
+	auth := c.currentAuthState()
+	upHeaders := c.buildProxyWSHeadersWithAuth(r, auth)
 	subprotocols := parseWSSubprotocolsFast(r.Header)
 
-	dialCtx, dialCancel := context.WithTimeout(r.Context(), wsProxyDialTimeout)
-	upstreamConn, upResp, dialErr := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
-		HTTPClient:      c.wsHTTPClient,
-		HTTPHeader:      upHeaders,
-		Subprotocols:    subprotocols,
-		CompressionMode: websocket.CompressionDisabled,
-	})
-	dialCancel()
+	dialOnce := func(hdrs http.Header) (*websocket.Conn, *http.Response, error) {
+		dialCtx, dialCancel := context.WithTimeout(r.Context(), wsProxyDialTimeout)
+		defer dialCancel()
+		return websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+			HTTPClient:      c.wsHTTPClient,
+			HTTPHeader:      hdrs,
+			Subprotocols:    subprotocols,
+			CompressionMode: websocket.CompressionDisabled,
+		})
+	}
+
+	upstreamConn, upResp, dialErr := dialOnce(upHeaders)
+	if dialErr != nil && upResp != nil && upResp.StatusCode == http.StatusUnauthorized {
+		if upResp.Body != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(upResp.Body, 4096))
+			_ = upResp.Body.Close()
+		}
+		if nextAuth, changed := c.refreshTokenAfter401(auth.token); changed {
+			upstreamConn, upResp, dialErr = dialOnce(c.buildProxyWSHeadersWithAuth(r, nextAuth))
+		}
+	}
 	if dialErr != nil {
-		if upResp != nil && upResp.Body != nil {
-			defer upResp.Body.Close()
-			if upResp.StatusCode >= 400 && upResp.StatusCode < 600 {
-				if ct := upResp.Header.Get("Content-Type"); ct != "" {
-					w.Header().Set("Content-Type", ct)
+		if upResp != nil {
+			if upResp.StatusCode == http.StatusUnauthorized {
+				if upResp.Body != nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(upResp.Body, 4096))
+					_ = upResp.Body.Close()
 				}
-				w.WriteHeader(upResp.StatusCode)
-				_, _ = io.Copy(w, io.LimitReader(upResp.Body, 64<<10))
-				return fmt.Errorf("%w: upstream status %d", ErrPebbleDaemonUnreachable, upResp.StatusCode)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write(upstreamAuthFailedJSON)
+				return ErrPebbleDaemonUnauthorized
+			}
+			if upResp.Body != nil {
+				defer upResp.Body.Close()
+				if upResp.StatusCode >= 400 && upResp.StatusCode < 600 {
+					if ct := upResp.Header.Get("Content-Type"); ct != "" {
+						w.Header().Set("Content-Type", ct)
+					}
+					w.WriteHeader(upResp.StatusCode)
+					_, _ = io.Copy(w, io.LimitReader(upResp.Body, 64<<10))
+					return fmt.Errorf("%w: upstream status %d", ErrPebbleDaemonUnreachable, upResp.StatusCode)
+				}
 			}
 		}
 		if errors.Is(dialErr, context.Canceled) {

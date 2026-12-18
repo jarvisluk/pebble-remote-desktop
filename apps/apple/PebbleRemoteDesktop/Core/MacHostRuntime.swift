@@ -21,6 +21,7 @@ final class MacDaemonManager: ObservableObject {
     private static let linkPebbleKey = "pebble.remoteDesktop.mac.linkPebble"
 
     @Published private(set) var isRunning: Bool = false
+    @Published private(set) var isStarting: Bool = false
     @Published private(set) var isManagedProcess: Bool = false
     @Published private(set) var isLinkedToPebble: Bool = UserDefaults.standard.bool(forKey: linkPebbleKey)
     @Published private(set) var binaryPath: String? = nil
@@ -30,7 +31,6 @@ final class MacDaemonManager: ObservableObject {
 
     private var process: Process?
     private var stderrHandle: FileHandle?
-    private var starting: Bool = false
 
     private init() {
         binaryPath = Self.resolveBinaryPath()
@@ -81,8 +81,8 @@ final class MacDaemonManager: ObservableObject {
             statusText = "Disabled (--no-daemon)"
             return
         }
-        guard process == nil, !starting else { return }
-        starting = true
+        guard process == nil, !isStarting else { return }
+        isStarting = true
         lastError = nil
         statusText = "Checking local host…"
 
@@ -101,7 +101,7 @@ final class MacDaemonManager: ObservableObject {
                     isRunning = true
                     isManagedProcess = false
                     statusText = "Running (External)"
-                    starting = false
+                    isStarting = false
                     return
                 }
                 // External daemon is outdated, has a mismatched local-session.token, or lacks --link-pebble; replace it.
@@ -118,7 +118,7 @@ final class MacDaemonManager: ObservableObject {
                 isManagedProcess = false
                 statusText = "Binary Not Found"
                 lastError = "No local pebble-remote-desktop binary found in bundle or PATH."
-                starting = false
+                isStarting = false
                 return
             }
 
@@ -148,7 +148,7 @@ final class MacDaemonManager: ObservableObject {
                 self.stderrHandle = nil
                 self.isRunning = false
                 self.isManagedProcess = false
-                self.starting = false
+                self.isStarting = false
                 if terminated.terminationStatus != 0 {
                     self.statusText = "Exited (\(terminated.terminationStatus))"
                     self.lastError = "Local daemon exited with status \(terminated.terminationStatus)."
@@ -164,15 +164,30 @@ final class MacDaemonManager: ObservableObject {
             stderrHandle = logHandle
             isRunning = true
             isManagedProcess = true
-            statusText = "Running (Bundled)"
-            starting = false
+            statusText = "Starting (Bundled)…"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for _ in 0..<30 {
+                    guard self.process === proc else { return }
+                    if await self.probeLocalHealth(),
+                       let token = Self.readLocalSessionToken(),
+                       !token.isEmpty,
+                       await self.verifyLocalSessionToken(token) {
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard self.process === proc else { return }
+                self.statusText = "Running (Bundled)"
+                self.isStarting = false
+            }
         } catch {
             try? logHandle?.close()
             isRunning = false
             isManagedProcess = false
             statusText = "Failed to Start"
             lastError = error.localizedDescription
-            starting = false
+            isStarting = false
         }
     }
 
@@ -185,7 +200,7 @@ final class MacDaemonManager: ObservableObject {
         stderrHandle = nil
         isRunning = false
         isManagedProcess = false
-        starting = false
+        isStarting = false
         statusText = "Stopped"
     }
 

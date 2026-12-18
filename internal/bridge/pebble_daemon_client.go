@@ -60,6 +60,89 @@ const (
 // should gracefully fall back to the local store.
 var ErrPebbleDaemonUnreachable = errors.New("bridge: pebble host-daemon unreachable")
 
+// ErrPebbleDaemonUnauthorized indicates that the linked local Pebble host-daemon
+// rejected our Bearer API token (HTTP 401) even after reloading token files from disk.
+// Callers MUST NOT forward this as a :7890 HTTP 401 to clients (which would falsely
+// trigger client session expiration); instead fall back locally or return 502/503.
+var ErrPebbleDaemonUnauthorized = errors.New("bridge: pebble host-daemon upstream auth failed")
+
+const defaultTokenRefreshCooldown = 500 * time.Millisecond
+
+var upstreamAuthFailedJSON = []byte("{\"code\":\"upstream_auth_failed\",\"error\":\"upstream pebble daemon authentication failed\"}\n")
+
+type daemonAuthState struct {
+	token           string
+	authHeaderVal   string
+	authHeaderSlice []string
+}
+
+func newDaemonAuthState(token string) *daemonAuthState {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return &daemonAuthState{}
+	}
+	val := "Bearer " + tok
+	return &daemonAuthState{
+		token:           tok,
+		authHeaderVal:   val,
+		authHeaderSlice: []string{val},
+	}
+}
+
+type daemonAuthTransport struct {
+	client *PebbleDaemonClient
+	base   http.RoundTripper
+}
+
+func (t *daemonAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	auth := t.client.currentAuthState()
+	if len(auth.authHeaderSlice) > 0 {
+		req.Header["Authorization"] = auth.authHeaderSlice
+	} else {
+		delete(req.Header, "Authorization")
+	}
+
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+
+	nextAuth, changed := t.client.refreshTokenAfter401(auth.token)
+	if changed && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+
+		retryReq := req.Clone(req.Context())
+		if req.GetBody != nil {
+			body, bodyErr := req.GetBody()
+			if bodyErr != nil {
+				return nil, ErrPebbleDaemonUnauthorized
+			}
+			retryReq.Body = body
+		}
+		if len(nextAuth.authHeaderSlice) > 0 {
+			retryReq.Header["Authorization"] = nextAuth.authHeaderSlice
+		} else {
+			delete(retryReq.Header, "Authorization")
+		}
+		resp, err = t.base.RoundTrip(retryReq)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusUnauthorized {
+			return resp, nil
+		}
+	}
+
+	// Never pass upstream 127.0.0.1:3789 HTTP 401 through to :7890 clients.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	return nil, ErrPebbleDaemonUnauthorized
+}
+
 // PebbleDaemonHTTPError is returned when the Pebble host-daemon responds with a
 // non-2xx HTTP status code.
 type PebbleDaemonHTTPError struct {
@@ -322,19 +405,22 @@ var (
 // PebbleDaemonClient communicates with a linked local Pebble host-daemon over HTTP.
 // Its API token is unexported and never logged or serialized.
 type PebbleDaemonClient struct {
-	baseURL           string
-	wsBaseURL         string
-	parsedBaseURL     *url.URL
-	token             string
-	authHeaderVal     string
-	authHeaderSlice   []string
-	hopHeaderSlice    []string
-	originHeaderSlice []string
-	httpClient        *http.Client
-	wsHTTPClient      *http.Client
-	proxyBufPool      *proxyBufferPool
-	desktopProxy      *httputil.ReverseProxy
-	remoteDesktopPort string
+	baseURL              string
+	wsBaseURL            string
+	parsedBaseURL        *url.URL
+	homeDir              string
+	staticToken          bool
+	authState            atomic.Pointer[daemonAuthState]
+	tokenRefreshMu       sync.Mutex
+	lastTokenRefreshNano atomic.Int64
+	tokenRefreshCooldown time.Duration
+	hopHeaderSlice       []string
+	originHeaderSlice    []string
+	httpClient           *http.Client
+	wsHTTPClient         *http.Client
+	proxyBufPool         *proxyBufferPool
+	desktopProxy         *httputil.ReverseProxy
+	remoteDesktopPort    string
 
 	permsMu     sync.RWMutex
 	permsCache  map[string]cachedPermsEntry
@@ -375,8 +461,11 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 	}
 	base = strings.TrimRight(base, "/")
 
+	staticToken := false
 	token := strings.TrimSpace(cfg.Token)
-	if token == "" {
+	if token != "" {
+		staticToken = true
+	} else {
 		token = DiscoverPebbleAPIToken(cfg.HomeDir)
 	}
 
@@ -401,25 +490,20 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 	}
 
 	bufPool := newProxyBufferPool()
-	var authHeaderVal string
-	var authHeaderSlice []string
-	if token != "" {
-		authHeaderVal = "Bearer " + token
-		authHeaderSlice = []string{authHeaderVal}
-	}
 
 	c := &PebbleDaemonClient{
-		baseURL:           base,
-		token:             token,
-		authHeaderVal:     authHeaderVal,
-		authHeaderSlice:   authHeaderSlice,
-		hopHeaderSlice:    []string{"1"},
-		originHeaderSlice: []string{base},
-		httpClient:        httpClient,
-		wsHTTPClient:      &http.Client{Transport: transport},
-		proxyBufPool:      bufPool,
-		remoteDesktopPort: port,
+		baseURL:              base,
+		homeDir:              strings.TrimSpace(cfg.HomeDir),
+		staticToken:          staticToken,
+		tokenRefreshCooldown: defaultTokenRefreshCooldown,
+		hopHeaderSlice:       []string{"1"},
+		originHeaderSlice:    []string{base},
+		httpClient:           httpClient,
+		wsHTTPClient:         &http.Client{Transport: transport},
+		proxyBufPool:         bufPool,
+		remoteDesktopPort:    port,
 	}
+	c.authState.Store(newDaemonAuthState(token))
 
 	if u, err := url.Parse(base); err == nil && u.Scheme != "" && u.Host != "" {
 		c.parsedBaseURL = u
@@ -441,8 +525,10 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 				pr.Out.URL.RawPath = ""
 				pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 
-				if len(c.authHeaderSlice) > 0 {
-					pr.Out.Header["Authorization"] = c.authHeaderSlice
+				if auth := c.currentAuthState(); len(auth.authHeaderSlice) > 0 {
+					pr.Out.Header["Authorization"] = auth.authHeaderSlice
+				} else {
+					delete(pr.Out.Header, "Authorization")
 				}
 				// Mark proxied hop to prevent bidirectional fallback loops.
 				pr.Out.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
@@ -450,7 +536,7 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 				// WebSocket origin check accepts LAN/mobile/web clients.
 				pr.Out.Header["Origin"] = c.originHeaderSlice
 			},
-			Transport:     transport,
+			Transport:     &daemonAuthTransport{client: c, base: transport},
 			BufferPool:    bufPool,
 			FlushInterval: -1,
 			ModifyResponse: func(resp *http.Response) error {
@@ -473,12 +559,112 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 				if errors.Is(err, context.Canceled) {
 					return
 				}
+				if errors.Is(err, ErrPebbleDaemonUnauthorized) {
+					rw.Header().Set("Content-Type", "application/json; charset=utf-8")
+					rw.WriteHeader(http.StatusBadGateway)
+					_, _ = rw.Write(upstreamAuthFailedJSON)
+					return
+				}
 				http.Error(rw, fmt.Sprintf("pebble daemon proxy error: %v", err), http.StatusBadGateway)
 			},
 		}
 	}
 
 	return c
+}
+
+var emptyDaemonAuthState = &daemonAuthState{}
+
+func (c *PebbleDaemonClient) currentAuthState() *daemonAuthState {
+	if c == nil {
+		return emptyDaemonAuthState
+	}
+	if st := c.authState.Load(); st != nil {
+		return st
+	}
+	return emptyDaemonAuthState
+}
+
+func (c *PebbleDaemonClient) currentToken() string {
+	return c.currentAuthState().token
+}
+
+func invalidateTokenFileCache() {
+	tokenFileCacheMu.Lock()
+	clear(tokenFileCache)
+	tokenFileCacheMu.Unlock()
+}
+
+// refreshTokenAfter401 reloads the upstream Pebble host-daemon Bearer token from
+// disk/env with single-flight locking and rate-limiting cooldown. Returns the
+// updated auth state and true if a distinct non-empty token was loaded.
+func (c *PebbleDaemonClient) refreshTokenAfter401(failedToken string) (*daemonAuthState, bool) {
+	if c == nil || c.staticToken {
+		return c.currentAuthState(), false
+	}
+	if cur := c.currentAuthState(); cur.token != "" && cur.token != failedToken {
+		return cur, true
+	}
+
+	c.tokenRefreshMu.Lock()
+	defer c.tokenRefreshMu.Unlock()
+
+	cur := c.currentAuthState()
+	if cur.token != "" && cur.token != failedToken {
+		return cur, true
+	}
+
+	cooldown := c.tokenRefreshCooldown
+	now := time.Now().UnixNano()
+	if cooldown > 0 {
+		if last := c.lastTokenRefreshNano.Load(); last != 0 && now-last < int64(cooldown) {
+			return cur, false
+		}
+	}
+	c.lastTokenRefreshNano.Store(now)
+
+	invalidateTokenFileCache()
+	fresh := strings.TrimSpace(DiscoverPebbleAPIToken(c.homeDir))
+	if fresh == "" || fresh == failedToken {
+		return cur, false
+	}
+
+	next := newDaemonAuthState(fresh)
+	c.authState.Store(next)
+	c.InvalidateAllCaches()
+	return next, true
+}
+
+func (c *PebbleDaemonClient) doHTTPWithAuthRetry(buildReq func(auth *daemonAuthState) (*http.Request, error)) (*http.Response, error) {
+	auth := c.currentAuthState()
+	req, err := buildReq(auth)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+
+	nextAuth, changed := c.refreshTokenAfter401(auth.token)
+	if !changed {
+		return resp, nil
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+
+	retryReq, err := buildReq(nextAuth)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	retryResp, err := c.httpClient.Do(retryReq)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+	}
+	return retryResp, nil
 }
 
 // BaseURL returns the configured Pebble host-daemon base URL.
@@ -491,7 +677,7 @@ func (c *PebbleDaemonClient) BaseURL() string {
 
 // HasToken reports whether a Bearer token was configured or discovered.
 func (c *PebbleDaemonClient) HasToken() bool {
-	return c != nil && c.token != ""
+	return c != nil && c.currentToken() != ""
 }
 
 // InvalidateAllCaches clears all short-TTL daemon HTTP caches immediately.
@@ -534,7 +720,10 @@ func (c *PebbleDaemonClient) StartEventSync(ctx context.Context, onEvent func(ev
 		InitialBackoff: 100 * time.Millisecond,
 		MaxBackoff:     5 * time.Second,
 		AuthToken: func(context.Context) (string, error) {
-			return c.token, nil
+			if sawDisconnect.Load() {
+				_, _ = c.refreshTokenAfter401(c.currentToken())
+			}
+			return c.currentToken(), nil
 		},
 		OnConnect: func() {
 			c.InvalidateAllCaches()
@@ -643,14 +832,16 @@ func (c *PebbleDaemonClient) refreshPing(ctx context.Context) (bool, error) {
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
 
-		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, c.baseURL+"/api/health", nil)
-		if err != nil {
-			return false, nil
-		}
-		if len(c.authHeaderSlice) > 0 {
-			req.Header["Authorization"] = c.authHeaderSlice
-		}
-		resp, err := c.httpClient.Do(req)
+		resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+			req, reqErr := http.NewRequestWithContext(fetchCtx, http.MethodGet, c.baseURL+"/api/health", nil)
+			if reqErr != nil {
+				return nil, reqErr
+			}
+			if len(auth.authHeaderSlice) > 0 {
+				req.Header["Authorization"] = auth.authHeaderSlice
+			}
+			return req, nil
+		})
 		ok := false
 		if err == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -931,29 +1122,38 @@ func (c *PebbleDaemonClient) doProxyRequest(r *http.Request, method string, addH
 		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	}
 
-	upReq, err := c.newDaemonRequest(r.Context(), method, r.URL.Path, r.URL.RawQuery, bodyBytes)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	copyTrimmedHeader(upReq.Header, r.Header, "Content-Type")
-	copyTrimmedHeader(upReq.Header, r.Header, "Accept")
-	if addHop {
-		if len(c.hopHeaderSlice) > 0 {
-			upReq.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
-		} else {
-			upReq.Header.Set(DesktopProxyHopHeader, "1")
+	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+		upReq, reqErr := c.newDaemonRequest(r.Context(), method, r.URL.Path, r.URL.RawQuery, bodyBytes)
+		if reqErr != nil {
+			return nil, reqErr
 		}
-	}
-	if len(c.authHeaderSlice) > 0 {
-		upReq.Header["Authorization"] = c.authHeaderSlice
-	}
-
-	resp, err := c.httpClient.Do(upReq)
+		copyTrimmedHeader(upReq.Header, r.Header, "Content-Type")
+		copyTrimmedHeader(upReq.Header, r.Header, "Accept")
+		if addHop {
+			if len(c.hopHeaderSlice) > 0 {
+				upReq.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
+			} else {
+				upReq.Header.Set(DesktopProxyHopHeader, "1")
+			}
+		}
+		if len(auth.authHeaderSlice) > 0 {
+			upReq.Header["Authorization"] = auth.authHeaderSlice
+		}
+		return upReq, nil
+	})
 	if err != nil {
 		if bodyBytes != nil {
 			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		}
-		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if bodyBytes != nil {
+			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		}
+		return nil, ErrPebbleDaemonUnauthorized
 	}
 	return resp, nil
 }
@@ -1659,22 +1859,27 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), defaultPebbleHTTPTimeout)
 			defer cancel()
 
-			upReq, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, c.baseURL+cacheKey, nil)
+			resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+				upReq, reqErr := http.NewRequestWithContext(fetchCtx, http.MethodGet, c.baseURL+cacheKey, nil)
+				if reqErr != nil {
+					return nil, reqErr
+				}
+				if accept != "" {
+					upReq.Header.Set("Accept", accept)
+				}
+				if len(auth.authHeaderSlice) > 0 {
+					upReq.Header["Authorization"] = auth.authHeaderSlice
+				}
+				return upReq, nil
+			})
 			if err != nil {
-				return cachedVaultResponse{}, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-			}
-			if accept != "" {
-				upReq.Header.Set("Accept", accept)
-			}
-			if len(c.authHeaderSlice) > 0 {
-				upReq.Header["Authorization"] = c.authHeaderSlice
-			}
-
-			resp, err := c.httpClient.Do(upReq)
-			if err != nil {
-				return cachedVaultResponse{}, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+				return cachedVaultResponse{}, err
 			}
 			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusUnauthorized {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				return cachedVaultResponse{}, ErrPebbleDaemonUnauthorized
+			}
 
 			bodyBuf := acquireJSONReadBuf()
 			_, readErr := bodyBuf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
@@ -1794,7 +1999,7 @@ func (c *PebbleDaemonClient) ProxyDesktopRequest(w http.ResponseWriter, r *http.
 	desktopProxyCallPool.Put(call)
 
 	if callErr != nil {
-		if errors.Is(callErr, context.Canceled) {
+		if errors.Is(callErr, context.Canceled) || errors.Is(callErr, ErrPebbleDaemonUnauthorized) {
 			return callErr
 		}
 		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, callErr)
@@ -1816,19 +2021,25 @@ func (c *PebbleDaemonClient) RevealVaultItemTOTP(ctx context.Context, id string)
 		return "", 0, ErrPebbleDaemonUnreachable
 	}
 	path := "/api/vault/items/" + url.PathEscape(id) + "/reveal"
-	req, err := c.newDaemonRequest(ctx, http.MethodPost, path, "", nil)
+	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+		req, reqErr := c.newDaemonRequest(ctx, http.MethodPost, path, "", nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		if len(auth.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = auth.authHeaderSlice
+		}
+		return req, nil
+	})
 	if err != nil {
-		return "", 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	if len(c.authHeaderSlice) > 0 {
-		req.Header["Authorization"] = c.authHeaderSlice
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return "", 0, err
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", resp.StatusCode, ErrPebbleDaemonUnauthorized
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return "", resp.StatusCode, nil
@@ -1973,18 +2184,24 @@ func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (ma
 		return nil, 0, ErrPebbleDaemonUnreachable
 	}
 	path := "/api/vault/items/" + url.PathEscape(id) + "/reveal"
-	req, err := c.newDaemonRequest(ctx, http.MethodPost, path, "", nil)
+	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+		req, reqErr := c.newDaemonRequest(ctx, http.MethodPost, path, "", nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		if len(auth.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = auth.authHeaderSlice
+		}
+		return req, nil
+	})
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	if len(c.authHeaderSlice) > 0 {
-		req.Header["Authorization"] = c.authHeaderSlice
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, resp.StatusCode, ErrPebbleDaemonUnauthorized
+	}
 
 	buf := acquireJSONReadBuf()
 	defer releaseJSONReadBuf(buf)
@@ -2154,25 +2371,32 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 		ub = strconv.AppendInt(ub, int64(quality), 10)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, string(ub), nil)
+	targetURL := string(ub)
+	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header["Accept"] = jpegAcceptHeader
+		if len(c.hopHeaderSlice) > 0 {
+			req.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
+		} else {
+			req.Header.Set(DesktopProxyHopHeader, "1")
+		}
+		if len(auth.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = auth.authHeaderSlice
+		}
+		return req, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	req.Header["Accept"] = jpegAcceptHeader
-	if len(c.hopHeaderSlice) > 0 {
-		req.Header[DesktopProxyHopHeader] = c.hopHeaderSlice
-	} else {
-		req.Header.Set(DesktopProxyHopHeader, "1")
-	}
-	if len(c.authHeaderSlice) > 0 {
-		req.Header["Authorization"] = c.authHeaderSlice
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return nil, err
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, ErrPebbleDaemonUnauthorized
+	}
 
 	buf := frameReadBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
@@ -2235,23 +2459,29 @@ func (c *PebbleDaemonClient) InvalidateDesktopPermissionsCache(target string) {
 }
 
 func (c *PebbleDaemonClient) doDaemonJSON(ctx context.Context, method, path, rawQuery string, reqBody []byte, dst any, op string) error {
-	req, err := c.newDaemonRequest(ctx, method, path, rawQuery, reqBody)
+	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+		req, reqErr := c.newDaemonRequest(ctx, method, path, rawQuery, reqBody)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		if reqBody != nil {
+			req.Header["Content-Type"] = jsonContentTypeHeader
+		}
+		req.Header["Accept"] = jsonAcceptHeader
+		if len(auth.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = auth.authHeaderSlice
+		}
+		return req, nil
+	})
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	if reqBody != nil {
-		req.Header["Content-Type"] = jsonContentTypeHeader
-	}
-	req.Header["Accept"] = jsonAcceptHeader
-	if len(c.authHeaderSlice) > 0 {
-		req.Header["Authorization"] = c.authHeaderSlice
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return err
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return ErrPebbleDaemonUnauthorized
+	}
 
 	buf := acquireJSONReadBuf()
 	defer releaseJSONReadBuf(buf)
@@ -2440,21 +2670,26 @@ func (c *PebbleDaemonClient) getRawJSON(ctx context.Context, path string) ([]byt
 		reqPath = path[:qIdx]
 		reqQuery = path[qIdx+1:]
 	}
-	req, err := c.newDaemonRequest(ctx, http.MethodGet, reqPath, reqQuery, nil)
+	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+		req, reqErr := c.newDaemonRequest(ctx, http.MethodGet, reqPath, reqQuery, nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header["Accept"] = jsonAcceptHeader
+		if len(auth.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = auth.authHeaderSlice
+		}
+		return req, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	req.Header["Accept"] = jsonAcceptHeader
-	if len(c.authHeaderSlice) > 0 {
-		req.Header["Authorization"] = c.authHeaderSlice
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return nil, err
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, ErrPebbleDaemonUnauthorized
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("bridge: pebble daemon %s returned status %d", path, resp.StatusCode)
 	}
@@ -2475,21 +2710,26 @@ func (c *PebbleDaemonClient) getJSON(ctx context.Context, path string, dst any) 
 		reqPath = path[:qIdx]
 		reqQuery = path[qIdx+1:]
 	}
-	req, err := c.newDaemonRequest(ctx, http.MethodGet, reqPath, reqQuery, nil)
+	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+		req, reqErr := c.newDaemonRequest(ctx, http.MethodGet, reqPath, reqQuery, nil)
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header["Accept"] = jsonAcceptHeader
+		if len(auth.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = auth.authHeaderSlice
+		}
+		return req, nil
+	})
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
-	}
-	req.Header["Accept"] = jsonAcceptHeader
-	if len(c.authHeaderSlice) > 0 {
-		req.Header["Authorization"] = c.authHeaderSlice
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrPebbleDaemonUnreachable, err)
+		return err
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return ErrPebbleDaemonUnauthorized
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("bridge: pebble daemon %s returned status %d", path, resp.StatusCode)
 	}

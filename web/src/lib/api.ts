@@ -72,6 +72,35 @@ export class ApiError extends Error {
   }
 }
 
+let inFlightLoopbackCookieRefresh: Promise<boolean> | null = null;
+
+function isLoopbackWindowOrigin(): boolean {
+  if (typeof window === 'undefined' || !window.location) {
+    return false;
+  }
+  const host = (window.location.hostname || '').toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+}
+
+async function refreshLoopbackSessionCookie(): Promise<boolean> {
+  if (!isLoopbackWindowOrigin()) {
+    return false;
+  }
+  if (!inFlightLoopbackCookieRefresh) {
+    inFlightLoopbackCookieRefresh = fetch('/', {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+    })
+      .then((res) => res.ok)
+      .catch(() => false)
+      .finally(() => {
+        inFlightLoopbackCookieRefresh = null;
+      });
+  }
+  return inFlightLoopbackCookieRefresh;
+}
+
 export async function apiJson<T>(
   path: string,
   options: RequestInit & { skipAuthTrigger?: boolean } = {}
@@ -82,14 +111,28 @@ export async function apiJson<T>(
     headers.set('Content-Type', 'application/json');
   }
   const token = getSessionToken();
-  if (token && !headers.has('Authorization')) {
+  const hasExplicitAuth = headers.has('Authorization');
+  if (token && !hasExplicitAuth) {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(path, {
+  let res = await fetch(path, {
     ...rest,
     headers,
   });
+
+  // On loopback, if the local daemon restarted and rotated its HttpOnly session
+  // cookie while no manual Bearer token is configured, re-fetch `/` once to
+  // mint a fresh loopback cookie before treating 401 as session expiration.
+  if (res.status === 401 && !token && !hasExplicitAuth && isLoopbackWindowOrigin()) {
+    const refreshed = await refreshLoopbackSessionCookie();
+    if (refreshed) {
+      res = await fetch(path, {
+        ...rest,
+        headers,
+      });
+    }
+  }
 
   const text = await res.text();
   let parsed: unknown = null;

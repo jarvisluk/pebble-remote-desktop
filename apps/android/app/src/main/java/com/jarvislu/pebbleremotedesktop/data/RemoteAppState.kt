@@ -461,9 +461,18 @@ class RemoteAppState(
         authErrorMessage = null
     }
 
+    private fun isHttp401ErrorMessage(message: String?): Boolean {
+        val m = message?.lowercase() ?: return false
+        return m.contains("http 401") ||
+            m.contains("status 401") ||
+            m.contains("code=401") ||
+            m.contains("(401)") ||
+            (m.contains("unauthorized") && m.contains("401"))
+    }
+
     private fun handleApiError(e: Throwable): Boolean {
         val is401 = (e is RemoteApiException && e.statusCode == 401) ||
-            (e.message?.contains("401") == true)
+            isHttp401ErrorMessage(e.message)
         if (is401) {
             authRequired = true
             authErrorMessage = "Pairing expired or device access was revoked (401). Your saved computers are kept — please scan the QR code on your computer to pair again."
@@ -965,7 +974,7 @@ class RemoteAppState(
                     if (!isInDesktopSession) return@V2StreamCallbacks
                     scope.launch(Dispatchers.Main) {
                         if (!isInDesktopSession) return@launch
-                        if (err.contains("401")) {
+                        if (isHttp401ErrorMessage(err)) {
                             authRequired = true
                             authErrorMessage = "Pairing expired or device access was revoked (401). Your saved computers are kept — please scan the QR code on your computer to pair again."
                         }

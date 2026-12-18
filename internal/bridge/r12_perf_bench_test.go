@@ -156,8 +156,8 @@ func BenchmarkR12_BuildProxyWSHeaders_Before(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		upHeaders := http.Header{}
-		if c.token != "" {
-			upHeaders.Set("Authorization", "Bearer "+c.token)
+		if tok := c.currentToken(); tok != "" {
+			upHeaders.Set("Authorization", "Bearer "+tok)
 		}
 		upHeaders.Set(DesktopProxyHopHeader, "1")
 		upHeaders.Set("Origin", c.baseURL)

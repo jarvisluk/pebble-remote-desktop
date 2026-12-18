@@ -51,6 +51,7 @@ const (
 	otherTargetActiveStreamStaleTTL = 30 * time.Second
 	maxFrameCacheItems              = 64
 	defaultSlowHTTPAPIThreshold     = 500 * time.Millisecond
+	pebblePermErrLogInterval        = 30 * time.Second
 )
 
 type flightCall[V any] struct {
@@ -459,6 +460,9 @@ type Server struct {
 	lastFrame    atomic.Pointer[lastFrameCacheEntry]
 	frameFlight  flightGroup[[]byte]
 
+	localTokenPublished    atomic.Bool
+	lastPebblePermErrLogNs atomic.Int64
+
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
 	bgMu        sync.RWMutex
@@ -596,8 +600,25 @@ func New(cfg Config) *Server {
 	v2Opts.OnTelemetry = s.logDiag
 	s.desktopV2 = v2.NewHandler(v2Opts)
 	s.registerRoutes()
-	_ = writeLocalSessionTokenFile(s.dataDir, s.localSessionToken)
 	return s
+}
+
+// PublishLocalSessionToken writes this Server's per-process loopback session
+// token to <dataDir>/local-session.token. Callers should invoke this only after
+// successfully binding the primary listening socket so a failing or secondary
+// process never overwrites an active daemon's token file.
+func (s *Server) PublishLocalSessionToken() error {
+	if s == nil {
+		return nil
+	}
+	if strings.TrimSpace(s.dataDir) == "" {
+		return nil
+	}
+	if err := writeLocalSessionTokenFile(s.dataDir, s.localSessionToken); err != nil {
+		return err
+	}
+	s.localTokenPublished.Store(true)
+	return nil
 }
 
 // StartDaemonEventSync subscribes the linked Pebble host-daemon client to
@@ -646,7 +667,9 @@ func (s *Server) Close() {
 	}
 	s.disconnectActiveStreams()
 	s.bgWG.Wait()
-	removeLocalSessionTokenFile(s.dataDir, s.localSessionToken)
+	if s.localTokenPublished.Swap(false) {
+		removeLocalSessionTokenFile(s.dataDir, s.localSessionToken)
+	}
 }
 
 // Handler returns the root http.Handler wrapped with strict same-origin CORS, session token auth, and slow API telemetry.
@@ -940,13 +963,45 @@ func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
 	// When linked to a local Pebble host-daemon on macOS, frames can be proxied through it
 	// even if this standalone CLI binary lacks macOS TCC grants.
 	if s.pebbleClient != nil && out.Required && (!out.ScreenRecording || !out.Accessibility) {
-		if daemonResp, err := s.pebbleClient.FetchDesktopPermissions(ctx, "local"); err == nil && daemonResp != nil {
+		if daemonResp, pErr := s.pebbleClient.FetchDesktopPermissions(ctx, "local"); pErr == nil && daemonResp != nil {
 			daemonPerms := permissionsSummaryFromResponse(daemonResp)
 			out.ScreenRecording = out.ScreenRecording || daemonPerms.ScreenRecording
 			out.Accessibility = out.Accessibility || daemonPerms.Accessibility
+		} else if pErr != nil {
+			s.logPebblePermissionsFetchErr("info_permissions", pErr)
 		}
 	}
 	return out
+}
+
+func (s *Server) logPebblePermissionsFetchErr(caller string, err error) {
+	if s == nil || err == nil {
+		return
+	}
+	nowNs := time.Now().UnixNano()
+	prevNs := s.lastPebblePermErrLogNs.Load()
+	if prevNs > 0 && nowNs-prevNs < int64(pebblePermErrLogInterval) {
+		return
+	}
+	if !s.lastPebblePermErrLogNs.CompareAndSwap(prevNs, nowNs) {
+		return
+	}
+	level := "debug"
+	reason := "error"
+	msg := fmt.Sprintf("pebble_local_permissions_fallback_failed caller=%s", caller)
+	switch {
+	case errors.Is(err, bridge.ErrPebbleDaemonUnauthorized):
+		level = "warn"
+		reason = "unauthorized"
+		msg = fmt.Sprintf("pebble_local_permissions_fallback_unauthorized caller=%s", caller)
+	case errors.Is(err, bridge.ErrPebbleDaemonUnreachable):
+		reason = "unreachable"
+	}
+	s.logDiag(level, "desktop", msg, map[string]string{
+		"caller": caller,
+		"reason": reason,
+		"error":  err.Error(),
+	})
 }
 
 func normalizePlatformFast(raw string) string {
