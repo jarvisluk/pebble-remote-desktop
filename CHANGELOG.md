@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.1.17] - 2026-12-18
+
+### Bug Fixes
+- **android**: use pollLast on java.util.ArrayDeque and local vals for smart-cast in HardwareVideoSurface (`6bce212`)
+
+### Performance
+- **r13**: deep hot-path optimizations across server, bridge, web, Apple, and Android (`b951b72`)
+- **rd**: R12 deep zero-alloc WS/HTTP/diagnostics fast paths and Web/Apple/Android V2 optimizations (`37e3430`)
+- **rd**: R11 zero-alloc auth/SSE/bridge fast paths and Web/Apple/Android V2 optimizations (`70d9ae8`)
+
+### Refactoring
+- **web**: adopt synced desktopV2WireCore from pebble-kit (Wave 5 dedup) (`ee283ae`)
+
+### Maintenance
+- **dedup-wave6-b2**: bump pebble-kit pin to 4feeb20965df (`b0b441b`)
+- **dedup-wave6**: bump pebble-kit pin and sync engineering/release tooling (`3a66629`)
+- bump version to 1.1.16 (22) (`cbefe49`)
+- bump version to 1.1.15 (21) (`2bae977`)
+
 ## [v1.1.14] - 2026-12-18
 
 ### Features
