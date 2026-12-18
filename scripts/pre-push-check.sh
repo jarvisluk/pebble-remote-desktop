@@ -32,23 +32,28 @@ resolve_pebble_kit_dir() {
 
 # 1. Guard against sibling pebble-kit having unpushed commits or dirty tracked edits
 #    (CI clones pebble-kit origin/main as ../pebble-kit, so local-only kit edits will break CI).
+#    Unset GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR because git hooks export them for worktrees.
+kit_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$KIT_DIR" "$@"
+}
+
 KIT_DIR="$(resolve_pebble_kit_dir || true)"
 if [[ -n "$KIT_DIR" ]]; then
-  kit_ahead="$(git -C "$KIT_DIR" rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+  kit_ahead="$(kit_git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
   if [[ "$kit_ahead" -gt 0 ]]; then
     echo "[pre-push] ERROR: $KIT_DIR is $kit_ahead commit(s) ahead of origin/main. Push pebble-kit first so CI sees the same code!" >&2
     exit 1
   fi
-  if ! git -C "$KIT_DIR" diff --quiet 2>/dev/null; then
+  if ! kit_git diff --quiet 2>/dev/null; then
     echo "[pre-push] WARNING: $KIT_DIR has uncommitted local edits; make sure this push does not depend on them." >&2
   fi
 fi
 
 kit_sha="$(awk '/github\.com\/jarvisluk\/pebble-kit[[:space:]]+v/{print $2}' go.mod | head -n1 | awk -F- '{print $NF}')"
 if [[ -n "$kit_sha" && "${#kit_sha}" -ge 12 && -n "$KIT_DIR" ]]; then
-  if ! git -C "$KIT_DIR" merge-base --is-ancestor "$kit_sha" origin/main 2>/dev/null; then
-    git -C "$KIT_DIR" fetch origin main --quiet 2>/dev/null || true
-    if ! git -C "$KIT_DIR" merge-base --is-ancestor "$kit_sha" origin/main 2>/dev/null; then
+  if ! kit_git merge-base --is-ancestor "$kit_sha" origin/main 2>/dev/null; then
+    kit_git fetch origin main --quiet 2>/dev/null || true
+    if ! kit_git merge-base --is-ancestor "$kit_sha" origin/main 2>/dev/null; then
       echo "[pre-push] ERROR: go.mod pins pebble-kit commit '$kit_sha' which is not on pebble-kit origin/main. Push pebble-kit first!" >&2
       exit 1
     fi
