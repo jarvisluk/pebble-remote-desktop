@@ -166,59 +166,38 @@ fun RemoteDesktopScreen(
     var lastTapMs by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
 
-    fun clampPan(rawPan: Offset, scale: Float): Offset {
-        if (scale <= 1.01f) return Offset.Zero
-        val maxX = (containerSize.width * (scale - 1f)) / 2f
-        val maxY = (containerSize.height * (scale - 1f)) / 2f
-        return Offset(
-            x = rawPan.x.coerceIn(-maxX, maxX),
-            y = rawPan.y.coerceIn(-maxY, maxY),
+    fun clampPan(rawPan: Offset, scale: Float): Offset =
+        RemoteDesktopZoomMath.clampPan(
+            rawPan = rawPan,
+            scale = scale,
+            containerWidth = containerSize.width.toFloat(),
+            containerHeight = containerSize.height.toFloat(),
+            frameWidth = state.frameWidth.toFloat(),
+            frameHeight = state.frameHeight.toFloat(),
         )
-    }
 
-    fun mapScreenOffsetToNormalized(screenOffset: Offset): Pair<Double, Double>? {
-        val cw = containerSize.width.toFloat()
-        val ch = containerSize.height.toFloat()
-        if (cw <= 0f || ch <= 0f) return null
-
-        val cx = cw / 2f
-        val cy = ch / 2f
-        val contentX = (screenOffset.x - panOffset.x - cx) / zoomScale + cx
-        val contentY = (screenOffset.y - panOffset.y - cy) / zoomScale + cy
-
-        val fw = state.frameWidth.toFloat().takeIf { it > 0f } ?: cw
-        val fh = state.frameHeight.toFloat().takeIf { it > 0f } ?: ch
-        val fitScale = min(cw / fw, ch / fh)
-        val drawW = fw * fitScale
-        val drawH = fh * fitScale
-        val left = (cw - drawW) / 2f
-        val top = (ch - drawH) / 2f
-
-        val nx = ((contentX - left) / drawW).coerceIn(0f, 1f).toDouble()
-        val ny = ((contentY - top) / drawH).coerceIn(0f, 1f).toDouble()
-        return nx to ny
-    }
-
-    fun normalizedToScreenOffset(nx: Float, ny: Float): Offset {
-        val cw = containerSize.width.toFloat()
-        val ch = containerSize.height.toFloat()
-        if (cw <= 0f || ch <= 0f) return Offset.Zero
-        val fw = state.frameWidth.toFloat().takeIf { it > 0f } ?: cw
-        val fh = state.frameHeight.toFloat().takeIf { it > 0f } ?: ch
-        val fitScale = min(cw / fw, ch / fh)
-        val drawW = fw * fitScale
-        val drawH = fh * fitScale
-        val left = (cw - drawW) / 2f
-        val top = (ch - drawH) / 2f
-        val contentX = left + nx * drawW
-        val contentY = top + ny * drawH
-        val cx = cw / 2f
-        val cy = ch / 2f
-        return Offset(
-            x = (contentX - cx) * zoomScale + cx + panOffset.x,
-            y = (contentY - cy) * zoomScale + cy + panOffset.y,
+    fun mapScreenOffsetToNormalized(screenOffset: Offset): Pair<Double, Double>? =
+        RemoteDesktopZoomMath.screenOffsetToNormalized(
+            screenOffset = screenOffset,
+            zoomScale = zoomScale,
+            panOffset = panOffset,
+            containerWidth = containerSize.width.toFloat(),
+            containerHeight = containerSize.height.toFloat(),
+            frameWidth = state.frameWidth.toFloat(),
+            frameHeight = state.frameHeight.toFloat(),
         )
-    }
+
+    fun normalizedToScreenOffset(nx: Float, ny: Float): Offset =
+        RemoteDesktopZoomMath.normalizedToScreenOffset(
+            nx = nx,
+            ny = ny,
+            zoomScale = zoomScale,
+            panOffset = panOffset,
+            containerWidth = containerSize.width.toFloat(),
+            containerHeight = containerSize.height.toFloat(),
+            frameWidth = state.frameWidth.toFloat(),
+            frameHeight = state.frameHeight.toFloat(),
+        )
 
     Box(
         modifier = Modifier
@@ -307,7 +286,7 @@ fun RemoteDesktopScreen(
 
                                 val isPinching = abs(zoomChange - 1f) > 0.015f
                                 if (isPinching || zoomScale > 1.03f) {
-                                    val nextScale = (zoomScale * zoomChange).coerceIn(1f, 4f)
+                                    val nextScale = (zoomScale * zoomChange).coerceIn(1f, 6f)
                                     zoomScale = nextScale
                                     panOffset = clampPan(panOffset + panChange, nextScale)
                                 } else if (panChange != Offset.Zero && !state.isReadOnly) {

@@ -261,7 +261,7 @@ struct VaultView: View {
         case .osPassword: return .osPassword
         case .ssh: return .sshKey
         case .apiEnv: return .apiEnv
-        case .all, .website: return .websiteLogin
+        case .all, .website, .passkey: return .websiteLogin
         }
     }
 

@@ -782,8 +782,12 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         isMultipleTouchEnabled = true
 
         containerView.backgroundColor = .black
-        containerView.frame = bounds
-        containerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // Never enable autoresizingMask on a view whose transform becomes non-identity:
+        // UIKit autoresizing mutates `frame`, which divides `bounds` by `transform.scale`
+        // (shrinking the desktop to 1/6 after resetting from 6.0x and drifting touch coords).
+        containerView.autoresizingMask = []
+        containerView.bounds = CGRect(origin: .zero, size: bounds.size)
+        containerView.center = CGPoint(x: bounds.midX, y: bounds.midY)
         addSubview(containerView)
 
         displayLayer.videoGravity = .resizeAspect
@@ -792,8 +796,8 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
         stillImageView.contentMode = .scaleAspectFit
         stillImageView.isHidden = true
+        stillImageView.autoresizingMask = []
         stillImageView.frame = containerView.bounds
-        stillImageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         containerView.addSubview(stillImageView)
 
         installGestures()
@@ -810,10 +814,25 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        syncContainerGeometry()
+    }
+
+    private func syncContainerGeometry() {
+        let targetBounds = CGRect(origin: .zero, size: bounds.size)
+        let targetCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+        if containerView.bounds != targetBounds {
+            containerView.bounds = targetBounds
+        }
+        if containerView.center != targetCenter {
+            containerView.center = targetCenter
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        displayLayer.frame = containerView.bounds
+        displayLayer.frame = targetBounds
         CATransaction.commit()
+        if stillImageView.frame != targetBounds {
+            stillImageView.frame = targetBounds
+        }
     }
 
     func updateStillImage(_ image: UIImage?) {
@@ -825,8 +844,13 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     func applyViewport(_ vp: DesktopViewportState) {
         guard vp != currentViewport else { return }
         currentViewport = vp
-        containerView.transform = CGAffineTransform(translationX: vp.offset.width, y: vp.offset.height)
-            .scaledBy(x: vp.scale, y: vp.scale)
+        syncContainerGeometry()
+        if !vp.isZoomed && vp.offset == .zero {
+            containerView.transform = .identity
+        } else {
+            containerView.transform = CGAffineTransform(translationX: vp.offset.width, y: vp.offset.height)
+                .scaledBy(x: vp.scale, y: vp.scale)
+        }
     }
 
     private func installGestures() {

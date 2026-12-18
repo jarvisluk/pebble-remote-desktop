@@ -332,7 +332,7 @@ final class SmoothDesktopSession: ObservableObject {
     }
 
     func applyZoom(scale: CGFloat, offset: CGSize) {
-        let clamped = min(max(scale, 1.0), 4.0)
+        let clamped = DesktopViewportState.clampScale(scale)
         viewport = DesktopViewportState(
             scale: clamped,
             offset: clamped <= 1.01 ? .zero : offset
