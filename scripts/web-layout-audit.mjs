@@ -364,8 +364,8 @@ function startStaticAndMockServer() {
     if (pathname === '/api/vault/items') {
       return sendJson(200, { items: mock.vaultItems });
     }
-    if (/^\/api\/vault\/items\/[^/]+\/totp$/.test(pathname)) {
-      return sendJson(200, { code: '482913', remainingSec: 22, period: 30 });
+    if (pathname === '/api/vault/otp' || /^\/api\/vault\/items\/[^/]+\/totp$/.test(pathname)) {
+      return sendJson(200, { code: '482913', remainingSec: 22, period: 30, otpType: 'totp' });
     }
     if (/^\/api\/vault\/items\/[^/]+\/reveal$/.test(pathname)) {
       return sendJson(200, { secret: { password: 'mock-secret-value', note: 'Hardware key backup enabled.' } });
@@ -675,6 +675,17 @@ class CDPClient {
       });
       this.ws.send(JSON.stringify({ id, method, params }));
     });
+  }
+
+  on(method, handler) {
+    if (!this.listeners.has(method)) {
+      this.listeners.set(method, new Set());
+    }
+    this.listeners.get(method).add(handler);
+    return () => {
+      const set = this.listeners.get(method);
+      if (set) set.delete(handler);
+    };
   }
 
   waitForEvent(method, timeoutMs = 35000) {
@@ -1137,6 +1148,19 @@ async function main() {
 
   try {
     await cdp.connect();
+    cdp.on('Runtime.exceptionThrown', (params) => {
+      const d = params?.exceptionDetails;
+      const msg = d?.exception?.description || d?.text || JSON.stringify(d);
+      console.error(`[BROWSER EXCEPTION] ${msg}`);
+    });
+    cdp.on('Runtime.consoleAPICalled', (params) => {
+      if (params?.type === 'error') {
+        const text = (params.args || [])
+          .map((a) => a.description ?? a.value ?? a.type)
+          .join(' ');
+        console.error(`[BROWSER CONSOLE ERROR] ${text}`);
+      }
+    });
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
 

@@ -135,6 +135,9 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
         method: 'POST',
         body: JSON.stringify({ itemId, advanceCounter }),
       });
+      if (typeof res?.code !== 'string' || !res.code) {
+        throw new Error('missing otp code');
+      }
       setTotp({
         itemId,
         code: res.code,
@@ -145,6 +148,9 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
     } catch {
       try {
         const res = await apiJson<TOTPResponse>(`/api/vault/items/${encodeURIComponent(itemId)}/totp`);
+        if (typeof res?.code !== 'string' || !res.code) {
+          throw new Error('missing totp code');
+        }
         setTotp({
           itemId,
           code: res.code,
