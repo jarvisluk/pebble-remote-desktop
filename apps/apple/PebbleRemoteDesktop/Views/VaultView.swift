@@ -97,8 +97,13 @@ struct VaultView: View {
 
     @State private var totpByItemID: [String: TOTPCodeResponse] = [:]
     @State private var loadingTOTPIDs: Set<String> = []
+    @State private var vaultGate = PebbleVaultAccessGate()
 
     private let totpTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var isVaultAccessLocked: Bool {
+        client.biometricLockEnabled && !vaultGate.isUnlocked
+    }
 
     init(initialSegment: VaultSegment = .credentials) {
         _segment = State(initialValue: initialSegment)
@@ -135,52 +140,56 @@ struct VaultView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Standard native segmented control outside List so iOS 26 renders native chrome
-            // without stretching into a full-width accent bar.
-            Picker("View", selection: $segment) {
-                ForEach(VaultSegment.allCases, id: \.self) { seg in
-                    Text(segmentTitle(seg)).tag(seg)
+            if isVaultAccessLocked {
+                vaultLockedGateView
+            } else {
+                // Standard native segmented control outside List so iOS 26 renders native chrome
+                // without stretching into a full-width accent bar.
+                Picker("View", selection: $segment) {
+                    ForEach(VaultSegment.allCases, id: \.self) { seg in
+                        Text(segmentTitle(seg)).tag(seg)
+                    }
                 }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-
-            if let errorMessage, !errorMessage.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(PebbleTheme.danger)
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(PebbleTheme.danger)
-                    Spacer()
-                }
+                .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-            }
 
-            if segment == .credentials {
-                if filteredItems.isEmpty {
-                    credentialsEmptyView
-                } else {
-                    List {
-                        credentialsListSection
+                if let errorMessage, !errorMessage.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(PebbleTheme.danger)
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(PebbleTheme.danger)
+                        Spacer()
                     }
-                    .pebbleGroupedListStyle()
-                    .refreshable {
-                        await reloadVault()
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
                 }
-            } else {
-                if filteredAuditEvents.isEmpty {
-                    auditEmptyView
-                } else {
-                    List {
-                        auditListSection
+
+                if segment == .credentials {
+                    if filteredItems.isEmpty {
+                        credentialsEmptyView
+                    } else {
+                        List {
+                            credentialsListSection
+                        }
+                        .pebbleGroupedListStyle()
+                        .refreshable {
+                            await reloadVault()
+                        }
                     }
-                    .pebbleGroupedListStyle()
-                    .refreshable {
-                        await reloadVault()
+                } else {
+                    if filteredAuditEvents.isEmpty {
+                        auditEmptyView
+                    } else {
+                        List {
+                            auditListSection
+                        }
+                        .pebbleGroupedListStyle()
+                        .refreshable {
+                            await reloadVault()
+                        }
                     }
                 }
             }
@@ -192,21 +201,23 @@ struct VaultView: View {
         )
         .toolbar {
             ToolbarItemGroup(placement: platformToolbarTrailingPlacement) {
-                if segment == .credentials {
-                    categoryFilterMenu
-                    Button {
-                        showAddSheet = true
-                    } label: {
-                        Label("Add Credential", systemImage: "plus")
+                if !isVaultAccessLocked {
+                    if segment == .credentials {
+                        categoryFilterMenu
+                        Button {
+                            showAddSheet = true
+                        } label: {
+                            Label("Add Credential", systemImage: "plus")
+                        }
+                        .accessibilityLabel("Add Credential")
+                    } else {
+                        Button {
+                            Task { await reloadVault() }
+                        } label: {
+                            Label("Refresh Audit Log", systemImage: "arrow.clockwise")
+                        }
+                        .accessibilityLabel("Refresh Audit Log")
                     }
-                    .accessibilityLabel("Add Credential")
-                } else {
-                    Button {
-                        Task { await reloadVault() }
-                    } label: {
-                        Label("Refresh Audit Log", systemImage: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("Refresh Audit Log")
                 }
             }
         }
@@ -221,13 +232,32 @@ struct VaultView: View {
             .pebblePresentationDragIndicatorVisible()
         }
         .task(id: client.hostURLString) {
+            syncVaultLockState()
+            guard !isVaultAccessLocked else { return }
             await reloadVault()
         }
         .onAppear {
+            syncVaultLockState()
+            guard !isVaultAccessLocked else { return }
             Task { await reloadVault() }
         }
+        .onReceive(client.$biometricLockEnabled.removeDuplicates()) { enabled in
+            vaultGate.syncLockState(
+                lockEnabled: enabled,
+                isSessionUnlocked: BiometricGuard.isSessionUnlocked
+            )
+            if !enabled || BiometricGuard.isSessionUnlocked {
+                Task { await reloadVault() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: platformAppWillResignActiveNotification)) { _ in
+            if client.biometricLockEnabled {
+                BiometricGuard.invalidateSession()
+                vaultGate.lock()
+            }
+        }
         .onReceive(client.$connectionState.removeDuplicates()) { state in
-            if state == .connected {
+            if state == .connected && !isVaultAccessLocked {
                 Task { await reloadVault() }
             }
         }
@@ -254,6 +284,77 @@ struct VaultView: View {
             let displayTitle = item.title.isEmpty ? item.id : item.title
             Text("Are you sure you want to permanently delete \"\(displayTitle)\"? This action cannot be undone.")
         }
+    }
+
+    private func syncVaultLockState() {
+        vaultGate.syncLockState(
+            lockEnabled: client.biometricLockEnabled,
+            isSessionUnlocked: BiometricGuard.isSessionUnlocked
+        )
+    }
+
+    private func unlockVaultAccess() async {
+        let biometry = BiometricGuard.availableBiometry
+        let result = await vaultGate.unlock(
+            reason: PebbleI18n.t("apple_biometric_reason", fallback: "Authenticate to unlock Vault credentials."),
+            lockEnabled: client.biometricLockEnabled,
+            isSessionUnlocked: BiometricGuard.isSessionUnlocked,
+            cancelledMessage: "\(biometry.displayName) \(PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "verification cancelled. Tap below to try again."))",
+            authenticate: { reason in
+                await BiometricGuard.authenticate(reason: reason)
+            }
+        )
+        if result == .unlocked {
+            await reloadVault()
+        }
+    }
+
+    private var vaultLockedGateView: some View {
+        let biometry = BiometricGuard.availableBiometry
+        return VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: biometry.systemImage)
+                .font(AppFont.font(.hero, weight: .medium))
+                .foregroundStyle(PebbleTheme.accent)
+                .accessibilityHidden(true)
+
+            Text("Vault Locked")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(PebbleTheme.textPrimary)
+
+            Text("Verify your identity with \(biometry.displayName) or your device passcode before viewing or managing Vault credentials.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 340)
+
+            if let error = vaultGate.authError, !error.isEmpty {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(PebbleTheme.danger)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            }
+
+            Button {
+                Task { await unlockVaultAccess() }
+            } label: {
+                Label(
+                    vaultGate.hasAttemptedVerification
+                        ? "Retry with \(biometry.displayName)"
+                        : "Unlock with \(biometry.displayName)",
+                    systemImage: biometry.systemImage
+                )
+                .foregroundStyle(PebbleTheme.onAccent)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(PebbleTheme.accent)
+            .disabled(vaultGate.isAuthenticating)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 24)
     }
 
     private var defaultCreateCategory: VaultCreateCategory {
@@ -1054,7 +1155,7 @@ struct VaultItemDetailView: View {
         }
         .task(id: item.id) {
             // Never auto-prompt Face ID on view appear.
-            // If Face ID lock is off (default) or the 5-minute session is already unlocked, reveal immediately.
+            // If Face ID lock is off or the 5-minute session is already unlocked, reveal immediately.
             if !client.biometricLockEnabled || BiometricGuard.isSessionUnlocked {
                 isUnlocked = true
                 await loadReveal()

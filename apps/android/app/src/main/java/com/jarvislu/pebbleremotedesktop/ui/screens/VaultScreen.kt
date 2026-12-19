@@ -156,6 +156,13 @@ fun VaultScreen(state: RemoteAppState) {
     var selectedItem by remember { mutableStateOf<VaultItem?>(null) }
     var editingItem by remember { mutableStateOf<VaultItem?>(null) }
     var pendingDelete by remember { mutableStateOf<VaultItem?>(null) }
+    val vaultContext = LocalContext.current
+    var isVaultAccessUnlocked by remember(state.requireBiometricLock) {
+        mutableStateOf(!state.requireBiometricLock || BiometricSessionCache.isUnlocked())
+    }
+    var vaultUnlockAttempted by remember { mutableStateOf(false) }
+    var vaultUnlockError by remember { mutableStateOf<String?>(null) }
+    val isVaultAccessLocked = state.requireBiometricLock && !isVaultAccessUnlocked
 
     val filteredItems = remember(state.vaultItems, searchQuery, category) {
         val q = searchQuery.trim().lowercase()
@@ -236,7 +243,7 @@ fun VaultScreen(state: RemoteAppState) {
             )
         },
         floatingActionButton = {
-            if (subTab == VaultSubTab.Credentials) {
+            if (!isVaultAccessLocked && subTab == VaultSubTab.Credentials) {
                 ExtendedFloatingActionButton(
                     onClick = { showAddSheet = true },
                     containerColor = p.brand,
@@ -272,6 +279,57 @@ fun VaultScreen(state: RemoteAppState) {
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (isVaultAccessLocked) {
+                    Spacer(Modifier.weight(1f))
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "Vault Locked",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.text,
+                        )
+                        Text(
+                            text = "Verify your identity with biometrics or device passcode before viewing or managing Vault credentials.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.text2,
+                        )
+                        if (!vaultUnlockError.isNullOrBlank()) {
+                            Text(
+                                text = vaultUnlockError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.danger,
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                vaultUnlockError = null
+                                BiometricAuthHelper.authenticate(
+                                    context = vaultContext,
+                                    title = "Unlock Vault",
+                                    subtitle = "Authenticate to access Vault credentials",
+                                    onSuccess = {
+                                        vaultUnlockAttempted = true
+                                        isVaultAccessUnlocked = true
+                                        vaultUnlockError = null
+                                    },
+                                    onError = { err ->
+                                        vaultUnlockAttempted = true
+                                        isVaultAccessUnlocked = false
+                                        vaultUnlockError = err.ifBlank { "Authentication cancelled." }
+                                    },
+                                )
+                            },
+                        ) {
+                            Text(if (vaultUnlockAttempted) "Retry Unlock" else "Unlock Vault")
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    return@Column
+                }
                 // Native Material 3 SingleChoiceSegmentedButtonRow
                 SingleChoiceSegmentedButtonRow(
                     modifier = Modifier.fillMaxWidth(),

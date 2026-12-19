@@ -205,11 +205,10 @@ final class RemoteClient: ObservableObject {
         let rawRemap = UserDefaults.standard.string(forKey: Self.keyRemapModeDefaultsKey) ?? DesktopKeyRemapMode.auto.rawValue
         self.defaultKeyRemapMode = DesktopKeyRemapMode(rawValue: rawRemap) ?? .auto
 
-        if UserDefaults.standard.object(forKey: Self.biometricLockEnabledDefaultsKey) != nil {
-            self.biometricLockEnabled = UserDefaults.standard.bool(forKey: Self.biometricLockEnabledDefaultsKey)
-        } else {
-            self.biometricLockEnabled = true
-        }
+        self.biometricLockEnabled = PebbleVaultLockDefaults.resolve(
+            defaults: .standard,
+            key: Self.biometricLockEnabledDefaultsKey
+        )
 
         if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
            let cached = try? Self.sharedJSONDecoder.decode([MeshPeer].self, from: data) {
