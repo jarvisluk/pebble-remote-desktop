@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.0] - 2026-12-19
+
+### Features
+- **remote-ui**: refactor remote desktop controls to Scheme B1 edge sliver + drawer (`2b07011`)
+- **desktop**: compute real proxy transport class, propagate traceId, and emit proxy summary (`73ae0c1`)
+
+### Bug Fixes
+- **desktop**: harden mouse/wheel/blur input parity and add headless Chrome E2E suite (`824eb5c`)
+- **desktop**: prevent pointer offset after window switch (`a274ca0`)
+- **desktop**: bump pebble-kit to dee69a1 and send -1 for unknown RTT in qos_feedback (`c4e6ab4`)
+
+### Refactoring
+- **desktop**: bump pebble-kit to 5cc2a5a and sync Web/Android desktop cores (`6ef70a8`)
+- **diag**: bump pebble-kit to c86be5d and redact warn/error stderr fields (`d844abe`)
+
+### Maintenance
+- **layout-audit**: update /desktop selectors for Scheme B1 edge sliver + drawer (`5d1648d`)
+
 ## [v1.1.26] - 2026-12-19
 
 ### Features
