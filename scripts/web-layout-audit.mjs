@@ -820,7 +820,7 @@ function buildAuditScript({ mode, locale, route, openAutofill }) {
     for (let i = 0; i < 40; i++) {
       const hasContent =
         (route === '/' && document.querySelector('.host-card')) ||
-        (route === '/desktop' && document.querySelector('.desktop-bar')) ||
+        (route === '/desktop' && (document.querySelector('.stage-edge-zone') || document.querySelector('.stage-drawer'))) ||
         (route === '/vault' && document.querySelector('.vault-layout')) ||
         (route === '/settings' && document.querySelector('.settings-grid'));
       if (hasContent) {
@@ -835,8 +835,13 @@ function buildAuditScript({ mode, locale, route, openAutofill }) {
     if (route === '/desktop') {
       const existingDrawer = document.querySelector('.autofill-drawer');
       if (openAutofill && !existingDrawer) {
-        const btns = [...document.querySelectorAll('.desktop-bar .stage-btn')];
-        const afBtn = btns[1]; // Keys, Autofill, Fullscreen, Disconnect
+        const edgeBtn = document.querySelector('.stage-edge-zone');
+        if (edgeBtn && !document.querySelector('.stage-drawer.is-open')) {
+          edgeBtn.click();
+          await sleep(40);
+        }
+        const btns = [...document.querySelectorAll('.stage-drawer-tiles .stage-tile')];
+        const afBtn = btns[1]; // Keys, Autofill, Fullscreen, Refresh
         if (afBtn) {
           afBtn.click();
           for (let i = 0; i < 30; i++) {
@@ -966,11 +971,11 @@ function buildAuditScript({ mode, locale, route, openAutofill }) {
         );
       }
 
-      // Check desktop-bar controls remain inside viewport
-      if (el.closest('.desktop-bar')) {
+      // Check open control drawer controls remain inside viewport
+      if (el.closest('.stage-drawer.is-open')) {
         if (box.left < -1 || box.right > winInnerW + 1) {
           violations.push(
-            'desktop-bar-offscreen: ' + describe(el) + ' rect=[' + Math.round(box.left) + ',' + Math.round(box.right) + '] viewport=' + winInnerW
+            'stage-drawer-offscreen: ' + describe(el) + ' rect=[' + Math.round(box.left) + ',' + Math.round(box.right) + '] viewport=' + winInnerW
           );
         }
       }
@@ -1018,7 +1023,7 @@ function buildAuditScript({ mode, locale, route, openAutofill }) {
         violations.push('win-caption-missing: .win-caption-controls not visible under html.win-app');
       } else {
         const capRect = cap.getBoundingClientRect();
-        const regions = document.querySelectorAll('.page-header, .mobile-header, .autofill-drawer, .desktop-bar');
+        const regions = document.querySelectorAll('.page-header, .mobile-header, .autofill-drawer, .stage-drawer.is-open');
         for (const region of regions) {
           if (!isVisible(region)) continue;
 
@@ -1101,7 +1106,7 @@ function buildAuditScript({ mode, locale, route, openAutofill }) {
       '.host-card-footer',
       '.autofill-drawer-header',
       '.vault-kv-row',
-      '.desktop-bar',
+      '.stage-drawer-head',
       '.segmented',
       '.vault-filters',
     ].join(', '));
