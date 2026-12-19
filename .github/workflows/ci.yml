@@ -146,6 +146,18 @@ jobs:
         working-directory: pebble-remote-desktop
         run: go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck
 
+      - name: Check generated pebble-kit mirror sync
+        working-directory: pebble-remote-desktop
+        run: bash scripts/check-generated-sync.sh --all
+
+      - name: Check pebble-kit go.mod pin lag
+        working-directory: pebble-remote-desktop
+        run: |
+          if [[ -x ../pebble-kit/scripts/bump-consumers-gomod.sh ]]; then
+            PRD_ROOT="$PWD" BOTHUB_ROOT="/nonexistent-skip-bh" bash ../pebble-kit/scripts/bump-consumers-gomod.sh --check --ref HEAD || \
+              echo "::warning::pebble-remote-desktop go.mod pebble-kit pin lags behind pebble-kit HEAD. Run pebble-kit/scripts/bump-consumers-gomod.sh to update."
+          fi
+
   verify-go:
     needs: changes
     if: needs.changes.outputs.go == 'true'
