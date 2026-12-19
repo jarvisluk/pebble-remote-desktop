@@ -130,6 +130,7 @@ export function DesktopView({
   const wheelRafRef = useRef(0);
   const composingRef = useRef(false);
   const pendingWheelRef = useRef({ active: false, clientX: 0, clientY: 0, deltaX: 0, deltaY: 0 });
+  const activeButtonsRef = useRef<Set<number>>(new Set());
   const normCoordScratchRef = useRef({ x: 0, y: 0 });
   const canvasRectRef = useRef<{ rect: DOMRect; at: number } | null>(null);
   const v2HeaderRef = useRef<V2FrameHeader>(createV2FrameHeader());
@@ -1111,6 +1112,16 @@ export function DesktopView({
     document.addEventListener('visibilitychange', invalidateRect);
     const onWindowBlur = () => {
       canvasRectRef.current = null;
+      activeButtonsRef.current.clear();
+      mouseCoalescerRef.current?.reset();
+      lastSentMoveRef.current.valid = false;
+      if (wheelRafRef.current) {
+        cancelAnimationFrame(wheelRafRef.current);
+        wheelRafRef.current = 0;
+      }
+      pendingWheelRef.current.active = false;
+      pendingWheelRef.current.deltaX = 0;
+      pendingWheelRef.current.deltaY = 0;
       const ws = controlWsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         inputSeqRef.current += 1;
@@ -1243,7 +1254,8 @@ export function DesktopView({
     return normalizeCanvasCoordsInto(clientX, clientY, rect, out) ? out : null;
   }, []);
 
-  const mapButton = (b: number): 'left' | 'middle' | 'right' => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left');
+  const mapButton = (b: number): 'left' | 'middle' | 'right' | 'back' | 'forward' =>
+    b === 2 ? 'right' : b === 1 ? 'middle' : b === 3 ? 'back' : b === 4 ? 'forward' : 'left';
 
   const emitMouseMoveSample = useCallback(
     (nx: number, ny: number) => {
@@ -1297,6 +1309,7 @@ export function DesktopView({
     e.preventDefault();
     canvasRectRef.current = null;
     canvasRef.current?.focus();
+    activeButtonsRef.current.add(e.button);
     mouseCoalescerRef.current?.onButtonTransition(e.buttons);
     const coords = fillNormCoords(e.clientX, e.clientY);
     if (!coords) return;
@@ -1312,6 +1325,7 @@ export function DesktopView({
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    activeButtonsRef.current.delete(e.button);
     mouseCoalescerRef.current?.onButtonTransition(e.buttons);
     const coords = fillNormCoords(e.clientX, e.clientY);
     if (!coords) return;
@@ -1325,6 +1339,40 @@ export function DesktopView({
       seqId
     );
   };
+
+  useEffect(() => {
+    const onWindowMouseUp = (e: MouseEvent) => {
+      if (!activeButtonsRef.current.has(e.button)) return;
+      activeButtonsRef.current.delete(e.button);
+      mouseCoalescerRef.current?.onButtonTransition(e.buttons);
+      const coords = fillNormCoords(e.clientX, e.clientY);
+      if (!coords) return;
+      const ws = controlWsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      inputSeqRef.current += 1;
+      const seqId = inputSeqRef.current;
+      sendControlRaw(
+        'mouse_up',
+        encodeMouseButtonControl(seqId, 'mouse_up', coords.x, coords.y, mapButton(e.button)),
+        seqId
+      );
+    };
+    window.addEventListener('mouseup', onWindowMouseUp);
+    return () => {
+      window.removeEventListener('mouseup', onWindowMouseUp);
+    };
+  }, [fillNormCoords, sendControlRaw]);
+
+  const resetPendingWheel = useCallback(() => {
+    if (wheelRafRef.current) {
+      cancelAnimationFrame(wheelRafRef.current);
+      wheelRafRef.current = 0;
+    }
+    const w = pendingWheelRef.current;
+    w.active = false;
+    w.deltaX = 0;
+    w.deltaY = 0;
+  }, []);
 
   const flushPendingWheel = useCallback(() => {
     wheelRafRef.current = 0;
@@ -1353,18 +1401,21 @@ export function DesktopView({
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    const dx = e.deltaX * scale;
+    const dy = e.deltaY * scale;
     const cur = pendingWheelRef.current;
     if (cur.active) {
       cur.clientX = e.clientX;
       cur.clientY = e.clientY;
-      cur.deltaX += e.deltaX;
-      cur.deltaY += e.deltaY;
+      cur.deltaX += dx;
+      cur.deltaY += dy;
     } else {
       cur.active = true;
       cur.clientX = e.clientX;
       cur.clientY = e.clientY;
-      cur.deltaX = e.deltaX;
-      cur.deltaY = e.deltaY;
+      cur.deltaX = dx;
+      cur.deltaY = dy;
     }
     if (!wheelRafRef.current) {
       wheelRafRef.current = requestAnimationFrame(flushPendingWheel);
@@ -1971,6 +2022,7 @@ export function DesktopView({
           onMouseEnter={() => {
             canvasRectRef.current = null;
           }}
+          onMouseLeave={resetPendingWheel}
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
@@ -1979,6 +2031,10 @@ export function DesktopView({
           onKeyUp={handleKeyUp}
           onBlur={() => {
             canvasRectRef.current = null;
+            activeButtonsRef.current.clear();
+            mouseCoalescerRef.current?.reset();
+            lastSentMoveRef.current.valid = false;
+            resetPendingWheel();
             sendControl({ type: 'release_all' });
           }}
         />

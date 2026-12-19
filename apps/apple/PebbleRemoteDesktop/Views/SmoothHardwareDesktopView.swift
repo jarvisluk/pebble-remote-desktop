@@ -546,11 +546,11 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         session?.sendMouseMove(x: x, y: y, buttons: buttons, buttonsSet: true)
     }
 
-    private func flushMoveBeforeMouseUp(x: Double, y: Double) {
+    private func flushMoveBeforeMouseUp(x: Double, y: Double, remainingButtons: Int) {
         cancelPendingMoveFlush()
         let now = ProcessInfo.processInfo.systemUptime
         if let finalPt = moveCoalescer.flushIfMoved(to: CGPoint(x: x, y: y), now: now) {
-            session?.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y), buttons: 0, buttonsSet: true)
+            session?.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y), buttons: remainingButtons, buttonsSet: true)
         }
     }
 
@@ -583,8 +583,8 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func mouseUp(with event: NSEvent) {
         guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
-        flushMoveBeforeMouseUp(x: nx, y: ny)
         heldButtonsMask &= ~DesktopPointerButtonMask.left
+        flushMoveBeforeMouseUp(x: nx, y: ny, remainingButtons: heldButtonsMask)
         session?.sendMouseUp(x: nx, y: ny, button: "left")
     }
 
@@ -608,8 +608,8 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func rightMouseUp(with event: NSEvent) {
         guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
-        flushMoveBeforeMouseUp(x: nx, y: ny)
         heldButtonsMask &= ~DesktopPointerButtonMask.right
+        flushMoveBeforeMouseUp(x: nx, y: ny, remainingButtons: heldButtonsMask)
         session?.sendMouseUp(x: nx, y: ny, button: "right")
     }
 
@@ -635,8 +635,8 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     override func otherMouseUp(with event: NSEvent) {
         guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
         let btn = DesktopMacButtonMapper.buttonName(for: event.buttonNumber)
-        flushMoveBeforeMouseUp(x: nx, y: ny)
         heldButtonsMask &= ~DesktopPointerButtonMask.bit(for: btn)
+        flushMoveBeforeMouseUp(x: nx, y: ny, remainingButtons: heldButtonsMask)
         session?.sendMouseUp(x: nx, y: ny, button: btn)
     }
 
