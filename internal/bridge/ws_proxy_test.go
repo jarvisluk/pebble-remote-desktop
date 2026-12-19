@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 	"github.com/jarvisluk/pebble-kit/desktop/v2splice"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 )
 
 func makeV2TestFrame(msgType, codec, flags uint8, seq uint32, payloadSize int) *bytes.Buffer {
@@ -642,5 +643,307 @@ func BenchmarkWSProxyQueueEnqueuePop(b *testing.B) {
 		if item, ok := q.PopNext(); ok {
 			releaseWSFrameBuf(item.buf)
 		}
+	}
+}
+
+func TestWSProxyHeadersTraceTransportAndForwardedFor(t *testing.T) {
+	c := NewPebbleDaemonClient(PebbleDaemonConfig{BaseURL: "http://127.0.0.1:19815", Token: "tok"})
+
+	cases := []struct {
+		name           string
+		targetURL      string
+		remoteAddr     string
+		reqHeaders     map[string]string
+		wantTraceID    string
+		wantTransport  string
+		wantXFF        string
+		wantDesktopHop string
+	}{
+		{
+			name:       "query trace wins and wan spoof blocked",
+			targetURL:  "http://127.0.0.1:19816/ws/desktop/v2?trace_id=eval_query01&target=local",
+			remoteAddr: "203.0.113.42:55123",
+			reqHeaders: map[string]string{
+				v2wire.HeaderTraceID:              "eval_hdr01",
+				v2wire.HeaderClientTransportClass: "lan",
+				"X-Forwarded-For":                 "192.168.1.9",
+			},
+			wantTraceID:    "eval_query01",
+			wantTransport:  "wan",
+			wantXFF:        "203.0.113.42",
+			wantDesktopHop: "1",
+		},
+		{
+			name:       "header trace forwarded and tailscale cgnat spoof blocked",
+			targetURL:  "http://127.0.0.1:19816/ws/desktop/v2?target=peer-1",
+			remoteAddr: "100.64.5.9:44321",
+			reqHeaders: map[string]string{
+				v2wire.HeaderTraceID:              "eval_hdr02",
+				v2wire.HeaderClientTransportClass: "lan",
+			},
+			wantTraceID:    "eval_hdr02",
+			wantTransport:  "tailscale",
+			wantXFF:        "100.64.5.9",
+			wantDesktopHop: "1",
+		},
+		{
+			name:       "loopback preserves existing xff and ignores spoofed transport",
+			targetURL:  "http://127.0.0.1:19816/ws/desktop/v2?target=local",
+			remoteAddr: "127.0.0.1:41234",
+			reqHeaders: map[string]string{
+				v2wire.HeaderClientTransportClass: "wan",
+				"X-Forwarded-For":                 "10.0.0.7",
+			},
+			wantTransport:  "lan",
+			wantXFF:        "10.0.0.7, 127.0.0.1",
+			wantDesktopHop: "1",
+		},
+		{
+			name:       "lan client cannot spoof transport as wan",
+			targetURL:  "http://127.0.0.1:19816/ws/desktop/v2?target=local",
+			remoteAddr: "192.168.1.50:12345",
+			reqHeaders: map[string]string{
+				v2wire.HeaderClientTransportClass: "wan",
+			},
+			wantTransport:  "lan",
+			wantXFF:        "192.168.1.50",
+			wantDesktopHop: "1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.targetURL, nil)
+			req.RemoteAddr = tc.remoteAddr
+			for k, v := range tc.reqHeaders {
+				req.Header.Set(k, v)
+			}
+			hdr := c.buildProxyWSHeaders(req)
+			if tc.wantTraceID != "" {
+				if got := hdr.Get(v2wire.HeaderTraceID); got != tc.wantTraceID {
+					t.Fatalf("X-Pebble-Trace-ID = %q, want %q", got, tc.wantTraceID)
+				}
+			} else if got := hdr.Get(v2wire.HeaderTraceID); !strings.HasPrefix(got, "ds_") {
+				t.Fatalf("expected generated ds_ traceId, got %q", got)
+			}
+			if got := hdr.Get(v2wire.HeaderClientTransportClass); got != tc.wantTransport {
+				t.Fatalf("X-Pebble-Client-Transport = %q, want %q", got, tc.wantTransport)
+			}
+			if got := hdr.Get("X-Forwarded-For"); got != tc.wantXFF {
+				t.Fatalf("X-Forwarded-For = %q, want %q", got, tc.wantXFF)
+			}
+			if got := hdr.Get(v2wire.HeaderDesktopProxy); got != tc.wantDesktopHop {
+				t.Fatalf("X-Pebble-Desktop-Proxy = %q, want %q", got, tc.wantDesktopHop)
+			}
+			if got := hdr.Get(DesktopProxyHopHeader); got != "1" {
+				t.Fatalf("%s = %q, want 1", DesktopProxyHopHeader, got)
+			}
+		})
+	}
+}
+
+func TestWSProxyUpstreamPropagationAndSummaryAtClose(t *testing.T) {
+	type capturedHeaders struct {
+		rawQuery  string
+		traceID   string
+		transport string
+		xff       string
+		proxyHdr  string
+	}
+	upHdrCh := make(chan capturedHeaders, 1)
+	pliCh := make(chan struct{}, 1)
+	pliObserved := make(chan struct{}, 1)
+	releaseUpstream := make(chan struct{})
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upHdrCh <- capturedHeaders{
+			rawQuery:  r.URL.RawQuery,
+			traceID:   r.Header.Get(v2wire.HeaderTraceID),
+			transport: r.Header.Get(v2wire.HeaderClientTransportClass),
+			xff:       r.Header.Get("X-Forwarded-For"),
+			proxyHdr:  r.Header.Get(v2wire.HeaderDesktopProxy),
+		}
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		conn.SetReadLimit(wsProxyReadLimitBytes)
+		ctx := r.Context()
+		go func() {
+			for {
+				mt, data, err := conn.Read(ctx)
+				if err != nil {
+					return
+				}
+				if mt == websocket.MessageText && strings.Contains(string(data), `"keyframe"`) {
+					select {
+					case pliCh <- struct{}{}:
+					default:
+					}
+					select {
+					case pliObserved <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}()
+
+		sendFrame := func(msgType, flags uint8, seq uint32, size int) error {
+			buf := makeV2TestFrame(msgType, v2.CodecH264, flags, seq, size)
+			defer releaseWSFrameBuf(buf)
+			return conn.Write(ctx, websocket.MessageBinary, buf.Bytes())
+		}
+		_ = sendFrame(v2.MsgCodecConfig, 0, 1, 64)
+		_ = sendFrame(v2.MsgVideoFrame, v2.FlagKey, 2, 4096)
+		_ = sendFrame(v2.MsgVideoFrame, v2.FlagIdleHeartbeat, 3, 64)
+		gotPLI := false
+		for seq := uint32(4); seq < 1024; seq++ {
+			select {
+			case <-pliCh:
+				gotPLI = true
+			case <-releaseUpstream:
+				return
+			case <-ctx.Done():
+				return
+			default:
+			}
+			if gotPLI {
+				break
+			}
+			if err := sendFrame(v2.MsgVideoFrame, 0, seq, 128<<10); err != nil {
+				return
+			}
+		}
+		if !gotPLI {
+			select {
+			case <-pliCh:
+			case <-releaseUpstream:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+		_ = sendFrame(v2.MsgVideoFrame, v2.FlagKey, 9999, 1024)
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"done"}`))
+		<-ctx.Done()
+	}))
+	defer upstream.Close()
+	defer close(releaseUpstream)
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL: upstream.URL,
+		Token:   "tok-summary",
+	})
+
+	type diagEvent struct {
+		level    string
+		category string
+		msg      string
+		fields   map[string]string
+	}
+	var (
+		diagMu sync.Mutex
+		events []diagEvent
+	)
+	proxyDone := make(chan struct{})
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(proxyDone)
+		r2 := r.Clone(WithWSProxyTelemetry(r.Context(), func(level, category, msg string, fields map[string]string) {
+			cp := make(map[string]string, len(fields))
+			for k, v := range fields {
+				cp[k] = v
+			}
+			diagMu.Lock()
+			events = append(events, diagEvent{level: level, category: category, msg: msg, fields: cp})
+			diagMu.Unlock()
+		}))
+		r2.RemoteAddr = "203.0.113.77:54321"
+		_ = client.ProxyDesktopRequest(w, r2, "/api/desktop/v2/video/ws")
+	}))
+	defer proxySrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(proxySrv.URL, "http") + "/ws/desktop/v2?target=host:mac-mini&trace_id=eval_pxy01"
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			v2wire.HeaderClientTransportClass: []string{"lan"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+
+	gotUp := <-upHdrCh
+	if !strings.Contains(gotUp.rawQuery, "trace_id=eval_pxy01") {
+		t.Fatalf("upstream rawQuery = %q, missing trace_id", gotUp.rawQuery)
+	}
+	if gotUp.traceID != "eval_pxy01" {
+		t.Fatalf("upstream X-Pebble-Trace-ID = %q, want eval_pxy01", gotUp.traceID)
+	}
+	if gotUp.transport != "wan" {
+		t.Fatalf("upstream X-Pebble-Client-Transport = %q, want wan", gotUp.transport)
+	}
+	if gotUp.xff != "203.0.113.77" {
+		t.Fatalf("upstream X-Forwarded-For = %q, want 203.0.113.77", gotUp.xff)
+	}
+	if gotUp.proxyHdr != "1" {
+		t.Fatalf("upstream X-Pebble-Desktop-Proxy = %q, want 1", gotUp.proxyHdr)
+	}
+
+	select {
+	case <-pliObserved:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for proxy PLI under backpressure")
+	}
+
+	conn.SetReadLimit(wsProxyReadLimitBytes)
+	for {
+		mt, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read proxy: %v", err)
+		}
+		if mt == websocket.MessageText && strings.Contains(string(data), `"done"`) {
+			break
+		}
+	}
+	_ = conn.Close(websocket.StatusNormalClosure, "done")
+
+	select {
+	case <-proxyDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for proxy shutdown")
+	}
+
+	diagMu.Lock()
+	defer diagMu.Unlock()
+	var summaries []diagEvent
+	for _, ev := range events {
+		if strings.HasPrefix(ev.msg, "desktop_session_summary") {
+			summaries = append(summaries, ev)
+		}
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 desktop_session_summary event, got %d: %+v", len(summaries), events)
+	}
+	s := summaries[0]
+	if s.category != "perf" {
+		t.Fatalf("summary category = %q, want perf", s.category)
+	}
+	if s.fields["side"] != "proxy" || s.fields["route"] != "proxy" || s.fields["traceId"] != "eval_pxy01" {
+		t.Fatalf("unexpected summary identity fields: %+v", s.fields)
+	}
+	if s.fields["transport"] != "wan" {
+		t.Fatalf("summary transport = %q, want wan", s.fields["transport"])
+	}
+	if s.fields["pxyDrop"] == "" || s.fields["pxySavedB"] == "" || s.fields["pxyPLIs"] == "" {
+		t.Fatalf("expected pxyDrop/pxySavedB/pxyPLIs in summary, got %+v", s.fields)
+	}
+	if len(s.fields) > v2wire.MaxSessionSummaryFields {
+		t.Fatalf("summary fields count = %d, exceeds %d", len(s.fields), v2wire.MaxSessionSummaryFields)
 	}
 }

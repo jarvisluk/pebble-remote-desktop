@@ -32,11 +32,13 @@ import {
   encodeMouseButtonControl,
   encodeMouseMoveControl,
   encodeMouseWheelControl,
+  encodePingControl,
   encodeSimpleControl,
   encodeTextControl,
   isRelevantVideoTextMessage,
   normalizeCanvasCoordsInto,
   parseInputAckIdFast,
+  parsePongTsFast,
 } from '../lib/desktopVideoWorkerCore';
 import type {
   AuditEvent,
@@ -82,6 +84,18 @@ const CONNECT_PHASE_PCT: Record<ConnectPhase, string> = {
   ready: '100%',
 };
 
+function generateDesktopTraceId(): string {
+  const bytes = new Uint8Array(4);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 4; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let hex = '';
+  for (let i = 0; i < 4; i++) hex += bytes[i].toString(16).padStart(2, '0');
+  return `ds_${hex}`;
+}
+
 export function DesktopView({
   t,
   target,
@@ -103,8 +117,11 @@ export function DesktopView({
   const decoderRef = useRef<V2WebCodecsDecoder | null>(null);
   const workerClientRef = useRef<DesktopVideoWorkerClient | null>(null);
   const qosTimerRef = useRef<number | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
   const lastReportedDropsRef = useRef(0);
+  const lastVideoRttMsRef = useRef(0);
   const lastInputRttMsRef = useRef(0);
+  const sessionTraceIdRef = useRef('');
   const lastRenderedResRef = useRef({ w: 0, h: 0 });
   const lastMeasuredFpsRef = useRef(0);
   const inputSeqRef = useRef(0);
@@ -195,7 +212,7 @@ export function DesktopView({
   }, [settings]);
 
   const recordRenderedFrame = useCallback(
-    (width: number, height: number, queueSizeOverride?: number, fpsOverride?: number) => {
+    (width: number, height: number, queueSizeOverride?: number, fpsOverride?: number, isIdle = false) => {
       if (disconnectedRef.current) return;
       if (width > 0 && height > 0) {
         const prev = lastRenderedResRef.current;
@@ -209,7 +226,9 @@ export function DesktopView({
       }
 
       const now = performance.now();
-      totalFramesRef.current += 1;
+      if (!isIdle) {
+        totalFramesRef.current += 1;
+      }
 
       if (!hasFrameRef.current) {
         hasFrameRef.current = true;
@@ -224,6 +243,7 @@ export function DesktopView({
           `video_first_frame target=${target} codec=${activeCodecRef.current} (${firstFrameMs}ms)`,
           {
             target,
+            traceId: sessionTraceIdRef.current,
             codec: activeCodecRef.current,
             transport: activeTransportRef.current,
             durMs: String(firstFrameMs),
@@ -231,29 +251,36 @@ export function DesktopView({
             height: String(height),
           }
         );
-      } else if (lastFrameAtRef.current > 0) {
+      } else if (!isIdle && lastFrameAtRef.current > 0) {
         const gapMs = now - lastFrameAtRef.current;
-        if (gapMs >= 250 && now - lastStallLogRef.current >= 3000) {
-          lastStallLogRef.current = now;
+        if (gapMs > 250) {
           stallCountRef.current += 1;
-          diagLogger.log(
-            'warn',
-            'desktop',
-            `desktop_decode_stall target=${target} gap=${Math.round(gapMs)}ms`,
-            {
-              target,
-              codec: activeCodecRef.current,
-              transport: activeTransportRef.current,
-              gapMs: String(Math.round(gapMs)),
-              queueSize: String(queueSizeOverride ?? decoderRef.current?.getQueueSize() ?? 0),
-            }
-          );
+          if (now - lastStallLogRef.current >= 3000) {
+            lastStallLogRef.current = now;
+            diagLogger.log(
+              'warn',
+              'desktop',
+              `desktop_decode_stall target=${target} gap=${Math.round(gapMs)}ms`,
+              {
+                target,
+                traceId: sessionTraceIdRef.current,
+                codec: activeCodecRef.current,
+                transport: activeTransportRef.current,
+                gapMs: String(Math.round(gapMs)),
+                queueSize: String(queueSizeOverride ?? decoderRef.current?.getQueueSize() ?? 0),
+              }
+            );
+          }
         }
       }
-      lastFrameAtRef.current = now;
+      if (!isIdle || lastFrameAtRef.current === 0) {
+        lastFrameAtRef.current = now;
+      }
 
       const fc = frameCounterRef.current;
-      fc.count += 1;
+      if (!isIdle) {
+        fc.count += 1;
+      }
       if (now - fc.lastTick >= 1000) {
         const nextFps =
           typeof fpsOverride === 'number'
@@ -271,7 +298,7 @@ export function DesktopView({
   );
 
   const drawSourceToCanvas = useCallback(
-    (source: CanvasImageSource, width: number, height: number) => {
+    (source: CanvasImageSource, width: number, height: number, isIdle = false) => {
       if (disconnectedRef.current) return;
       const canvas = canvasRef.current;
       if (!canvas || !width || !height) return;
@@ -290,7 +317,7 @@ export function DesktopView({
       }
       if (!ctx) return;
       ctx.drawImage(source, 0, 0, width, height);
-      recordRenderedFrame(width, height);
+      recordRenderedFrame(width, height, undefined, undefined, isIdle);
     },
     [recordRenderedFrame]
   );
@@ -363,6 +390,10 @@ export function DesktopView({
     if (qosTimerRef.current !== null) {
       window.clearInterval(qosTimerRef.current);
       qosTimerRef.current = null;
+    }
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
     }
     mouseCoalescerRef.current?.reset();
     if (wheelRafRef.current) {
@@ -503,8 +534,11 @@ export function DesktopView({
     totalFramesRef.current = 0;
     stallCountRef.current = 0;
     lastReportedDropsRef.current = 0;
+    lastVideoRttMsRef.current = 0;
     lastMeasuredFpsRef.current = 0;
     lastRenderedResRef.current = { w: 0, h: 0 };
+    const traceId = generateDesktopTraceId();
+    sessionTraceIdRef.current = traceId;
     activeTransportRef.current = 'ws';
     pendingInputSentRef.current.clear();
     setStatus('connecting');
@@ -529,6 +563,8 @@ export function DesktopView({
       setActiveCodec(chosenCodec);
 
       diagLogger.log('info', 'desktop', `desktop_session_open target=${target} codec=${chosenCodec}`, {
+        side: 'client',
+        traceId,
         target,
         codec: chosenCodec,
         fps: String(fps),
@@ -549,6 +585,7 @@ export function DesktopView({
       try {
         const ctrlUrl = buildWsUrl('/ws/desktop/control', {
           target: target !== 'local' ? target : undefined,
+          trace_id: traceId,
         });
         const cws = new WebSocket(ctrlUrl);
         controlWsRef.current = cws;
@@ -658,7 +695,7 @@ export function DesktopView({
           },
           onFrameRendered: (info) => {
             if (cancelled || disconnectedRef.current) return;
-            recordRenderedFrame(info.width, info.height, info.queueDepth, info.decodedFps);
+            recordRenderedFrame(info.width, info.height, info.queueDepth, info.decodedFps, info.isIdle);
           },
           onDrawJpegDone: (info) => {
             if (cancelled || disconnectedRef.current || !info.ok) return;
@@ -683,9 +720,9 @@ export function DesktopView({
       } else if (chosenCodec !== 'jpeg') {
         // Main-thread WebCodecs hardware decoder fallback (only when not JPEG)
         decoderRef.current = new V2WebCodecsDecoder({
-          onFrame: (frame) => {
+          onFrame: (frame, meta) => {
             if (!cancelled && !disconnectedRef.current) {
-              drawSourceToCanvas(frame, frame.displayWidth || frame.codedWidth, frame.displayHeight || frame.codedHeight);
+              drawSourceToCanvas(frame, frame.displayWidth || frame.codedWidth, frame.displayHeight || frame.codedHeight, meta?.isIdle ?? false);
             }
             frame.close();
           },
@@ -696,9 +733,9 @@ export function DesktopView({
             const now = performance.now();
             if (now - lastStallLogRef.current >= 3000) {
               lastStallLogRef.current = now;
-              stallCountRef.current += 1;
               diagLogger.log('warn', 'desktop', `desktop_decode_stall target=${target} gap=${gapMs}ms`, {
                 target,
+                traceId,
                 codec: activeCodecRef.current,
                 transport: activeTransportRef.current,
                 gapMs: String(gapMs),
@@ -746,10 +783,35 @@ export function DesktopView({
             ? stats.droppedFrames - lastReportedDropsRef.current
             : 0;
         lastReportedDropsRef.current = stats.droppedFrames;
+        const nowPerf = performance.now();
+        if (
+          !document.hidden &&
+          lastFrameAtRef.current > 0 &&
+          (stats.queueDepth > 0 || deltaDrops > 0)
+        ) {
+          const idleGapMs = nowPerf - lastFrameAtRef.current;
+          if (idleGapMs > 250 && nowPerf - lastStallLogRef.current >= 3000) {
+            lastStallLogRef.current = nowPerf;
+            stallCountRef.current += 1;
+            diagLogger.log(
+              'warn',
+              'desktop',
+              `desktop_decode_stall target=${target} gap=${Math.round(idleGapMs)}ms`,
+              {
+                target,
+                traceId,
+                codec: activeCodecRef.current,
+                transport: activeTransportRef.current,
+                gapMs: String(Math.round(idleGapMs)),
+                queueSize: String(stats.queueDepth),
+              }
+            );
+          }
+        }
         try {
           curWs.send(
             encodeQoSFeedback(
-              lastInputRttMsRef.current,
+              lastVideoRttMsRef.current,
               stats.decodeMs,
               stats.decodedFps,
               deltaDrops,
@@ -767,6 +829,7 @@ export function DesktopView({
         preset,
         display: selectedDisplay || undefined,
         target: target !== 'local' ? target : undefined,
+        trace_id: traceId,
       });
 
       let ws: WebSocket;
@@ -783,6 +846,21 @@ export function DesktopView({
         if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
         stopHttpFallback();
         setConnectPhase((cur) => (cur === 'handshake' ? 'decoding' : cur));
+        try {
+          ws.send(encodePingControl(Date.now()));
+        } catch {
+        }
+        if (pingTimerRef.current !== null) {
+          window.clearInterval(pingTimerRef.current);
+        }
+        pingTimerRef.current = window.setInterval(() => {
+          if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
+          if (ws.readyState !== WebSocket.OPEN) return;
+          try {
+            ws.send(encodePingControl(Date.now()));
+          } catch {
+          }
+        }, 2000);
       };
 
       const handleBinaryFrame = (buf: ArrayBuffer) => {
@@ -837,6 +915,10 @@ export function DesktopView({
           window.clearInterval(qosTimerRef.current);
           qosTimerRef.current = null;
         }
+        if (pingTimerRef.current !== null) {
+          window.clearInterval(pingTimerRef.current);
+          pingTimerRef.current = null;
+        }
         setStatus('error');
         setErrorText(message);
         try {
@@ -854,6 +936,13 @@ export function DesktopView({
           return;
         }
         if (typeof data === 'string') {
+          const pongTs = parsePongTsFast(data);
+          if (pongTs !== null) {
+            if (pongTs > 0) {
+              lastVideoRttMsRef.current = Math.max(0, Math.min(60000, Date.now() - pongTs));
+            }
+            return;
+          }
           const parsedErr = parseDesktopV2ServerTextError(data);
           if (parsedErr) {
             if (parsedErr.isFatal) {
@@ -945,6 +1034,8 @@ export function DesktopView({
       cancelled = true;
       const sessionMs = Math.max(0, Math.round(performance.now() - sessionStartRef.current));
       diagLogger.log('info', 'desktop', `desktop_session_close target=${target} dur=${sessionMs}ms frames=${totalFramesRef.current}`, {
+        side: 'client',
+        traceId: sessionTraceIdRef.current,
         target,
         codec: activeCodecRef.current,
         transport: activeTransportRef.current,

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -17,6 +18,8 @@ import (
 	"unsafe"
 
 	"github.com/jarvisluk/pebble-kit/desktop"
+	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-kit/diaglog"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
@@ -402,6 +405,26 @@ func desktopStreamMode(upstreamPath string) string {
 	}
 }
 
+func (s *Server) logDesktopDiag(level, category, msg string, fields map[string]string) {
+	st := s.getDiagLogs()
+	if st == nil {
+		return
+	}
+	lvl := diaglog.NormalizeLevel(level)
+	st.Append(diaglog.Entry{
+		Level:      lvl,
+		Source:     "peer",
+		SourceID:   s.nodeID,
+		SourceName: s.hostname,
+		Category:   category,
+		Message:    msg,
+		Fields:     fields,
+	})
+	if lvl == "warn" || lvl == "error" {
+		log.Printf("[diag/%s][%s] %s %v", category, lvl, msg, fields)
+	}
+}
+
 func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, upstreamPath string, requireAccessibility bool, localHandler http.HandlerFunc) {
 	if !s.trackBG() {
 		writeError(w, http.StatusServiceUnavailable, "server is shutting down")
@@ -416,22 +439,30 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 		normTarget = "local"
 	}
 	mode := desktopStreamMode(upstreamPath)
+	traceID := v2.ResolveTraceIDFromRequest(r)
 	streamID := s.registerActiveStreamForTarget(normTarget, mode, cancel)
 	unreg := s.peerSessions.register(requestPeerID(r), cancel)
 	proxied := s.shouldProxyDesktopToPebble(r, target, requireAccessibility)
 	transport := "ws"
+	side := "server"
+	route := "local"
 	if proxied {
 		transport = "proxy"
+		side = "proxy"
+		route = "proxy"
 	}
 
 	start := time.Now()
 	sessionStatus := "closed"
 	sessionErr := ""
 
-	s.logDiag("info", "desktop", fmt.Sprintf("desktop_session_open mode=%s target=%s transport=%s", mode, normTarget, transport), map[string]string{
+	s.logDesktopDiag("info", "desktop", fmt.Sprintf("desktop_session_open mode=%s target=%s transport=%s side=%s route=%s traceId=%s", mode, normTarget, transport, side, route, traceID), map[string]string{
 		"target":    normTarget,
 		"mode":      mode,
 		"transport": transport,
+		"side":      side,
+		"route":     route,
+		"traceId":   traceID,
 		"status":    "open",
 	})
 
@@ -444,6 +475,9 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 			"target":     normTarget,
 			"mode":       mode,
 			"transport":  transport,
+			"side":       side,
+			"route":      route,
+			"traceId":    traceID,
 			"sessionMs":  durMs,
 			"durationMs": durMs,
 			"status":     sessionStatus,
@@ -453,9 +487,11 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 			fields["err"] = sessionErr
 			level = "warn"
 		}
-		s.logDiag(level, "desktop", fmt.Sprintf("desktop_session_close mode=%s target=%s dur=%sms status=%s", mode, normTarget, durMs, sessionStatus), fields)
+		s.logDesktopDiag(level, "desktop", fmt.Sprintf("desktop_session_close mode=%s target=%s side=%s route=%s traceId=%s dur=%sms status=%s", mode, normTarget, side, route, traceID, durMs, sessionStatus), fields)
 	}()
-	r = r.WithContext(ctx)
+	ctx = bridge.WithWSProxyTelemetry(ctx, s.logDesktopDiag)
+	r = r.Clone(ctx)
+	r.Header.Set(v2.HeaderTraceID, traceID)
 
 	if proxied {
 		if err := s.pebbleClient.ProxyDesktopRequest(w, r, upstreamPath); err != nil {

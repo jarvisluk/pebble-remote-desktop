@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jarvisluk/pebble-kit/desktop"
 	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
+	"github.com/jarvisluk/pebble-kit/diaglog"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
@@ -1880,4 +1881,149 @@ func TestHandleDesktopInputEnforcesSessionControlLease(t *testing.T) {
 	if recOK.Code != http.StatusOK {
 		t.Fatalf("active controller HTTP input status = %d, want 200 (%s)", recOK.Code, recOK.Body.String())
 	}
+}
+
+func TestDesktopV2TelemetryDirectVsProxyAndCORS(t *testing.T) {
+	t.Run("cors allows trace and transport headers", func(t *testing.T) {
+		srv := New(Config{
+			Version:  "0.1.0",
+			NodeID:   "cors-node",
+			Hostname: "cors-host",
+			DataDir:  t.TempDir(),
+		})
+		defer srv.Close()
+		req := httptest.NewRequest(http.MethodOptions, "http://127.0.0.1:7890/api/desktop/displays", nil)
+		req.Host = "127.0.0.1:7890"
+		req.Header.Set("Origin", "http://127.0.0.1:7890")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		allow := rec.Header().Get("Access-Control-Allow-Headers")
+		if !strings.Contains(allow, v2.HeaderTraceID) || !strings.Contains(allow, v2.HeaderClientTransportClass) {
+			t.Fatalf("Access-Control-Allow-Headers = %q, missing trace or transport header", allow)
+		}
+	})
+
+	t.Run("direct mode emits side=server route=local traceId", func(t *testing.T) {
+		srv := New(Config{
+			Version:  "0.1.0",
+			NodeID:   "direct-node",
+			Hostname: "direct-host",
+			DataDir:  t.TempDir(),
+		})
+		defer srv.Close()
+		req := httptest.NewRequest(http.MethodGet, "/ws/desktop/v2?trace_id=eval_dir01", nil)
+		req = req.WithContext(withAuthPrincipal(req.Context(), authPrincipal{IsHost: true}))
+		rec := httptest.NewRecorder()
+		srv.handleDesktopVideoWS(rec, req)
+
+		res := srv.getDiagLogs().Query(diaglog.QueryFilter{Query: "eval_dir01", Limit: 20})
+		var sawOpen, sawClose bool
+		for _, e := range res.Entries {
+			if e.Source == "server" {
+				t.Fatalf("unexpected raw source=server entry: %+v", e)
+			}
+			if strings.Contains(e.Message, "desktop_session_open") {
+				sawOpen = true
+				if e.Fields["side"] != "server" || e.Fields["route"] != "local" || e.Fields["traceId"] != "eval_dir01" {
+					t.Fatalf("unexpected direct open fields: %+v", e.Fields)
+				}
+			}
+			if strings.Contains(e.Message, "desktop_session_close") {
+				sawClose = true
+				if e.Fields["side"] != "server" || e.Fields["route"] != "local" || e.Fields["traceId"] != "eval_dir01" {
+					t.Fatalf("unexpected direct close fields: %+v", e.Fields)
+				}
+			}
+		}
+		if !sawOpen || !sawClose {
+			t.Fatalf("missing direct open/close events: open=%v close=%v entries=%+v", sawOpen, sawClose, res.Entries)
+		}
+	})
+
+	t.Run("proxy mode emits side=proxy route=proxy traceId and summary", func(t *testing.T) {
+		gotTrace := make(chan string, 1)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotTrace <- r.Header.Get(v2.HeaderTraceID)
+			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+			if err != nil {
+				return
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "")
+			_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"ready"}`))
+			<-r.Context().Done()
+		}))
+		defer upstream.Close()
+
+		srv := New(Config{
+			Version:  "0.1.0",
+			NodeID:   "proxy-node",
+			Hostname: "proxy-host",
+			DataDir:  t.TempDir(),
+		})
+		defer srv.Close()
+		srv.pebbleClient = bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL: upstream.URL,
+			Token:   "tok-proxy",
+		})
+		ts := httptest.NewServer(hostTestHandler(srv))
+		defer ts.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/desktop/v2?target=remote-mac"
+		conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{
+				v2.HeaderTraceID: []string{"eval_pxy_api1"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("dial proxy ws: %v", err)
+		}
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatalf("read ready: %v", err)
+		}
+		_ = conn.Close(websocket.StatusNormalClosure, "done")
+
+		select {
+		case tr := <-gotTrace:
+			if tr != "eval_pxy_api1" {
+				t.Fatalf("upstream traceId = %q, want eval_pxy_api1", tr)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for upstream traceId")
+		}
+
+		deadline := time.Now().Add(3 * time.Second)
+		ticker := time.NewTicker(15 * time.Millisecond)
+		defer ticker.Stop()
+		for time.Now().Before(deadline) {
+			res := srv.getDiagLogs().Query(diaglog.QueryFilter{Query: "eval_pxy_api1", Limit: 20})
+			var sawOpen, sawClose, sawSummary bool
+			for _, e := range res.Entries {
+				switch {
+				case strings.Contains(e.Message, "desktop_session_open"):
+					if e.Fields["side"] == "proxy" && e.Fields["route"] == "proxy" && e.Fields["traceId"] == "eval_pxy_api1" {
+						sawOpen = true
+					}
+				case strings.Contains(e.Message, "desktop_session_close"):
+					if e.Fields["side"] == "proxy" && e.Fields["route"] == "proxy" && e.Fields["traceId"] == "eval_pxy_api1" {
+						sawClose = true
+					}
+				case strings.HasPrefix(e.Message, "desktop_session_summary"):
+					if e.Category == "perf" && e.Fields["side"] == "proxy" && e.Fields["route"] == "proxy" && e.Fields["traceId"] == "eval_pxy_api1" {
+						sawSummary = true
+					}
+				}
+			}
+			if sawOpen && sawClose && sawSummary {
+				return
+			}
+			<-ticker.C
+		}
+		res := srv.getDiagLogs().Query(diaglog.QueryFilter{Query: "eval_pxy_api1", Limit: 20})
+		t.Fatalf("missing proxy telemetry events: %+v", res.Entries)
+	})
 }

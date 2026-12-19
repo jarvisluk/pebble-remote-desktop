@@ -613,7 +613,7 @@ func New(cfg Config) *Server {
 			}
 		}
 	}
-	v2Opts.OnTelemetry = s.logDiag
+	v2Opts.OnTelemetry = s.logDesktopDiag
 	s.desktopV2 = v2.NewHandler(v2Opts)
 	s.registerRoutes()
 	return s
@@ -1253,7 +1253,7 @@ var (
 	corsAllowCredentialsHeader = []string{"true"}
 	corsVaryOriginHeader       = []string{"Origin"}
 	corsAllowMethodsHeader     = []string{"GET, POST, PUT, PATCH, DELETE, OPTIONS"}
-	corsAllowHeadersHeader     = []string{"Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN, X-Pebble-Owner-Auth-Token, X-Pebble-Client, X-Pebble-Client-Id, X-Pebble-Protocol"}
+	corsAllowHeadersHeader     = []string{"Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN, X-Pebble-Owner-Auth-Token, X-Pebble-Client, X-Pebble-Client-Id, X-Pebble-Protocol, X-Pebble-Trace-ID, X-Pebble-Client-Transport"}
 	corsExposeHeadersHeader    = []string{"X-Pebble-Owner-Auth-Token"}
 )
 

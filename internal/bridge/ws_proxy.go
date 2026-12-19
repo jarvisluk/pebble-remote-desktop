@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/jarvisluk/pebble-kit/desktop/mediaqueue"
+	desktopv2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 	"github.com/jarvisluk/pebble-kit/desktop/v2splice"
 	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 )
@@ -837,17 +838,115 @@ var proxyForwardWSHeaderKeys = [4]string{
 	"User-Agent",
 }
 
-func (c *PebbleDaemonClient) buildProxyWSHeadersWithAuth(r *http.Request, auth *daemonAuthState) http.Header {
-	upHeaders := make(http.Header, 8)
+type WSProxyTelemetryFunc func(level, category, msg string, fields map[string]string)
+
+type wsProxyTelemetryCtxKey struct{}
+
+func WithWSProxyTelemetry(ctx context.Context, fn WSProxyTelemetryFunc) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, wsProxyTelemetryCtxKey{}, fn)
+}
+
+func wsProxyTelemetryFromContext(ctx context.Context) WSProxyTelemetryFunc {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(wsProxyTelemetryCtxKey{}).(WSProxyTelemetryFunc)
+	return fn
+}
+
+type wsProxyTrafficCounters struct {
+	activeFrames atomic.Uint64
+	idleFrames   atomic.Uint64
+	bytes        atomic.Uint64
+}
+
+func realClientTransportClass(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	base := desktopv2.ClassifyTransportClass(&http.Request{RemoteAddr: r.RemoteAddr})
+	sanitized := &http.Request{
+		RemoteAddr: r.RemoteAddr,
+		URL:        r.URL,
+		Header:     make(http.Header, 1),
+	}
+	if netHint := trimASCIIWhitespaceBridge(r.Header.Get("X-Pebble-Client-Net")); netHint != "" {
+		sanitized.Header.Set("X-Pebble-Client-Net", netHint)
+	}
+	return string(desktopv2.ClassifyTransportClassWithBase(sanitized, base))
+}
+
+func clientIPFromRemoteAddr(remoteAddr string) string {
+	host := trimASCIIWhitespaceBridge(remoteAddr)
+	if host == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if zone := strings.IndexByte(host, '%'); zone >= 0 {
+		host = host[:zone]
+	}
+	return strings.TrimSpace(host)
+}
+
+func resolveForwardedForHeader(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	clientIP := clientIPFromRemoteAddr(r.RemoteAddr)
+	existing := trimASCIIWhitespaceBridge(r.Header.Get("X-Forwarded-For"))
+	if clientIP == "" {
+		return existing
+	}
+	if ip := net.ParseIP(clientIP); ip != nil && ip.IsLoopback() && existing != "" {
+		return existing + ", " + clientIP
+	}
+	return clientIP
+}
+
+func (c *PebbleDaemonClient) buildProxyWSHeadersResolved(r *http.Request, auth *daemonAuthState, traceID, transportClass string) http.Header {
+	upHeaders := make(http.Header, 12)
 	if auth != nil && len(auth.authHeaderSlice) > 0 {
 		upHeaders["Authorization"] = auth.authHeaderSlice
 	}
-	upHeaders[DesktopProxyHopHeader] = c.hopHeaderSlice
+	hop := c.hopHeaderSlice
+	if len(hop) == 0 {
+		hop = []string{"1"}
+	}
+	upHeaders[DesktopProxyHopHeader] = hop
+	upHeaders[v2wire.HeaderDesktopProxy] = hop
 	upHeaders["Origin"] = c.originHeaderSlice
 	for _, hdr := range proxyForwardWSHeaderKeys {
 		copyTrimmedHeader(upHeaders, r.Header, hdr)
 	}
+	if traceID != "" {
+		upHeaders.Set(v2wire.HeaderTraceID, traceID)
+	}
+	if transportClass != "" {
+		upHeaders.Set(v2wire.HeaderClientTransportClass, transportClass)
+	}
+	if xff := resolveForwardedForHeader(r); xff != "" {
+		upHeaders.Set("X-Forwarded-For", xff)
+	}
 	return upHeaders
+}
+
+func (c *PebbleDaemonClient) buildProxyWSHeadersWithAuth(r *http.Request, auth *daemonAuthState) http.Header {
+	var queryTraceID string
+	if r != nil && r.URL != nil {
+		queryTraceID = r.URL.Query().Get("trace_id")
+	}
+	var headerTraceID string
+	if r != nil {
+		headerTraceID = r.Header.Get(v2wire.HeaderTraceID)
+	}
+	traceID := v2wire.ResolveTraceID(queryTraceID, headerTraceID)
+	return c.buildProxyWSHeadersResolved(r, auth, traceID, realClientTransportClass(r))
 }
 
 func (c *PebbleDaemonClient) buildProxyWSHeaders(r *http.Request) http.Header {
@@ -893,8 +992,14 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		return err
 	}
 
+	traceID := v2wire.ResolveTraceID(r.URL.Query().Get("trace_id"), r.Header.Get(v2wire.HeaderTraceID))
+	transportClass := realClientTransportClass(r)
+	proxyStart := time.Now()
+	proxyStatus := "closed"
+	telemetryFn := wsProxyTelemetryFromContext(r.Context())
+
 	auth := c.currentAuthState()
-	upHeaders := c.buildProxyWSHeadersWithAuth(r, auth)
+	upHeaders := c.buildProxyWSHeadersResolved(r, auth, traceID, transportClass)
 	subprotocols := parseWSSubprotocolsFast(r.Header)
 
 	dialOnce := func(hdrs http.Header) (*websocket.Conn, *http.Response, error) {
@@ -915,7 +1020,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 			_ = upResp.Body.Close()
 		}
 		if nextAuth, changed := c.refreshTokenAfter401(auth.token); changed {
-			upstreamConn, upResp, dialErr = dialOnce(c.buildProxyWSHeadersWithAuth(r, nextAuth))
+			upstreamConn, upResp, dialErr = dialOnce(c.buildProxyWSHeadersResolved(r, nextAuth, traceID, transportClass))
 		}
 	}
 	if dialErr != nil {
@@ -1029,13 +1134,14 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	var (
 		downDeadline wsWriteDeadline
 		upDeadline   wsWriteDeadline
+		downCounters wsProxyTrafficCounters
 	)
 
 	// 2. Downstream writer: strictly pops priority > CodecConfig > IDR > deltas and writes to client.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		runWSProxyWriter(sessionCtx, downQ, clientConn, &downDeadline, writeTimeout, shutdown)
+		runWSProxyWriter(sessionCtx, downQ, clientConn, &downDeadline, writeTimeout, &downCounters, shutdown)
 	}()
 
 	// 3. Client reader: immediately forwards HID/control/PLI/ping from client to upQ.
@@ -1056,7 +1162,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		runWSProxyWriter(sessionCtx, upQ, upstreamConn, &upDeadline, wsProxyControlWriteTimeout, shutdown)
+		runWSProxyWriter(sessionCtx, upQ, upstreamConn, &upDeadline, wsProxyControlWriteTimeout, nil, shutdown)
 	}()
 
 	// 5. Event-driven keepalive ping loop with concurrent dual-side ping (zero 4Hz polling).
@@ -1087,10 +1193,34 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	}()
 
 	wg.Wait()
+	if telemetryFn != nil {
+		stats := downQ.Stats()
+		target := trimASCIIWhitespaceBridge(r.URL.Query().Get("target"))
+		if target == "" {
+			target = "local"
+		}
+		summary := v2wire.SessionSummary{
+			Side:         "proxy",
+			TraceID:      traceID,
+			Target:       target,
+			Route:        "proxy",
+			Transport:    transportClass,
+			Status:       proxyStatus,
+			DurationMs:   time.Since(proxyStart).Milliseconds(),
+			ActiveFrames: downCounters.activeFrames.Load(),
+			IdleFrames:   downCounters.idleFrames.Load(),
+			Bytes:        downCounters.bytes.Load(),
+			PxyDrop:      stats.DeltasDropped,
+			PxySavedB:    stats.OrphanBytesSaved,
+			PxyPLIs:      stats.PLIsSent,
+		}
+		fields := summary.Fields()
+		telemetryFn("info", "perf", fmt.Sprintf("desktop_session_summary side=proxy route=proxy traceId=%s dur=%sms status=%s", traceID, fields["durationMs"], proxyStatus), fields)
+	}
 	return nil
 }
 
-func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn, dl *wsWriteDeadline, writeTimeout time.Duration, shutdown func()) {
+func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn, dl *wsWriteDeadline, writeTimeout time.Duration, counters *wsProxyTrafficCounters, shutdown func()) {
 	defer dl.disarm()
 	defer shutdown()
 	var batch [16]wsQueuedFrame
@@ -1107,7 +1237,23 @@ func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn
 			for i := 0; i < n; i++ {
 				item := batch[i]
 				batch[i] = wsQueuedFrame{}
-				err := conn.Write(ctx, item.msgType, item.buf.Bytes())
+				payload := item.buf.Bytes()
+				err := conn.Write(ctx, item.msgType, payload)
+				if err == nil && counters != nil {
+					counters.bytes.Add(uint64(len(payload)))
+					if item.msgType == websocket.MessageBinary && len(payload) >= v2wire.FrameHeaderLen && payload[0] == v2wire.WireVersion {
+						switch payload[1] {
+						case v2wire.MsgVideoFrame:
+							if (payload[3] & v2wire.FlagIdleHeartbeat) != 0 {
+								counters.idleFrames.Add(1)
+							} else {
+								counters.activeFrames.Add(1)
+							}
+						case v2wire.MsgStillJPEG:
+							counters.activeFrames.Add(1)
+						}
+					}
+				}
 				releaseWSFrameBuf(item.buf)
 				if err != nil {
 					dl.disarm()
