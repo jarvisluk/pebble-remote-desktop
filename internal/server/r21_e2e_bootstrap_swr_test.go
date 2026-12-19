@@ -40,12 +40,12 @@ func TestR21E2EBootstrapSWRAndCoherence(t *testing.T) {
 			OwnerAuthFn: allowTestOwnerAuth,
 			PermissionsFn: func(context.Context) PermissionsSummary {
 				permCalls.Add(1)
-				time.Sleep(probeDelay)
+				time.Sleep(probeDelay) // sleep:allow simulate slow OS permissions probe
 				return PermissionsSummary{Platform: "darwin", Required: true, ScreenRecording: true, Accessibility: true}
 			},
 			DisplaysFn: func(context.Context) []DisplayInfo {
 				dispCalls.Add(1)
-				time.Sleep(probeDelay)
+				time.Sleep(probeDelay) // sleep:allow simulate slow OS displays probe
 				return []DisplayInfo{{ID: "main", Name: "Display 1", Width: 1920, Height: 1080, Primary: true}}
 			},
 		})
@@ -121,7 +121,7 @@ func TestR21E2EBootstrapSWRAndCoherence(t *testing.T) {
 			// Allow background SWR refresh to settle before the next wave.
 			deadline := time.Now().Add(500 * time.Millisecond)
 			for srv.bootstrapRefreshing.Load() && time.Now().Before(deadline) {
-				time.Sleep(2 * time.Millisecond)
+				time.Sleep(2 * time.Millisecond) // sleep:allow bounded polling interval within 500ms deadline
 			}
 		}
 		return latencies, permCalls.Load(), dispCalls.Load()
@@ -218,7 +218,7 @@ func TestR21PrewarmBootstrap(t *testing.T) {
 		OwnerAuthFn: allowTestOwnerAuth,
 		PermissionsFn: func(context.Context) PermissionsSummary {
 			permCalls.Add(1)
-			time.Sleep(25 * time.Millisecond)
+			time.Sleep(25 * time.Millisecond) // sleep:allow simulate slow OS permissions probe
 			return PermissionsSummary{Platform: "darwin", Required: true, ScreenRecording: true, Accessibility: true}
 		},
 		DisplaysFn: func(context.Context) []DisplayInfo {
@@ -230,7 +230,7 @@ func TestR21PrewarmBootstrap(t *testing.T) {
 	srv.PrewarmBootstrap()
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for srv.bootstrapCache.Load() == nil && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond) // sleep:allow bounded polling interval within 500ms deadline
 	}
 	if srv.bootstrapCache.Load() == nil {
 		t.Fatalf("expected PrewarmBootstrap to populate bootstrapCache")
