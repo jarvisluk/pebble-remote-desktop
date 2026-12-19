@@ -165,33 +165,35 @@ type bootstrapResponsePayload struct {
 	Settings     HostSettings       `json:"settings"`
 }
 
-func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
-	peersVer := s.meshPairing.peersVersion.Load()
-	settingsVer := s.settings.Version()
+// PrewarmBootstrap populates the /api/bootstrap SWR cache asynchronously so the
+// first client cold-start hits a pre-encoded JSON buffer without blocking.
+func (s *Server) PrewarmBootstrap() {
+	if s == nil {
+		return
+	}
+	if !s.bootstrapRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	if !s.trackBG() {
+		s.bootstrapRefreshing.Store(false)
+		return
+	}
+	hostPort := s.resolveHostPort(nil)
 	permsPtr := s.permissionsFnPtr()
 	listPermsPtr := s.listPermissionsFnPtr()
 	displaysPtr := s.displaysFnPtr()
 	lanIPsPtr := s.lanIPsFnPtr()
-	hostPort := s.resolveHostPort(r)
 	pebbleLinked := s.pebbleClient != nil
+	go func() {
+		defer s.bgWG.Done()
+		defer s.bootstrapRefreshing.Store(false)
+		_, _ = s.buildBootstrapPayload(s.closeCtx, nil, hostPort, permsPtr, listPermsPtr, displaysPtr, lanIPsPtr, pebbleLinked)
+	}()
+}
 
-	now := time.Now().UnixNano()
-	if snap := s.bootstrapCache.Load(); snap != nil &&
-		now < snap.expiresAt &&
-		snap.peersVersion == peersVer &&
-		snap.settingsVersion == settingsVer &&
-		snap.permsFnPtr == permsPtr &&
-		snap.listPermsFnPtr == listPermsPtr &&
-		snap.displaysFnPtr == displaysPtr &&
-		snap.lanIPsFnPtr == lanIPsPtr &&
-		snap.hostPort == hostPort &&
-		snap.pebbleLinked == pebbleLinked {
-		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
-		return
-	}
-
-	raw, err := s.bootstrapFlight.Do("bootstrap|"+hostPort, func() ([]byte, error) {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 4*time.Second)
+func (s *Server) buildBootstrapPayload(baseCtx context.Context, r *http.Request, hostPort string, permsPtr, listPermsPtr, displaysPtr, lanIPsPtr uintptr, pebbleLinked bool) ([]byte, error) {
+	return s.bootstrapFlight.Do("bootstrap|"+hostPort, func() ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 4*time.Second)
 		defer cancel()
 
 		var (
@@ -247,9 +249,11 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			vaultStatusJSON,
 			settingsRaw,
 		)
+		now := time.Now()
 		s.bootstrapCache.Store(&cachedBootstrapPayload{
 			jsonBytes:       encoded,
-			expiresAt:       time.Now().Add(bootstrapCacheTTL).UnixNano(),
+			expiresAt:       now.Add(bootstrapCacheTTL).UnixNano(),
+			staleUntil:      now.Add(bootstrapCacheTTL + bootstrapCacheStaleTTL).UnixNano(),
 			peersVersion:    localVer,
 			settingsVersion: s.settings.Version(),
 			permsFnPtr:      permsPtr,
@@ -261,6 +265,50 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		})
 		return encoded, nil
 	})
+}
+
+func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	peersVer := s.meshPairing.peersVersion.Load()
+	settingsVer := s.settings.Version()
+	permsPtr := s.permissionsFnPtr()
+	listPermsPtr := s.listPermissionsFnPtr()
+	displaysPtr := s.displaysFnPtr()
+	lanIPsPtr := s.lanIPsFnPtr()
+	hostPort := s.resolveHostPort(r)
+	pebbleLinked := s.pebbleClient != nil
+
+	now := time.Now().UnixNano()
+	if snap := s.bootstrapCache.Load(); snap != nil &&
+		snap.peersVersion == peersVer &&
+		snap.settingsVersion == settingsVer &&
+		snap.permsFnPtr == permsPtr &&
+		snap.listPermsFnPtr == listPermsPtr &&
+		snap.displaysFnPtr == displaysPtr &&
+		snap.lanIPsFnPtr == lanIPsPtr &&
+		snap.hostPort == hostPort &&
+		snap.pebbleLinked == pebbleLinked {
+		if now < snap.expiresAt {
+			writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
+			return
+		}
+		if now < snap.staleUntil {
+			if s.bootstrapRefreshing.CompareAndSwap(false, true) {
+				if s.trackBG() {
+					go func() {
+						defer s.bgWG.Done()
+						defer s.bootstrapRefreshing.Store(false)
+						_, _ = s.buildBootstrapPayload(s.closeCtx, nil, hostPort, permsPtr, listPermsPtr, displaysPtr, lanIPsPtr, pebbleLinked)
+					}()
+				} else {
+					s.bootstrapRefreshing.Store(false)
+				}
+			}
+			writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
+			return
+		}
+	}
+
+	raw, err := s.buildBootstrapPayload(r.Context(), r, hostPort, permsPtr, listPermsPtr, displaysPtr, lanIPsPtr, pebbleLinked)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

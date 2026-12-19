@@ -42,6 +42,7 @@ const (
 	displaysCacheTTL                = 3 * time.Second
 	infoCacheTTL                    = 2 * time.Second
 	bootstrapCacheTTL               = 1 * time.Second
+	bootstrapCacheStaleTTL          = 30 * time.Second
 	peersRespCacheTTL               = 1 * time.Second
 	meshProfilesCacheTTL            = 2 * time.Second
 	vaultCacheTTL                   = 1 * time.Second
@@ -158,6 +159,7 @@ type cachedInfoPayload struct {
 type cachedBootstrapPayload struct {
 	jsonBytes       []byte
 	expiresAt       int64
+	staleUntil      int64
 	peersVersion    uint64
 	settingsVersion uint64
 	permsFnPtr      uintptr
@@ -436,8 +438,9 @@ type Server struct {
 	infoCache  atomic.Pointer[cachedInfoPayload]
 	infoFlight flightGroup[[]byte]
 
-	bootstrapCache  atomic.Pointer[cachedBootstrapPayload]
-	bootstrapFlight flightGroup[[]byte]
+	bootstrapCache      atomic.Pointer[cachedBootstrapPayload]
+	bootstrapFlight     flightGroup[[]byte]
+	bootstrapRefreshing atomic.Bool
 
 	peersRespCache  atomic.Pointer[cachedPeersRespPayload]
 	peersRespFlight flightGroup[[]byte]
@@ -638,6 +641,7 @@ func (s *Server) StartDaemonEventSync() {
 		return
 	}
 	s.pebbleClient.StartEventSync(s.closeCtx, s.handleDaemonSSEEvent)
+	s.PrewarmBootstrap()
 }
 
 // LocalSessionToken returns the per-process 256-bit loopback host session token.
