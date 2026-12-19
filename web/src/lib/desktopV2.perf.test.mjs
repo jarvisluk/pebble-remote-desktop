@@ -1097,3 +1097,19 @@ test('R18: parseVideoTextMessageFast & encodeDisplaySwitchControl parity and thr
   assert.ok(afterSwitchMs < beforeSwitchMs, 'encodeDisplaySwitchControl should beat spread+JSON.stringify');
 });
 
+test('DesktopView canvasRectRef invalidation prevents pointer offset after window switches', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../components/DesktopView.tsx', import.meta.url), 'utf8');
+  for (const token of [
+    "document.addEventListener('visibilitychange', invalidateRect)",
+    "window.addEventListener('focus', invalidateRect",
+    "window.addEventListener('pageshow', invalidateRect",
+    "canvasEl?.addEventListener('transitionend', invalidateRect)",
+    'now - cached.at < 100',
+    'rect.width > 0 && rect.height > 0',
+    'onMouseEnter={() => {',
+  ]) {
+    assert.ok(src.includes(token), `DesktopView.tsx missing pointer-offset guard: ${token}`);
+  }
+});
+
