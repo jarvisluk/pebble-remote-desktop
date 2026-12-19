@@ -4,7 +4,7 @@ go 1.27.1
 
 require (
 	github.com/coder/websocket v1.8.15
-	github.com/jarvisluk/pebble-kit v0.4.1-0.20261219161755-c86be5de3b61
+	github.com/jarvisluk/pebble-kit v0.4.1-0.20261219162651-dee69a17909b
 	github.com/wailsapp/wails/v3 v3.1.0
 )
 

@@ -896,7 +896,7 @@ final class SmoothDesktopSession: ObservableObject {
                         let deltaDrops = totalDrops >= lastReportedDrops ? totalDrops - lastReportedDrops : 0
                         lastReportedDrops = totalDrops
                         let qosJSON = DesktopQoSMessageEncoder.encodeQoSFeedback(
-                            rttMs: self.rttMs ?? 0,
+                            rttMs: self.rttMs ?? -1,
                             decodeMs: 0,
                             decodedFps: Int(nextFPS.rounded()),
                             droppedFrames: deltaDrops,
@@ -924,7 +924,7 @@ final class SmoothDesktopSession: ObservableObject {
                         let deltaDrops = snap.droppedFrames >= lastReportedDrops ? snap.droppedFrames - lastReportedDrops : 0
                         lastReportedDrops = snap.droppedFrames
                         let qosJSON = DesktopQoSMessageEncoder.encodeQoSFeedback(
-                            rttMs: self.rttMs ?? 0,
+                            rttMs: self.rttMs ?? -1,
                             decodeMs: snap.decodeMs,
                             decodedFps: Int(snap.fps.rounded()),
                             droppedFrames: deltaDrops,
