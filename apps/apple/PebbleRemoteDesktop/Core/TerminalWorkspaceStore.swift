@@ -198,6 +198,22 @@ final class TerminalWorkspaceStore: ObservableObject {
         return tabs.first(where: { $0.id == activeTabID }) ?? tabs.first
     }
 
+    static func friendlyTerminalError(_ error: Error) -> String {
+        switch error {
+        case RemoteClientError.serverError(let statusCode, _):
+            if statusCode == 404 || statusCode == 405 || statusCode == 501 {
+                return "Host needs upgrade for Terminal."
+            }
+            return error.localizedDescription
+        case RemoteClientError.nonJSONResponse:
+            return "Host needs upgrade for Terminal."
+        case is DecodingError:
+            return "Host returned an incompatible Terminal response. Upgrade the host app and try again."
+        default:
+            return error.localizedDescription
+        }
+    }
+
     func refreshTargetsAndSessions(client: RemoteClient) async {
         guard client.hasConfiguredHost else { return }
         do {
@@ -222,7 +238,7 @@ final class TerminalWorkspaceStore: ObservableObject {
             }
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.friendlyTerminalError(error)
         }
     }
 
@@ -257,7 +273,7 @@ final class TerminalWorkspaceStore: ObservableObject {
             selectedTargetID = resolvedTarget
             updateActiveStates()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.friendlyTerminalError(error)
         }
     }
 

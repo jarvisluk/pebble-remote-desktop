@@ -7,6 +7,7 @@ import PebbleDesktopKit
 enum RemoteClientError: LocalizedError {
     case invalidURL(String)
     case serverError(statusCode: Int, message: String)
+    case nonJSONResponse(statusCode: Int, path: String, contentType: String)
     case invalidResponse
     case noHostConfigured
 
@@ -16,6 +17,12 @@ enum RemoteClientError: LocalizedError {
             return "Invalid host URL: \(raw)"
         case .serverError(let code, let message):
             return message.isEmpty ? "Server returned HTTP \(code)" : message
+        case .nonJSONResponse(let code, let path, let contentType):
+            if path.hasPrefix("/api/terminal") {
+                return "Host needs upgrade for Terminal."
+            }
+            let typeLabel = contentType.isEmpty ? "non-JSON" : contentType
+            return "Server returned \(typeLabel) (HTTP \(code)). The host may need to be upgraded."
         case .invalidResponse:
             return "Invalid server response"
         case .noHostConfigured:
@@ -2375,13 +2382,52 @@ final class RemoteClient: ObservableObject {
             isUnauthorized = false
             connectionError = nil
         }
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")
+        if Self.isHTMLOrNonJSONPayload(contentType: contentType, data: data) {
+            throw RemoteClientError.nonJSONResponse(
+                statusCode: http.statusCode,
+                path: activeReq.url?.path ?? "",
+                contentType: Self.normalizedMediaType(contentType)
+            )
+        }
         return try Self.sharedJSONDecoder.decode(Response.self, from: data)
+    }
+
+    static func normalizedMediaType(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        return raw.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+    }
+
+    static func isHTMLOrNonJSONPayload(contentType: String?, data: Data) -> Bool {
+        let mediaType = normalizedMediaType(contentType)
+        if mediaType == "text/html" || mediaType == "application/xhtml+xml" {
+            return true
+        }
+        if !mediaType.isEmpty && mediaType != "application/json" && !mediaType.hasSuffix("+json") {
+            // Only flag clearly non-JSON responses; some servers omit or mislabel JSON content-type.
+            if mediaType.hasPrefix("text/") {
+                return true
+            }
+        }
+        let prefix = data.prefix(64)
+        if let text = String(data: prefix, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           text.hasPrefix("<!doctype html") || text.hasPrefix("<html") {
+            return true
+        }
+        return false
     }
 
     private static func extractErrorMessage(from data: Data) -> String {
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let err = obj["error"] as? String, !err.isEmpty {
             return err
+        }
+        if isHTMLOrNonJSONPayload(contentType: nil, data: data) {
+            return ""
         }
         return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
