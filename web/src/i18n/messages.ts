@@ -129,6 +129,12 @@ const en = {
   deskViewOnlyTakenOver: 'View-only mode — control was taken over by another client',
   deskViewOnlyMode: 'View-only mode',
   deskTakeOverControl: 'Take over',
+  deskControlCenter: 'Control Center',
+  deskOpenControls: 'Open Controls',
+  deskEdgeDockSide: 'Edge Handle',
+  deskEdgeRight: 'Right',
+  deskEdgeLeft: 'Left',
+  deskRefreshKeyframe: 'Refresh Keyframe',
 
   // Autofill
   afTitle: 'Zero-Clipboard Autofill',
@@ -391,6 +397,12 @@ const zhCN: Record<keyof typeof en, string> = {
   deskViewOnlyTakenOver: '已进入观看模式，控制权已由另一端接管',
   deskViewOnlyMode: '观看模式',
   deskTakeOverControl: '接管控制',
+  deskControlCenter: '控制中心',
+  deskOpenControls: '打开控制中心',
+  deskEdgeDockSide: '边缘拉手位置',
+  deskEdgeRight: '右侧',
+  deskEdgeLeft: '左侧',
+  deskRefreshKeyframe: '刷新关键帧',
 
   // Autofill
   afTitle: '零剪贴板自动填充',

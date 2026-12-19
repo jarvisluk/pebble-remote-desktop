@@ -77,15 +77,13 @@ private struct RemoteDesktopStageContent: View {
 
     @State private var isStageActive: Bool
     @State private var isConnected: Bool
+    @State private var isViewOnly: Bool
     @State private var sessionErrorMessage: String?
     @State private var zoomSnapshot: StageZoomSnapshot
     @State private var stageResolution: StageResolution
     @State private var showKeyboardBar = ProcessInfo.processInfo.arguments.contains("--show-keybar")
-    @State private var isControlsCollapsed = false
-    @State private var isWindowFullScreen = false
-    @State private var isFullScreenChromeHidden = false
-    @State private var isHoveringChrome = false
-    @State private var fullScreenAutoHideTask: Task<Void, Never>? = nil
+    @State private var isDrawerOpen = false
+    @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw: String = PebbleStageEdgeSide.trailing.rawValue
     @State private var showDiagnosticsSheet = false
 
     private let hudInk = Color(hex: "#f3f1ee")
@@ -114,6 +112,7 @@ private struct RemoteDesktopStageContent: View {
         self.diagnosticsSheetBuilder = diagnosticsSheetBuilder
         self._isStageActive = State(initialValue: Self.stageActive(for: session.state))
         self._isConnected = State(initialValue: session.isConnected)
+        self._isViewOnly = State(initialValue: session.viewOnly)
         self._sessionErrorMessage = State(initialValue: session.errorMessage)
         self._zoomSnapshot = State(initialValue: StageZoomSnapshot(viewport: session.viewport))
         let initialWidth: Int
@@ -145,10 +144,16 @@ private struct RemoteDesktopStageContent: View {
         hostName
     }
 
+    private var edgeSide: PebbleStageEdgeSide {
+        PebbleStageEdgeSide(rawValue: edgeSideRaw) ?? .trailing
+    }
+
+    private func toggleEdgeSide() {
+        edgeSideRaw = (edgeSide == .trailing ? PebbleStageEdgeSide.leading : .trailing).rawValue
+    }
+
     private func handleExit() {
-        fullScreenAutoHideTask?.cancel()
-        fullScreenAutoHideTask = nil
-        // Close any presented child sheet first so fullScreenCover dismissal is never blocked.
+        isDrawerOpen = false
         showDiagnosticsSheet = false
         if let onExitSession {
             onExitSession()
@@ -158,47 +163,14 @@ private struct RemoteDesktopStageContent: View {
     }
 
     private func handleWindowFullScreenChanged(_ fullScreen: Bool) {
-        isWindowFullScreen = fullScreen
-        fullScreenAutoHideTask?.cancel()
-        fullScreenAutoHideTask = nil
-        if fullScreen {
-            if isStageActive && !showKeyboardBar {
-                isFullScreenChromeHidden = true
-                isControlsCollapsed = true
-            }
-        } else {
-            isFullScreenChromeHidden = false
-            isControlsCollapsed = false
-        }
+        isFullscreen = fullScreen
     }
 
-    private func revealFullScreenChrome() {
-        guard isWindowFullScreen else { return }
-        fullScreenAutoHideTask?.cancel()
-        fullScreenAutoHideTask = nil
-        isFullScreenChromeHidden = false
-        isControlsCollapsed = false
-        scheduleFullScreenAutoHide()
-    }
-
-    private func scheduleFullScreenAutoHide(delaySeconds: Double = 2.0) {
-        fullScreenAutoHideTask?.cancel()
-        guard isWindowFullScreen, isStageActive, !isHoveringChrome, !showKeyboardBar, !showDiagnosticsSheet else {
-            return
-        }
-        fullScreenAutoHideTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
-            guard !Task.isCancelled,
-                  isWindowFullScreen,
-                  isStageActive,
-                  !isHoveringChrome,
-                  !showKeyboardBar,
-                  !showDiagnosticsSheet else {
-                return
-            }
-            isFullScreenChromeHidden = true
-            isControlsCollapsed = true
-        }
+    private var stageStatusTone: PebbleStageStatusTone {
+        if !isStageActive { return .offline }
+        if !isConnected { return .connecting }
+        if isViewOnly { return .alert }
+        return .connected
     }
 
     var body: some View {
@@ -228,56 +200,35 @@ private struct RemoteDesktopStageContent: View {
                     zoomSnapshot = StageZoomSnapshot(viewport: DesktopViewportState())
                     session.resetZoom()
                 },
-                isControlsCollapsed: $isControlsCollapsed,
-                isFullScreenChromeHidden: isWindowFullScreen && isStageActive && isFullScreenChromeHidden,
-                onHoverTopEdge: { hovering in
-                    if hovering {
-                        revealFullScreenChrome()
-                    }
-                },
-                onHoverChrome: { hovering in
-                    isHoveringChrome = hovering
-                    if hovering {
-                        fullScreenAutoHideTask?.cancel()
-                        fullScreenAutoHideTask = nil
-                    } else if isWindowFullScreen {
-                        scheduleFullScreenAutoHide()
-                    }
-                },
-                onCollapseTap: {
-                    if isWindowFullScreen && isStageActive {
-                        fullScreenAutoHideTask?.cancel()
-                        fullScreenAutoHideTask = nil
-                        isFullScreenChromeHidden = true
-                        isControlsCollapsed = true
-                    } else {
-                        PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
-                            isControlsCollapsed.toggle()
-                        }
-                    }
-                },
+                isDrawerOpen: $isDrawerOpen,
+                edgeSide: edgeSide,
+                statusTone: stageStatusTone,
                 accentColor: stageAccent,
                 inkColor: hudInk,
-                topLeading: { isCompact in
-                    if onExitSession != nil {
-                        StageExitButton(
-                            isCompact: isCompact,
-                            hudInk: hudInk,
-                            action: handleExit
-                        )
-                    } else {
-                        Color.clear.frame(width: platformStageControlSize, height: platformStageControlSize)
+                topBanner: {
+                    if isViewOnly && isConnected {
+                        HStack(spacing: 10) {
+                            Image(systemName: "eye.fill")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(Color(hex: "#F59E0B"))
+                            Text("View-only mode")
+                                .font(PebbleTheme.captionFont(.semibold))
+                                .foregroundStyle(hudInk)
+                            Button("Take over") {
+                                isViewOnly = false
+                                session.setViewOnly(false)
+                            }
+                            .font(PebbleTheme.captionFont(.semibold))
+                            .foregroundStyle(Color(hex: "#111110"))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(stageAccent, in: Capsule())
+                            .buttonStyle(PebblePressButtonStyle())
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .pebbleStageGlassCapsule()
                     }
-                },
-                topCenter: { isCompact in
-                    StageTelemetryPillButton(
-                        session: session,
-                        hostName: shortHostName,
-                        isCompact: isCompact,
-                        stageAccent: stageAccent,
-                        hudInk: hudInk,
-                        onTap: { showDiagnosticsSheet = true }
-                    )
                 },
                 keyboardOverlay: {
                     Group {
@@ -291,18 +242,29 @@ private struct RemoteDesktopStageContent: View {
                         value: showKeyboardBar
                     )
                 },
-                bottomControls: { isCompact in
-                    StageBottomControls(
+                drawerContent: { isCompact in
+                    StageControlCenterDrawer(
                         session: session,
+                        hostName: shortHostName,
                         isCompact: isCompact,
                         stageAccent: stageAccent,
                         hudInk: hudInk,
                         showKeyboardBar: $showKeyboardBar,
+                        edgeSide: edgeSide,
+                        onToggleEdgeSide: toggleEdgeSide,
                         onToggleAudio: onToggleAudio,
                         onOpenDiagnostics: {
+                            isDrawerOpen = false
                             showDiagnosticsSheet = true
                         },
-                        onOpenAutofill: onOpenAutofill
+                        onOpenAutofill: {
+                            isDrawerOpen = false
+                            onOpenAutofill()
+                        },
+                        onCloseDrawer: {
+                            isDrawerOpen = false
+                        },
+                        onExit: onExitSession != nil ? handleExit : nil
                     )
                 }
             )
@@ -313,26 +275,14 @@ private struct RemoteDesktopStageContent: View {
             videoHeight: stageResolution.height,
             onFullScreenChanged: handleWindowFullScreenChanged
         )
-        .onChange(of: isStageActive) { _, active in
-            if !active {
-                fullScreenAutoHideTask?.cancel()
-                fullScreenAutoHideTask = nil
-                isFullScreenChromeHidden = false
-                isControlsCollapsed = false
-            } else if isWindowFullScreen && !showKeyboardBar {
-                isFullScreenChromeHidden = true
-                isControlsCollapsed = true
-            }
-        }
-        .onDisappear {
-            fullScreenAutoHideTask?.cancel()
-            fullScreenAutoHideTask = nil
-        }
         .onReceive(session.$state.map(Self.stageActive(for:)).removeDuplicates()) { active in
             isStageActive = active
         }
         .onReceive(session.$isConnected.removeDuplicates()) { connected in
             isConnected = connected
+        }
+        .onReceive(session.$viewOnly.removeDuplicates()) { ro in
+            isViewOnly = ro
         }
         .onReceive(session.$errorMessage.removeDuplicates()) { err in
             sessionErrorMessage = err
@@ -747,17 +697,22 @@ private struct StageDisplayItem: Identifiable, Equatable {
     let height: Int
 }
 
-/// Isolated bottom action bar that subscribes only to discrete control state changes (never FPS/RTT/cursor)
-/// and applies 0ms optimistic UI updates on every tap.
-private struct StageBottomControls: View {
+/// Isolated Scheme B1 Control Center Drawer content that subscribes only to discrete
+/// control state changes (never FPS/RTT/cursor) and applies 0ms optimistic UI updates.
+private struct StageControlCenterDrawer: View {
     let session: SmoothDesktopSession
+    let hostName: String
     let isCompact: Bool
     let stageAccent: Color
     let hudInk: Color
     @Binding var showKeyboardBar: Bool
+    let edgeSide: PebbleStageEdgeSide
+    let onToggleEdgeSide: () -> Void
     let onToggleAudio: (Bool) -> Void
     let onOpenDiagnostics: () -> Void
     let onOpenAutofill: () -> Void
+    let onCloseDrawer: () -> Void
+    let onExit: (() -> Void)?
 
     @State private var pointerMode: DesktopPointerMode
     @State private var audioEnabled: Bool
@@ -770,22 +725,32 @@ private struct StageBottomControls: View {
 
     init(
         session: SmoothDesktopSession,
+        hostName: String,
         isCompact: Bool,
         stageAccent: Color,
         hudInk: Color,
         showKeyboardBar: Binding<Bool>,
+        edgeSide: PebbleStageEdgeSide,
+        onToggleEdgeSide: @escaping () -> Void,
         onToggleAudio: @escaping (Bool) -> Void,
         onOpenDiagnostics: @escaping () -> Void,
-        onOpenAutofill: @escaping () -> Void
+        onOpenAutofill: @escaping () -> Void,
+        onCloseDrawer: @escaping () -> Void,
+        onExit: (() -> Void)?
     ) {
         self.session = session
+        self.hostName = hostName
         self.isCompact = isCompact
         self.stageAccent = stageAccent
         self.hudInk = hudInk
         self._showKeyboardBar = showKeyboardBar
+        self.edgeSide = edgeSide
+        self.onToggleEdgeSide = onToggleEdgeSide
         self.onToggleAudio = onToggleAudio
         self.onOpenDiagnostics = onOpenDiagnostics
         self.onOpenAutofill = onOpenAutofill
+        self.onCloseDrawer = onCloseDrawer
+        self.onExit = onExit
         self._pointerMode = State(initialValue: session.pointerMode)
         self._audioEnabled = State(initialValue: session.audioEnabled)
         self._curtainEnabled = State(initialValue: session.curtainEnabled)
@@ -799,90 +764,234 @@ private struct StageBottomControls: View {
     }
 
     var body: some View {
-        Group {
-            // 1. Pointer Mode Toggle (0ms optimistic)
-            Button {
-                let next: DesktopPointerMode = (pointerMode == .directTouch) ? .trackpad : .directTouch
-                pointerMode = next
-                session.pointerMode = next
-                session.virtualCursor.isVisible = (next == .trackpad)
-            } label: {
-                PebbleStageBarIcon(
+        VStack(alignment: .leading, spacing: 12) {
+            // Header: isolated telemetry pill + close button
+            HStack(spacing: 8) {
+                StageTelemetryPillButton(
+                    session: session,
+                    hostName: hostName,
+                    isCompact: false,
+                    stageAccent: stageAccent,
+                    hudInk: hudInk,
+                    onTap: onOpenDiagnostics
+                )
+                Spacer(minLength: 4)
+                Button(action: onCloseDrawer) {
+                    Image(systemName: "xmark")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(hudInk.opacity(0.8))
+                        .frame(width: 30, height: 30)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PebblePressButtonStyle())
+                .accessibilityLabel("Close Controls")
+            }
+
+            // 2x2 Quick Action Tiles
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                PebbleStageDrawerTile(
                     systemName: pointerMode.icon,
+                    title: pointerMode == .trackpad ? "Trackpad" : "Direct Touch",
                     active: pointerMode == .trackpad,
                     accentColor: stageAccent,
                     inkColor: hudInk
-                )
-                .frame(width: platformStageControlSize, height: platformStageControlSize)
-                .contentShape(Circle())
-            }
-            .buttonStyle(PebblePressButtonStyle())
-            .accessibilityLabel(pointerMode == .trackpad ? "Switch to Direct Touch" : "Switch to Trackpad")
+                ) {
+                    let next: DesktopPointerMode = (pointerMode == .directTouch) ? .trackpad : .directTouch
+                    pointerMode = next
+                    session.pointerMode = next
+                    session.virtualCursor.isVisible = (next == .trackpad)
+                }
 
-            // 2. Keyboard Toggle (0ms optimistic)
-            Button {
-                showKeyboardBar.toggle()
-            } label: {
-                PebbleStageBarIcon(
+                PebbleStageDrawerTile(
                     systemName: showKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard",
+                    title: "Keyboard",
                     active: showKeyboardBar,
                     accentColor: stageAccent,
                     inkColor: hudInk
-                )
-                .frame(width: platformStageControlSize, height: platformStageControlSize)
-                .contentShape(Circle())
-            }
-            .buttonStyle(PebblePressButtonStyle())
-            .accessibilityLabel("Toggle Keyboard Input")
+                ) {
+                    showKeyboardBar.toggle()
+                    if showKeyboardBar {
+                        onCloseDrawer()
+                    }
+                }
 
-            // 3. Remote Audio Toggle (0ms optimistic + async AVAudioSession setup)
-            Button {
-                let next = !audioEnabled
-                audioEnabled = next
-                onToggleAudio(next)
-            } label: {
-                PebbleStageBarIcon(
+                PebbleStageDrawerTile(
                     systemName: audioEnabled ? "speaker.wave.2.fill" : "speaker.slash",
+                    title: "Audio",
+                    subtitle: audioEnabled ? "On" : "Muted",
                     active: audioEnabled,
                     accentColor: stageAccent,
                     inkColor: hudInk
+                ) {
+                    let next = !audioEnabled
+                    audioEnabled = next
+                    onToggleAudio(next)
+                }
+
+                PebbleStageDrawerTile(
+                    systemName: "lock.shield.fill",
+                    title: "Autofill",
+                    active: false,
+                    accentColor: stageAccent,
+                    inkColor: hudInk,
+                    action: onOpenAutofill
                 )
-                .frame(width: platformStageControlSize, height: platformStageControlSize)
-                .contentShape(Circle())
             }
-            .buttonStyle(PebblePressButtonStyle())
-            .accessibilityLabel(audioEnabled ? "Mute Remote Audio" : "Enable Remote Audio")
 
-            // 4. More Menu
-            moreOptionsMenu
-
-            // 5. Primary Trailing Action (Smart Autofill)
-            Button(action: onOpenAutofill) {
-                if isCompact {
-                    Image(systemName: "lock.shield.fill")
-                        .font(AppFont.font(.secondary, weight: .semibold))
-                        .foregroundStyle(Color(hex: "#111110"))
-                        .frame(width: platformStageControlSize, height: platformStageControlSize)
-                        .background(stageAccent, in: Circle())
-                        .contentShape(Circle())
-                } else {
-                    HStack(spacing: 4) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(AppFont.font(.caption, weight: .bold))
-                        Text("Autofill")
-                            .font(PebbleTheme.captionFont(.bold))
-                            .lineLimit(1)
+            // Stream Quality Preset Chips
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Stream Quality")
+                    .font(PebbleTheme.captionFont(.semibold))
+                    .foregroundStyle(hudInk.opacity(0.62))
+                HStack(spacing: 6) {
+                    ForEach(DesktopQualityPreset.allCases) { item in
+                        Button {
+                            preset = item
+                            session.setPreset(item)
+                        } label: {
+                            Text(item.label)
+                                .font(PebbleTheme.captionFont(.semibold))
+                                .foregroundStyle(preset == item ? Color(hex: "#111110") : hudInk)
+                                .frame(maxWidth: .infinity, minHeight: 30)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(preset == item ? stageAccent : Color.white.opacity(0.06))
+                                )
+                        }
+                        .buttonStyle(PebblePressButtonStyle())
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(Color(hex: "#111110"))
-                    .padding(.horizontal, 10)
-                    .frame(height: max(24, platformStageControlSize - 2))
-                    .background(stageAccent, in: Capsule())
-                    .contentShape(Capsule())
                 }
             }
-            .buttonStyle(PebblePressButtonStyle())
-            .accessibilityLabel("Smart Autofill")
+
+            // Display Switcher (only when >1 display)
+            if displays.count > 1 {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Display")
+                        .font(PebbleTheme.captionFont(.semibold))
+                        .foregroundStyle(hudInk.opacity(0.62))
+                    ForEach(displays) { display in
+                        PebbleStageDrawerRow(
+                            systemName: activeDisplayId == display.id ? "checkmark.circle.fill" : "display",
+                            title: display.name,
+                            value: "\(display.width)×\(display.height)",
+                            active: activeDisplayId == display.id,
+                            accentColor: stageAccent,
+                            inkColor: hudInk
+                        ) {
+                            activeDisplayId = display.id
+                            session.switchDisplay(display.id)
+                        }
+                    }
+                }
+            }
+
+            // Session Toggles & Actions
+            VStack(spacing: 6) {
+                PebbleStageDrawerRow(
+                    systemName: curtainEnabled ? "eye.slash.fill" : "eye.slash",
+                    title: "Privacy Curtain",
+                    value: curtainEnabled ? "On" : "Off",
+                    active: curtainEnabled,
+                    accentColor: stageAccent,
+                    inkColor: hudInk
+                ) {
+                    let next = !curtainEnabled
+                    curtainEnabled = next
+                    session.setCurtainEnabled(next)
+                }
+
+                PebbleStageDrawerRow(
+                    systemName: viewOnly ? "lock.fill" : "hand.draw",
+                    title: "View-Only Mode",
+                    value: viewOnly ? "On" : "Off",
+                    active: viewOnly,
+                    accentColor: stageAccent,
+                    inkColor: hudInk
+                ) {
+                    let next = !viewOnly
+                    viewOnly = next
+                    session.setViewOnly(next)
+                }
+
+                Menu {
+                    ForEach(DesktopKeyRemapMode.allCases) { mode in
+                        Button {
+                            keyRemapMode = mode
+                            session.keyRemapMode = mode
+                        } label: {
+                            if keyRemapMode == mode {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "command")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(hudInk)
+                            .frame(width: 20)
+                        Text("Key Remap")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(hudInk)
+                        Spacer(minLength: 4)
+                        Text(keyRemapMode.label)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(hudInk.opacity(0.62))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.white.opacity(0.05))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.08), lineWidth: 0.75)
+                    )
+                }
+                .pebbleStageBorderlessMenu()
+
+                PebbleStageDrawerRow(
+                    systemName: "arrow.clockwise",
+                    title: "Refresh Keyframe",
+                    accentColor: stageAccent,
+                    inkColor: hudInk
+                ) {
+                    session.refreshStream()
+                    onCloseDrawer()
+                }
+
+                PebbleStageDrawerRow(
+                    systemName: "waveform.path.ecg",
+                    title: "Stream Diagnostics",
+                    accentColor: stageAccent,
+                    inkColor: hudInk,
+                    action: onOpenDiagnostics
+                )
+
+                PebbleStageDrawerRow(
+                    systemName: "sidebar.right",
+                    title: "Edge Handle",
+                    value: edgeSide == .trailing ? "Right" : "Left",
+                    accentColor: stageAccent,
+                    inkColor: hudInk,
+                    action: onToggleEdgeSide
+                )
+
+                if let onExit {
+                    PebbleStageDrawerRow(
+                        systemName: "rectangle.portrait.and.arrow.right",
+                        title: "Exit Session",
+                        destructive: true,
+                        accentColor: stageAccent,
+                        inkColor: hudInk,
+                        action: onExit
+                    )
+                }
+            }
         }
         .onReceive(session.$pointerMode.removeDuplicates()) { pointerMode = $0 }
         .onReceive(session.$audioEnabled.removeDuplicates()) { audioEnabled = $0 }
@@ -894,115 +1003,6 @@ private struct StageBottomControls: View {
             list.map { StageDisplayItem(id: $0.id, name: $0.name, width: $0.width, height: $0.height) }
         }.removeDuplicates()) { displays = $0 }
         .onReceive(session.$activeDisplayId.removeDuplicates()) { activeDisplayId = $0 }
-    }
-
-    private var moreOptionsMenu: some View {
-        Menu {
-            Menu {
-                ForEach(DesktopQualityPreset.allCases) { item in
-                    Button {
-                        preset = item
-                        session.setPreset(item)
-                    } label: {
-                        if preset == item {
-                            Label(item.label, systemImage: "checkmark")
-                        } else {
-                            Text(item.label)
-                        }
-                    }
-                }
-            } label: {
-                Label("Stream Quality: \(preset.label)", systemImage: "sparkles.tv")
-            }
-
-            Divider()
-
-            Button {
-                let next = !curtainEnabled
-                curtainEnabled = next
-                session.setCurtainEnabled(next)
-            } label: {
-                Label(
-                    curtainEnabled ? "Disable Privacy Curtain" : "Enable Privacy Curtain",
-                    systemImage: curtainEnabled ? "eye.slash.fill" : "eye.slash"
-                )
-            }
-
-            Button {
-                let next = !viewOnly
-                viewOnly = next
-                session.setViewOnly(next)
-            } label: {
-                Label(
-                    viewOnly ? "Enable Interactive Control" : "Switch to View-Only",
-                    systemImage: viewOnly ? "hand.draw" : "lock.fill"
-                )
-            }
-
-            Button {
-                session.refreshStream()
-            } label: {
-                Label("Refresh Keyframe", systemImage: "arrow.clockwise")
-            }
-
-            Divider()
-
-            Menu {
-                ForEach(DesktopKeyRemapMode.allCases) { mode in
-                    Button {
-                        keyRemapMode = mode
-                        session.keyRemapMode = mode
-                    } label: {
-                        if keyRemapMode == mode {
-                            Label(mode.label, systemImage: "checkmark")
-                        } else {
-                            Text(mode.label)
-                        }
-                    }
-                }
-            } label: {
-                Label("Key Remap: \(keyRemapMode.label)", systemImage: "command")
-            }
-
-            if displays.count > 1 {
-                Menu {
-                    ForEach(displays) { display in
-                        Button {
-                            activeDisplayId = display.id
-                            session.switchDisplay(display.id)
-                        } label: {
-                            let title = "\(display.name) (\(display.width)×\(display.height))"
-                            if activeDisplayId == display.id {
-                                Label(title, systemImage: "checkmark")
-                            } else {
-                                Text(title)
-                            }
-                        }
-                    }
-                } label: {
-                    Label("Switch Display", systemImage: "display.2")
-                }
-            }
-
-            Divider()
-
-            Button {
-                onOpenDiagnostics()
-            } label: {
-                Label("Stream Diagnostics", systemImage: "waveform.path.ecg")
-            }
-        } label: {
-            PebbleStageBarIcon(
-                systemName: "ellipsis",
-                active: curtainEnabled || viewOnly,
-                accentColor: stageAccent,
-                inkColor: hudInk
-            )
-            .frame(width: platformStageControlSize, height: platformStageControlSize)
-            .contentShape(Circle())
-        }
-        .pebbleStageBorderlessMenu()
-        .accessibilityLabel("More Session Controls")
     }
 }
 

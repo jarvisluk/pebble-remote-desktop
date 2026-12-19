@@ -64,7 +64,7 @@
 - **同构信息架构**：全端统一四个一级分区——**主机（Hosts）**、**密码库（Vault）**、**配对（Pairing）**、**设置与诊断（Settings & Diagnostics）**。
   - **宽屏（macOS / iPadOS / Android `≥600dp` / Web `>820px`）**：左侧导航栏（`--card` 底）+ 右侧主工作区（`--page` 底）。
   - **窄屏（iOS compact / Android `<600dp` / Web `≤820px`）**：原生底部标签栏或单栈推入导航，保留系统原生返回与侧滑手势。
-- **远程桌面舞台（`--stage`）**：进入单机远程桌面时采用独立深色画布，画面 `contain` 保持原始纵横比不裁切变形；控制动作（暂停/恢复、触控板/直触模式、键盘输入、自动填充、清晰度/音视频状态、退出全屏）统一收敛至可自动隐藏的悬浮控制胶囊（`--stage-pill`），不占用主应用导航壳。
+- **远程桌面舞台（`--stage`）**：进入单机远程桌面时采用独立深色画布，画面 `contain` 保持原始纵横比不裁切变形；舞台零常驻顶栏、零常驻底栏，闲置时仅在右/左屏幕边缘贴边显示 `3px × 46px` 半透明极隐边缘条（Scheme B1，可切换贴边侧；悬停/内滑/轻点呼出 `296px` 浮层控制中心抽屉或移动端底部 Sheet），仅在观看模式/控制权被接管、画布缩放（`>1×`）或连接中时按上下文自动浮现单条提示；键盘辅助条保持纯粹按键与修饰键，不混入非键盘会话开关。
 - **高危操作与只读状态**：只读状态（在线/离线、延迟、授权态）用无底框语义文字 + `6px` 语义圆点表达；Vault 删除凭据、撤销配对设备收纳进 `•••` 菜单并经含目标名称的二次确认弹窗执行。
 
 ## 6. 原生控件边界
@@ -81,7 +81,7 @@
 | 场景 | 动效 |
 |---|---|
 | 远程桌面连接进度与首帧定影 | 深色舞台（`--stage`）内采用 3 节点连续进度条（`Handshake 34% → Decoding 78% → Ready 100%`，`4px` 细轨、`--stage-connect` `#5A8EC8`/`#7CB0E4` 填充与柔和流光，就绪切换绿锁态）；首帧到达时画面以 `--dur-sheet`（`340ms`，Apple `PebbleMotion.sheet`、Android `PebbleMotion.sheetTween`）从 `scale 0.975` 与轻模糊平滑聚焦至 `1`；减弱动效模式下退化为无缩放无模糊纯淡入 |
-| 远程桌面舞台控制条折展 | 严格遵循各端原生折展动效：Apple 端经 `PebbleStageChromeLayout` 配合 `PebbleMotion.panel` 弹簧收展，Android 端经 `PebbleStageChromeLayout` 原生 `AnimatedVisibility`（`panelTween` / `viewTween`）滑入淡出，Web 端采用 `--dur-panel` `--ease-out` 过渡 |
+| 远程桌面舞台控制中心抽屉 | 遵循 Scheme B1 极隐边缘条与控制中心抽屉：Apple / Android 端经 `PebbleStageChromeLayout` 配合 `PebbleMotion.panel` 滑入淡出（宽屏 `296pt/dp` 侧抽屉，窄屏底部 Sheet），Web 端采用 `--dur-panel` `--ease-out` 过渡 |
 | 密码库复制微反馈与动态数字 | 复制凭据/TOTP 触发 `--dur-fast`（`150ms`）绿勾/文案微反馈；TOTP 倒计时、码值与流遥测（FPS / RTT）在 Apple 端使用 `.pebbleNumericTransition()` 原生滚动过渡 |
 | 配对审批 6 位 SAS 校验码 | 弹窗与引导页展示 6 位 SAS 校验码时按位错峰轻盈浮现（Web `var(--dur-view)` 逐位淡入微升，Apple `.pebbleNumericTransition()` + `PebbleMotion.fast`）；减弱动效模式下静态直出 |
 

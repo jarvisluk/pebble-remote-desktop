@@ -106,6 +106,10 @@ import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageBarIconButton
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageChromeColors
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageChromeLayout
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCircleButton
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageDrawerRow
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageDrawerTile
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageEdgeSide
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageStatusTone
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import com.jarvislu.pebbleremotedesktop.ui.components.rememberPebbleReducedMotion
@@ -129,9 +133,8 @@ fun RemoteDesktopScreen(
     val reducedMotion = rememberPebbleReducedMotion()
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var showKeyboardBar by remember { mutableStateOf(false) }
-    var showDisplayMenu by remember { mutableStateOf(false) }
-    var showMoreMenu by remember { mutableStateOf(false) }
-    var isControlsCollapsed by remember { mutableStateOf(false) }
+    var isDrawerOpen by remember { mutableStateOf(false) }
+    var edgeSide by remember { mutableStateOf(PebbleStageEdgeSide.END) }
     var isExiting by remember { mutableStateOf(false) }
 
     val handleExit: (() -> Unit)? = remember(onExitSession) {
@@ -608,7 +611,16 @@ fun RemoteDesktopScreen(
                 border = p.s2,
                 ink = p.text,
                 accent = p.brand,
+                warn = p.busy,
+                danger = p.danger,
             )
+        }
+
+        val statusTone = when {
+            state.streamStatus == StreamStatus.Error || state.streamStatus == StreamStatus.PermissionDenied -> PebbleStageStatusTone.OFFLINE
+            state.streamStatus == StreamStatus.Connecting -> PebbleStageStatusTone.CONNECTING
+            state.isReadOnly -> PebbleStageStatusTone.ALERT
+            else -> PebbleStageStatusTone.CONNECTED
         }
 
         PebbleStageChromeLayout(
@@ -618,242 +630,117 @@ fun RemoteDesktopScreen(
                 zoomScale = 1f
                 panOffset = Offset.Zero
             },
-            isControlsCollapsed = isControlsCollapsed,
-            onToggleControlsCollapsed = { isControlsCollapsed = !isControlsCollapsed },
+            isDrawerOpen = isDrawerOpen,
+            onDrawerOpenChange = { isDrawerOpen = it },
             colors = chromeColors,
-            hideBottomBar = showKeyboardBar,
-            collapseIcon = { collapsed ->
-                PebbleIcon(
-                    iconRes = if (collapsed) PebbleIcons.ExpandMore else PebbleIcons.ExpandLess,
-                    contentDescription = if (collapsed) "Show Controls" else "Hide Controls",
-                    tint = p.text,
-                    size = 20.dp,
-                )
-            },
-            topLeading = { _ ->
-                if (handleExit != null) {
-                    PebbleStageCircleButton(onClick = handleExit, colors = chromeColors) {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.ArrowBack,
-                            contentDescription = "Back to Computers",
-                            tint = p.text,
-                            size = 20.dp,
-                        )
-                    }
-                } else {
-                    PebbleMascot(
-                        mood = state.mascotMood,
-                        size = 36.dp,
-                        showStatusDot = true,
-                    )
-                }
-            },
-            topCenter = { _ ->
-                DesktopStatusPill(
-                    state = state,
-                    chromeColors = chromeColors,
-                    onOpenDiagnostics = onOpenDiagnostics,
-                )
-            },
-            bottomControls = { isCompact ->
-                // 1. Touch / Trackpad Mode Toggle
-                PebbleStageBarIconButton(
-                    active = state.touchMode == TouchInputMode.Trackpad,
-                    accentColor = p.brand,
-                    onClick = {
-                        state.toggleTouchMode()
-                        state.showToast("${state.touchMode.label} mode")
-                    },
+            edgeSide = edgeSide,
+            statusTone = statusTone,
+            drawerContent = { _ ->
+                // Header: status pill + close button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.PanTool,
-                        contentDescription = "Mode: ${state.touchMode.label}",
-                        tint = if (state.touchMode == TouchInputMode.Trackpad) p.brand else p.text,
-                        size = 20.dp,
-                    )
-                }
-
-                // 2. Soft Keyboard Toggle
-                PebbleStageBarIconButton(
-                    active = showKeyboardBar,
-                    accentColor = p.brand,
-                    onClick = { showKeyboardBar = !showKeyboardBar },
-                ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.Keyboard,
-                        contentDescription = "Toggle Keyboard",
-                        tint = if (showKeyboardBar) p.brand else p.text,
-                        size = 20.dp,
-                    )
-                }
-
-                // 3. Display Switcher (only if >1 display)
-                if (state.displays.size > 1) {
-                    Box {
-                        PebbleStageBarIconButton(
-                            active = false,
-                            accentColor = p.brand,
-                            onClick = { showDisplayMenu = true },
-                        ) {
-                            PebbleIcon(
-                                iconRes = PebbleIcons.DesktopWindows,
-                                contentDescription = "Switch Display",
-                                tint = p.text,
-                                size = 20.dp,
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showDisplayMenu,
-                            onDismissRequest = { showDisplayMenu = false },
-                            containerColor = p.card,
-                        ) {
-                            state.displays.forEach { d ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "${d.name} (${d.width}×${d.height})",
-                                            color = if (d.id == state.selectedDisplayId) p.brand else p.text,
-                                            fontSize = 13.sp,
-                                        )
-                                    },
-                                    onClick = {
-                                        showDisplayMenu = false
-                                        state.selectDisplay(d.id)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 4. More (•••) Session Menu
-                Box {
-                    PebbleStageBarIconButton(
-                        active = state.sessionAudioEnabled || state.sessionCurtainEnabled || state.isReadOnly,
-                        accentColor = p.brand,
-                        onClick = { showMoreMenu = true },
-                    ) {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.MoreVert,
-                            contentDescription = "More Session Options",
-                            tint = if (state.sessionAudioEnabled || state.sessionCurtainEnabled || state.isReadOnly) p.brand else p.text,
-                            size = 20.dp,
+                    Box(modifier = Modifier.weight(1f)) {
+                        DesktopStatusPill(
+                            state = state,
+                            chromeColors = chromeColors,
+                            onOpenDiagnostics = onOpenDiagnostics?.let { open ->
+                                {
+                                    isDrawerOpen = false
+                                    open()
+                                }
+                            },
                         )
                     }
-                    DropdownMenu(
-                        expanded = showMoreMenu,
-                        onDismissRequest = { showMoreMenu = false },
-                        containerColor = p.card,
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (state.sessionAudioEnabled) "Remote Audio: On" else "Remote Audio: Off",
-                                    color = if (state.sessionAudioEnabled) p.brand else p.text,
-                                    fontSize = 13.sp,
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                state.toggleSessionAudio()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (state.sessionCurtainEnabled) "Privacy Curtain: On" else "Privacy Curtain: Off",
-                                    color = if (state.sessionCurtainEnabled) p.brand else p.text,
-                                    fontSize = 13.sp,
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                state.toggleSessionCurtain()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (state.isReadOnly) "Read-Only Mode: On" else "Read-Only Mode: Off",
-                                    color = if (state.isReadOnly) p.busy else p.text,
-                                    fontSize = 13.sp,
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                state.toggleReadOnly()
-                            },
-                        )
-                        HorizontalDivider(color = p.s2)
-                        listOf(
-                            "auto" to "Codec: Auto (HEVC / H.264)",
-                            "hevc" to "Codec: HEVC Hardware",
-                            "h264" to "Codec: H.264 Hardware",
-                            "jpeg" to "Codec: V2 Binary JPEG",
-                        ).forEach { (wire, label) ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = label,
-                                        color = if (state.codecPreference == wire) p.brand else p.text,
-                                        fontSize = 13.sp,
-                                    )
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    state.selectCodec(wire)
-                                },
-                            )
-                        }
-                        HorizontalDivider(color = p.s2)
-                        DropdownMenuItem(
-                            text = { Text("Refresh Keyframe", color = p.text, fontSize = 13.sp) },
-                            onClick = {
-                                showMoreMenu = false
-                                state.requestStreamRefresh()
-                            },
-                        )
-                        if (onOpenDiagnostics != null) {
-                            DropdownMenuItem(
-                                text = { Text("Diagnostics", color = p.text, fontSize = 13.sp) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    onOpenDiagnostics()
-                                },
-                            )
-                        }
-                    }
-                }
-
-                // 5. Smart Autofill Primary Action
-                if (isCompact) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(p.lilac)
-                            .border(0.75.dp, p.lilacInk.copy(alpha = 0.55f), CircleShape)
-                            .clickable { state.openSmartAutofill() },
+                            .background(p.s1)
+                            .clickable { isDrawerOpen = false },
                         contentAlignment = Alignment.Center,
                     ) {
                         PebbleIcon(
-                            iconRes = PebbleIcons.Lock,
-                            contentDescription = "Smart Autofill",
-                            tint = p.lilacInk,
-                            size = 20.dp,
+                            iconRes = PebbleIcons.Close,
+                            contentDescription = "Close Controls",
+                            tint = p.text,
+                            size = 18.dp,
                         )
                     }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .background(p.lilac)
-                            .border(0.75.dp, p.lilacInk.copy(alpha = 0.55f), CircleShape)
-                            .clickable { state.openSmartAutofill() }
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                }
+
+                // 2x2 Quick Action Tiles
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PebbleStageDrawerTile(
+                        title = state.touchMode.label,
+                        active = state.touchMode == TouchInputMode.Trackpad,
+                        colors = chromeColors,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            state.toggleTouchMode()
+                            state.showToast("${state.touchMode.label} mode")
+                        },
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.PanTool,
+                            contentDescription = "Mode: ${state.touchMode.label}",
+                            tint = if (state.touchMode == TouchInputMode.Trackpad) p.brand else p.text,
+                            size = 18.dp,
+                        )
+                    }
+                    PebbleStageDrawerTile(
+                        title = "Keyboard",
+                        active = showKeyboardBar,
+                        colors = chromeColors,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            showKeyboardBar = !showKeyboardBar
+                            if (showKeyboardBar) isDrawerOpen = false
+                        },
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Keyboard,
+                            contentDescription = "Toggle Keyboard",
+                            tint = if (showKeyboardBar) p.brand else p.text,
+                            size = 18.dp,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PebbleStageDrawerTile(
+                        title = "Audio",
+                        subtitle = if (state.sessionAudioEnabled) "On" else "Muted",
+                        active = state.sessionAudioEnabled,
+                        colors = chromeColors,
+                        modifier = Modifier.weight(1f),
+                        onClick = { state.toggleSessionAudio() },
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Tune,
+                            contentDescription = "Remote Audio",
+                            tint = if (state.sessionAudioEnabled) p.brand else p.text,
+                            size = 18.dp,
+                        )
+                    }
+                    PebbleStageDrawerTile(
+                        title = "Autofill",
+                        active = false,
+                        colors = chromeColors,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            isDrawerOpen = false
+                            state.openSmartAutofill()
+                        },
                     ) {
                         PebbleIcon(
                             iconRes = PebbleIcons.Lock,
@@ -861,11 +748,161 @@ fun RemoteDesktopScreen(
                             tint = p.lilacInk,
                             size = 18.dp,
                         )
-                        Text(
-                            text = "Autofill",
-                            color = p.lilacInk,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                    }
+                }
+
+                // Codec selection chips
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("auto" to "Auto", "hevc" to "HEVC", "h264" to "H.264", "jpeg" to "JPEG").forEach { (wire, label) ->
+                        val active = state.codecPreference == wire
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) p.brand.copy(alpha = 0.22f) else p.s1)
+                                .border(
+                                    0.75.dp,
+                                    if (active) p.brand.copy(alpha = 0.55f) else p.s2,
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .clickable { state.selectCodec(wire) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) p.brand else p.text,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
+                // Display switcher (only when >1 display)
+                if (state.displays.size > 1) {
+                    state.displays.forEach { d ->
+                        val active = d.id == state.selectedDisplayId
+                        PebbleStageDrawerRow(
+                            title = d.name,
+                            value = "${d.width}×${d.height}",
+                            active = active,
+                            colors = chromeColors,
+                            onClick = { state.selectDisplay(d.id) },
+                        ) {
+                            PebbleIcon(
+                                iconRes = PebbleIcons.DesktopWindows,
+                                contentDescription = d.name,
+                                tint = if (active) p.brand else p.text,
+                                size = 18.dp,
+                            )
+                        }
+                    }
+                }
+
+                // Session rows
+                PebbleStageDrawerRow(
+                    title = "Privacy Curtain",
+                    value = if (state.sessionCurtainEnabled) "On" else "Off",
+                    active = state.sessionCurtainEnabled,
+                    colors = chromeColors,
+                    onClick = { state.toggleSessionCurtain() },
+                ) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.VisibilityOff,
+                        contentDescription = "Privacy Curtain",
+                        tint = if (state.sessionCurtainEnabled) p.brand else p.text,
+                        size = 18.dp,
+                    )
+                }
+
+                PebbleStageDrawerRow(
+                    title = "Read-Only Mode",
+                    value = if (state.isReadOnly) "On" else "Off",
+                    active = state.isReadOnly,
+                    colors = chromeColors,
+                    onClick = { state.toggleReadOnly() },
+                ) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.Visibility,
+                        contentDescription = "Read-Only Mode",
+                        tint = if (state.isReadOnly) p.busy else p.text,
+                        size = 18.dp,
+                    )
+                }
+
+                PebbleStageDrawerRow(
+                    title = "Refresh Keyframe",
+                    colors = chromeColors,
+                    onClick = {
+                        state.requestStreamRefresh()
+                        isDrawerOpen = false
+                    },
+                ) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.Refresh,
+                        contentDescription = "Refresh Keyframe",
+                        tint = p.text,
+                        size = 18.dp,
+                    )
+                }
+
+                if (onOpenDiagnostics != null) {
+                    PebbleStageDrawerRow(
+                        title = "Diagnostics",
+                        colors = chromeColors,
+                        onClick = {
+                            isDrawerOpen = false
+                            onOpenDiagnostics()
+                        },
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.MoreVert,
+                            contentDescription = "Diagnostics",
+                            tint = p.text,
+                            size = 18.dp,
+                        )
+                    }
+                }
+
+                PebbleStageDrawerRow(
+                    title = "Edge Handle",
+                    value = if (edgeSide == PebbleStageEdgeSide.END) "Right" else "Left",
+                    colors = chromeColors,
+                    onClick = {
+                        edgeSide = if (edgeSide == PebbleStageEdgeSide.END) {
+                            PebbleStageEdgeSide.START
+                        } else {
+                            PebbleStageEdgeSide.END
+                        }
+                    },
+                ) {
+                    PebbleIcon(
+                        iconRes = PebbleIcons.MoreVert,
+                        contentDescription = "Edge Handle",
+                        tint = p.text,
+                        size = 18.dp,
+                    )
+                }
+
+                if (handleExit != null) {
+                    PebbleStageDrawerRow(
+                        title = "Exit Session",
+                        destructive = true,
+                        colors = chromeColors,
+                        onClick = {
+                            isDrawerOpen = false
+                            handleExit()
+                        },
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.ArrowBack,
+                            contentDescription = "Exit Session",
+                            tint = p.danger,
+                            size = 18.dp,
                         )
                     }
                 }

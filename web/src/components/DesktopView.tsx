@@ -177,10 +177,30 @@ export function DesktopView({
   const viewOnlyRef = useRef(false);
   viewOnlyRef.current = viewOnly;
 
-  // Popovers & Drawers
+  // Popovers & Drawers (Scheme B1 Edge Sliver + Control Center Drawer)
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [edgeSide, setEdgeSide] = useState<'right' | 'left'>(() => {
+    try {
+      return window.localStorage.getItem('pebble.desktop.edgeSide') === 'left' ? 'left' : 'right';
+    } catch {
+      return 'right';
+    }
+  });
   const [showKeysPopover, setShowKeysPopover] = useState(false);
   const [clipboardText, setClipboardText] = useState('');
   const [showAutofill, setShowAutofill] = useState(false);
+
+  const toggleEdgeSide = useCallback(() => {
+    setEdgeSide((prev) => {
+      const next = prev === 'right' ? 'left' : 'right';
+      try {
+        window.localStorage.setItem('pebble.desktop.edgeSide', next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   // Autofill state
   const [probing, setProbing] = useState(false);
@@ -1518,108 +1538,218 @@ export function DesktopView({
 
   return (
     <div className="desktop-workspace" ref={stageRef}>
-      {/* Floating minimal control bar */}
-      <div className="desktop-bar" role="toolbar" aria-label="Remote desktop controls">
-        <span className="stage-stat" style={{ color: 'var(--stage-text)', fontWeight: 600 }}>
-          {targetLabel}
-        </span>
+      {/* Scheme B1 Ultra-Stealth 3px Flush Edge Sliver */}
+      {!drawerOpen && (
+        <button
+          type="button"
+          className={`stage-edge-zone stage-edge-${edgeSide}${viewOnly || status === 'error' || status === 'disconnected' ? ' is-alert' : status === 'connecting' ? ' is-connecting' : ''}`}
+          aria-label={t('deskOpenControls')}
+          title={t('deskControlCenter')}
+          onClick={() => setDrawerOpen(true)}
+        >
+          <span className="stage-edge-sliver" aria-hidden="true" />
+          <span className="stage-edge-tab" aria-hidden="true">
+            <span className="stage-edge-dot" />
+            <span className="stage-edge-grip" />
+          </span>
+        </button>
+      )}
 
-        <span className="desktop-bar-sep" />
+      {/* Scheme B1 Control Center Drawer Backdrop */}
+      {drawerOpen && (
+        <div
+          className="stage-drawer-backdrop"
+          aria-hidden="true"
+          onClick={() => setDrawerOpen(false)}
+        />
+      )}
 
-        {displays.length > 0 && (
-          <select
-            className="stage-select"
-            aria-label={t('deskDisplay')}
-            value={selectedDisplay}
-            onChange={(e) => {
-              setSelectedDisplay(e.target.value);
-              sendControl({ type: 'switch_display', displayId: e.target.value });
+      {/* Scheme B1 Control Center Drawer (kept mounted so ref-driven telemetry never drops) */}
+      <aside
+        className={`stage-drawer stage-drawer-${edgeSide}${drawerOpen ? ' is-open' : ''}`}
+        role="dialog"
+        aria-label={t('deskControlCenter')}
+        aria-hidden={!drawerOpen}
+      >
+        <div className="stage-drawer-grabber" aria-hidden="true" />
+        <div className="stage-drawer-head">
+          <div className="stage-drawer-title-wrap">
+            <span
+              className={`stage-drawer-dot${status === 'live' || status === 'http' ? (viewOnly ? ' is-warn' : ' is-ok') : status === 'connecting' ? ' is-warn' : ' is-err'}`}
+              aria-hidden="true"
+            />
+            <div className="stage-drawer-meta">
+              <span className="stage-drawer-host">{targetLabel}</span>
+              <span className="stage-drawer-telemetry mono">
+                {codecLabel}
+                <span ref={fpsStatRef} />
+                <span ref={resStatRef} />
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="stage-drawer-close"
+            aria-label={t('close')}
+            onClick={() => setDrawerOpen(false)}
+          >
+            <IconClose size={15} />
+          </button>
+        </div>
+
+        <div className="stage-drawer-body">
+          <div className="stage-drawer-tiles">
+            <button
+              type="button"
+              className={`stage-tile${showKeysPopover ? ' is-active' : ''}`}
+              aria-pressed={showKeysPopover}
+              onClick={() => {
+                setShowKeysPopover((v) => !v);
+                setShowAutofill(false);
+                setDrawerOpen(false);
+              }}
+            >
+              <IconKeyboard size={16} />
+              <span className="stage-tile-label">{t('deskKeys')}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`stage-tile${showAutofill ? ' is-active' : ''}`}
+              aria-pressed={showAutofill}
+              onClick={() => {
+                const next = !showAutofill;
+                setShowAutofill(next);
+                setShowKeysPopover(false);
+                setDrawerOpen(false);
+                if (next) {
+                  handleProbeAutofill();
+                }
+              }}
+            >
+              <IconKey size={16} />
+              <span className="stage-tile-label">{t('deskAutofill')}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`stage-tile${isFullscreen ? ' is-active' : ''}`}
+              aria-pressed={isFullscreen}
+              onClick={() => {
+                toggleFullscreen();
+                setDrawerOpen(false);
+              }}
+            >
+              <IconFullscreen size={16} />
+              <span className="stage-tile-label">
+                {isFullscreen ? t('deskExitFullscreen') : t('deskFullscreen')}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="stage-tile"
+              onClick={() => {
+                sendControl({ type: 'refresh_keyframe' });
+                setDrawerOpen(false);
+              }}
+            >
+              <IconRefresh size={16} />
+              <span className="stage-tile-label">{t('deskRefreshKeyframe')}</span>
+            </button>
+          </div>
+
+          {displays.length > 0 && (
+            <div className="stage-drawer-section">
+              <label className="stage-drawer-label" htmlFor="prdDisplaySelect">
+                {t('deskDisplay')}
+              </label>
+              <select
+                id="prdDisplaySelect"
+                className="stage-select stage-drawer-select"
+                aria-label={t('deskDisplay')}
+                value={selectedDisplay}
+                onChange={(e) => {
+                  setSelectedDisplay(e.target.value);
+                  sendControl({ type: 'switch_display', displayId: e.target.value });
+                }}
+              >
+                {displays.map((d, idx) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name || `Display ${idx + 1}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="stage-drawer-section">
+            <span className="stage-drawer-label">{t('deskQuality')}</span>
+            <div className="stage-chip-group" role="group" aria-label={t('deskQuality')}>
+              {(['auto', 'low', 'medium', 'high', 'ultra'] as const).map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  className={`stage-chip${preset === q ? ' is-active' : ''}`}
+                  aria-pressed={preset === q}
+                  onClick={() => {
+                    userOverrodePresetRef.current = true;
+                    setPreset(q);
+                  }}
+                >
+                  {q.charAt(0).toUpperCase() + q.slice(1)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="stage-drawer-section">
+            <span className="stage-drawer-label">{t('deskFps')}</span>
+            <div className="stage-chip-group" role="group" aria-label={t('deskFps')}>
+              {[15, 30, 60, 120].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`stage-chip${fps === v ? ' is-active' : ''}`}
+                  aria-pressed={fps === v}
+                  onClick={() => {
+                    userOverrodeFpsRef.current = true;
+                    setFps(v);
+                  }}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="stage-drawer-rows">
+            <button
+              type="button"
+              className="stage-drawer-row"
+              onClick={toggleEdgeSide}
+            >
+              <span>{t('deskEdgeDockSide')}</span>
+              <span className="stage-drawer-row-val">
+                {edgeSide === 'right' ? t('deskEdgeRight') : t('deskEdgeLeft')}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div className="stage-drawer-foot">
+          <button
+            type="button"
+            className="stage-drawer-danger"
+            onClick={() => {
+              setDrawerOpen(false);
+              handleDisconnect();
             }}
           >
-            {displays.map((d, idx) => (
-              <option key={d.id} value={d.id}>
-                {d.name || `Display ${idx + 1}`}
-              </option>
-            ))}
-          </select>
-        )}
-
-        <select
-          className="stage-select"
-          aria-label={t('deskQuality')}
-          value={preset}
-          onChange={(e) => {
-            userOverrodePresetRef.current = true;
-            setPreset(e.target.value);
-          }}
-        >
-          <option value="auto">Auto</option>
-          <option value="low">Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
-          <option value="ultra">Ultra</option>
-        </select>
-
-        <select
-          className="stage-select"
-          aria-label={t('deskFps')}
-          value={fps}
-          onChange={(e) => {
-            userOverrodeFpsRef.current = true;
-            setFps(Number(e.target.value));
-          }}
-        >
-          <option value={15}>15 fps</option>
-          <option value={30}>30 fps</option>
-          <option value={60}>60 fps</option>
-          <option value={120}>120 fps</option>
-        </select>
-
-        <span className="stage-stat mono">
-          {codecLabel}
-          <span ref={fpsStatRef} />
-          <span ref={resStatRef} />
-        </span>
-
-        <span className="desktop-bar-sep" />
-
-        <button
-          type="button"
-          className="stage-btn"
-          onClick={() => {
-            setShowKeysPopover((v) => !v);
-            setShowAutofill(false);
-          }}
-        >
-          <IconKeyboard size={14} />
-          <span>{t('deskKeys')}</span>
-        </button>
-
-        <button
-          type="button"
-          className="stage-btn"
-          onClick={() => {
-            const next = !showAutofill;
-            setShowAutofill(next);
-            setShowKeysPopover(false);
-            if (next) {
-              handleProbeAutofill();
-            }
-          }}
-        >
-          <IconKey size={14} />
-          <span>{t('deskAutofill')}</span>
-        </button>
-
-        <button type="button" className="stage-btn" onClick={toggleFullscreen}>
-          <IconFullscreen size={14} />
-          <span>{isFullscreen ? t('deskExitFullscreen') : t('deskFullscreen')}</span>
-        </button>
-
-        <button type="button" className="stage-btn stage-btn-danger" onClick={handleDisconnect}>
-          {t('disconnect')}
-        </button>
-      </div>
+            {t('disconnect')}
+          </button>
+        </div>
+      </aside>
 
       {/* Quick Keys & Clipboard Popover */}
       {showKeysPopover && (
