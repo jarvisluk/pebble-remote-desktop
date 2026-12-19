@@ -158,6 +158,7 @@ jobs:
         run: go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck
 
       - name: Lint GitHub Actions workflows
+        working-directory: pebble-remote-desktop
         run: |
           if ! command -v actionlint >/dev/null 2>&1; then
             curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash | bash -s -- latest "$RUNNER_TEMP"
