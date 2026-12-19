@@ -85,6 +85,10 @@ final class SmoothDesktopSession: ObservableObject {
     @Published var targetFPS: Int = 0
     @Published var effectiveFPS: Double = 0
     @Published var liveBitrateKbps: Int = 0
+    @Published var liveBitrateExactKbps: Double = 0
+    @Published var decodeMs: Double = 0
+    @Published var decodedFrameCount: UInt64 = 0
+    @Published var videoReadyMeta: DesktopVideoReadyMeta? = nil
     @Published var rttMs: Int? = nil
     @Published var videoWidth: Int = 0
     @Published var videoHeight: Int = 0
@@ -277,6 +281,10 @@ final class SmoothDesktopSession: ObservableObject {
             liveBitrateKbps = 0
             rttMs = nil
             frameDropCount = 0
+            decodedFrameCount = 0
+            decodeMs = 0
+            liveBitrateExactKbps = 0
+            videoReadyMeta = nil
             pliCount = 0
             lastFreezeMs = 0
             errorMessage = nil
@@ -637,6 +645,21 @@ final class SmoothDesktopSession: ObservableObject {
                                     self.errorMessage = parsed.message
                                 }
                             }
+                        } else if text.contains("\"video_ready\""),
+                                  let jsonData = text.data(using: .utf8),
+                                  let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+                                  (obj["type"] as? String)?.lowercased() == "video_ready" {
+                            let readyMeta = DesktopVideoReadyMeta.parse(from: obj)
+                            await MainActor.run { [weak self] in
+                                guard let self, self.generation == gen else { return }
+                                if self.videoReadyMeta != readyMeta {
+                                    self.videoReadyMeta = readyMeta
+                                }
+                                if !readyMeta.codec.isEmpty {
+                                    let badge = readyMeta.codec.uppercased()
+                                    if self.codecLabel != badge { self.codecLabel = badge }
+                                }
+                            }
                         } else if text.contains("\"error\""),
                                   let fastDetail = DesktopControlClient.parseVideoErrorFast(text) {
                             await MainActor.run { [weak self] in
@@ -858,13 +881,15 @@ final class SmoothDesktopSession: ObservableObject {
                     let now = ProcessInfo.processInfo.systemUptime
                     let elapsed = max(0.2, now - self.jpegWindowStartAt)
                     let nextFPS = Double(self.jpegWindowFrames) / elapsed
-                    let nextKbps = Int((Double(self.jpegWindowBytes) * 8.0 / 1000.0) / elapsed)
+                    let nextExactKbps = (Double(self.jpegWindowBytes) * 8.0 / 1000.0) / elapsed
+                    let nextKbps = Int(nextExactKbps)
                     self.jpegWindowFrames = 0
                     self.jpegWindowBytes = 0
                     self.jpegWindowStartAt = now
                     if abs(self.fps - nextFPS) >= 0.2 { self.fps = nextFPS }
                     if abs(self.effectiveFPS - nextFPS) >= 0.2 { self.effectiveFPS = nextFPS }
                     if self.liveBitrateKbps != nextKbps { self.liveBitrateKbps = nextKbps }
+                    if abs(self.liveBitrateExactKbps - nextExactKbps) >= 0.1 { self.liveBitrateExactKbps = nextExactKbps }
 
                     if self.tier == .v2JPEG, self.isConnected, self.videoTask != nil {
                         let totalDrops = self.frameDropCount
@@ -884,6 +909,9 @@ final class SmoothDesktopSession: ObservableObject {
                     if abs(self.fps - snap.fps) >= 0.2 { self.fps = snap.fps }
                     if abs(self.effectiveFPS - snap.fps) >= 0.2 { self.effectiveFPS = snap.fps }
                     if self.liveBitrateKbps != snap.bitrateKbps { self.liveBitrateKbps = snap.bitrateKbps }
+                    if abs(self.liveBitrateExactKbps - Double(snap.bitrateKbps)) >= 0.1 { self.liveBitrateExactKbps = Double(snap.bitrateKbps) }
+                    if abs(self.decodeMs - snap.decodeMs) >= 0.2 { self.decodeMs = snap.decodeMs }
+                    if self.decodedFrameCount != snap.decodedFrames { self.decodedFrameCount = snap.decodedFrames }
                     if self.frameDropCount != snap.droppedFrames { self.frameDropCount = snap.droppedFrames }
                     if self.pliCount != snap.pliRequests { self.pliCount = snap.pliRequests }
                     if snap.lastFreezeMs > 0 && self.lastFreezeMs != snap.lastFreezeMs {

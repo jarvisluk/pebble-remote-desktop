@@ -217,11 +217,6 @@ private struct RemoteDesktopStageContent: View {
                     )
                     .transition(.opacity)
                 }
-
-                StageViewOnlyTakeoverBanner(
-                    session: session,
-                    hudInk: hudInk
-                )
             } else {
                 emptyStageView
             }
@@ -484,6 +479,13 @@ private struct StageTelemetryPillButton: View {
     @State private var roundedFPS: Int
     @State private var rttMs: Int?
     @State private var viewOnly: Bool
+    @State private var showPopover = false
+    @State private var decodeMs: Double
+    @State private var bitrateExactKbps: Double
+    @State private var decodedFrames: UInt64
+    @State private var droppedFrames: UInt64
+    @State private var videoReadyMeta: DesktopVideoReadyMeta?
+    @State private var codecLabel: String
 
     init(
         session: SmoothDesktopSession,
@@ -503,10 +505,34 @@ private struct StageTelemetryPillButton: View {
         self._roundedFPS = State(initialValue: Int(session.fps.rounded()))
         self._rttMs = State(initialValue: session.rttMs)
         self._viewOnly = State(initialValue: session.viewOnly)
+        self._decodeMs = State(initialValue: session.decodeMs)
+        self._bitrateExactKbps = State(initialValue: session.liveBitrateExactKbps)
+        self._decodedFrames = State(initialValue: session.decodedFrameCount)
+        self._droppedFrames = State(initialValue: session.frameDropCount)
+        self._videoReadyMeta = State(initialValue: session.videoReadyMeta)
+        self._codecLabel = State(initialValue: session.codecLabel)
     }
 
-    private var isVideoHealthy: Bool {
-        isConnected && roundedFPS > 0
+    private var lossPercent: Double? {
+        DesktopTelemetryDetailFormat.lossPercentValue(decoded: decodedFrames, dropped: droppedFrames)
+    }
+
+    private var healthLevel: DesktopStreamHealthLevel {
+        DesktopTelemetryDetailFormat.healthLevel(
+            live: isConnected,
+            fps: roundedFPS,
+            rttMs: rttMs,
+            lossPercent: lossPercent
+        )
+    }
+
+    private var healthColor: Color {
+        switch healthLevel {
+        case .healthy: return PebbleTheme.success
+        case .warning: return PebbleTheme.warning
+        case .degraded: return PebbleTheme.danger
+        case .offline: return .secondary
+        }
     }
 
     private var telemetryCompact: String {
@@ -516,11 +542,58 @@ private struct StageTelemetryPillButton: View {
         return "\(roundedFPS) FPS"
     }
 
+    private var codecModeLabel: String {
+        DesktopTelemetryDetailFormat.codecModeText(
+            rawCodec: videoReadyMeta?.codec.isEmpty == false ? (videoReadyMeta?.codec ?? "") : codecLabel,
+            codecMode: videoReadyMeta?.codecMode ?? ""
+        )
+    }
+
+    private var captureLabel: String {
+        DesktopTelemetryDetailFormat.captureBackendText(
+            rawBackend: videoReadyMeta?.backend ?? "",
+            captureBackend: videoReadyMeta?.captureBackend ?? ""
+        )
+    }
+
+    private var codecPipelineLabel: String {
+        let hwDecode = DesktopTelemetryDetailFormat.hardwareDecodeSupported(for: codecModeLabel)
+        return DesktopTelemetryDetailFormat.codecPipelineText(
+            hwEncode: videoReadyMeta?.hwEncode,
+            hwDecode: hwDecode,
+            hwEncodeLabel: diagLocalized("deskInfoHWEnc", fallback: "HW Enc"),
+            swEncodeLabel: diagLocalized("deskInfoSWEnc", fallback: "SW Enc"),
+            hwDecodeLabel: diagLocalized("deskInfoHWDec", fallback: "HW Dec"),
+            swDecodeLabel: diagLocalized("deskInfoSWDec", fallback: "SW Dec")
+        )
+    }
+
+    private var channelLabel: String {
+        let kind = DesktopTelemetryDetailFormat.classifyChannel(
+            transportClass: videoReadyMeta?.transportClass ?? "",
+            backend: videoReadyMeta?.backend ?? ""
+        )
+        let fallback: String = {
+            switch kind {
+            case .lanQUIC: return "QUIC LAN Direct"
+            case .lanUDP: return "UDP LAN Direct"
+            case .tailscale: return "Tailscale Direct"
+            case .wanDirect: return "WAN Direct"
+            case .relay: return "Encrypted Relay"
+            case .local: return "Local Loopback"
+            case .unknown: return "Encrypted Channel"
+            }
+        }()
+        return diagLocalized("deskInfoChannel_\(kind.rawValue)", fallback: fallback)
+    }
+
     var body: some View {
-        Button(action: onTap) {
+        Button {
+            showPopover.toggle()
+        } label: {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(isVideoHealthy ? PebbleTheme.success : PebbleTheme.warning)
+                    .fill(healthColor)
                     .frame(width: 6, height: 6)
                 Text(hostName)
                     .font(PebbleTheme.captionFont(.semibold))
@@ -547,73 +620,123 @@ private struct StageTelemetryPillButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(PebblePressButtonStyle())
-        .accessibilityLabel("Open Stream Diagnostics")
+        .accessibilityLabel(diagLocalized("deskInfoTitle", fallback: "Connection Info"))
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            telemetryDetailPopover
+                .presentationCompactAdaptation(.popover)
+        }
         .onReceive(session.$isConnected.removeDuplicates()) { isConnected = $0 }
         .onReceive(session.$fps.map { Int($0.rounded()) }.removeDuplicates()) { roundedFPS = $0 }
         .onReceive(session.$rttMs.removeDuplicates()) { rttMs = $0 }
         .onReceive(session.$viewOnly.removeDuplicates()) { viewOnly = $0 }
-    }
-}
-
-/// Lightweight, non-blocking floating banner shown when the session is in view-only mode
-/// (e.g. another client took over control), with a one-tap Take Over button.
-private struct StageViewOnlyTakeoverBanner: View {
-    let session: SmoothDesktopSession
-    let hudInk: Color
-
-    @State private var viewOnly: Bool
-    @State private var controlTakenOver: Bool
-    @State private var isConnected: Bool
-
-    init(session: SmoothDesktopSession, hudInk: Color) {
-        self.session = session
-        self.hudInk = hudInk
-        self._viewOnly = State(initialValue: session.viewOnly)
-        self._controlTakenOver = State(initialValue: session.controlTakenOver)
-        self._isConnected = State(initialValue: session.isConnected)
+        .onReceive(session.$decodeMs.removeDuplicates()) { decodeMs = $0 }
+        .onReceive(session.$liveBitrateExactKbps.removeDuplicates()) { bitrateExactKbps = $0 }
+        .onReceive(session.$decodedFrameCount.removeDuplicates()) { decodedFrames = $0 }
+        .onReceive(session.$frameDropCount.removeDuplicates()) { droppedFrames = $0 }
+        .onReceive(session.$videoReadyMeta.removeDuplicates()) { videoReadyMeta = $0 }
+        .onReceive(session.$codecLabel.removeDuplicates()) { codecLabel = $0 }
     }
 
-    var body: some View {
-        VStack {
-            if isConnected && viewOnly {
-                HStack(spacing: 10) {
-                    Image(systemName: "eye")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(PebbleTheme.warning)
-                    Text(
-                        controlTakenOver
-                            ? PebbleI18n.t(
-                                "desktop_view_only_taken_over",
-                                fallback: "View-only mode — control was taken over by another client"
-                            )
-                            : PebbleI18n.t("desktop_view_only_mode", fallback: "View-only mode")
-                    )
-                    .font(PebbleTheme.captionFont(.medium))
-                    .foregroundStyle(hudInk)
-                    .lineLimit(2)
-                    Button {
-                        session.takeOverControl()
-                    } label: {
-                        Text(PebbleI18n.t("desktop_take_over_control", fallback: "Take over"))
-                            .font(PebbleTheme.captionFont(.semibold))
+    private var telemetryDetailPopover: some View {
+        let hostIP = (videoReadyMeta?.hostIP ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientIP = (videoReadyMeta?.clientIP ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let filledBars = DesktopTelemetryDetailFormat.signalBarsFilled(for: healthLevel, rttMs: rttMs)
+        let rttLabel = DesktopTelemetryDetailFormat.rttText(rttMs, live: isConnected)
+        let frameLatencyLabel = DesktopTelemetryDetailFormat.frameLatencyText(decodeMs > 0 ? decodeMs : nil, live: isConnected)
+        let fpsLabel = DesktopTelemetryDetailFormat.fpsText(roundedFPS, live: isConnected)
+        let bitrateLabel = DesktopTelemetryDetailFormat.bitrateText(exactKbps: bitrateExactKbps, live: isConnected)
+        let lossLabel = DesktopTelemetryDetailFormat.lossPercentText(decoded: decodedFrames, dropped: droppedFrames, live: isConnected)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(alignment: .bottom, spacing: 2.5) {
+                    ForEach(0..<3, id: \.self) { index in
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(index < filledBars ? healthColor : Color.secondary.opacity(0.28))
+                            .frame(width: 3.5, height: 7.0 + CGFloat(index) * 4.5)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, 8)
-                .padding(.vertical, 6)
-                .pebbleStageGlassCapsule()
-                .padding(.top, platformStageControlSize + 18)
-                .padding(.horizontal, 16)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .frame(height: 16, alignment: .bottom)
+                .accessibilityHidden(true)
+
+                Text("\(diagLocalized("deskInfoNetLatency", fallback: "Network Latency")): \(rttLabel)")
+                    .font(AppFont.font(.body, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
             }
-            Spacer()
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 7) {
+                detailRow(label: diagLocalized("deskInfoFrameLatency", fallback: "Frame Latency"), value: frameLatencyLabel, monospaced: true)
+                detailRow(label: diagLocalized("deskInfoFps", fallback: "Frame Rate"), value: fpsLabel, monospaced: true)
+                detailRow(label: diagLocalized("deskInfoBandwidth", fallback: "Bandwidth"), value: bitrateLabel, monospaced: true)
+                detailRow(label: diagLocalized("deskInfoPacketLoss", fallback: "Packet Loss"), value: lossLabel, monospaced: true)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 7) {
+                detailRow(label: diagLocalized("deskInfoChannel", fallback: "Encrypted Channel"), value: channelLabel)
+                if !hostIP.isEmpty {
+                    detailRow(label: diagLocalized("deskInfoHostIP", fallback: "Host IP"), value: hostIP, monospaced: true, multiline: true)
+                }
+                if !clientIP.isEmpty {
+                    detailRow(label: diagLocalized("deskInfoClientIP", fallback: "Client IP"), value: clientIP, monospaced: true, multiline: true)
+                }
+                detailRow(label: diagLocalized("deskInfoClientVersion", fallback: "Client Version"), value: DesktopTelemetryDetailFormat.clientVersionText())
+                detailRow(label: diagLocalized("deskInfoClientOS", fallback: "Client OS"), value: DesktopTelemetryDetailFormat.clientOSText())
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 7) {
+                detailRow(label: diagLocalized("deskInfoCodecPipeline", fallback: "Codec Pipeline"), value: codecPipelineLabel)
+                detailRow(label: diagLocalized("deskInfoCodecMode", fallback: "Encoding Mode"), value: codecModeLabel)
+                detailRow(label: diagLocalized("deskInfoCapture", fallback: "Capture"), value: captureLabel)
+            }
+
+            Divider()
+
+            Button {
+                showPopover = false
+                onTap()
+            } label: {
+                HStack {
+                    Text(diagLocalized("diagnostics_title", fallback: "Diagnostics"))
+                        .font(AppFont.font(.caption, weight: .medium))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.borderless)
         }
-        .animation(.easeOut(duration: 0.2), value: viewOnly)
-        .onReceive(session.$viewOnly.removeDuplicates()) { viewOnly = $0 }
-        .onReceive(session.$controlTakenOver.removeDuplicates()) { controlTakenOver = $0 }
-        .onReceive(session.$isConnected.removeDuplicates()) { isConnected = $0 }
+        .padding(16)
+        .frame(minWidth: 280, maxWidth: 320, alignment: .leading)
+    }
+
+    private func detailRow(
+        label: String,
+        value: String,
+        monospaced: Bool = false,
+        multiline: Bool = false
+    ) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(label):")
+                .font(AppFont.font(.secondary))
+                .foregroundStyle(.secondary)
+                .frame(width: 82, alignment: .leading)
+                .lineLimit(1)
+            Text(value)
+                .font(monospaced ? AppFont.font(.secondary, weight: .medium).monospacedDigit() : AppFont.font(.secondary, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(multiline ? nil : 1)
+                .fixedSize(horizontal: false, vertical: multiline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+        }
     }
 }
 
