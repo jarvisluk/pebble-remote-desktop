@@ -102,11 +102,23 @@ struct SmoothHardwareDesktopView: View {
             hasLiveVideoFrame = ready
         }
         .onReceive(
-            Publishers.CombineLatest(session.$videoWidth, session.$videoHeight)
-                .map { w, h -> CGFloat in
-                    (w > 0 && h > 0) ? (CGFloat(w) / CGFloat(h)) : (16.0 / 9.0)
+            Publishers.CombineLatest4(
+                session.$videoWidth,
+                session.$videoHeight,
+                session.$displays,
+                session.$activeDisplayId
+            )
+            .map { w, h, displays, activeDisplayId -> CGFloat in
+                if w > 0 && h > 0 {
+                    return CGFloat(w) / CGFloat(h)
                 }
-                .removeDuplicates()
+                if let active = displays.first(where: { $0.id == activeDisplayId }) ?? displays.first,
+                   active.width > 0, active.height > 0 {
+                    return CGFloat(active.width) / CGFloat(active.height)
+                }
+                return 16.0 / 9.0
+            }
+            .removeDuplicates()
         ) { aspect in
             if abs(remoteAspect - aspect) > 0.001 {
                 remoteAspect = aspect
