@@ -151,6 +151,7 @@ jobs:
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Configure Go private access to pebble-kit
+        shell: bash
         env:
           PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
         run: |
@@ -215,6 +216,7 @@ jobs:
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Configure Go private access to pebble-kit
+        shell: bash
         env:
           PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
         run: |
@@ -460,6 +462,7 @@ jobs:
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - name: Configure Go private access to pebble-kit
+        shell: bash
         env:
           PEBBLE_KIT_DEPLOY_KEY: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
         run: |
