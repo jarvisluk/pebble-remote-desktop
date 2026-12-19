@@ -217,6 +217,11 @@ private struct RemoteDesktopStageContent: View {
                     )
                     .transition(.opacity)
                 }
+
+                StageViewOnlyTakeoverBanner(
+                    session: session,
+                    hudInk: hudInk
+                )
             } else {
                 emptyStageView
             }
@@ -547,6 +552,68 @@ private struct StageTelemetryPillButton: View {
         .onReceive(session.$fps.map { Int($0.rounded()) }.removeDuplicates()) { roundedFPS = $0 }
         .onReceive(session.$rttMs.removeDuplicates()) { rttMs = $0 }
         .onReceive(session.$viewOnly.removeDuplicates()) { viewOnly = $0 }
+    }
+}
+
+/// Lightweight, non-blocking floating banner shown when the session is in view-only mode
+/// (e.g. another client took over control), with a one-tap Take Over button.
+private struct StageViewOnlyTakeoverBanner: View {
+    let session: SmoothDesktopSession
+    let hudInk: Color
+
+    @State private var viewOnly: Bool
+    @State private var controlTakenOver: Bool
+    @State private var isConnected: Bool
+
+    init(session: SmoothDesktopSession, hudInk: Color) {
+        self.session = session
+        self.hudInk = hudInk
+        self._viewOnly = State(initialValue: session.viewOnly)
+        self._controlTakenOver = State(initialValue: session.controlTakenOver)
+        self._isConnected = State(initialValue: session.isConnected)
+    }
+
+    var body: some View {
+        VStack {
+            if isConnected && viewOnly {
+                HStack(spacing: 10) {
+                    Image(systemName: "eye")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(PebbleTheme.warning)
+                    Text(
+                        controlTakenOver
+                            ? PebbleI18n.t(
+                                "desktop_view_only_taken_over",
+                                fallback: "View-only mode — control was taken over by another client"
+                            )
+                            : PebbleI18n.t("desktop_view_only_mode", fallback: "View-only mode")
+                    )
+                    .font(PebbleTheme.captionFont(.medium))
+                    .foregroundStyle(hudInk)
+                    .lineLimit(2)
+                    Button {
+                        session.takeOverControl()
+                    } label: {
+                        Text(PebbleI18n.t("desktop_take_over_control", fallback: "Take over"))
+                            .font(PebbleTheme.captionFont(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 8)
+                .padding(.vertical, 6)
+                .pebbleStageGlassCapsule()
+                .padding(.top, platformStageControlSize + 18)
+                .padding(.horizontal, 16)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            Spacer()
+        }
+        .animation(.easeOut(duration: 0.2), value: viewOnly)
+        .onReceive(session.$viewOnly.removeDuplicates()) { viewOnly = $0 }
+        .onReceive(session.$controlTakenOver.removeDuplicates()) { controlTakenOver = $0 }
+        .onReceive(session.$isConnected.removeDuplicates()) { isConnected = $0 }
     }
 }
 

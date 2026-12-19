@@ -273,4 +273,23 @@ if [ "$WARM_XCODE" = "1" ]; then
   done
 fi
 
+if [ ! -d "$ROOT/../pebble-kit" ]; then
+  KIT_OVERRIDE="${PEBBLE_KIT_DIR:-$MAIN_ROOT/../pebble-kit}"
+  if [ -f "$ROOT/go.work" ] || [ -L "$ROOT/go.work" ]; then
+    echo "worktree-bootstrap: go.work already present, skipped."
+  elif [ -f "$KIT_OVERRIDE/go.mod" ]; then
+    KIT_ABS="$(cd "$KIT_OVERRIDE" && pwd -P)"
+    cat > "$ROOT/go.work" <<EOF
+go $(awk '/^go /{print $2; exit}' "$ROOT/go.mod")
+
+use .
+
+replace github.com/jarvisluk/pebble-kit => $KIT_ABS
+EOF
+    echo "worktree-bootstrap: generated gitignored go.work pointing pebble-kit -> $KIT_ABS."
+  else
+    echo "worktree-bootstrap: ../pebble-kit missing and no PEBBLE_KIT_DIR found, skipped go.work."
+  fi
+fi
+
 echo "worktree-bootstrap: shared build cache ready at $CACHE_ROOT."

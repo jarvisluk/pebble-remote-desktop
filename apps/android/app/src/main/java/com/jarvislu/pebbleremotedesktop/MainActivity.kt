@@ -2,6 +2,7 @@ package com.jarvislu.pebbleremotedesktop
 
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -27,6 +28,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableHighRefreshRate()
         ClientDiagnosticsLogger.init(applicationContext)
         extractPairingUri(intent)?.let { incomingPairingUri = it }
 
@@ -81,6 +83,22 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractPairingUri(intent)?.let { incomingPairingUri = it }
+    }
+
+    private fun enableHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val currentDisplay = display ?: return
+        val activeMode = currentDisplay.mode
+        val bestRate = currentDisplay.supportedModes
+            .filter { it.physicalWidth == activeMode.physicalWidth && it.physicalHeight == activeMode.physicalHeight }
+            .maxOfOrNull { it.refreshRate } ?: return
+        if (bestRate > 60f) {
+            val lp = window.attributes
+            if (lp.preferredRefreshRate != bestRate) {
+                lp.preferredRefreshRate = bestRate
+                window.attributes = lp
+            }
+        }
     }
 
     private fun extractPairingUri(intent: Intent?): String? {

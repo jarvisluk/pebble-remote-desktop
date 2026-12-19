@@ -155,6 +155,10 @@ export function DesktopView({
   const [errorText, setErrorText] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [viewOnly, setViewOnly] = useState(false);
+  const [controlTakenOver, setControlTakenOver] = useState(false);
+  const viewOnlyRef = useRef(false);
+  viewOnlyRef.current = viewOnly;
 
   // Popovers & Drawers
   const [showKeysPopover, setShowKeysPopover] = useState(false);
@@ -548,6 +552,8 @@ export function DesktopView({
         });
         const cws = new WebSocket(ctrlUrl);
         controlWsRef.current = cws;
+        setViewOnly(false);
+        setControlTakenOver(false);
         const recordAckRtt = (ackId: number) => {
           const sent = pendingInputSentRef.current.get(ackId);
           if (!sent) return;
@@ -589,6 +595,9 @@ export function DesktopView({
               error?: string;
               id?: number;
               ackId?: number;
+              role?: string;
+              viewOnly?: boolean;
+              reason?: string;
             };
             const ackId = typeof msg.ackId === 'number' ? msg.ackId : typeof msg.id === 'number' ? msg.id : undefined;
             if (ackId !== undefined) {
@@ -596,6 +605,22 @@ export function DesktopView({
             }
             if (msg.type === 'clipboard_data' && typeof msg.text === 'string') {
               setClipboardText(msg.text);
+            } else if (msg.type === 'hello') {
+              const isViewOnly = msg.viewOnly === true || msg.role === 'view_only';
+              viewOnlyRef.current = isViewOnly;
+              setViewOnly(isViewOnly);
+              if (!isViewOnly) {
+                setControlTakenOver(false);
+              }
+            } else if (msg.type === 'control_role') {
+              const isViewOnly = msg.viewOnly === true || msg.role === 'view_only';
+              const takenOver = isViewOnly && msg.reason === 'taken_over';
+              viewOnlyRef.current = isViewOnly;
+              setViewOnly(isViewOnly);
+              setControlTakenOver(takenOver);
+              if (takenOver) {
+                onToastRef.current(tRef.current('deskViewOnlyTakenOver'));
+              }
             }
           } catch {
             // ignore
@@ -996,6 +1021,20 @@ export function DesktopView({
   const sendControlRaw = useCallback((msgType: string, payload: string, seqId: number) => {
     const ws = controlWsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (
+      viewOnlyRef.current &&
+      msgType !== 'take_over_control' &&
+      msgType !== 'takeover_control' &&
+      msgType !== 'claim_control' &&
+      msgType !== 'view_only' &&
+      msgType !== 'set_view_only' &&
+      msgType !== 'ping' &&
+      msgType !== 'refresh_stream' &&
+      msgType !== 'keyframe' &&
+      msgType !== 'release_all'
+    ) {
+      return;
+    }
     // Skip per-frame RTT map churn on high-frequency mouse_move when inside the
     // 2.5s RTT logging cooldown window.
     let now = 0;
@@ -1048,6 +1087,10 @@ export function DesktopView({
     }
     sendControlRaw(msgType, JSON.stringify({ id: seqId, ...msg }), seqId);
   }, [sendControlRaw]);
+
+  const handleTakeOverControl = useCallback(() => {
+    sendControl({ type: 'take_over_control' });
+  }, [sendControl]);
 
   const fillNormCoords = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
@@ -1683,6 +1726,21 @@ export function DesktopView({
           onKeyUp={handleKeyUp}
           onBlur={() => sendControl({ type: 'release_all' })}
         />
+
+        {viewOnly && (status === 'live' || status === 'http') && (
+          <div className="desktop-view-only-banner" role="status" aria-live="polite">
+            <span className="desktop-view-only-text">
+              {controlTakenOver ? t('deskViewOnlyTakenOver') : t('deskViewOnlyMode')}
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs desktop-takeover-btn"
+              onClick={handleTakeOverControl}
+            >
+              {t('deskTakeOverControl')}
+            </button>
+          </div>
+        )}
 
         {status !== 'live' && status !== 'http' && (
           <div className="desktop-overlay">

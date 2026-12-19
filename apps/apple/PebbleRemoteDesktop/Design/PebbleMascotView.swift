@@ -199,7 +199,7 @@ struct PebbleMascotView: View {
                 .frame(width: size * 1.24, height: size * 1.24)
 
             if shouldAnimate {
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { timeline in
+                TimelineView(.animation) { timeline in
                     let t = max(0.0, timeline.date.timeIntervalSince(startTime))
                     mascotCanvas(params: params, t: t, reduced: false)
                 }

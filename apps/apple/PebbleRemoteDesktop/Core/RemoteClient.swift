@@ -143,6 +143,7 @@ final class RemoteClient: ObservableObject {
     private var lastNonZeroFrameAt: CFAbsoluteTime? = nil
     private var lastDecodeStallLogAt: CFAbsoluteTime = 0
     private var lastInputRttLogAt: CFAbsoluteTime = 0
+    private var lastInputRttWasHigh: Bool = false
     private var audioEnableStartedAt: CFAbsoluteTime? = nil
 
     var hasConfiguredHost: Bool {
@@ -347,19 +348,28 @@ final class RemoteClient: ObservableObject {
             .sink { [weak self] rtt in
                 guard let self, let rtt, rtt >= 0, self.isConnected else { return }
                 let now = CFAbsoluteTimeGetCurrent()
+                let isWarmup = (self.sessionOpenedAt.map { (now - $0) < 3.0 }) ?? false
                 let isHigh = rtt >= 150
-                if (isHigh && (now - self.lastInputRttLogAt) >= 5.0) || (now - self.lastInputRttLogAt) >= 15.0 {
+                let isWarn = isHigh && !isWarmup
+                let shouldLog = (isWarn && (now - self.lastInputRttLogAt) >= 5.0)
+                    || (self.lastInputRttWasHigh && !isHigh)
+                    || (now - self.lastInputRttLogAt) >= 15.0
+                if shouldLog {
                     self.lastInputRttLogAt = now
+                    self.lastInputRttWasHigh = isHigh
                     let ackMs = self.desktopSession.controlClient.lastAckRoundTripMs
                     var fields: [String: String] = [
                         "rttMs": "\(rtt)",
                         "target": self.activeDesktopTarget ?? "local"
                     ]
+                    if isWarmup {
+                        fields["warmup"] = "true"
+                    }
                     if let ackMs {
                         fields["inputAckMs"] = "\(ackMs)"
                     }
                     ClientDiagnosticsLogger.shared.log(
-                        isHigh ? "warn" : "info",
+                        isWarn ? "warn" : "info",
                         category: "desktop",
                         "desktop_input_rtt (\(rtt)ms)",
                         fields: fields
@@ -723,6 +733,8 @@ final class RemoteClient: ObservableObject {
         connectStartedAt = nil
         firstFrameRecordedForSession = false
         lastNonZeroFrameAt = nil
+        lastInputRttLogAt = 0
+        lastInputRttWasHigh = false
         shouldStayConnected = false
         if isConnected {
             isConnected = false

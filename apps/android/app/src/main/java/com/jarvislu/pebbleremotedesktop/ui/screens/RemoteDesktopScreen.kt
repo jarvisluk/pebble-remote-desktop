@@ -36,11 +36,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -94,6 +97,7 @@ import com.jarvislu.pebbleremotedesktop.data.KeepScreenOnEffect
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.data.StreamStatus
 import com.jarvislu.pebbleremotedesktop.data.TouchInputMode
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import com.jarvislu.pebbleremotedesktop.ui.components.HardwareDesktopSurface
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleConnectPhase
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleConnectProgress
@@ -543,6 +547,58 @@ fun RemoteDesktopScreen(
                 exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
             ) {
                 StreamEmptyOverlay(state = state)
+            }
+
+            AnimatedVisibility(
+                visible = state.hasRenderedFrame && state.isReadOnly,
+                enter = fadeIn(PebbleMotion.fastTween(reducedMotion)),
+                exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 60.dp, start = 16.dp, end = 16.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = p.card.copy(alpha = 0.94f),
+                    shadowElevation = 6.dp,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .border(1.dp, p.s2, RoundedCornerShape(999.dp))
+                            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (state.controlTakenOver) {
+                                PebbleI18n.t(
+                                    "desktop_view_only_taken_over",
+                                    "View-only mode — control was taken over by another client",
+                                )
+                            } else {
+                                PebbleI18n.t("desktop_view_only_mode", "View-only mode")
+                            },
+                            color = p.text,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Button(
+                            onClick = { state.takeOverControl() },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = p.brand),
+                        ) {
+                            Text(
+                                text = PebbleI18n.t("desktop_take_over_control", "Take over"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
             }
         }
 

@@ -215,15 +215,10 @@ fun PebbleMascot(
             startNanos = 0L
             return@LaunchedEffect
         }
-        var lastTickNanos = 0L
-        val minIntervalNs = 16_000_000L
         while (true) {
             withFrameNanos { frameNanos ->
                 if (startNanos == 0L) startNanos = frameNanos
-                if (frameNanos - lastTickNanos >= minIntervalNs) {
-                    lastTickNanos = frameNanos
-                    elapsedSec.doubleValue = (frameNanos - startNanos) / 1_000_000_000.0
-                }
+                elapsedSec.doubleValue = (frameNanos - startNanos) / 1_000_000_000.0
             }
         }
     }

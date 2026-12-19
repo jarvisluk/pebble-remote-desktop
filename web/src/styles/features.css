@@ -258,6 +258,42 @@
   filter: blur(0);
 }
 
+.desktop-view-only-banner {
+  position: absolute;
+  top: var(--sp-3);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-bar);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: calc(100% - 24px);
+  padding: 6px 8px 6px 14px;
+  border-radius: var(--r-pill);
+  background: var(--stage-pill);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--stage-border);
+  color: var(--text);
+  box-shadow: var(--pop-shadow);
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+  pointer-events: auto;
+}
+
+.desktop-view-only-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.desktop-takeover-btn {
+  flex-shrink: 0;
+  border-radius: var(--r-pill);
+  padding: 4px 10px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
 .desktop-overlay {
   position: absolute;
   inset: 0;

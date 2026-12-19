@@ -113,7 +113,31 @@ func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
 var (
 	peerViewDisabledJSON    = []byte("{\"code\":\"peer_view_disabled\",\"error\":\"peer viewing is disabled by host policy\"}\n")
 	peerControlDisabledJSON = []byte("{\"code\":\"peer_control_disabled\",\"error\":\"peer control is disabled by host policy\"}\n")
+	controlHeldJSON         = []byte("{\"code\":\"control_held\",\"error\":\"another session holds active desktop control\"}\n")
 )
+
+func (s *Server) requireHTTPInputControlLease(w http.ResponseWriter, r *http.Request) bool {
+	if s.desktopSessionCoord == nil {
+		return true
+	}
+	snap := s.desktopSessionCoord.Snapshot()
+	if snap.ControllerID == "" {
+		return true
+	}
+	sid := strings.TrimSpace(r.Header.Get("X-Pebble-Session-Id"))
+	if sid == "" {
+		sid = trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "sessionId"))
+	}
+	if sid != "" && sid != snap.ControllerID {
+		writePreEncodedJSON(w, http.StatusConflict, controlHeldJSON)
+		return false
+	}
+	if sid == "" && !isHostRequest(r) {
+		writePreEncodedJSON(w, http.StatusConflict, controlHeldJSON)
+		return false
+	}
+	return true
+}
 
 func (s *Server) requirePeerViewPolicy(w http.ResponseWriter, r *http.Request) bool {
 	if isHostRequest(r) {
@@ -856,6 +880,9 @@ func parseDesktopInputRequestFast(body []byte, out *desktop.UnifiedInput, target
 
 func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerControlPolicy(w, r) {
+		return
+	}
+	if !s.requireHTTPInputControlLease(w, r) {
 		return
 	}
 

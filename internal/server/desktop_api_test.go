@@ -1708,3 +1708,176 @@ func TestHandleDesktopInputFallbackProxyFastAndAuthRetry(t *testing.T) {
 		t.Fatalf("retried body = %q, want %q", got, payload)
 	}
 }
+
+func TestDesktopV2MultiViewerSingleControllerTakeoverAndDisconnect(t *testing.T) {
+	var inputCount atomic.Int32
+	inputCh := make(chan desktop.UnifiedInput, 16)
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini-v2",
+		Hostname: "mac-mini.local",
+		PermissionsFn: func(_ context.Context) PermissionsSummary {
+			return PermissionsSummary{ScreenRecording: true, Accessibility: true}
+		},
+		DisplaysFn: func(_ context.Context) []DisplayInfo {
+			return []DisplayInfo{{ID: "main", Name: "Primary", Width: 1920, Height: 1080, Primary: true}}
+		},
+	})
+	srv.desktopV2 = v2.NewHandler(v2.Options{
+		Engine:             srv.desktop,
+		SessionCoordinator: srv.desktopSessionCoord,
+		Target:             srv.nodeID,
+		CanonicalTarget:    srv.nodeID,
+		SendInput: func(_ context.Context, ev desktop.UnifiedInput) error {
+			inputCount.Add(1)
+			inputCh <- ev
+			return nil
+		},
+		Permissions: func(_ context.Context) v2.PermissionsState {
+			return v2.PermissionsState{ScreenRecording: "granted", Accessibility: "granted"}
+		},
+	})
+	ts := httptest.NewServer(hostTestHandler(srv))
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/desktop/control"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	readJSONType := func(conn *websocket.Conn, wantType string) map[string]any {
+		t.Helper()
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("read %s: %v", wantType, err)
+			}
+			var msg map[string]any
+			if err := json.Unmarshal(data, &msg); err != nil {
+				t.Fatalf("unmarshal %s: %v", wantType, err)
+			}
+			if typ, _ := msg["type"].(string); typ == wantType {
+				return msg
+			}
+		}
+	}
+
+	c1, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial c1: %v", err)
+	}
+	defer c1.CloseNow()
+	hello1 := readJSONType(c1, "hello")
+	if role, _ := hello1["role"].(string); role != string(desktop.ControlRoleController) {
+		t.Fatalf("c1 hello role = %q, want controller", role)
+	}
+	if vo, _ := hello1["viewOnly"].(bool); vo {
+		t.Fatalf("c1 hello viewOnly = true, want false")
+	}
+
+	// Second client connects in control mode -> automatically takes over; c1 demoted to view_only.
+	c2, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial c2: %v", err)
+	}
+	defer c2.CloseNow()
+	hello2 := readJSONType(c2, "hello")
+	if role, _ := hello2["role"].(string); role != string(desktop.ControlRoleController) {
+		t.Fatalf("c2 hello role = %q, want controller", role)
+	}
+	demote1 := readJSONType(c1, "control_role")
+	if role, _ := demote1["role"].(string); role != string(desktop.ControlRoleViewOnly) {
+		t.Fatalf("c1 demote role = %q, want view_only", role)
+	}
+	if reason, _ := demote1["reason"].(string); reason != desktop.ControlReasonTakenOver {
+		t.Fatalf("c1 demote reason = %q, want taken_over", reason)
+	}
+
+	// Demoted c1 HID is ignored; active c2 HID is delivered.
+	if err := c1.Write(ctx, websocket.MessageText, []byte(`{"type":"click","x":0.2,"y":0.2}`)); err != nil {
+		t.Fatalf("c1 click write: %v", err)
+	}
+	if err := c2.Write(ctx, websocket.MessageText, []byte(`{"type":"click","x":0.8,"y":0.8}`)); err != nil {
+		t.Fatalf("c2 click write: %v", err)
+	}
+	select {
+	case ev := <-inputCh:
+		if ev.X == nil || *ev.X < 0.7 {
+			t.Fatalf("received HID from demoted c1 (x=%v), want only c2 (x=0.8)", ev.X)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for c2 click")
+	}
+
+	// c1 taps Take Over -> regains controller, c2 demoted to view_only.
+	if err := c1.Write(ctx, websocket.MessageText, []byte(`{"type":"take_over_control"}`)); err != nil {
+		t.Fatalf("c1 take_over_control write: %v", err)
+	}
+	promo1 := readJSONType(c1, "control_role")
+	if role, _ := promo1["role"].(string); role != string(desktop.ControlRoleController) {
+		t.Fatalf("c1 promo role = %q, want controller", role)
+	}
+	demote2 := readJSONType(c2, "control_role")
+	if role, _ := demote2["role"].(string); role != string(desktop.ControlRoleViewOnly) {
+		t.Fatalf("c2 demote role = %q, want view_only", role)
+	}
+
+	// Disconnect active controller c1 -> controller lease released cleanly and viewer count drops to 1.
+	_ = c1.Close(websocket.StatusNormalClosure, "bye")
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		activeID, _ := srv.desktopSessionCoord.ActiveController()
+		if activeID == "" && srv.desktopSessionCoord.ViewerCount() == 1 {
+			break
+		}
+		<-ticker.C
+	}
+	if got, _ := srv.desktopSessionCoord.ActiveController(); got != "" {
+		t.Fatalf("ActiveController after c1 disconnect = %q, want empty", got)
+	}
+	if got := srv.desktopSessionCoord.ViewerCount(); got != 1 {
+		t.Fatalf("ViewerCount after c1 disconnect = %d, want 1", got)
+	}
+}
+
+func TestHandleDesktopInputEnforcesSessionControlLease(t *testing.T) {
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "test-host",
+		Hostname: "test-host.local",
+		DataDir:  t.TempDir(),
+	})
+	defer srv.Close()
+	srv.sendInputFn = func(context.Context, desktop.UnifiedInput) error { return nil }
+
+	sid := "s1"
+	_, detach := srv.desktopSessionCoord.AttachSession(sid, "Controller", true, nil)
+	defer detach()
+
+	makeReq := func(sessionID string, isHost bool) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/api/desktop/input", strings.NewReader(`{"kind":"move","x":10,"y":10}`))
+		if sessionID != "" {
+			r.Header.Set("X-Pebble-Session-Id", sessionID)
+		}
+		return r.WithContext(withAuthPrincipal(r.Context(), authPrincipal{IsHost: isHost}))
+	}
+
+	recDenied := httptest.NewRecorder()
+	srv.handleDesktopInput(recDenied, makeReq("other-viewer", false))
+	if recDenied.Code != http.StatusConflict {
+		t.Fatalf("non-controller HTTP input status = %d, want 409 (%s)", recDenied.Code, recDenied.Body.String())
+	}
+
+	recNoSID := httptest.NewRecorder()
+	srv.handleDesktopInput(recNoSID, makeReq("", false))
+	if recNoSID.Code != http.StatusConflict {
+		t.Fatalf("peer HTTP input without sessionId status = %d, want 409 (%s)", recNoSID.Code, recNoSID.Body.String())
+	}
+
+	recOK := httptest.NewRecorder()
+	srv.handleDesktopInput(recOK, makeReq(sid, false))
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("active controller HTTP input status = %d, want 200 (%s)", recOK.Code, recOK.Body.String())
+	}
+}

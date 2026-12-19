@@ -107,6 +107,7 @@ final class SmoothDesktopSession: ObservableObject {
     @Published var keyRemapMode: DesktopKeyRemapMode = .auto
     @Published var preset: DesktopQualityPreset = .auto
     @Published var viewOnly: Bool = false
+    @Published var controlTakenOver: Bool = false
     @Published var audioEnabled: Bool = false
     @Published var curtainEnabled: Bool = false
     @Published var remotePlatform: String = ""
@@ -196,6 +197,7 @@ final class SmoothDesktopSession: ObservableObject {
         self.config = config
         self.preset = config.preset
         self.viewOnly = config.viewOnly
+        self.controlTakenOver = false
         self.reconnectAttempt = 0
         self.errorMessage = nil
         self.hasLiveVideoFrame = false
@@ -298,8 +300,16 @@ final class SmoothDesktopSession: ObservableObject {
 
     func setViewOnly(_ enabled: Bool) {
         viewOnly = enabled
+        if !enabled {
+            controlTakenOver = false
+        }
         controlClient.viewOnly = enabled
         controlClient.sendSetViewOnly(enabled)
+    }
+
+    func takeOverControl() {
+        controlTakenOver = false
+        controlClient.sendTakeOverControl()
     }
 
     func setCurtainEnabled(_ enabled: Bool) {
@@ -983,6 +993,13 @@ final class SmoothDesktopSession: ObservableObject {
         controlClient.onViewOnlyChanged = { [weak self] enabled in
             guard let self else { return }
             if self.viewOnly != enabled { self.viewOnly = enabled }
+            if !enabled && self.controlTakenOver { self.controlTakenOver = false }
+        }
+        controlClient.onControlRoleChanged = { [weak self] role in
+            guard let self else { return }
+            if self.viewOnly != role.viewOnly { self.viewOnly = role.viewOnly }
+            let takenOver = role.viewOnly && role.reason == "taken_over"
+            if self.controlTakenOver != takenOver { self.controlTakenOver = takenOver }
         }
         controlClient.onRemotePlatformChanged = { [weak self] os in
             guard let self else { return }

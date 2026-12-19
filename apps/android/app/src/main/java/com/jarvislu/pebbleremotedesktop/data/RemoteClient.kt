@@ -50,6 +50,7 @@ data class V2StreamCallbacks(
     val onTelemetry: (codec: String?, fps: Int?, bitrateKbps: Int?, width: Int?, height: Int?) -> Unit = { _, _, _, _, _ -> },
     val onRttMs: (Int) -> Unit = {},
     val onPermissionDenied: (String) -> Unit = {},
+    val onControlRoleChanged: (viewOnly: Boolean, reason: String) -> Unit = { _, _ -> },
     val onError: (String) -> Unit = {},
     val onClosed: () -> Unit = {},
 )
@@ -1172,6 +1173,18 @@ class RemoteClient(
                     if (w != null && h != null && w > 0 && h > 0) {
                         callbacks.onTelemetry(null, null, null, w, h)
                     }
+                    val roleStr = obj["role"]?.jsonPrimitive?.content?.lowercase().orEmpty()
+                    val helloViewOnly = obj["viewOnly"]?.jsonPrimitive?.booleanOrNull == true || roleStr == "view_only"
+                    if (helloViewOnly || roleStr.isNotEmpty()) {
+                        callbacks.onControlRoleChanged(helloViewOnly, if (helloViewOnly) "connected" else "")
+                    }
+                }
+
+                "control_role" -> {
+                    val roleStr = obj["role"]?.jsonPrimitive?.content?.lowercase().orEmpty()
+                    val isViewOnly = obj["viewOnly"]?.jsonPrimitive?.booleanOrNull == true || roleStr == "view_only"
+                    val reason = obj["reason"]?.jsonPrimitive?.content.orEmpty()
+                    callbacks.onControlRoleChanged(isViewOnly, reason)
                 }
 
                 "permissions" -> {
@@ -1269,6 +1282,15 @@ class RemoteClient(
 
     fun sendCurtainMode(enabled: Boolean): Boolean {
         val payload = if (enabled) """{"type":"curtain","enabled":true}""" else """{"type":"curtain","enabled":false}"""
+        return controlWebSocket.get()?.send(payload) == true
+    }
+
+    fun sendTakeOverControl(): Boolean {
+        return controlWebSocket.get()?.send("""{"type":"take_over_control"}""") == true
+    }
+
+    fun sendViewOnly(enabled: Boolean): Boolean {
+        val payload = if (enabled) """{"type":"view_only","enabled":true}""" else """{"type":"view_only","enabled":false}"""
         return controlWebSocket.get()?.send(payload) == true
     }
 

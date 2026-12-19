@@ -126,6 +126,9 @@ const en = {
   deskClipboardPull: 'Pull from Remote',
   deskQuickKeysTitle: 'Quick Keys',
   deskCodecDowngraded: 'Switched to JPEG compatibility stream',
+  deskViewOnlyTakenOver: 'View-only mode — control was taken over by another client',
+  deskViewOnlyMode: 'View-only mode',
+  deskTakeOverControl: 'Take over',
 
   // Autofill
   afTitle: 'Zero-Clipboard Autofill',
@@ -385,6 +388,9 @@ const zhCN: Record<keyof typeof en, string> = {
   deskClipboardPull: '从远程获取',
   deskQuickKeysTitle: '快捷按键',
   deskCodecDowngraded: '已平滑降级为 JPEG 兼容流',
+  deskViewOnlyTakenOver: '已进入观看模式，控制权已由另一端接管',
+  deskViewOnlyMode: '观看模式',
+  deskTakeOverControl: '接管控制',
 
   // Autofill
   afTitle: '零剪贴板自动填充',

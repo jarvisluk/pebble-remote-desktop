@@ -63,6 +63,16 @@ if [[ -n "$kit_sha" && "${#kit_sha}" -ge 12 && -n "$KIT_DIR" ]]; then
   fi
 fi
 
+if [[ -n "$KIT_DIR" && -x "$KIT_DIR/scripts/bump-consumers-gomod.sh" ]]; then
+  if ! BOTHUB_ROOT="/nonexistent-skip-bothub" PRD_ROOT="$ROOT" bash "$KIT_DIR/scripts/bump-consumers-gomod.sh" --check --ref origin/main; then
+    if [[ "${PEBBLE_STRICT_KIT_PIN:-0}" == "1" ]]; then
+      echo "[pre-push] ERROR: go.mod pebble-kit pin lags behind origin/main (PEBBLE_STRICT_KIT_PIN=1)." >&2
+      exit 1
+    fi
+    echo "[pre-push] WARNING: go.mod pebble-kit pin lags behind origin/main. Run $KIT_DIR/scripts/bump-consumers-gomod.sh to update." >&2
+  fi
+fi
+
 changed_files=""
 if [[ ! -t 0 ]]; then
   while read -r local_ref local_sha remote_ref remote_sha; do

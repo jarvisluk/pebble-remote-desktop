@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import com.jarvislu.pebbleremotedesktop.ui.components.DesktopVideoDecoderController
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import com.jarvislu.pebbleremotedesktop.ui.components.RemoteAudioPlayer
@@ -139,6 +140,8 @@ class RemoteAppState(
     var sessionCurtainEnabled by mutableStateOf(localSettings.curtainEnabled)
         private set
     var isReadOnly by mutableStateOf(false)
+        private set
+    var controlTakenOver by mutableStateOf(false)
         private set
 
     var streamStatus by mutableStateOf(StreamStatus.Disconnected)
@@ -850,7 +853,16 @@ class RemoteAppState(
 
     fun toggleReadOnly() {
         isReadOnly = !isReadOnly
+        if (!isReadOnly) {
+            controlTakenOver = false
+        }
+        client.sendViewOnly(isReadOnly)
         showToast(if (isReadOnly) "Read-only mode enabled" else "Interactive control enabled")
+    }
+
+    fun takeOverControl() {
+        controlTakenOver = false
+        client.sendTakeOverControl()
     }
 
     fun toggleSessionAudio() {
@@ -920,6 +932,8 @@ class RemoteAppState(
         }
         streamStatus = StreamStatus.Connecting
         streamError = null
+        isReadOnly = false
+        controlTakenOver = false
         activeCodec = ""
         hasRenderedFrame = false
         rttMs = -1
@@ -998,6 +1012,23 @@ class RemoteAppState(
                         if (!isInDesktopSession) return@launch
                         streamStatus = StreamStatus.PermissionDenied
                         streamError = msg
+                    }
+                },
+                onControlRoleChanged = { viewOnly, reason ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
+                    scope.launch(Dispatchers.Main) {
+                        if (!isInDesktopSession) return@launch
+                        isReadOnly = viewOnly
+                        val takenOver = viewOnly && reason == "taken_over"
+                        controlTakenOver = takenOver
+                        if (takenOver) {
+                            showToast(
+                                PebbleI18n.t(
+                                    "desktop_view_only_taken_over",
+                                    "View-only mode — control was taken over by another client",
+                                ),
+                            )
+                        }
                     }
                 },
                 onError = { err ->

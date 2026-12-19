@@ -377,6 +377,7 @@ type Server struct {
 	ownerAuthTokens        map[string]time.Time
 	peerSessions           *peerSessionTracker
 	desktop                *desktop.Engine
+	desktopSessionCoord    *desktop.SessionCoordinator
 	desktopV2              *v2.Handler
 	vault                  *vault.Service
 	autofill               *autofill.Engine
@@ -557,10 +558,13 @@ func New(cfg Config) *Server {
 		closeCtx:               closeCtx,
 		closeCancel:            closeCancel,
 	}
+	desktopSessionCoord := desktop.NewSessionCoordinator(nil, nil)
+	s.desktopSessionCoord = desktopSessionCoord
 	v2Opts := v2.Options{
-		Engine:          s.desktop,
-		Target:          s.nodeID,
-		CanonicalTarget: s.nodeID,
+		Engine:             s.desktop,
+		SessionCoordinator: desktopSessionCoord,
+		Target:             s.nodeID,
+		CanonicalTarget:    s.nodeID,
 		CheckOrigin:     isSameOriginRequest,
 		SendInput: func(ctx context.Context, ev desktop.UnifiedInput) error {
 			if p, ok := authPrincipalFromContext(ctx); ok && !p.IsHost && !s.settings.Get().AllowPeerControl {
@@ -717,10 +721,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/desktop/input", s.handleDesktopInput)
 	s.mux.HandleFunc("GET /ws/desktop/v2", s.handleDesktopVideoWS)
 	s.mux.HandleFunc("GET /api/desktop/v2/video", s.handleDesktopVideoWS)
+	s.mux.HandleFunc("GET /api/desktop/v2/video/ws", s.handleDesktopVideoWS)
 	s.mux.HandleFunc("GET /ws/desktop/control", s.handleDesktopControlWS)
 	s.mux.HandleFunc("GET /api/desktop/v2/control", s.handleDesktopControlWS)
+	s.mux.HandleFunc("GET /api/desktop/v2/control/ws", s.handleDesktopControlWS)
 	s.mux.HandleFunc("GET /ws/desktop/audio", s.handleDesktopAudioWS)
 	s.mux.HandleFunc("GET /api/desktop/v2/audio", s.handleDesktopAudioWS)
+	s.mux.HandleFunc("GET /api/desktop/v2/audio/ws", s.handleDesktopAudioWS)
 	s.mux.HandleFunc("/api/desktop/v2/files", s.handleDesktopV2Files)
 	s.mux.HandleFunc("/api/desktop/v2/files/{name}", s.handleDesktopV2FilesPath)
 
