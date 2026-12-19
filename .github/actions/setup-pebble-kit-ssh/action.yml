@@ -37,6 +37,6 @@ runs:
           echo "PEBBLE_KIT_KNOWN_HOSTS_PATH=$KNOWN_HOSTS"
           echo "GIT_SSH_COMMAND=ssh -i \"$KEY_PATH_POSIX\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\"$KNOWN_HOSTS_POSIX\""
           echo "GIT_CONFIG_COUNT=1"
-          echo "GIT_CONFIG_KEY_0=url.git@github.com:jarvisluk/pebble-kit.git.insteadOf"
-          echo "GIT_CONFIG_VALUE_0=https://github.com/jarvisluk/pebble-kit.git"
+          echo "GIT_CONFIG_KEY_0=url.git@github.com:jarvisluk/pebble-kit.insteadOf"
+          echo "GIT_CONFIG_VALUE_0=https://github.com/jarvisluk/pebble-kit"
         } >> "$GITHUB_ENV"
