@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.1.26] - 2026-12-19
+
+### Features
+- **desktop**: add 3-group flat telemetry detail popover using PebbleDesktopKit (`56f35ae`)
+- **desktop**: land latency/takeover/120Hz fixes, enforce HTTP input lease & bump pebble-kit (`b34d0c0`)
+- **vault**: use shared lock default-ON helper and gate Vault entry with identity verification (`7fd9659`)
+- **desktop**: full Pebble interaction parity, zoom-invariant trackpad, direct mobile keyboard, and web autofill fix (`376b72f`)
+- **mesh**: support canonical pebble://mesh/ URL scheme with auto-upgrade on connect (`c43ab98`)
+- **terminal**: add direct interactive terminal across server, Web, Apple, and Android (`b30969e`)
+- **desktop**: add 120Hz FPS option across settings API, Web, Apple, and Android (`5aab479`)
+- **site**: rename to Pebble Desktop, route iOS to TestFlight, and rebuild stage demo (`4a1d046`)
+- **site**: replicate Pebble Remote Desktop interactive UI and add browser language auto-detection (`1229cc6`)
+- **vault**: add passkey/HOTP/Steam/recovery/CXF UI parity and sync WinWindowControls (`7999cbd`)
+
+### Bug Fixes
+- **ci**: set working-directory for actionlint step (`26ffc48`)
+- **ci**: drop .git suffix from pebble-kit ssh insteadOf rule (`d82e11c`)
+- **ci**: use shell: bash for pebble-kit SSH setup on Windows runners (`851236c`)
+- **desktop**: delta droppedFrames, HUD health, prefer Chrome, forward move buttons, pin pebble-kit 684183089636 (`abed2d7`)
+- **web**: guard missing /api/vault/otp code and log browser errors in layout audit (`d153ee2`)
+- **apple**: surface clear host-upgrade error when terminal endpoints return HTML or 404 (`21262c7`)
+- **apple**: fall back remoteAspect to active display metrics before decoded dimensions arrive (`83f1e22`)
+- **apple**: add join-request expiry countdown and clear stale 404/409 requests (`73c7c5b`)
+- **desktop**: fix trackpad sensitivity, sticky modifiers, IME, wheel remainder, anchored zoom, and stuck-key recovery across Apple/Android/Web (`fe5b0bf`)
+- **mesh**: bind persisted host identity and dispatch T3/T4 fallback streams into server handlers (`8366895`)
+- **desktop**: prevent UIKit autoresizingMask shrink on 6x zoom reset and align 6x pan clamp (`12725c0`)
+- **mesh**: bump pebble-kit for direct LAN priority over Tailcat underlay (`949bc75`)
+- **site**: restore mobile horizontal gutters and polish narrow-viewport hero and stage layout (`9fb404a`)
+- **web**: add global crash capture and update speedtest bench URL (`5d92276`)
+- **bridge**: retain sticky cluster meshID across SSE peersCache invalidations (`79f6c4c`)
+
+### Performance
+- **server**: single-pass normalizeOriginHostPort reusing splitHostPortFast (`386b7db`)
+- **server**: upgrade /api/bootstrap to stale-while-revalidate with singleflight background refresh and prewarm (`20a2d1a`)
+- **desktop**: coalesce frame singleflight/SWR, protect active-stream cache, and add zero-copy raw JPEG + stale fallback (`77f0a39`)
+- **desktop**: bump pebble-kit to 37cb418 and sync zero-alloc 120Hz Android decoder (`a78f9b4`)
+- **ci**: scope pre-push Go tests, reuse Xcode DerivedData/SPM cache, and unset worktree GIT_* env (`ce849a2`)
+
+### Maintenance
+- **gomod**: bump pebble-kit to v0.4.0 and empty legacy replace allowlist (`bedbca1`)
+- **ci**: trigger verify-go when .github/actions changes (`0574bdf`)
+- **ci**: harden pebble-kit ssh action and disable competing renovate bumps (`b99ea23`)
+- **gomod**: remove sibling replace and enforce PEBBLE_STRICT_GOMOD=1 (`33c39b3`)
+- **ci**: configure GOPRIVATE and SSH insteadOf for private pebble-kit (`278c2c6`)
+- **gomod**: add go.work.example, relative-replace guard, and renovate.json (`a4eba85`)
+- **ci**: add generated mirror anti-drift gates and pebble-kit go.mod lag check (`886feb0`)
+- **server**: annotate intentional time.Sleep calls in r21 SWR test for archcheck (`71ee091`)
+- **deps**: sync pebble-kit to 2a747a9 (`5f7527f`)
+- **deps**: pin pebble-kit v0.3.1-0.20261218234527-f7129beca153 (`f1d9f67`)
+- **web**: sync terminalWriteBatcher.ts from pebble-kit (`da982bd`)
+- **server**: annotate intentional time.Sleep calls for archcheck TestNoTimeSleepInTests (`98052cf`)
+- **deps**: sync pebble-kit to c73c724 (`ab2473e`)
+- **seo**: optimize Pebble Desktop website metadata, OG preview, JSON-LD, and bilingual READMEs (`4fe4bac`)
+
 ## [v1.1.25] - 2026-12-18
 
 ### Features
