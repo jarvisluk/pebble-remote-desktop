@@ -500,6 +500,10 @@ private struct StageTelemetryPillButton: View {
         self._viewOnly = State(initialValue: session.viewOnly)
     }
 
+    private var isVideoHealthy: Bool {
+        isConnected && roundedFPS > 0
+    }
+
     private var telemetryCompact: String {
         if let rtt = rttMs {
             return "\(roundedFPS) FPS · \(rtt)ms"
@@ -511,7 +515,7 @@ private struct StageTelemetryPillButton: View {
         Button(action: onTap) {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(isConnected ? PebbleTheme.success : PebbleTheme.warning)
+                    .fill(isVideoHealthy ? PebbleTheme.success : PebbleTheme.warning)
                     .frame(width: 6, height: 6)
                 Text(hostName)
                     .font(PebbleTheme.captionFont(.semibold))

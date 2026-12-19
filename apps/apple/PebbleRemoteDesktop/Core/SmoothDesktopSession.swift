@@ -356,8 +356,8 @@ final class SmoothDesktopSession: ObservableObject {
 
     // MARK: - HID Input Forwarding (Zero-Delay .userInteractive Dispatcher)
 
-    func sendMouseMove(x: Double, y: Double) {
-        controlClient.sendMouseMove(x: x, y: y)
+    func sendMouseMove(x: Double, y: Double, buttons: Int? = nil, buttonsSet: Bool = false) {
+        controlClient.sendMouseMove(x: x, y: y, buttons: buttons, buttonsSet: buttonsSet)
     }
 
     func sendMouseDown(x: Double, y: Double, button: String = "left") {
@@ -839,6 +839,7 @@ final class SmoothDesktopSession: ObservableObject {
     private func startTelemetryLoop(generation gen: Int) {
         telemetryTask?.cancel()
         telemetryTask = Task { [weak self] in
+            var lastReportedDrops: UInt64 = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, !Task.isCancelled, self.generation == gen else { break }
@@ -856,11 +857,14 @@ final class SmoothDesktopSession: ObservableObject {
                     if self.liveBitrateKbps != nextKbps { self.liveBitrateKbps = nextKbps }
 
                     if self.tier == .v2JPEG, self.isConnected, self.videoTask != nil {
+                        let totalDrops = self.frameDropCount
+                        let deltaDrops = totalDrops >= lastReportedDrops ? totalDrops - lastReportedDrops : 0
+                        lastReportedDrops = totalDrops
                         let qosJSON = DesktopQoSMessageEncoder.encodeQoSFeedback(
                             rttMs: self.rttMs ?? 0,
                             decodeMs: 0,
                             decodedFps: Int(nextFPS.rounded()),
-                            droppedFrames: self.frameDropCount,
+                            droppedFrames: deltaDrops,
                             queueDepth: 0
                         )
                         self.sendVideoRawString(qosJSON)
@@ -879,11 +883,13 @@ final class SmoothDesktopSession: ObservableObject {
                     }
 
                     if self.isConnected, self.videoTask != nil {
+                        let deltaDrops = snap.droppedFrames >= lastReportedDrops ? snap.droppedFrames - lastReportedDrops : 0
+                        lastReportedDrops = snap.droppedFrames
                         let qosJSON = DesktopQoSMessageEncoder.encodeQoSFeedback(
                             rttMs: self.rttMs ?? 0,
                             decodeMs: snap.decodeMs,
                             decodedFps: Int(snap.fps.rounded()),
-                            droppedFrames: snap.droppedFrames,
+                            droppedFrames: deltaDrops,
                             queueDepth: snap.queueDepth
                         )
                         self.sendVideoRawString(qosJSON)

@@ -79,15 +79,15 @@ function findBrowserCandidates() {
   addIfExists(process.env.BROWSER_BIN);
 
   const absoluteCandidates = [
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/usr/bin/microsoft-edge',
-    '/usr/bin/microsoft-edge-stable',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
     '/usr/bin/google-chrome',
     '/usr/bin/google-chrome-stable',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
+    '/usr/bin/microsoft-edge',
+    '/usr/bin/microsoft-edge-stable',
   ];
 
   for (const candidate of absoluteCandidates) {
@@ -465,12 +465,11 @@ async function launchSingleBrowser(browserBin, timeoutMs = 45000) {
     'about:blank',
   ];
 
+  const browserEnv = { ...process.env };
+  delete browserEnv.DBUS_SESSION_BUS_ADDRESS;
   const proc = spawn(browserBin, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      HOME: userDataDir,
-    },
+    env: browserEnv,
   });
 
   const cleanup = async () => {
