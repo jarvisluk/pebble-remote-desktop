@@ -249,6 +249,11 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     private var handledKeyEquivalentCodes: Set<UInt16> = []
     private var currentViewport = DesktopViewportState()
     private var windowResignObserver: NSObjectProtocol?
+    private var windowBecomeKeyObserver: NSObjectProtocol?
+    private var windowChangeScreenObserver: NSObjectProtocol?
+    private var windowEnterFullScreenObserver: NSObjectProtocol?
+    private var windowExitFullScreenObserver: NSObjectProtocol?
+    private var appBecomeActiveObserver: NSObjectProtocol?
 
     private static let modifierPairs: [(NSEvent.ModifierFlags, String)] = [
         (.command, "Meta"),
@@ -285,6 +290,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
         wantsLayer = true
         let rootLayer = CALayer()
+        rootLayer.isGeometryFlipped = true
         rootLayer.backgroundColor = NSColor.black.cgColor
         rootLayer.masksToBounds = true
         layer = rootLayer
@@ -299,17 +305,12 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         stillImageView.frame = bounds
         addSubview(stillImageView)
 
-        windowResignObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification,
+        appBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
-        ) { [weak self] notif in
-            guard let self, let win = self.window, notif.object as? NSWindow === win else { return }
-            self.releaseHeldModifiers()
-            self.cancelPendingMoveFlush()
-            self.moveCoalescer.reset()
-            self.heldButtonsMask = 0
-            self.scrollAccumulator.reset()
+        ) { [weak self] _ in
+            self?.syncGeometryAndTracking()
         }
     }
 
@@ -319,10 +320,113 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     }
 
     deinit {
-        if let obs = windowResignObserver {
-            NotificationCenter.default.removeObserver(obs)
+        for obs in [
+            windowResignObserver,
+            windowBecomeKeyObserver,
+            windowChangeScreenObserver,
+            windowEnterFullScreenObserver,
+            windowExitFullScreenObserver,
+            appBecomeActiveObserver,
+        ] {
+            if let obs {
+                NotificationCenter.default.removeObserver(obs)
+            }
         }
         moveFlushWorkItem?.cancel()
+    }
+
+    private func removeWindowObservers() {
+        for obs in [
+            windowResignObserver,
+            windowBecomeKeyObserver,
+            windowChangeScreenObserver,
+            windowEnterFullScreenObserver,
+            windowExitFullScreenObserver,
+        ] {
+            if let obs {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+        windowResignObserver = nil
+        windowBecomeKeyObserver = nil
+        windowChangeScreenObserver = nil
+        windowEnterFullScreenObserver = nil
+        windowExitFullScreenObserver = nil
+    }
+
+    private func resetInputStateOnResign() {
+        releaseHeldModifiers()
+        cancelPendingMoveFlush()
+        moveCoalescer.reset()
+        heldButtonsMask = 0
+        handledKeyEquivalentCodes.removeAll()
+        scrollAccumulator.reset()
+        cursorController.mouseExited()
+        session?.sendReleaseAll()
+    }
+
+    private func syncGeometryAndTracking() {
+        if let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor {
+            displayLayer.contentsScale = scale
+        }
+        layoutContentForViewport()
+        updateTrackingAreas()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        removeWindowObservers()
+        if newWindow == nil {
+            resetInputStateOnResign()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let win = window {
+            windowResignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: win,
+                queue: .main
+            ) { [weak self] _ in
+                self?.resetInputStateOnResign()
+            }
+            windowBecomeKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: win,
+                queue: .main
+            ) { [weak self] _ in
+                self?.syncGeometryAndTracking()
+            }
+            windowChangeScreenObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeScreenNotification,
+                object: win,
+                queue: .main
+            ) { [weak self] _ in
+                self?.syncGeometryAndTracking()
+            }
+            windowEnterFullScreenObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didEnterFullScreenNotification,
+                object: win,
+                queue: .main
+            ) { [weak self] _ in
+                self?.syncGeometryAndTracking()
+            }
+            windowExitFullScreenObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didExitFullScreenNotification,
+                object: win,
+                queue: .main
+            ) { [weak self] _ in
+                self?.syncGeometryAndTracking()
+            }
+        }
+        syncGeometryAndTracking()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncGeometryAndTracking()
     }
 
     override func layout() {

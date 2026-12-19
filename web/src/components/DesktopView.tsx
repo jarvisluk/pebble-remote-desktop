@@ -131,7 +131,7 @@ export function DesktopView({
   const composingRef = useRef(false);
   const pendingWheelRef = useRef({ active: false, clientX: 0, clientY: 0, deltaX: 0, deltaY: 0 });
   const normCoordScratchRef = useRef({ x: 0, y: 0 });
-  const canvasRectRef = useRef<DOMRect | null>(null);
+  const canvasRectRef = useRef<{ rect: DOMRect; at: number } | null>(null);
   const v2HeaderRef = useRef<V2FrameHeader>(createV2FrameHeader());
   const frameCounterRef = useRef({ count: 0, lastTick: performance.now() });
   const httpPollRef = useRef<number | null>(null);
@@ -219,6 +219,7 @@ export function DesktopView({
         if (prev.w !== width || prev.h !== height) {
           prev.w = width;
           prev.h = height;
+          canvasRectRef.current = null;
           if (resStatRef.current) {
             resStatRef.current.textContent = ` · ${width}×${height}`;
           }
@@ -306,6 +307,7 @@ export function DesktopView({
         canvas.width = width;
         canvas.height = height;
         canvasCtxRef.current = null;
+        canvasRectRef.current = null;
       }
       let ctx = canvasCtxRef.current;
       if (!ctx) {
@@ -687,6 +689,7 @@ export function DesktopView({
               if (prev.w !== metrics.width || prev.h !== metrics.height) {
                 prev.w = metrics.width;
                 prev.h = metrics.height;
+                canvasRectRef.current = null;
                 if (resStatRef.current) {
                   resStatRef.current.textContent = ` · ${metrics.width}×${metrics.height}`;
                 }
@@ -1085,7 +1088,9 @@ export function DesktopView({
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
     document.addEventListener('fullscreenchange', onFs);
+    document.addEventListener('visibilitychange', invalidateRect);
     const onWindowBlur = () => {
+      canvasRectRef.current = null;
       const ws = controlWsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         inputSeqRef.current += 1;
@@ -1095,19 +1100,35 @@ export function DesktopView({
     window.addEventListener('resize', invalidateRect, { passive: true });
     window.addEventListener('scroll', invalidateRect, { passive: true, capture: true });
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', invalidateRect, { passive: true });
+    window.addEventListener('pageshow', invalidateRect, { passive: true });
+    const canvasEl = canvasRef.current;
+    const stageEl = stageRef.current;
+    canvasEl?.addEventListener('transitionend', invalidateRect);
+    canvasEl?.addEventListener('animationend', invalidateRect);
     let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && canvasRef.current) {
+    if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(invalidateRect);
-      ro.observe(canvasRef.current);
+      if (canvasEl) ro.observe(canvasEl);
+      if (stageEl) ro.observe(stageEl);
     }
     return () => {
       document.removeEventListener('fullscreenchange', onFs);
+      document.removeEventListener('visibilitychange', invalidateRect);
       window.removeEventListener('resize', invalidateRect);
       window.removeEventListener('scroll', invalidateRect, true);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', invalidateRect);
+      window.removeEventListener('pageshow', invalidateRect);
+      canvasEl?.removeEventListener('transitionend', invalidateRect);
+      canvasEl?.removeEventListener('animationend', invalidateRect);
       ro?.disconnect();
     };
   }, []);
+
+  useEffect(() => {
+    canvasRectRef.current = null;
+  }, [frameRevealed, showAutofill, viewOnly, status, isFullscreen]);
 
   const sendControlRaw = useCallback((msgType: string, payload: string, seqId: number) => {
     const ws = controlWsRef.current;
@@ -1186,10 +1207,17 @@ export function DesktopView({
   const fillNormCoords = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
-    let rect = canvasRectRef.current;
+    const now = performance.now();
+    const cached = canvasRectRef.current;
+    let rect = cached && now - cached.at < 100 ? cached.rect : null;
     if (!rect) {
       rect = canvas.getBoundingClientRect();
-      canvasRectRef.current = rect;
+      if (rect.width > 0 && rect.height > 0) {
+        canvasRectRef.current = { rect, at: now };
+      } else {
+        canvasRectRef.current = null;
+        return null;
+      }
     }
     const out = normCoordScratchRef.current;
     return normalizeCanvasCoordsInto(clientX, clientY, rect, out) ? out : null;
@@ -1247,6 +1275,7 @@ export function DesktopView({
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    canvasRectRef.current = null;
     canvasRef.current?.focus();
     mouseCoalescerRef.current?.onButtonTransition(e.buttons);
     const coords = fillNormCoords(e.clientX, e.clientY);
@@ -1809,13 +1838,19 @@ export function DesktopView({
           className={frameRevealed ? 'desktop-canvas desktop-canvas-revealed' : 'desktop-canvas'}
           tabIndex={0}
           onContextMenu={(e) => e.preventDefault()}
+          onMouseEnter={() => {
+            canvasRectRef.current = null;
+          }}
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
           onWheel={handleWheel}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
-          onBlur={() => sendControl({ type: 'release_all' })}
+          onBlur={() => {
+            canvasRectRef.current = null;
+            sendControl({ type: 'release_all' });
+          }}
         />
 
         {viewOnly && (status === 'live' || status === 'http') && (
