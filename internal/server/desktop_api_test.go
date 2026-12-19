@@ -160,7 +160,7 @@ func TestDesktopV2RoutesVideoControlAudioAndFiles(t *testing.T) {
 				t.Fatalf("unexpected permissions in hello: %+v", hello.Permissions)
 			}
 
-			pingRaw, _ := json.Marshal(map[string]any{"type": "ping", "ts": 12345})
+			pingRaw, _ := json.Marshal(map[string]any{"type": "ping", "ts": 12345, "clientTs": 12345})
 			if err := conn.Write(ctx, websocket.MessageText, pingRaw); err != nil {
 				t.Fatalf("write ping: %v", err)
 			}
@@ -169,7 +169,7 @@ func TestDesktopV2RoutesVideoControlAudioAndFiles(t *testing.T) {
 				t.Fatalf("read pong: %v", err)
 			}
 			var pong v2.PongMsg
-			if err := json.Unmarshal(rawPong, &pong); err != nil || pong.Type != "pong" || pong.TS != 12345 {
+			if err := json.Unmarshal(rawPong, &pong); err != nil || pong.Type != "pong" || pong.TS <= 0 || pong.ClientTS != 12345 {
 				t.Fatalf("unexpected pong: %s (err=%v)", string(rawPong), err)
 			}
 

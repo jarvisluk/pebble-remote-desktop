@@ -421,7 +421,7 @@ func (s *Server) logDesktopDiag(level, category, msg string, fields map[string]s
 		Fields:     fields,
 	})
 	if lvl == "warn" || lvl == "error" {
-		log.Printf("[diag/%s][%s] %s %v", category, lvl, msg, fields)
+		log.Printf("[diag/%s][%s] %s %s", category, lvl, msg, diaglog.FormatFieldsRedacted(fields))
 	}
 }
 

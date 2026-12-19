@@ -45,7 +45,7 @@ func (s *Server) logDiag(level, category, msg string, fields map[string]string) 
 		Fields:     fields,
 	})
 	if lvl == "warn" || lvl == "error" {
-		log.Printf("[diag/%s][%s] %s %v", category, lvl, msg, fields)
+		log.Printf("[diag/%s][%s] %s %s", category, lvl, msg, diaglog.FormatFieldsRedacted(fields))
 	}
 }
 
