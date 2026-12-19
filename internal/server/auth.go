@@ -300,20 +300,23 @@ func remoteIPString(remoteAddr string) string {
 }
 
 func normalizeOriginHostPort(scheme, rawHost string) string {
-	host := strings.ToLower(strings.TrimSpace(rawHost))
+	host := asciiLowerTrim(rawHost)
 	if host == "" {
 		return ""
 	}
-	h, port, err := net.SplitHostPort(host)
-	if err != nil {
-		h = strings.Trim(host, "[]")
-		if scheme == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
+	defPort := "80"
+	if scheme == "https" {
+		defPort = "443"
 	}
-	return net.JoinHostPort(strings.ToLower(strings.TrimSpace(h)), strings.TrimSpace(port))
+	h, port, ok := splitHostPortFast(host, defPort)
+	if !ok {
+		h, port = strings.Trim(host, "[]"), defPort
+	}
+	h, port = trimASCIIWhitespace(h), trimASCIIWhitespace(port)
+	if strings.IndexByte(h, ':') >= 0 {
+		return "[" + h + "]:" + port
+	}
+	return h + ":" + port
 }
 
 func splitHostPortFast(raw, defPort string) (host, port string, ok bool) {
