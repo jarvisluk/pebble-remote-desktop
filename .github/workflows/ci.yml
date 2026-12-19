@@ -16,6 +16,7 @@ permissions:
 env:
   GOPRIVATE: github.com/jarvisluk/*
   GONOSUMDB: github.com/jarvisluk/*
+  PEBBLE_STRICT_GOMOD: "1"
 
 jobs:
   changes:
