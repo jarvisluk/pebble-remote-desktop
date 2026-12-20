@@ -72,6 +72,7 @@ func (l *fallbackStreamListener) Close() error {
 func (l *fallbackStreamListener) Addr() net.Addr { return l.addr }
 
 type meshFallbackHandlers struct {
+	initMu    sync.Mutex
 	mu        sync.Mutex
 	server    *Server
 	identity  *mesh.Identity
@@ -119,19 +120,45 @@ func (s *Server) resolvePersistedMeshIdentity() (*mesh.Identity, error) {
 
 func (m *meshFallbackHandlers) ensureInit(s *Server) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.closed {
+		m.mu.Unlock()
 		return net.ErrClosed
 	}
 	if m.ready {
+		m.mu.Unlock()
 		return nil
 	}
 	if m.initError != nil {
-		return m.initError
+		err := m.initError
+		m.mu.Unlock()
+		return err
 	}
+	m.mu.Unlock()
+
+	m.initMu.Lock()
+	defer m.initMu.Unlock()
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return net.ErrClosed
+	}
+	if m.ready {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.initError != nil {
+		err := m.initError
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+
 	id, err := s.resolvePersistedMeshIdentity()
 	if err != nil {
+		m.mu.Lock()
 		m.initError = err
+		m.mu.Unlock()
 		return err
 	}
 
@@ -155,14 +182,6 @@ func (m *meshFallbackHandlers) ensureInit(s *Server) error {
 			return cctx
 		},
 	}
-
-	m.server = s
-	m.identity = id
-	m.httpLn = httpLn
-	m.httpSrv = httpSrv
-	m.sessions = make(map[*mesh.MuxSession]struct{})
-	m.ctx = ctx
-	m.cancel = cancel
 
 	isTrusted := func(peer mesh.PeerID) bool {
 		if peer.IsZero() {
@@ -190,7 +209,9 @@ func (m *meshFallbackHandlers) ensureInit(s *Server) error {
 	if err != nil {
 		cancel()
 		_ = httpLn.Close()
+		m.mu.Lock()
 		m.initError = err
+		m.mu.Unlock()
 		return err
 	}
 	l7Cfg := mesh.L7DriverConfig{
@@ -202,7 +223,9 @@ func (m *meshFallbackHandlers) ensureInit(s *Server) error {
 		_ = wssH.Close()
 		cancel()
 		_ = httpLn.Close()
+		m.mu.Lock()
 		m.initError = err
+		m.mu.Unlock()
 		return err
 	}
 	pollH, err := mesh.NewPollHandler(l7Cfg, onSess)
@@ -211,16 +234,36 @@ func (m *meshFallbackHandlers) ensureInit(s *Server) error {
 		_ = h2H.Close()
 		cancel()
 		_ = httpLn.Close()
+		m.mu.Lock()
 		m.initError = err
+		m.mu.Unlock()
 		return err
 	}
 
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = wssH.Close()
+		_ = h2H.Close()
+		_ = pollH.Close()
+		cancel()
+		_ = httpLn.Close()
+		return net.ErrClosed
+	}
+	m.server = s
+	m.identity = id
+	m.httpLn = httpLn
+	m.httpSrv = httpSrv
+	m.sessions = make(map[*mesh.MuxSession]struct{})
+	m.ctx = ctx
+	m.cancel = cancel
 	m.wss = wssH
 	m.h2 = h2H
 	m.poll = pollH
 	m.ready = true
-
 	m.wg.Add(1)
+	m.mu.Unlock()
+
 	go func() {
 		defer m.wg.Done()
 		_ = httpSrv.Serve(httpLn)
@@ -362,6 +405,9 @@ func (s *Server) registerMeshFallbackRoutes() {
 		return
 	}
 	if err := s.meshFallbacks.ensureInit(s); err != nil {
+		s.logDiag("error", "mesh", "failed to initialize mesh fallback listeners", map[string]string{
+			"err": err.Error(),
+		})
 		return
 	}
 	s.mux.Handle("GET "+mesh.DefaultWSSMeshPath, s.meshFallbacks.wss)

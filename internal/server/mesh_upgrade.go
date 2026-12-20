@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -23,11 +24,14 @@ type cachedMeshUpgradeStatusPayload struct {
 	peerCardsVersion uint64
 }
 
+var errMeshUpgradeDataDirRequired = errors.New("mesh upgrade state requires a configured data directory")
+
 func (s *Server) ensureMeshUpgradeReady() (*upgrade.Migrator, *upgrade.PeerCardStore, error) {
 	s.meshUpgradeOnce.Do(func() {
 		dir := trimASCIIWhitespace(s.dataDir)
 		if dir == "" {
-			dir = paths.PebbleRemoteDesktopDataDir()
+			s.meshUpgradeInitErr = errMeshUpgradeDataDirRequired
+			return
 		}
 		m := upgrade.NewMigrator(dir)
 		_, _ = m.Run("", []string{filepath.Join(dir, "mesh-peers.json")})

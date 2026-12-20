@@ -1,0 +1,453 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
+	peersVer := s.meshPairing.peersVersion.Load()
+	lanFnPtr := s.lanIPsFnPtr()
+	hostPort := s.resolveHostPort(r)
+	pebbleLinked := s.pebbleClient != nil
+
+	now := time.Now().UnixNano()
+	if snap := s.peersRespCache.Load(); snap != nil &&
+		now < snap.expiresAt &&
+		snap.peersVersion == peersVer &&
+		snap.lanIPsFnPtr == lanFnPtr &&
+		snap.hostPort == hostPort &&
+		snap.pebbleLinked == pebbleLinked {
+		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
+		return
+	}
+
+	raw, err := s.peersRespFlight.Do("peers|"+hostPort, func() ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+		defer cancel()
+
+		s.meshPairing.mu.RLock()
+		localPeers := s.meshPairing.snapshotPeersLocked()
+		ver := s.meshPairing.peersVersion.Load()
+		s.meshPairing.mu.RUnlock()
+
+		peers := s.mergePebbleMeshPeers(ctx, r, localPeers)
+		encoded := appendPeersResponseJSON(make([]byte, 0, 16+len(peers)*384), peers)
+		s.peersRespCache.Store(&cachedPeersRespPayload{
+			jsonBytes:    encoded,
+			expiresAt:    time.Now().Add(peersRespCacheTTL).UnixNano(),
+			peersVersion: ver,
+			lanIPsFnPtr:  lanFnPtr,
+			hostPort:     hostPort,
+			pebbleLinked: pebbleLinked,
+		})
+		return encoded, nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writePreEncodedJSON(w, http.StatusOK, raw)
+}
+
+func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, localPeers []MeshPeer) []MeshPeer {
+	if s.pebbleClient == nil {
+		return localPeers
+	}
+	pebblePeers, err := s.pebbleClient.FetchMeshPeers(ctx)
+	if err != nil || len(pebblePeers) == 0 {
+		return localPeers
+	}
+
+	var (
+		localByID     map[string]MeshPeer
+		localByPeerID map[string]MeshPeer
+	)
+	if len(localPeers) > 0 {
+		localByID = make(map[string]MeshPeer, len(localPeers))
+		localByPeerID = make(map[string]MeshPeer, len(localPeers))
+		for _, lp := range localPeers {
+			if lp.ID != "" {
+				localByID[lp.ID] = lp
+			}
+			if lp.PeerID != "" {
+				localByPeerID[lp.PeerID] = lp
+			}
+		}
+	}
+
+	nowStr := s.meshPairing.now().Format(time.RFC3339)
+	needDedup := len(localPeers) > 0 || len(pebblePeers) > 1
+	var seenID, seenPeerID map[string]struct{}
+	if needDedup {
+		seenID = make(map[string]struct{}, len(pebblePeers)+len(localPeers))
+		seenPeerID = make(map[string]struct{}, len(pebblePeers)+len(localPeers))
+	}
+	merged := make([]MeshPeer, 0, len(pebblePeers)+len(localPeers))
+
+	for i := range pebblePeers {
+		pp := &pebblePeers[i]
+		if needDedup {
+			if pp.ID != "" {
+				if _, dup := seenID[pp.ID]; dup {
+					continue
+				}
+			}
+			if pp.PeerID != "" {
+				if _, dup := seenPeerID[pp.PeerID]; dup {
+					continue
+				}
+			}
+		}
+
+		onlinePtr := &meshPeerBoolFalse
+		if pp.Online {
+			onlinePtr = &meshPeerBoolTrue
+		}
+		hostURL := pp.HostURL
+		if pp.IsSelf {
+			hostURL = s.bestReachableHostURL(r)
+		}
+		lastSeen := pp.LastSeenAt
+		if lastSeen == "" {
+			lastSeen = nowStr
+		}
+		joinedAt := lastSeen
+		if len(localPeers) > 0 {
+			if existing, ok := localByID[pp.ID]; ok && existing.JoinedAt != "" {
+				joinedAt = existing.JoinedAt
+			} else if existing, ok := localByPeerID[pp.PeerID]; ok && existing.JoinedAt != "" {
+				joinedAt = existing.JoinedAt
+			}
+		}
+		source := pp.Source
+		if source == "" {
+			source = "pebble-mesh"
+		}
+
+		merged = append(merged, MeshPeer{
+			ID:               pp.ID,
+			PeerID:           pp.PeerID,
+			DeviceName:       pp.DeviceName,
+			OS:               pp.OS,
+			Arch:             pp.Arch,
+			JoinedAt:         joinedAt,
+			LastSeenAt:       lastSeen,
+			Online:           onlinePtr,
+			IsSelf:           pp.IsSelf,
+			HostURL:          hostURL,
+			DesktopTarget:    pp.DesktopTarget,
+			Source:           source,
+			AllowPeerView:    pp.AllowPeerView,
+			AllowPeerControl: pp.AllowPeerControl,
+		})
+		if needDedup {
+			if pp.ID != "" {
+				seenID[pp.ID] = struct{}{}
+			}
+			if pp.PeerID != "" {
+				seenPeerID[pp.PeerID] = struct{}{}
+			}
+		}
+	}
+
+	for _, lp := range localPeers {
+		if lp.ID != "" {
+			if _, dup := seenID[lp.ID]; dup {
+				continue
+			}
+		}
+		if lp.PeerID != "" {
+			if _, dup := seenPeerID[lp.PeerID]; dup {
+				continue
+			}
+		}
+		merged = append(merged, lp)
+		if lp.ID != "" {
+			seenID[lp.ID] = struct{}{}
+		}
+		if lp.PeerID != "" {
+			seenPeerID[lp.PeerID] = struct{}{}
+		}
+	}
+
+	return merged
+}
+
+func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "peer id is required")
+		return
+	}
+
+	if !s.requireHostOwnerAuth(w, r, "Revoke paired device "+id) {
+		return
+	}
+
+	s.meshPairing.mu.Lock()
+	targetKey := ""
+	var removed *MeshPeer
+	if p, ok := s.meshPairing.peers[id]; ok {
+		targetKey = id
+		removed = p
+	} else if mappedID, ok := s.meshPairing.peerIDIndex[id]; ok {
+		if p, exists := s.meshPairing.peers[mappedID]; exists {
+			targetKey = mappedID
+			removed = p
+		}
+	} else {
+		for k, p := range s.meshPairing.peers {
+			if p.PeerID == id {
+				targetKey = k
+				removed = p
+				break
+			}
+		}
+	}
+	if removed == nil {
+		s.meshPairing.mu.Unlock()
+		writeError(w, http.StatusNotFound, errors.New("peer not found").Error())
+		return
+	}
+
+	s.meshPairing.deletePeerLocked(targetKey)
+	delete(s.meshPairing.peerIDs, targetKey)
+	if removed.PeerID != "" {
+		delete(s.meshPairing.peerIDs, removed.PeerID)
+	}
+	s.meshPairing.rebuildTokenIndexLocked()
+	removedPeerID := removed.PeerID
+	removed.SessionTokenHash = ""
+	s.meshPairing.mu.Unlock()
+
+	// Schedule coalesced async persistence outside the mutex.
+	s.meshPairing.schedulePersist()
+
+	// Immediately terminate any active WebSocket or SSE sessions belonging to the revoked peer.
+	s.peerSessions.revoke(targetKey)
+	if removedPeerID != "" && removedPeerID != targetKey {
+		s.peerSessions.revoke(removedPeerID)
+	}
+
+	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_revoked", "peerId": targetKey})
+
+	writePreEncodedJSON(w, http.StatusOK, desktopOKJSON)
+}
+
+var (
+	leaveBodyEmptyObj     = []byte(`{}`)
+	leaveBodyScopeNetwork = []byte(`{"scope":"network"}`)
+	leaveBodyScopeSelf    = []byte(`{"scope":"self"}`)
+)
+
+func decodeMeshLeaveScope(r *http.Request) (string, error) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return "network", nil
+	}
+	defer r.Body.Close()
+
+	var stackBuf [256]byte
+	n, err := io.ReadFull(io.LimitReader(r.Body, 2<<20), stackBuf[:])
+	if err == io.EOF {
+		return "network", nil
+	}
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return "", err
+	}
+
+	var raw []byte
+	if err == io.ErrUnexpectedEOF {
+		raw = bytes.TrimSpace(stackBuf[:n])
+	} else {
+		rest, readErr := io.ReadAll(io.LimitReader(r.Body, (2<<20)-int64(n)))
+		if readErr != nil {
+			return "", readErr
+		}
+		combined := make([]byte, n+len(rest))
+		copy(combined, stackBuf[:n])
+		copy(combined[n:], rest)
+		raw = bytes.TrimSpace(combined)
+	}
+
+	if len(raw) == 0 || bytes.Equal(raw, leaveBodyEmptyObj) || bytes.Equal(raw, leaveBodyScopeNetwork) {
+		return "network", nil
+	}
+	if bytes.Equal(raw, leaveBodyScopeSelf) {
+		return "self", nil
+	}
+
+	var body struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return "", err
+	}
+	scope := strings.ToLower(strings.TrimSpace(body.Scope))
+	if scope == "" {
+		scope = "network"
+	}
+	return scope, nil
+}
+
+func writeMeshLeaveResponse(w http.ResponseWriter, scope string, clearedPeers, clearedInvites, disconnectedStreams int, leftAt string) {
+	var buf [256]byte
+	b := buf[:0]
+	b = append(b, `{"ok":true,"scope":"`...)
+	b = append(b, scope...)
+	b = append(b, `","clearedPeers":`...)
+	b = strconv.AppendInt(b, int64(clearedPeers), 10)
+	b = append(b, `,"clearedInvites":`...)
+	b = strconv.AppendInt(b, int64(clearedInvites), 10)
+	b = append(b, `,"disconnectedStreams":`...)
+	b = strconv.AppendInt(b, int64(disconnectedStreams), 10)
+	b = append(b, `,"leftAt":"`...)
+	b = append(b, leftAt...)
+	b = append(b, "\"}\n"...)
+
+	writePreEncodedJSON(w, http.StatusOK, b)
+}
+
+func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
+	isHost := isHostRequest(r)
+	tokenHash, hasVerified := r.Context().Value(verifiedTokenHashCtxKey{}).(string)
+	if !isHost && !hasVerified {
+		tokenHash = hashSessionToken(extractRequestToken(r))
+		if !s.meshPairing.validateSessionTokenHash(tokenHash) {
+			writeCodeError(w, http.StatusUnauthorized, "unauthorized", "authentication required to leave network")
+			return
+		}
+	}
+
+	scope, err := decodeMeshLeaveScope(r)
+	if err != nil {
+		writeCodeError(w, http.StatusBadRequest, "invalid_json", "invalid json body")
+		return
+	}
+	if scope != "network" && scope != "self" {
+		writeCodeError(w, http.StatusBadRequest, "invalid_scope", "invalid scope: must be network or self")
+		return
+	}
+
+	var timeBuf [32]byte
+	nowStr := string(s.meshPairing.now().AppendFormat(timeBuf[:0], time.RFC3339))
+
+	if scope == "self" {
+		if tokenHash == "" {
+			tokenHash = hashSessionToken(extractRequestToken(r))
+		}
+		if tokenHash == "" {
+			writeCodeError(w, http.StatusBadRequest, "session_token_required", "session token required for self leave")
+			return
+		}
+		s.meshPairing.mu.Lock()
+		targetKey, removed := s.meshPairing.findPeerByTokenHashLocked(tokenHash)
+		if targetKey == "" || removed == nil {
+			s.meshPairing.mu.Unlock()
+			writeCodeError(w, http.StatusBadRequest, "session_token_required", "session token required for self leave")
+			return
+		}
+		s.meshPairing.deletePeerLocked(targetKey)
+		delete(s.meshPairing.peerIDs, targetKey)
+		if removed.PeerID != "" {
+			delete(s.meshPairing.peerIDs, removed.PeerID)
+		}
+		s.meshPairing.rebuildTokenIndexLocked()
+		if err := s.meshPairing.persistPeersLocked(); err != nil {
+			s.meshPairing.putPeerLocked(removed)
+			s.meshPairing.peerIDs[targetKey] = struct{}{}
+			if removed.PeerID != "" {
+				s.meshPairing.peerIDs[removed.PeerID] = struct{}{}
+			}
+			s.meshPairing.rebuildTokenIndexLocked()
+			s.meshPairing.mu.Unlock()
+			writeError(w, http.StatusInternalServerError, "failed to persist paired peers")
+			return
+		}
+		removedPeerID := removed.PeerID
+		s.meshPairing.mu.Unlock()
+
+		s.peerSessions.revoke(targetKey)
+		if removedPeerID != "" && removedPeerID != targetKey {
+			s.peerSessions.revoke(removedPeerID)
+		}
+
+		if s.events != nil && s.events.subCount.Load() > 0 {
+			var evBuf [128]byte
+			evPayload := evBuf[:0]
+			evPayload = append(evPayload, `{"reason":"peer_left","peerId":`...)
+			evPayload = appendJSONString(evPayload, targetKey)
+			evPayload = append(evPayload, '}')
+			s.broadcastRawEvent("peers_updated", evPayload)
+		}
+
+		writeMeshLeaveResponse(w, "self", 1, 0, 0, nowStr)
+		return
+	}
+
+	// Full mesh network teardown: back up current Mesh profile first, then clear all paired peers, active invites, and persisted membership state.
+	if s.meshPairing.hasPeers() {
+		_, _ = s.backupCurrentMeshProfile("", "")
+	}
+	var clearedPeers, clearedInvites int
+	s.meshPairing.mu.Lock()
+	clearedPeers = len(s.meshPairing.peers)
+	clearedInvites = len(s.meshPairing.invites)
+	if clearedPeers > 0 || clearedInvites > 0 || !s.meshPairing.persistedEmpty.Load() {
+		prevPeers := s.meshPairing.peers
+		prevInvites := s.meshPairing.invites
+		prevPersistedEmpty := s.meshPairing.persistedEmpty.Load()
+
+		if clearedPeers > 0 {
+			s.meshPairing.peers = make(map[string]*MeshPeer)
+			clear(s.meshPairing.peerIDs)
+			clear(s.meshPairing.tokenHashIndex)
+			clear(s.meshPairing.peerIDIndex)
+			s.meshPairing.enforcedTokens.Store(0)
+			s.meshPairing.peersVersion.Add(1)
+			s.meshPairing.rebuildTokenIndexLocked()
+		}
+		if clearedInvites > 0 {
+			s.meshPairing.invites = make(map[string]*MeshInvite)
+			s.meshPairing.invitesVersion.Add(1)
+		}
+		if err := s.meshPairing.persistPeersLocked(); err != nil {
+			s.meshPairing.peers = prevPeers
+			s.meshPairing.invites = prevInvites
+			s.meshPairing.persistedEmpty.Store(prevPersistedEmpty)
+			s.meshPairing.rebuildIndexesLocked()
+			for id, p := range prevPeers {
+				s.meshPairing.peerIDs[id] = struct{}{}
+				if p != nil && p.PeerID != "" {
+					s.meshPairing.peerIDs[p.PeerID] = struct{}{}
+				}
+			}
+			s.meshPairing.rebuildTokenIndexLocked()
+			s.meshPairing.mu.Unlock()
+			writeError(w, http.StatusInternalServerError, "failed to clear persisted network state")
+			return
+		}
+	}
+	s.meshPairing.mu.Unlock()
+
+	s.clearFrameCache()
+	disconnectedStreams := s.disconnectActiveStreams()
+	var sseDisconnected int
+	if s.events != nil && s.events.subCount.Load() > 0 {
+		var evBuf [96]byte
+		evPayload := evBuf[:0]
+		evPayload = append(evPayload, `{"reason":"network_left","leftAt":"`...)
+		evPayload = append(evPayload, nowStr...)
+		evPayload = append(evPayload, `"}`...)
+		sseDisconnected = s.broadcastRawEventAndDisconnect("mesh_left", evPayload)
+	}
+
+	writeMeshLeaveResponse(w, "network", clearedPeers, clearedInvites, disconnectedStreams+sseDisconnected, nowStr)
+}

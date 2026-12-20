@@ -1187,13 +1187,23 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 		freshUntil: now.Add(frameFreshTTL).UnixNano(),
 		staleUntil: now.Add(frameStaleTTL).UnixNano(),
 	}
-	anyActive := s.hasAnyActiveVideoStream()
+	activeTargets := s.snapshotActiveVideoTargets()
+	isTargetActive := func(target string) bool {
+		if len(activeTargets) == 0 {
+			return false
+		}
+		norm := strings.TrimSpace(target)
+		if norm == "" {
+			norm = "local"
+		}
+		return activeTargets[norm]
+	}
 	s.frameCacheMu.Lock()
 	if s.frameCache == nil {
 		s.frameCache = make(map[frameCacheKey]*cachedFrameEntry, 8)
 	} else if _, exists := s.frameCache[key]; !exists && len(s.frameCache) >= maxFrameCacheItems {
 		for k, v := range s.frameCache {
-			if nowNano >= v.staleUntil && (!anyActive || !s.hasActiveVideoStreamForTarget(k.target)) {
+			if nowNano >= v.staleUntil && !isTargetActive(k.target) {
 				delete(s.frameCache, k)
 			}
 		}
@@ -1218,7 +1228,7 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 					oldestAnyKey = k
 					foundAny = true
 				}
-				if !anyActive || !s.hasActiveVideoStreamForTarget(k.target) {
+				if !isTargetActive(k.target) {
 					if !foundNonActive || ts < oldestNonActiveAt {
 						oldestNonActiveAt = ts
 						oldestNonActiveKey = k
@@ -1605,7 +1615,11 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		}
 
 		start := time.Now()
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		parentCtx := s.closeCtx
+		if parentCtx == nil {
+			parentCtx = context.WithoutCancel(r.Context())
+		}
+		fetchCtx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 		defer cancel()
 		img, fetchErr := s.fetchDesktopFrameUncached(fetchCtx, target, windowID, maxWidth, quality, hasHop)
 		if dur := time.Since(start); dur >= slowDesktopFrameThreshold {

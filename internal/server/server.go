@@ -569,7 +569,7 @@ func New(cfg Config) *Server {
 		SessionCoordinator: desktopSessionCoord,
 		Target:             s.nodeID,
 		CanonicalTarget:    s.nodeID,
-		CheckOrigin:     isSameOriginRequest,
+		CheckOrigin:        isSameOriginRequest,
 		SendInput: func(ctx context.Context, ev desktop.UnifiedInput) error {
 			if p, ok := authPrincipalFromContext(ctx); ok && !p.IsHost && !s.settings.Get().AllowPeerControl {
 				return errors.New("peer control is disabled by host policy")
@@ -880,6 +880,28 @@ func (s *Server) hasActiveVideoStreamForTarget(target string) bool {
 
 func (s *Server) hasAnyActiveVideoStream() bool {
 	return s.activeVideoStreams.Load() > 0
+}
+
+func (s *Server) snapshotActiveVideoTargets() map[string]bool {
+	if s.activeVideoStreams.Load() <= 0 {
+		return nil
+	}
+	s.activeStreamsMu.Lock()
+	if len(s.activeStreamTargets) == 0 {
+		s.activeStreamsMu.Unlock()
+		return nil
+	}
+	snap := make(map[string]bool, len(s.activeStreamTargets))
+	for target, count := range s.activeStreamTargets {
+		if count > 0 {
+			snap[target] = true
+		}
+	}
+	s.activeStreamsMu.Unlock()
+	if len(snap) == 0 {
+		return nil
+	}
+	return snap
 }
 
 func (s *Server) disconnectActiveStreams() int {
