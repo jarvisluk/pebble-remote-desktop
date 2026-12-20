@@ -583,8 +583,9 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func mouseUp(with event: NSEvent) {
         guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
+        let preReleaseMask = heldButtonsMask
         heldButtonsMask &= ~DesktopPointerButtonMask.left
-        flushMoveBeforeMouseUp(x: nx, y: ny, remainingButtons: heldButtonsMask)
+        flushMoveBeforeMouseUp(x: nx, y: ny, remainingButtons: preReleaseMask)
         session?.sendMouseUp(x: nx, y: ny, button: "left")
     }
 
@@ -608,8 +609,9 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func rightMouseUp(with event: NSEvent) {
         guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
+        let preReleaseMask = heldButtonsMask
         heldButtonsMask &= ~DesktopPointerButtonMask.right
-        flushMoveBeforeMouseUp(x: nx, y: ny, remainingButtons: heldButtonsMask)
+        flushMoveBeforeMouseUp(x: nx, y: ny, remainingButtons: preReleaseMask)
         session?.sendMouseUp(x: nx, y: ny, button: "right")
     }
 
@@ -635,8 +637,9 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     override func otherMouseUp(with event: NSEvent) {
         guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
         let btn = DesktopMacButtonMapper.buttonName(for: event.buttonNumber)
+        let preReleaseMask = heldButtonsMask
         heldButtonsMask &= ~DesktopPointerButtonMask.bit(for: btn)
-        flushMoveBeforeMouseUp(x: nx, y: ny, remainingButtons: heldButtonsMask)
+        flushMoveBeforeMouseUp(x: nx, y: ny, remainingButtons: preReleaseMask)
         session?.sendMouseUp(x: nx, y: ny, button: btn)
     }
 
@@ -1168,7 +1171,12 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                 moveFlushWorkItem = nil
                 let pos = session.virtualCursor.normalizedPosition
                 if let finalPt = moveCoalescer.flushIfMoved(to: pos, now: now) {
-                    session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+                    session.sendMouseMove(
+                        x: Double(finalPt.x),
+                        y: Double(finalPt.y),
+                        buttons: DesktopPointerButtonMask.left,
+                        buttonsSet: true
+                    )
                 }
                 session.sendMouseUp(x: Double(pos.x), y: Double(pos.y), button: "left")
             } else if isDirectDragActive {
@@ -1179,7 +1187,12 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                     moveFlushWorkItem?.cancel()
                     moveFlushWorkItem = nil
                     if let finalPt = moveCoalescer.flushIfMoved(to: CGPoint(x: nx, y: ny), now: now) {
-                        session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+                        session.sendMouseMove(
+                            x: Double(finalPt.x),
+                            y: Double(finalPt.y),
+                            buttons: DesktopPointerButtonMask.left,
+                            buttonsSet: true
+                        )
                     }
                     session.sendMouseUp(x: nx, y: ny, button: "left")
                 }
@@ -1332,7 +1345,12 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                     moveFlushWorkItem = nil
                     let pos = session.virtualCursor.normalizedPosition
                     if let finalPt = moveCoalescer.flushIfMoved(to: pos, now: now) {
-                        session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+                        session.sendMouseMove(
+                            x: Double(finalPt.x),
+                            y: Double(finalPt.y),
+                            buttons: DesktopPointerButtonMask.left,
+                            buttonsSet: true
+                        )
                     }
                     session.sendMouseUp(x: Double(pos.x), y: Double(pos.y), button: "left")
                 }
@@ -1418,7 +1436,12 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                     to: CGPoint(x: nx, y: ny),
                     now: now
                 ) {
-                    session.sendMouseMove(x: Double(finalPt.x), y: Double(finalPt.y))
+                    session.sendMouseMove(
+                        x: Double(finalPt.x),
+                        y: Double(finalPt.y),
+                        buttons: DesktopPointerButtonMask.left,
+                        buttonsSet: true
+                    )
                 }
                 session.sendMouseUp(x: nx, y: ny, button: "left")
             }
@@ -1476,8 +1499,14 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         switch gr.state {
         case .began:
             pinchBaseScale = currentViewport.scale
-            twoFingerGesture = .zoomPan
         case .changed:
+            guard DesktopTwoFingerGesture.shouldEnterZoomPan(
+                currentGesture: twoFingerGesture,
+                scale: gr.scale
+            ) else {
+                return
+            }
+            twoFingerGesture = .zoomPan
             let next = DesktopAnchoredZoomHelper.zoomed(
                 state: currentViewport,
                 toScale: pinchBaseScale * gr.scale,
@@ -1488,7 +1517,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             applyViewport(next)
             session.viewport = next
         case .ended, .cancelled, .failed:
-            if currentViewport.scale < 1.03 {
+            if twoFingerGesture == .zoomPan && currentViewport.scale < 1.03 {
                 var resetVp = currentViewport
                 resetVp.reset()
                 applyViewport(resetVp)
