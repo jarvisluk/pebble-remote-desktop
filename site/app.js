@@ -254,6 +254,8 @@ function initRemoteStage() {
     if (codecLabel) codecLabel.textContent = h.codec;
     if (winTitleLabel) winTitleLabel.textContent = h.windowTitle;
     if (hudTelemetry) hudTelemetry.textContent = `${h.fpsCompact || h.fps} · ${h.rttCompact || h.rtt}`;
+    const drawerTel = document.getElementById('stage-drawer-telemetry');
+    if (drawerTel) drawerTel.textContent = `${h.codec.split(' ')[0]} · ${h.fpsCompact || h.fps} · ${h.rtt}`;
 
     hostTabs.forEach((tab) => {
       const active = tab.getAttribute('data-host-id') === hostKey;
@@ -334,7 +336,9 @@ function initRemoteStage() {
       zoomIdx = (zoomIdx + 1) % ZOOM_LEVELS.length;
       const z = ZOOM_LEVELS[zoomIdx];
       stage.setAttribute('data-zoom', z);
-      zoomBtn.textContent = `${z}×`;
+      const zVal = document.getElementById('stage-zoom-val');
+      if (zVal) zVal.textContent = `${z}×`;
+      else zoomBtn.textContent = `${z}×`;
       zoomBtn.classList.toggle('is-zoomed', z !== '1.0');
     });
   }
@@ -456,6 +460,42 @@ function initRemoteStage() {
   }
   updateTotpTick();
   window.setInterval(updateTotpTick, 1000);
+
+
+  // Scheme B1 Edge Sliver + Control Center Drawer
+  const edgeTrigger = document.getElementById('stage-edge-trigger');
+  const drawer = document.getElementById('stage-control-drawer');
+  const drawerBackdrop = document.getElementById('stage-drawer-backdrop');
+  const drawerClose = document.getElementById('stage-drawer-close');
+  const edgeSideBtn = document.getElementById('stage-edge-side-btn');
+  const edgeSideVal = document.getElementById('stage-edge-side-val');
+  let edgeSide = 'right';
+
+  function setDrawerOpen(open) {
+    if (!drawer || !edgeTrigger) return;
+    drawer.classList.toggle('is-open', open);
+    drawer.setAttribute('aria-hidden', String(!open));
+    edgeTrigger.setAttribute('aria-expanded', String(open));
+    if (drawerBackdrop) drawerBackdrop.hidden = !open;
+  }
+
+  if (edgeTrigger) edgeTrigger.addEventListener('click', () => setDrawerOpen(true));
+  if (drawerClose) drawerClose.addEventListener('click', () => setDrawerOpen(false));
+  if (drawerBackdrop) drawerBackdrop.addEventListener('click', () => setDrawerOpen(false));
+  if (edgeSideBtn && drawer && edgeTrigger) {
+    edgeSideBtn.addEventListener('click', () => {
+      edgeSide = edgeSide === 'right' ? 'left' : 'right';
+      drawer.classList.toggle('edge-left', edgeSide === 'left');
+      drawer.classList.toggle('edge-right', edgeSide === 'right');
+      edgeTrigger.classList.toggle('edge-left', edgeSide === 'left');
+      edgeTrigger.classList.toggle('edge-right', edgeSide === 'right');
+      if (edgeSideVal) {
+        edgeSideVal.textContent = edgeSide === 'left'
+          ? (lang === 'zh' ? '左侧' : 'Left')
+          : (lang === 'zh' ? '右侧' : 'Right');
+      }
+    });
+  }
 
   // Start initial connect animation cleanly
   runConnectSequence('studio');
@@ -592,6 +632,51 @@ function initAppShell(stageApi) {
       renderVaultDetail();
     });
   }
+
+
+  // Interactive Terminal mock view
+  const termOut = document.getElementById('prd-term-output');
+  const termTabs = frame.querySelectorAll('[data-term-host]');
+  const termCmds = frame.querySelectorAll('[data-term-cmd]');
+  let activeTermHost = 'studio';
+  const TERM_PROMPTS = {
+    studio: 'zippy@mac-studio ~ %',
+    gpu: 'zippy@rtx-5090-node ~ $',
+    book: 'zippy@macbook-pro ~ %',
+  };
+  function renderTermOutput(cmdKey) {
+    if (!termOut) return;
+    const h = HOSTS[activeTermHost] || HOSTS.studio;
+    const prompt = TERM_PROMPTS[activeTermHost] || TERM_PROMPTS.studio;
+    if (cmdKey === 'peers') {
+      termOut.innerHTML = `<span class="c-dim">${prompt}</span> pebble mesh peers\n` +
+        `<span class="c-green">●</span> mac-studio       LAN Direct   1.2 ms   mTLS 1.3\n` +
+        `<span class="c-blue">●</span> rtx-5090-node    QUIC P2P    11.4 ms   mTLS 1.3\n` +
+        `<span class="c-green">●</span> macbook-pro      LAN mDNS     2.1 ms   Linked Pebble`;
+    } else if (cmdKey === 'uname') {
+      const osLine = activeTermHost === 'gpu'
+        ? 'Linux rtx-5090-node 6.8.0-generic x86_64 GNU/Linux'
+        : 'Darwin Kernel Version 25.0.0 arm64';
+      termOut.innerHTML = `<span class="c-dim">${prompt}</span> uname -a\n${osLine}`;
+    } else {
+      termOut.innerHTML = `<span class="c-dim">${prompt}</span> pebble-remote-desktop status\n` +
+        `<span class="c-green">●</span> transport   <span class="c-blue">${h.transport} (${h.rtt})</span>\n` +
+        `<span class="c-green">●</span> video       ${h.codec}\n` +
+        `<span class="c-green">●</span> peers       3 ${lang === 'zh' ? '在线' : 'online'} (mTLS 1.3 + Ed25519)`;
+    }
+  }
+  termTabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeTermHost = btn.getAttribute('data-term-host') || 'studio';
+      termTabs.forEach((t) => t.classList.toggle('is-active', t === btn));
+      renderTermOutput('status');
+    });
+  });
+  termCmds.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      renderTermOutput(btn.getAttribute('data-term-cmd') || 'status');
+    });
+  });
 
   // Interactive switches in Settings view
   frame.querySelectorAll('.prd-switch').forEach((sw) => {
