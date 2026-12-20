@@ -251,7 +251,13 @@ check-icons:
 check-web-layout:
 	node scripts/web-layout-audit.mjs
 
-check-ui: check-native check-web check-i18n check-icons
+check-ui:
+	@set -eu; \
+	go test -p "$(PEBBLE_GO_JOBS)" ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck & \
+	P_GO=$$!; \
+	python3 scripts/sync_icons.py --check & \
+	P_ICONS=$$!; \
+	wait $$P_GO && wait $$P_ICONS
 
 clean:
 	rm -rf $(DIST_DIR)

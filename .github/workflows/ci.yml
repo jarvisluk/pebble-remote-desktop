@@ -79,6 +79,12 @@ jobs:
       - name: Checkout pebble-remote-desktop
         uses: actions/checkout@v7
 
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-pillow-v1
+
       - name: Verify version, icons, and release scripts
         run: |
           set -euo pipefail
@@ -157,13 +163,19 @@ jobs:
         working-directory: pebble-remote-desktop
         run: go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck
 
+      - name: Cache actionlint binary
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/actionlint
+          key: ${{ runner.os }}-actionlint-latest
+
       - name: Lint GitHub Actions workflows
         working-directory: pebble-remote-desktop
         run: |
-          if ! command -v actionlint >/dev/null 2>&1; then
+          if ! command -v actionlint >/dev/null 2>&1 && [[ ! -x "$RUNNER_TEMP/actionlint" ]]; then
             curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash | bash -s -- latest "$RUNNER_TEMP"
-            export PATH="$RUNNER_TEMP:$PATH"
           fi
+          export PATH="$RUNNER_TEMP:$PATH"
           actionlint .github/workflows/ci.yml
 
       - name: Check generated pebble-kit mirror sync

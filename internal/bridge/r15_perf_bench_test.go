@@ -10,6 +10,7 @@ import (
 )
 
 func TestR15FileVaultStoreAuditRingAndPersistence(t *testing.T) {
+	t.Parallel()
 	tmpPath := filepath.Join(t.TempDir(), "vault.json")
 	store, err := NewFileVaultStore(tmpPath)
 	if err != nil {

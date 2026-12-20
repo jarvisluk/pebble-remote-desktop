@@ -131,19 +131,19 @@ if has_match '^(version\.json|CHANGELOG\.md|scripts/|icons/|Makefile$|apps/apple
   python3 -m unittest discover -s scripts -p 'test_*.py'
 fi
 
+guard_pkgs=()
 if has_match '^(apps/apple/|apps/android/|web/|internal/nativecheck/|Makefile$|\.github/workflows/ci\.yml$)'; then
-  echo "[pre-push] -> native static guard"
-  make check-native
+  guard_pkgs+=("./internal/nativecheck")
 fi
-
 if has_match '^(apps/apple/|apps/android/|web/|i18n/|internal/i18ncheck/|Makefile$|\.github/workflows/ci\.yml$)'; then
-  echo "[pre-push] -> i18n static guard"
-  make check-i18n
+  guard_pkgs+=("./internal/i18ncheck")
 fi
-
 if has_match '^(web/|internal/webcheck/|Makefile$|\.github/workflows/ci\.yml$)'; then
-  echo "[pre-push] -> web static guard"
-  make check-web
+  guard_pkgs+=("./internal/webcheck")
+fi
+if (( ${#guard_pkgs[@]} > 0 )); then
+  echo "[pre-push] -> static guards (${guard_pkgs[*]})"
+  go test "${guard_pkgs[@]}"
 fi
 
 if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
@@ -156,8 +156,9 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
   else
     go_pkgs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
     if [[ -n "$go_pkgs" ]]; then
+      # Cache-friendly incremental race tests (use PRE_PUSH_FULL=1 to force -count=1 ./...).
       # shellcheck disable=SC2086
-      go test -race -short -count=1 -timeout="$go_test_timeout" $go_pkgs
+      go test -race -short -timeout="$go_test_timeout" $go_pkgs
     fi
   fi
 
@@ -169,10 +170,14 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
     needs_cross_build=1
   fi
   if [[ "$needs_cross_build" == "1" ]]; then
-    echo "[pre-push] -> Windows/Wails cross-compile"
-    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails
-    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails
-    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/pebble-remote-desktop
+    echo "[pre-push] -> Windows/Wails cross-compile (parallel)"
+    (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails) &
+    P_VET=$!
+    (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails) &
+    P_WAILS=$!
+    (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/pebble-remote-desktop) &
+    P_DESK=$!
+    wait "$P_VET" && wait "$P_WAILS" && wait "$P_DESK"
   else
     echo "[pre-push] -> skipping cross-compile (only *_test.go changed)"
   fi

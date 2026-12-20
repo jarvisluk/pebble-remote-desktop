@@ -180,6 +180,7 @@ func TestRingAuditSinkLen(t *testing.T) {
 }
 
 func TestFileVaultStoreConcurrentReadsAndAuditCap(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store, err := NewFileVaultStore(filepath.Join(dir, "vault.json"))
 	if err != nil {

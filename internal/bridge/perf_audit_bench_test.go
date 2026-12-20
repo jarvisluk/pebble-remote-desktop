@@ -163,6 +163,7 @@ func BenchmarkAuditDiscoverLocalPebble(b *testing.B) {
 }
 
 func TestAuditSyncWithPebbleArchiveCacheInvalidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	archivePath := filepath.Join(t.TempDir(), DefaultSharedArchiveName)
 	const passphrase = "audit-invalidation-passphrase"

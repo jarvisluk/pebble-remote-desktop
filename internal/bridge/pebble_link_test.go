@@ -351,6 +351,7 @@ func TestSyncVaultsEndToEnd(t *testing.T) {
 }
 
 func TestSyncWithPebbleArchiveAndPeriodicSync(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	archivePath := filepath.Join(t.TempDir(), DefaultSharedArchiveName)
 	const passphrase = "test-shared-archive-passphrase"
@@ -423,7 +424,7 @@ func TestSyncWithPebbleArchiveAndPeriodicSync(t *testing.T) {
 				break
 			}
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
 	select {

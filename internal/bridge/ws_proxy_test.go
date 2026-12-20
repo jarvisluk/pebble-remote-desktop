@@ -393,6 +393,7 @@ func TestWSProxyBackpressureDropsToIDRAndSendsPLI(t *testing.T) {
 }
 
 func TestWSProxySustainedHighRateSoakZeroGoroutineLeak(t *testing.T) {
+	t.Parallel()
 	const (
 		totalVideoFrames = 600 // Equivalent to 10s @ 60fps burst at full speed
 		totalControlMsgs = 120
