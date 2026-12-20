@@ -110,11 +110,25 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
     var hasRecoveryCodes: Bool
     var passkeyRpId: String
     var passkeyCredentialId: String
+    var cardBrand: String
+    var cardLast4: String
+    var cardExpMonth: Int
+    var cardExpYear: Int
+    var cardNickname: String
+    var billingAddressId: String
+    var hasCvv: Bool
+    var bankName: String
+    var accountType: String
+    var accountLast4: String
+    var addrLabel: String
+    var addrCitySummary: String
 
     enum CodingKeys: String, CodingKey {
         case id, kind, subtype, subkind, title, subtitle, username, url, hosts, envKeys, targetNodeId, hasTotp, updatedAt
         case sshPublicKey, sshFingerprint, sshAlgorithm, sshHost, sshPort
         case otpType, hasRecoveryCodes, passkeyRpId, passkeyCredentialId
+        case cardBrand, cardLast4, cardExpMonth, cardExpYear, cardNickname, billingAddressId, hasCvv
+        case bankName, accountType, accountLast4, addrLabel, addrCitySummary
     }
 
     init(
@@ -138,7 +152,19 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         otpType: String = "",
         hasRecoveryCodes: Bool = false,
         passkeyRpId: String = "",
-        passkeyCredentialId: String = ""
+        passkeyCredentialId: String = "",
+        cardBrand: String = "",
+        cardLast4: String = "",
+        cardExpMonth: Int = 0,
+        cardExpYear: Int = 0,
+        cardNickname: String = "",
+        billingAddressId: String = "",
+        hasCvv: Bool = false,
+        bankName: String = "",
+        accountType: String = "",
+        accountLast4: String = "",
+        addrLabel: String = "",
+        addrCitySummary: String = ""
     ) {
         self.id = id
         self.kind = kind
@@ -161,6 +187,18 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         self.hasRecoveryCodes = hasRecoveryCodes
         self.passkeyRpId = passkeyRpId
         self.passkeyCredentialId = passkeyCredentialId
+        self.cardBrand = cardBrand
+        self.cardLast4 = cardLast4
+        self.cardExpMonth = cardExpMonth
+        self.cardExpYear = cardExpYear
+        self.cardNickname = cardNickname
+        self.billingAddressId = billingAddressId
+        self.hasCvv = hasCvv
+        self.bankName = bankName
+        self.accountType = accountType
+        self.accountLast4 = accountLast4
+        self.addrLabel = addrLabel
+        self.addrCitySummary = addrCitySummary
     }
 
     init(from decoder: Decoder) throws {
@@ -188,6 +226,18 @@ struct VaultItem: Codable, Identifiable, Hashable, Sendable {
         hasRecoveryCodes = try c.decodeIfPresent(Bool.self, forKey: .hasRecoveryCodes) ?? false
         passkeyRpId = try c.decodeIfPresent(String.self, forKey: .passkeyRpId) ?? ""
         passkeyCredentialId = try c.decodeIfPresent(String.self, forKey: .passkeyCredentialId) ?? ""
+        cardBrand = try c.decodeIfPresent(String.self, forKey: .cardBrand) ?? ""
+        cardLast4 = try c.decodeIfPresent(String.self, forKey: .cardLast4) ?? ""
+        cardExpMonth = try c.decodeIfPresent(Int.self, forKey: .cardExpMonth) ?? 0
+        cardExpYear = try c.decodeIfPresent(Int.self, forKey: .cardExpYear) ?? 0
+        cardNickname = try c.decodeIfPresent(String.self, forKey: .cardNickname) ?? ""
+        billingAddressId = try c.decodeIfPresent(String.self, forKey: .billingAddressId) ?? ""
+        hasCvv = try c.decodeIfPresent(Bool.self, forKey: .hasCvv) ?? false
+        bankName = try c.decodeIfPresent(String.self, forKey: .bankName) ?? ""
+        accountType = try c.decodeIfPresent(String.self, forKey: .accountType) ?? ""
+        accountLast4 = try c.decodeIfPresent(String.self, forKey: .accountLast4) ?? ""
+        addrLabel = try c.decodeIfPresent(String.self, forKey: .addrLabel) ?? ""
+        addrCitySummary = try c.decodeIfPresent(String.self, forKey: .addrCitySummary) ?? ""
     }
 
     func encode(to encoder: Encoder) throws {

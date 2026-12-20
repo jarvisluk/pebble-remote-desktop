@@ -374,6 +374,9 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
     if (kind === 'passkey') return t('vaultFilterPasskey');
     if (kind === 'ssh_key') return t('vaultFilterSsh');
     if (kind === 'system_key') return t('vaultFilterSystem');
+    if (kind === 'payment_card') return 'Card';
+    if (kind === 'bank_account') return 'Bank';
+    if (kind === 'billing_address') return 'Address';
     return kind;
   };
 
@@ -648,6 +651,39 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
                       <div className="vault-kv-info">
                         <span className="vault-kv-label">{t('vaultPasskeyCredId')}</span>
                         <span className="vault-kv-value mono">{selectedItem.passkeyCredentialId}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedItem.cardLast4 && (
+                    <div className="vault-kv-row">
+                      <div className="vault-kv-info">
+                        <span className="vault-kv-label">Card</span>
+                        <span className="vault-kv-value mono">
+                          {[selectedItem.cardBrand, `•••• ${selectedItem.cardLast4}`, selectedItem.cardExpMonth && selectedItem.cardExpYear ? `${String(selectedItem.cardExpMonth).padStart(2, '0')}/${selectedItem.cardExpYear}` : ''].filter(Boolean).join(' · ')}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedItem.accountLast4 && (
+                    <div className="vault-kv-row">
+                      <div className="vault-kv-info">
+                        <span className="vault-kv-label">Account</span>
+                        <span className="vault-kv-value mono">
+                          {[selectedItem.bankName, selectedItem.accountType, `•••• ${selectedItem.accountLast4}`].filter(Boolean).join(' · ')}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedItem.addrCitySummary && (
+                    <div className="vault-kv-row">
+                      <div className="vault-kv-info">
+                        <span className="vault-kv-label">Address</span>
+                        <span className="vault-kv-value">
+                          {[selectedItem.addrLabel, selectedItem.addrCitySummary].filter(Boolean).join(' · ')}
+                        </span>
                       </div>
                     </div>
                   )}

@@ -37,6 +37,18 @@ type VaultItemDTO struct {
 	SSHHost             string   `json:"sshHost,omitempty"`
 	SSHPort             int      `json:"sshPort,omitempty"`
 	EnvKeys             []string `json:"envKeys,omitempty"`
+	CardBrand           string   `json:"cardBrand,omitempty"`
+	CardLast4           string   `json:"cardLast4,omitempty"`
+	CardExpMonth        int      `json:"cardExpMonth,omitempty"`
+	CardExpYear         int      `json:"cardExpYear,omitempty"`
+	CardNickname        string   `json:"cardNickname,omitempty"`
+	BillingAddressID    string   `json:"billingAddressId,omitempty"`
+	HasCVV              bool     `json:"hasCvv,omitempty"`
+	BankName            string   `json:"bankName,omitempty"`
+	AccountType         string   `json:"accountType,omitempty"`
+	AccountLast4        string   `json:"accountLast4,omitempty"`
+	AddrLabel           string   `json:"addrLabel,omitempty"`
+	AddrCitySummary     string   `json:"addrCitySummary,omitempty"`
 	Note                string   `json:"note,omitempty"`
 	UpdatedAt           string   `json:"updatedAt"`
 }
@@ -70,6 +82,18 @@ func toVaultItemDTO(it vault.ItemSummary) VaultItemDTO {
 		SSHHost:             it.SSHHost,
 		SSHPort:             it.SSHPort,
 		EnvKeys:             it.EnvKeys,
+		CardBrand:           it.CardBrand,
+		CardLast4:           it.CardLast4,
+		CardExpMonth:        it.CardExpMonth,
+		CardExpYear:         it.CardExpYear,
+		CardNickname:        it.CardNickname,
+		BillingAddressID:    it.BillingAddressID,
+		HasCVV:              it.HasCVV,
+		BankName:            it.BankName,
+		AccountType:         it.AccountType,
+		AccountLast4:        it.AccountLast4,
+		AddrLabel:           it.AddrLabel,
+		AddrCitySummary:     it.AddrCitySummary,
 		UpdatedAt:           it.UpdatedAt,
 	}
 }
@@ -197,6 +221,53 @@ func appendVaultItemSummaryJSON(dst []byte, it *vault.ItemSummary) []byte {
 		dst = append(dst, `,"envKeys":`...)
 		dst = appendJSONStringSlice(dst, it.EnvKeys)
 	}
+	if it.CardBrand != "" {
+		dst = append(dst, `,"cardBrand":`...)
+		dst = appendJSONString(dst, it.CardBrand)
+	}
+	if it.CardLast4 != "" {
+		dst = append(dst, `,"cardLast4":`...)
+		dst = appendJSONString(dst, it.CardLast4)
+	}
+	if it.CardExpMonth != 0 {
+		dst = append(dst, `,"cardExpMonth":`...)
+		dst = strconv.AppendInt(dst, int64(it.CardExpMonth), 10)
+	}
+	if it.CardExpYear != 0 {
+		dst = append(dst, `,"cardExpYear":`...)
+		dst = strconv.AppendInt(dst, int64(it.CardExpYear), 10)
+	}
+	if it.CardNickname != "" {
+		dst = append(dst, `,"cardNickname":`...)
+		dst = appendJSONString(dst, it.CardNickname)
+	}
+	if it.BillingAddressID != "" {
+		dst = append(dst, `,"billingAddressId":`...)
+		dst = appendJSONString(dst, it.BillingAddressID)
+	}
+	if it.HasCVV {
+		dst = append(dst, `,"hasCvv":true`...)
+	}
+	if it.BankName != "" {
+		dst = append(dst, `,"bankName":`...)
+		dst = appendJSONString(dst, it.BankName)
+	}
+	if it.AccountType != "" {
+		dst = append(dst, `,"accountType":`...)
+		dst = appendJSONString(dst, it.AccountType)
+	}
+	if it.AccountLast4 != "" {
+		dst = append(dst, `,"accountLast4":`...)
+		dst = appendJSONString(dst, it.AccountLast4)
+	}
+	if it.AddrLabel != "" {
+		dst = append(dst, `,"addrLabel":`...)
+		dst = appendJSONString(dst, it.AddrLabel)
+	}
+	if it.AddrCitySummary != "" {
+		dst = append(dst, `,"addrCitySummary":`...)
+		dst = appendJSONString(dst, it.AddrCitySummary)
+	}
 	dst = append(dst, `,"updatedAt":`...)
 	dst = appendJSONString(dst, it.UpdatedAt)
 	return append(dst, '}')
@@ -291,6 +362,12 @@ func appendVaultStatusJSON(dst []byte, status *vault.VaultStatus) []byte {
 	dst = strconv.AppendInt(dst, int64(status.WebsiteLoginCount), 10)
 	dst = append(dst, `,"passkeyCount":`...)
 	dst = strconv.AppendInt(dst, int64(status.PasskeyCount), 10)
+	dst = append(dst, `,"paymentCardCount":`...)
+	dst = strconv.AppendInt(dst, int64(status.PaymentCardCount), 10)
+	dst = append(dst, `,"bankAccountCount":`...)
+	dst = strconv.AppendInt(dst, int64(status.BankAccountCount), 10)
+	dst = append(dst, `,"billingAddressCount":`...)
+	dst = strconv.AppendInt(dst, int64(status.BillingAddressCount), 10)
 	dst = append(dst, `,"externalAgentEnabled":`...)
 	dst = strconv.AppendBool(dst, status.ExternalAgentEnabled)
 	if status.ExternalAgentTokenPath != "" {

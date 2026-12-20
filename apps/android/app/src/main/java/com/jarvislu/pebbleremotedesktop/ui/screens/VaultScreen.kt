@@ -691,6 +691,7 @@ private fun iconForVaultItem(item: VaultItem): Int {
         "ssh", "ssh_key" -> PebbleIcons.Code
         "env", "api_env", "api" -> PebbleIcons.Tune
         "os_password", "system", "system_key" -> PebbleIcons.DesktopWindows
+        "payment_card", "bank_account", "billing_address" -> PebbleIcons.Lock
         else -> PebbleIcons.Public
     }
 }
@@ -703,6 +704,9 @@ private fun badgeLabelForVaultItem(item: VaultItem): String {
         "website_login", "login" -> "Website"
         "ssh_key", "ssh" -> "SSH"
         "system_key", "system", "os_password" -> "System"
+        "payment_card" -> "Card"
+        "bank_account" -> "Bank"
+        "billing_address" -> "Address"
         else -> item.kind.ifBlank { "Secret" }
     }
 }
@@ -757,7 +761,12 @@ private fun VaultItemRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val primaryDetail = item.username.ifBlank { item.subtitle }
+                val primaryDetail = when {
+                    item.cardLast4.isNotBlank() -> listOf(item.cardBrand, "•••• ${item.cardLast4}").filter { it.isNotBlank() }.joinToString(" · ")
+                    item.accountLast4.isNotBlank() -> listOf(item.bankName, "•••• ${item.accountLast4}").filter { it.isNotBlank() }.joinToString(" · ")
+                    item.addrCitySummary.isNotBlank() -> listOf(item.addrLabel, item.addrCitySummary).filter { it.isNotBlank() }.joinToString(" · ")
+                    else -> item.username.ifBlank { item.subtitle }
+                }
                 if (primaryDetail.isNotBlank()) {
                     Text(
                         text = primaryDetail,

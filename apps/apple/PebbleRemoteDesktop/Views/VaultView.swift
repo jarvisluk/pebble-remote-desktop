@@ -708,6 +708,9 @@ struct VaultView: View {
         case "ssh", "ssh_key": return "terminal.fill"
         case "env", "api_env", "api": return "chevron.left.forwardslash.chevron.right"
         case "os_password", "system", "system_key": return "macbook"
+        case "payment_card": return "creditcard.fill"
+        case "bank_account": return "building.columns.fill"
+        case "billing_address": return "house.fill"
         default: return "globe"
         }
     }
@@ -724,11 +727,25 @@ struct VaultView: View {
         case "ssh", "ssh_key": return "SSH"
         case "website_login", "login": return "Website"
         case "system_key", "system", "os_password": return "System"
+        case "payment_card": return "Card"
+        case "bank_account": return "Bank"
+        case "billing_address": return "Address"
         default: return item.subtype.isEmpty ? (item.kind.isEmpty ? "Secret" : item.kind) : item.subtype
         }
     }
 
     private func secondaryMetadata(for item: VaultItem) -> String {
+        if !item.cardLast4.isEmpty {
+            let parts = [item.cardBrand, "•••• \(item.cardLast4)"].filter { !$0.isEmpty }
+            return parts.joined(separator: " · ")
+        }
+        if !item.accountLast4.isEmpty {
+            let parts = [item.bankName, "•••• \(item.accountLast4)"].filter { !$0.isEmpty }
+            return parts.joined(separator: " · ")
+        }
+        if !item.addrCitySummary.isEmpty {
+            return [item.addrLabel, item.addrCitySummary].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         if !item.hosts.isEmpty {
             return item.hosts.joined(separator: ", ")
         }

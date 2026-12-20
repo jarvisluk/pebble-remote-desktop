@@ -241,3 +241,78 @@ func TestVaultProxyFallbackToLocalStoreWhenDaemonUnreachable(t *testing.T) {
 		t.Fatalf("fallback DELETE status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestVaultItemDTOMaskedPaymentFields(t *testing.T) {
+	items := []vault.ItemSummary{
+		{
+			ID:               "vlt_card_1",
+			Kind:             "payment_card",
+			Title:            "Personal Visa",
+			CardBrand:        "visa",
+			CardLast4:        "4242",
+			CardExpMonth:     12,
+			CardExpYear:      2029,
+			CardNickname:     "Travel",
+			BillingAddressID: "vlt_addr_1",
+			HasCVV:           true,
+			UpdatedAt:        "2026-12-20T00:00:00Z",
+		},
+		{
+			ID:           "vlt_bank_1",
+			Kind:         "bank_account",
+			Title:        "Chase Checking",
+			BankName:     "Chase",
+			AccountType:  "checking",
+			AccountLast4: "6789",
+			UpdatedAt:    "2026-12-20T00:00:00Z",
+		},
+		{
+			ID:              "vlt_addr_1",
+			Kind:            "billing_address",
+			Title:           "Home Address",
+			AddrLabel:       "Home",
+			AddrCitySummary: "San Francisco, CA",
+			UpdatedAt:       "2026-12-20T00:00:00Z",
+		},
+	}
+
+	raw := string(appendVaultItemsListJSON(nil, items))
+	var parsed struct {
+		Items []VaultItemDTO `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("unmarshal appendVaultItemsListJSON: %v\nraw=%s", err, raw)
+	}
+	if len(parsed.Items) != 3 {
+		t.Fatalf("len(items) = %d, want 3", len(parsed.Items))
+	}
+
+	card := parsed.Items[0]
+	if card.CardBrand != "visa" || card.CardLast4 != "4242" || card.CardExpMonth != 12 || card.CardExpYear != 2029 || card.CardNickname != "Travel" || card.BillingAddressID != "vlt_addr_1" || !card.HasCVV {
+		t.Fatalf("unexpected card DTO: %+v", card)
+	}
+	bank := parsed.Items[1]
+	if bank.BankName != "Chase" || bank.AccountType != "checking" || bank.AccountLast4 != "6789" {
+		t.Fatalf("unexpected bank DTO: %+v", bank)
+	}
+	addr := parsed.Items[2]
+	if addr.AddrLabel != "Home" || addr.AddrCitySummary != "San Francisco, CA" {
+		t.Fatalf("unexpected address DTO: %+v", addr)
+	}
+
+	// Ensure toVaultItemDTO preserves all masked fields identically.
+	if dto := toVaultItemDTO(items[0]); dto.CardLast4 != "4242" || !dto.HasCVV || dto.BillingAddressID != "vlt_addr_1" {
+		t.Fatalf("toVaultItemDTO card mismatch: %+v", dto)
+	}
+
+	// Ensure forbidden sensitive field names never appear in masked JSON output.
+	for _, forbidden := range []string{
+		`"cardNumber"`, `"pan"`, `"cvv"`, `"pin"`,
+		`"accountNumber"`, `"routingNumber"`, `"swift"`, `"iban"`,
+		`"street"`, `"line1"`, `"postalCode"`,
+	} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatalf("masked DTO JSON leaked forbidden key %s: %s", forbidden, raw)
+		}
+	}
+}

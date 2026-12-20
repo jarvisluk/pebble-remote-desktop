@@ -180,7 +180,7 @@ export interface DiagnosticsResponse {
 
 export interface VaultItemDTO {
   id: string;
-  kind: 'website_login' | 'ssh_key' | 'system_key' | 'passkey' | string;
+  kind: 'website_login' | 'ssh_key' | 'system_key' | 'passkey' | 'payment_card' | 'bank_account' | 'billing_address' | string;
   subtype?: string;
   subkind?: string;
   title: string;
@@ -194,6 +194,18 @@ export interface VaultItemDTO {
   sshHost?: string;
   sshPort?: number;
   envKeys?: string[];
+  cardBrand?: string;
+  cardLast4?: string;
+  cardExpMonth?: number;
+  cardExpYear?: number;
+  cardNickname?: string;
+  billingAddressId?: string;
+  hasCvv?: boolean;
+  bankName?: string;
+  accountType?: string;
+  accountLast4?: string;
+  addrLabel?: string;
+  addrCitySummary?: string;
   note?: string;
   hasRecoveryCodes?: boolean;
   otpType?: string;

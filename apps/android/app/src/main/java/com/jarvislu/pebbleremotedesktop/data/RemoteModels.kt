@@ -97,6 +97,18 @@ data class VaultItem(
     val hasRecoveryCodes: Boolean = false,
     val passkeyRpId: String = "",
     val passkeyCredentialId: String = "",
+    val cardBrand: String = "",
+    val cardLast4: String = "",
+    val cardExpMonth: Int = 0,
+    val cardExpYear: Int = 0,
+    val cardNickname: String = "",
+    val billingAddressId: String = "",
+    val hasCvv: Boolean = false,
+    val bankName: String = "",
+    val accountType: String = "",
+    val accountLast4: String = "",
+    val addrLabel: String = "",
+    val addrCitySummary: String = "",
 ) {
     val resolvedSubtype: String get() = subtype.ifBlank { subkind }
 }
