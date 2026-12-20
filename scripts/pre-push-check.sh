@@ -157,7 +157,7 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
   fi
   if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
     go vet ./...
-    go test -race "${go_count_flag[@]}" -timeout="$go_test_timeout" ./...
+    go test -race ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" ./...
     ui_race_ran=1
   else
     go_pkgs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
@@ -166,7 +166,7 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
       go vet $go_pkgs
       # Cache-friendly incremental race tests (use PRE_PUSH_FULL=1 for ./...).
       # shellcheck disable=SC2086
-      go test -race -short "${go_count_flag[@]}" -timeout="$go_test_timeout" $go_pkgs
+      go test -race -short ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" $go_pkgs
       if printf '%s\n' "$go_pkgs" | grep -qxE '\./ui(/\.\.\.)?'; then
         ui_race_ran=1
       fi
