@@ -101,6 +101,68 @@ var platformDefaultWideLayout: Bool {
     #endif
 }
 
+/// Whether segmented scope pickers belong in the unified navigation toolbar (macOS) rather than inline above the list (iOS).
+var platformUsesUnifiedScopeToolbar: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+/// Platform-native subtle background for split panes without harsh pure-black bands on macOS.
+var platformPaneBackground: Color {
+    #if os(macOS)
+    return Color(nsColor: .windowBackgroundColor)
+    #else
+    return PebbleTheme.bgPrimary
+    #endif
+}
+
+/// Platform-native master-detail split container (`HSplitView` on macOS, flexible `HStack` elsewhere).
+struct PebbleMasterDetailContainer<Master: View, Detail: View>: View {
+    let masterMinWidth: CGFloat
+    let masterIdealWidth: CGFloat
+    let masterMaxWidth: CGFloat
+    @ViewBuilder let master: () -> Master
+    @ViewBuilder let detail: () -> Detail
+
+    init(
+        masterMinWidth: CGFloat = 270,
+        masterIdealWidth: CGFloat = 310,
+        masterMaxWidth: CGFloat = 380,
+        @ViewBuilder master: @escaping () -> Master,
+        @ViewBuilder detail: @escaping () -> Detail
+    ) {
+        self.masterMinWidth = masterMinWidth
+        self.masterIdealWidth = masterIdealWidth
+        self.masterMaxWidth = masterMaxWidth
+        self.master = master
+        self.detail = detail
+    }
+
+    var body: some View {
+        #if os(macOS)
+        HSplitView {
+            master()
+                .frame(minWidth: masterMinWidth, idealWidth: masterIdealWidth, maxWidth: masterMaxWidth)
+                .frame(maxHeight: .infinity)
+            detail()
+                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        #else
+        HStack(spacing: 0) {
+            master()
+                .frame(minWidth: masterMinWidth, idealWidth: masterIdealWidth, maxWidth: masterMaxWidth)
+                .frame(maxHeight: .infinity)
+            Divider()
+            detail()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        #endif
+    }
+}
+
 var platformSupportsQRScanner: Bool {
     #if os(iOS)
     return true

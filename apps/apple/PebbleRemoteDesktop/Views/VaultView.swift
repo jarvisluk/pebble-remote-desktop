@@ -87,10 +87,12 @@ private enum VaultCreateCategory: String, CaseIterable, Identifiable {
 struct VaultView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var segment: VaultSegment
     @State private var searchText: String = ""
     @State private var selectedCategory: VaultCategoryFilter = .all
+    @State private var selectedItemID: String? = nil
     @State private var showAddSheet: Bool = false
     @State private var itemPendingDelete: VaultItem? = nil
     @State private var errorMessage: String?
@@ -101,8 +103,17 @@ struct VaultView: View {
 
     private let totpTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
+    private var useWideSplitLayout: Bool {
+        platformDefaultWideLayout || horizontalSizeClass == .regular
+    }
+
     private var isVaultAccessLocked: Bool {
         client.biometricLockEnabled && !vaultGate.isUnlocked
+    }
+
+    private var selectedItem: VaultItem? {
+        guard let id = selectedItemID else { return nil }
+        return filteredItems.first(where: { $0.id == id })
     }
 
     init(initialSegment: VaultSegment = .credentials) {
@@ -143,16 +154,11 @@ struct VaultView: View {
             if isVaultAccessLocked {
                 vaultLockedGateView
             } else {
-                // Standard native segmented control outside List so iOS 26 renders native chrome
-                // without stretching into a full-width accent bar.
-                Picker("View", selection: $segment) {
-                    ForEach(VaultSegment.allCases, id: \.self) { seg in
-                        Text(segmentTitle(seg)).tag(seg)
-                    }
+                if !platformUsesUnifiedScopeToolbar {
+                    segmentPicker
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
 
                 if let errorMessage, !errorMessage.isEmpty {
                     HStack(spacing: 8) {
@@ -162,6 +168,15 @@ struct VaultView: View {
                             .font(.footnote)
                             .foregroundStyle(PebbleTheme.danger)
                         Spacer()
+                        Button {
+                            self.errorMessage = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Dismiss error")
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -170,6 +185,8 @@ struct VaultView: View {
                 if segment == .credentials {
                     if filteredItems.isEmpty {
                         credentialsEmptyView
+                    } else if useWideSplitLayout {
+                        credentialsMasterDetailView
                     } else {
                         List {
                             credentialsListSection
@@ -182,6 +199,14 @@ struct VaultView: View {
                 } else {
                     if filteredAuditEvents.isEmpty {
                         auditEmptyView
+                    } else if useWideSplitLayout {
+                        Form {
+                            auditListSection
+                        }
+                        .formStyle(.grouped)
+                        .refreshable {
+                            await reloadVault()
+                        }
                     } else {
                         List {
                             auditListSection
@@ -194,12 +219,19 @@ struct VaultView: View {
                 }
             }
         }
-        .background(PebbleTheme.bgPrimary.ignoresSafeArea())
+        .background((useWideSplitLayout ? platformPaneBackground : PebbleTheme.bgPrimary).ignoresSafeArea())
         .pebbleSearchable(
             text: $searchText,
             prompt: segment == .credentials ? "Search credentials, hosts…" : "Search audit log…"
         )
         .toolbar {
+            if platformUsesUnifiedScopeToolbar && !isVaultAccessLocked {
+                ToolbarItem(placement: .principal) {
+                    segmentPicker
+                        .frame(minWidth: 220)
+                }
+            }
+
             ToolbarItemGroup(placement: platformToolbarTrailingPlacement) {
                 if !isVaultAccessLocked {
                     if segment == .credentials {
@@ -210,6 +242,7 @@ struct VaultView: View {
                             Label("Add Credential", systemImage: "plus")
                         }
                         .accessibilityLabel("Add Credential")
+                        .help("Add Credential")
                     } else {
                         Button {
                             Task { await reloadVault() }
@@ -217,6 +250,7 @@ struct VaultView: View {
                             Label("Refresh Audit Log", systemImage: "arrow.clockwise")
                         }
                         .accessibilityLabel("Refresh Audit Log")
+                        .help("Refresh Audit Log")
                     }
                 }
             }
@@ -235,11 +269,25 @@ struct VaultView: View {
             syncVaultLockState()
             guard !isVaultAccessLocked else { return }
             await reloadVault()
+            ensureValidSelection()
         }
         .onAppear {
             syncVaultLockState()
+            ensureValidSelection()
             guard !isVaultAccessLocked else { return }
-            Task { await reloadVault() }
+            Task {
+                await reloadVault()
+                ensureValidSelection()
+            }
+        }
+        .onChange(of: client.vaultItems.count) { _, _ in
+            ensureValidSelection()
+        }
+        .onChange(of: selectedCategory) { _, _ in
+            ensureValidSelection()
+        }
+        .onChange(of: searchText) { _, _ in
+            ensureValidSelection()
         }
         .onReceive(client.$biometricLockEnabled.removeDuplicates()) { enabled in
             vaultGate.syncLockState(
@@ -293,19 +341,40 @@ struct VaultView: View {
         )
     }
 
+    private var segmentPicker: some View {
+        Picker("View", selection: $segment) {
+            ForEach(VaultSegment.allCases, id: \.self) { seg in
+                Text(segmentTitle(seg)).tag(seg)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .accessibilityLabel("Vault section")
+    }
+
+    private func ensureValidSelection() {
+        guard useWideSplitLayout else { return }
+        if let id = selectedItemID, filteredItems.contains(where: { $0.id == id }) {
+            return
+        }
+        selectedItemID = filteredItems.first?.id
+    }
+
     private func unlockVaultAccess() async {
         let biometry = BiometricGuard.availableBiometry
+        let tapWord = platformIsTouch ? "Tap" : "Click"
         let result = await vaultGate.unlock(
             reason: PebbleI18n.t("apple_biometric_reason", fallback: "Authenticate to unlock Vault credentials."),
             lockEnabled: client.biometricLockEnabled,
             isSessionUnlocked: BiometricGuard.isSessionUnlocked,
-            cancelledMessage: "\(biometry.displayName) \(PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "verification cancelled. Tap below to try again."))",
+            cancelledMessage: "\(biometry.displayName) \(PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "verification cancelled. \(tapWord) below to try again."))",
             authenticate: { reason in
                 await BiometricGuard.authenticate(reason: reason)
             }
         )
         if result == .unlocked {
             await reloadVault()
+            ensureValidSelection()
         }
     }
 
@@ -431,6 +500,154 @@ struct VaultView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var credentialsMasterDetailView: some View {
+        PebbleMasterDetailContainer(
+            masterMinWidth: 270,
+            masterIdealWidth: 320,
+            masterMaxWidth: 400
+        ) {
+            VStack(spacing: 0) {
+                if selectedCategory != .all {
+                    HStack(spacing: 8) {
+                        Label(selectedCategory.rawValue, systemImage: selectedCategory.systemImage)
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(PebbleTheme.textSecondary)
+                        Text("· \(filteredItems.count)")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(PebbleTheme.textMuted)
+                            .monospacedDigit()
+                        Spacer()
+                        Button("Show All") {
+                            selectedCategory = .all
+                        }
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+
+                    Divider()
+                }
+
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(filteredItems) { item in
+                            masterCredentialRow(item)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 8)
+                }
+
+                Divider()
+
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.shield")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(PebbleTheme.textMuted)
+                    Text("\(filteredItems.count) \(filteredItems.count == 1 ? "credential" : "credentials") · Encrypted on host")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(PebbleTheme.textMuted)
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+            }
+            .background(PebbleTheme.bgSecondary)
+        } detail: {
+            Group {
+                if let item = selectedItem {
+                    VaultItemDetailView(item: item, embedded: true)
+                        .id(item.id)
+                        .environmentObject(client)
+                } else {
+                    ContentUnavailableView {
+                        Label("Select a Credential", systemImage: "key.horizontal")
+                    } description: {
+                        Text("Choose an item from the list to inspect details or reveal secrets.")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(platformPaneBackground)
+                }
+            }
+        }
+    }
+
+    private func masterCredentialRow(_ item: VaultItem) -> some View {
+        let isSelected = selectedItemID == item.id
+        let subtitleLine = compactSubtitle(for: item)
+
+        return Button {
+            selectedItemID = item.id
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: iconForItem(item))
+                    .font(AppFont.font(.secondary, weight: .medium))
+                    .foregroundStyle(isSelected ? PebbleTheme.textPrimary : PebbleTheme.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        isSelected ? PebbleTheme.surfaceElevated : PebbleTheme.accentSoft.opacity(0.65),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title.isEmpty ? item.id : item.title)
+                        .font(AppFont.font(.body, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(PebbleTheme.textPrimary)
+                        .lineLimit(1)
+
+                    if !subtitleLine.isEmpty {
+                        Text(subtitleLine)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(isSelected ? PebbleTheme.textSecondary : PebbleTheme.textMuted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Text(categoryBadgeLabel(for: item))
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(PebbleTheme.textMuted)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(PebbleListRowButtonStyle(selected: isSelected, cornerRadius: 8))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .contextMenu {
+            if item.hasTotp {
+                Button {
+                    Task { await loadTOTP(for: item.id) }
+                } label: {
+                    Label(
+                        totpByItemID[item.id] == nil ? "Reveal Live TOTP" : "Refresh TOTP",
+                        systemImage: "clock.badge.checkmark"
+                    )
+                }
+                Divider()
+            }
+            Button(role: .destructive) {
+                itemPendingDelete = item
+            } label: {
+                Label("Delete Credential", systemImage: "trash")
+            }
+        }
+    }
+
+    private func compactSubtitle(for item: VaultItem) -> String {
+        let primary = item.username.isEmpty ? item.subtitle : item.username
+        let secondary = secondaryMetadata(for: item)
+        if !primary.isEmpty {
+            return primary
+        }
+        return secondary
     }
 
     private var credentialsListSection: some View {
@@ -627,7 +844,6 @@ struct VaultView: View {
         Section {
             ForEach(filteredAuditEvents) { event in
                 auditEventRow(event)
-                    .listRowBackground(PebbleTheme.surfaceCard)
             }
         } header: {
             Text("\(filteredAuditEvents.count) \(filteredAuditEvents.count == 1 ? "Event" : "Events")")
@@ -793,6 +1009,10 @@ struct VaultView: View {
         do {
             try await client.deleteVaultItem(id: item.id)
             totpByItemID.removeValue(forKey: item.id)
+            if selectedItemID == item.id {
+                selectedItemID = nil
+                ensureValidSelection()
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -929,6 +1149,7 @@ struct VaultItemDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let item: VaultItem
+    var embedded: Bool = false
 
     @State private var revealed: VaultRevealedItem? = nil
     @State private var isLoading: Bool = false
@@ -954,17 +1175,84 @@ struct VaultItemDetailView: View {
     }
 
     var body: some View {
-        List {
+        detailForm
+            .modifier(VaultDetailNavigationModifier(
+                embedded: embedded,
+                title: displayTitle,
+                actionsMenu: { detailActionsMenu }
+            ))
+            .task(id: item.id) {
+                // Never auto-prompt Face ID on view appear.
+                // If Face ID lock is off or the 5-minute session is already unlocked, reveal immediately.
+                if !client.biometricLockEnabled || BiometricGuard.isSessionUnlocked {
+                    isUnlocked = true
+                    await loadReveal()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: platformAppWillResignActiveNotification)) { _ in
+                if client.biometricLockEnabled {
+                    isUnlocked = false
+                    revealed = nil
+                    visibleFieldIDs.removeAll()
+                }
+            }
+            .onReceive(totpTimer) { _ in
+                guard !liveTOTPCode.isEmpty else { return }
+                if liveTOTPRemaining > 1 {
+                    liveTOTPRemaining -= 1
+                } else {
+                    Task { await refreshLiveTOTP() }
+                }
+            }
+            .alert("Delete Credential?", isPresented: $showDeleteConfirm) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) {
+                    Task { await performDelete() }
+                }
+            } message: {
+                Text("Are you sure you want to permanently delete \"\(displayTitle)\"? This action cannot be undone.")
+            }
+    }
+
+    private var detailActionsMenu: some View {
+        Menu {
+            Button {
+                Task {
+                    if client.biometricLockEnabled && !BiometricGuard.isSessionUnlocked {
+                        await unlockAndReveal()
+                    } else {
+                        await loadReveal()
+                    }
+                }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            Divider()
+            Button(role: .destructive) {
+                showDeleteConfirm = true
+            } label: {
+                Label("Delete Credential", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .foregroundStyle(PebbleTheme.textSecondary)
+        }
+        .accessibilityLabel("Credential actions")
+        .help("More actions")
+    }
+
+    private var detailForm: some View {
+        Form {
             // Overview Header
             Section {
                 HStack(spacing: 14) {
                     Image(systemName: detailIconName)
                         .font(AppFont.font(.hero, weight: .semibold))
                         .foregroundStyle(PebbleTheme.accent)
-                        .frame(width: 48, height: 48)
-                        .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .frame(width: 44, height: 44)
+                        .background(PebbleTheme.accentSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(displayTitle)
                             .font(.headline)
                             .foregroundStyle(PebbleTheme.textPrimary)
@@ -973,9 +1261,12 @@ struct VaultItemDetailView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+
+                    if embedded {
+                        detailActionsMenu
+                    }
                 }
                 .padding(.vertical, 4)
-                .listRowBackground(PebbleTheme.surfaceCard)
             }
 
             // Revealed Secrets
@@ -1055,7 +1346,7 @@ struct VaultItemDetailView: View {
                     }
                 }
             } footer: {
-                Text("Values are decrypted on demand from the host vault. Tap the eye icon to inspect or copy directly.")
+                Text("Values are decrypted on demand from the host vault. \(platformIsTouch ? "Tap" : "Click") the eye icon to inspect or copy directly.")
             }
 
             // Live TOTP Section
@@ -1101,16 +1392,15 @@ struct VaultItemDetailView: View {
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel("Copy TOTP code")
+                            .help("Copy TOTP code")
                         }
                         .padding(.vertical, 4)
-                        .listRowBackground(PebbleTheme.surfaceCard)
                     } else {
                         Button("Load Live TOTP Code") {
                             Task { await refreshLiveTOTP() }
                         }
                         .buttonStyle(.borderless)
                         .foregroundStyle(PebbleTheme.accent)
-                        .listRowBackground(PebbleTheme.surfaceCard)
                     }
                 }
             }
@@ -1118,6 +1408,18 @@ struct VaultItemDetailView: View {
             // Metadata Section
             if hasMetadata {
                 Section("Details") {
+                    if !activeItem.cardLast4.isEmpty {
+                        let cardVal = [activeItem.cardBrand, "•••• \(activeItem.cardLast4)"].filter { !$0.isEmpty }.joined(separator: " · ")
+                        metadataRow(label: "Card", value: cardVal, copyID: nil, mono: true)
+                    }
+                    if !activeItem.accountLast4.isEmpty {
+                        let bankVal = [activeItem.bankName, "•••• \(activeItem.accountLast4)"].filter { !$0.isEmpty }.joined(separator: " · ")
+                        metadataRow(label: "Bank Account", value: bankVal, copyID: nil, mono: true)
+                    }
+                    if !activeItem.addrCitySummary.isEmpty {
+                        let addrVal = [activeItem.addrLabel, activeItem.addrCitySummary].filter { !$0.isEmpty }.joined(separator: " · ")
+                        metadataRow(label: "Billing Address", value: addrVal, copyID: nil)
+                    }
                     if !activeItem.url.isEmpty {
                         metadataRow(label: "URL", value: activeItem.url, copyID: "meta-url")
                     }
@@ -1142,65 +1444,7 @@ struct VaultItemDetailView: View {
                 }
             }
         }
-        .pebbleGroupedListStyle()
-        .pebbleNavTitleDisplayMode(.inline)
-        .navigationTitle(displayTitle)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button {
-                        Task {
-                            if client.biometricLockEnabled && !BiometricGuard.isSessionUnlocked {
-                                await unlockAndReveal()
-                            } else {
-                                await loadReveal()
-                            }
-                        }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        showDeleteConfirm = true
-                    } label: {
-                        Label("Delete Credential", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-            }
-        }
-        .task(id: item.id) {
-            // Never auto-prompt Face ID on view appear.
-            // If Face ID lock is off or the 5-minute session is already unlocked, reveal immediately.
-            if !client.biometricLockEnabled || BiometricGuard.isSessionUnlocked {
-                isUnlocked = true
-                await loadReveal()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: platformAppWillResignActiveNotification)) { _ in
-            if client.biometricLockEnabled {
-                isUnlocked = false
-                revealed = nil
-                visibleFieldIDs.removeAll()
-            }
-        }
-        .onReceive(totpTimer) { _ in
-            guard !liveTOTPCode.isEmpty else { return }
-            if liveTOTPRemaining > 1 {
-                liveTOTPRemaining -= 1
-            } else {
-                Task { await refreshLiveTOTP() }
-            }
-        }
-        .alert("Delete Credential?", isPresented: $showDeleteConfirm) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) {
-                Task { await performDelete() }
-            }
-        } message: {
-            Text("Are you sure you want to permanently delete \"\(displayTitle)\"? This action cannot be undone.")
-        }
+        .formStyle(.grouped)
     }
 
     @ViewBuilder
@@ -1220,7 +1464,6 @@ struct VaultItemDetailView: View {
             Text("No secret fields stored for this credential.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .listRowBackground(PebbleTheme.surfaceCard)
         } else {
             if !usernameVal.isEmpty {
                 secretFieldRow(id: "username", label: "Username", value: usernameVal, sensitive: false)
@@ -1261,7 +1504,6 @@ struct VaultItemDetailView: View {
                         .textSelection(.enabled)
                 }
                 .padding(.vertical, 2)
-                .listRowBackground(PebbleTheme.surfaceCard)
             }
         }
     }
@@ -1324,6 +1566,7 @@ struct VaultItemDetailView: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(isVisible ? "Hide \(label)" : "Show \(label)")
+                .help(isVisible ? "Hide \(label)" : "Show \(label)")
             }
 
             Button {
@@ -1339,9 +1582,9 @@ struct VaultItemDetailView: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Copy \(label)")
+            .help("Copy \(label)")
         }
         .padding(.vertical, 2)
-        .listRowBackground(PebbleTheme.surfaceCard)
     }
 
     private func metadataRow(label: String, value: String, copyID: String?, mono: Bool = false) -> some View {
@@ -1371,14 +1614,18 @@ struct VaultItemDetailView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Copy \(label)")
+                .help("Copy \(label)")
             }
         }
         .padding(.vertical, 2)
-        .listRowBackground(PebbleTheme.surfaceCard)
     }
 
     private var hasMetadata: Bool {
-        !activeItem.url.isEmpty
+        !activeItem.cardLast4.isEmpty
+            || !activeItem.accountLast4.isEmpty
+            || !activeItem.addrCitySummary.isEmpty
+            || !activeItem.url.isEmpty
             || !activeItem.hosts.isEmpty
             || !activeItem.sshHost.isEmpty
             || !activeItem.sshFingerprint.isEmpty
@@ -1487,9 +1734,32 @@ struct VaultItemDetailView: View {
         defer { isDeleting = false }
         do {
             try await client.deleteVaultItem(id: item.id)
-            dismiss()
+            if !embedded {
+                dismiss()
+            }
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct VaultDetailNavigationModifier<ActionsMenu: View>: ViewModifier {
+    let embedded: Bool
+    let title: String
+    @ViewBuilder let actionsMenu: () -> ActionsMenu
+
+    func body(content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content
+                .pebbleNavTitleDisplayMode(.inline)
+                .navigationTitle(title)
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        actionsMenu()
+                    }
+                }
         }
     }
 }
