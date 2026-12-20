@@ -7,7 +7,7 @@
 [![官网](https://img.shields.io/badge/官网-Pebble%20Desktop-5A8EC8?style=flat-square)](https://jarvisluk.github.io/pebble-remote-desktop/zh/)
 [![版本发布](https://img.shields.io/github/v/release/jarvisluk/pebble-remote-desktop?style=flat-square&color=16a34a)](https://github.com/jarvisluk/pebble-remote-desktop/releases)
 [![TestFlight](https://img.shields.io/badge/iOS%20%26%20iPadOS-TestFlight-0A84FF?style=flat-square&logo=apple&logoColor=white)](https://testflight.apple.com/join/j6FUgSM9)
-[![许可证: MIT](https://img.shields.io/badge/License-MIT-6a55c9?style=flat-square)](LICENSE)
+[![许可证: MIT-NC (禁止商用)](https://img.shields.io/badge/License-MIT--NC%20(Non--Commercial)-6a55c9?style=flat-square)](LICENSE)
 
 [English](README.md) · **简体中文** · [官方网站](https://jarvisluk.github.io/pebble-remote-desktop/zh/) · [iOS TestFlight](https://testflight.apple.com/join/j6FUgSM9) · [版本下载](https://github.com/jarvisluk/pebble-remote-desktop/releases)
 
@@ -85,4 +85,4 @@ make app
 
 ## 许可证
 
-MIT License — 详见 [LICENSE](LICENSE)。
+MIT-NC（禁止商用） — 详见 [LICENSE](LICENSE)。
