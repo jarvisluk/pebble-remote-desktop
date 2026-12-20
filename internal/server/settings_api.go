@@ -24,6 +24,8 @@ type HostSettings struct {
 	AllowPeerControl         bool   `json:"allowPeerControl"`
 	RequireBiometricAutofill bool   `json:"requireBiometricAutofill"`
 	ClipboardClearSeconds    int    `json:"clipboardClearSeconds"`
+	VaultAutoLockSeconds     int    `json:"vaultAutoLockSeconds"`
+	VaultLockOnSleep         bool   `json:"vaultLockOnSleep"`
 }
 
 // HostSettingsPatch represents a partial update payload for PATCH /api/settings.
@@ -36,7 +38,14 @@ type HostSettingsPatch struct {
 	AllowPeerControl         *bool   `json:"allowPeerControl,omitempty"`
 	RequireBiometricAutofill *bool   `json:"requireBiometricAutofill,omitempty"`
 	ClipboardClearSeconds    *int    `json:"clipboardClearSeconds,omitempty"`
+	VaultAutoLockSeconds     *int    `json:"vaultAutoLockSeconds,omitempty"`
+	VaultLockOnSleep         *bool   `json:"vaultLockOnSleep,omitempty"`
 }
+
+const (
+	defaultVaultAutoLockSeconds = 900
+	maxVaultAutoLockSeconds     = 86400
+)
 
 func defaultHostSettings() HostSettings {
 	return HostSettings{
@@ -48,6 +57,8 @@ func defaultHostSettings() HostSettings {
 		AllowPeerControl:         true,
 		RequireBiometricAutofill: true,
 		ClipboardClearSeconds:    60,
+		VaultAutoLockSeconds:     defaultVaultAutoLockSeconds,
+		VaultLockOnSleep:         true,
 	}
 }
 
@@ -79,6 +90,9 @@ func validateHostSettings(s HostSettings) error {
 	if s.ClipboardClearSeconds < 0 || s.ClipboardClearSeconds > 300 {
 		return fmt.Errorf("invalid clipboardClearSeconds %d: must be between 0 and 300", s.ClipboardClearSeconds)
 	}
+	if s.VaultAutoLockSeconds < 0 || s.VaultAutoLockSeconds > maxVaultAutoLockSeconds {
+		return fmt.Errorf("invalid vaultAutoLockSeconds %d: must be between 0 and %d", s.VaultAutoLockSeconds, maxVaultAutoLockSeconds)
+	}
 	return nil
 }
 
@@ -89,11 +103,13 @@ type cachedSettings struct {
 }
 
 type settingsStore struct {
-	mu       sync.Mutex
-	dataDir  string
-	settings HostSettings
-	version  uint64
-	cached   atomic.Pointer[cachedSettings]
+	mu        sync.Mutex
+	dataDir   string
+	settings  HostSettings
+	updatedAt string
+	updatedBy string
+	version   uint64
+	cached    atomic.Pointer[cachedSettings]
 }
 
 func appendHostSettingsJSON(dst []byte, s HostSettings) []byte {
@@ -113,6 +129,10 @@ func appendHostSettingsJSON(dst []byte, s HostSettings) []byte {
 	dst = strconv.AppendBool(dst, s.RequireBiometricAutofill)
 	dst = append(dst, `,"clipboardClearSeconds":`...)
 	dst = strconv.AppendInt(dst, int64(s.ClipboardClearSeconds), 10)
+	dst = append(dst, `,"vaultAutoLockSeconds":`...)
+	dst = strconv.AppendInt(dst, int64(s.VaultAutoLockSeconds), 10)
+	dst = append(dst, `,"vaultLockOnSleep":`...)
+	dst = strconv.AppendBool(dst, s.VaultLockOnSleep)
 	dst = append(dst, "}\n"...)
 	return dst
 }
@@ -219,6 +239,12 @@ func (st *settingsStore) Patch(patch HostSettingsPatch) (HostSettings, error) {
 	if patch.ClipboardClearSeconds != nil {
 		next.ClipboardClearSeconds = *patch.ClipboardClearSeconds
 	}
+	if patch.VaultAutoLockSeconds != nil {
+		next.VaultAutoLockSeconds = *patch.VaultAutoLockSeconds
+	}
+	if patch.VaultLockOnSleep != nil {
+		next.VaultLockOnSleep = *patch.VaultLockOnSleep
+	}
 
 	if err := validateHostSettings(next); err != nil {
 		return st.settings, err
@@ -270,6 +296,7 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	env := s.settings.StampSyncMeta(s.nodeID)
 	s.bootstrapCache.Store(nil)
 	rawJSON := s.settings.JSON()
 	eventJSON := rawJSON
@@ -277,5 +304,6 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		eventJSON = eventJSON[:len(eventJSON)-1]
 	}
 	s.broadcastRawEvent("settings_changed", eventJSON)
+	s.pushSettingsEnvelopeAsync(env)
 	writePreEncodedJSON(w, http.StatusOK, rawJSON)
 }

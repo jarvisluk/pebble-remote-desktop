@@ -3089,3 +3089,40 @@ func parseMeshLinkPeerIP(raw string) (string, string) {
 	}
 	return peerID, ""
 }
+
+// PushVaultSecurity forwards shared Vault lock & security settings to the linked
+// Pebble daemon via POST /api/sync/portable (settingsOnly: true).
+func (c *PebbleDaemonClient) PushVaultSecurity(ctx context.Context, vaultSecurity any, sourceHost string) error {
+	if c == nil || vaultSecurity == nil {
+		return nil
+	}
+	body, err := json.Marshal(map[string]any{
+		"version":       1,
+		"settingsOnly":  true,
+		"sourceHost":    strings.TrimSpace(sourceHost),
+		"vaultSecurity": vaultSecurity,
+	})
+	if err != nil {
+		return err
+	}
+	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
+		req, rErr := c.newDaemonRequest(ctx, http.MethodPost, "/api/sync/portable", "", body)
+		if rErr != nil {
+			return nil, rErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if auth != nil && auth.token != "" {
+			req.Header.Set("Authorization", "Bearer "+auth.token)
+		}
+		return req, nil
+	})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("pebble daemon vaultSecurity sync status %d", resp.StatusCode)
+	}
+	return nil
+}

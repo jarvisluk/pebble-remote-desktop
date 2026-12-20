@@ -1,0 +1,338 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	settingsSyncMetaFilename    = "settings-sync-meta.json"
+	meshSettingsSchemaVersion   = 1
+	settingsFixedWidthUTCFormat = "2006-01-02T15:04:05.000000000Z"
+)
+
+// SharedRemoteDesktopSettings holds the non-secret remote-desktop preferences
+// that sync across paired pebble-remote-desktop peers over the Mesh.
+//
+// Device-local settings (window geometry, monitor selection, listen port,
+// local session tokens, host PINs, OS keyring files, and ephemeral UI state)
+// are intentionally excluded and never serialized on the wire.
+type SharedRemoteDesktopSettings struct {
+	DefaultPreset    string `json:"defaultPreset"`
+	DefaultFPS       int    `json:"defaultFps"`
+	AudioEnabled     bool   `json:"audioEnabled"`
+	CurtainEnabled   bool   `json:"curtainEnabled"`
+	AllowPeerView    bool   `json:"allowPeerView"`
+	AllowPeerControl bool   `json:"allowPeerControl"`
+}
+
+// VaultSecuritySyncPayload mirrors pebble-kit/vault.SecuritySettings and
+// bot-hub/internal/config.PortableVaultSecurity for bidirectional cross-app sync.
+type VaultSecuritySyncPayload struct {
+	VaultAutoLockSeconds     int    `json:"vaultAutoLockSeconds"`
+	VaultLockOnSleep         *bool  `json:"vaultLockOnSleep,omitempty"`
+	ClipboardClearSeconds    int    `json:"clipboardClearSeconds"`
+	RequireBiometricAutofill *bool  `json:"requireBiometricAutofill,omitempty"`
+	UpdatedAt                string `json:"updatedAt,omitempty"`
+	UpdatedBy                string `json:"updatedBy,omitempty"`
+}
+
+// MeshSettingsEnvelope is the versioned LWW envelope exchanged over
+// GET/POST /api/sync/settings between pebble-remote-desktop peers.
+type MeshSettingsEnvelope struct {
+	Version       int                         `json:"version"`
+	UpdatedAt     string                      `json:"updatedAt,omitempty"`
+	UpdatedBy     string                      `json:"updatedBy,omitempty"`
+	Settings      SharedRemoteDesktopSettings `json:"settings"`
+	VaultSecurity VaultSecuritySyncPayload    `json:"vaultSecurity"`
+}
+
+type settingsSyncMeta struct {
+	UpdatedAt string `json:"updatedAt,omitempty"`
+	UpdatedBy string `json:"updatedBy,omitempty"`
+}
+
+func (st *settingsStore) syncMetaPath() string {
+	if st.dataDir == "" {
+		return ""
+	}
+	return filepath.Join(st.dataDir, settingsSyncMetaFilename)
+}
+
+func (st *settingsStore) loadSyncMetaLocked() {
+	path := st.syncMetaPath()
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var m settingsSyncMeta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return
+	}
+	st.updatedAt = strings.TrimSpace(m.UpdatedAt)
+	st.updatedBy = strings.TrimSpace(m.UpdatedBy)
+}
+
+func (st *settingsStore) persistSyncMetaLocked(updatedAt, updatedBy string) error {
+	path := st.syncMetaPath()
+	if path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(settingsSyncMeta{UpdatedAt: updatedAt, UpdatedBy: updatedBy}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, "settings-sync-meta-*.tmp", append(data, '\n'), true)
+}
+
+func buildEnvelopeLocked(s HostSettings, updatedAt, updatedBy string) MeshSettingsEnvelope {
+	lockOnSleep := s.VaultLockOnSleep
+	requireBio := s.RequireBiometricAutofill
+	return MeshSettingsEnvelope{
+		Version:   meshSettingsSchemaVersion,
+		UpdatedAt: updatedAt,
+		UpdatedBy: updatedBy,
+		Settings: SharedRemoteDesktopSettings{
+			DefaultPreset:    s.DefaultPreset,
+			DefaultFPS:       s.DefaultFPS,
+			AudioEnabled:     s.AudioEnabled,
+			CurtainEnabled:   s.CurtainEnabled,
+			AllowPeerView:    s.AllowPeerView,
+			AllowPeerControl: s.AllowPeerControl,
+		},
+		VaultSecurity: VaultSecuritySyncPayload{
+			VaultAutoLockSeconds:     s.VaultAutoLockSeconds,
+			VaultLockOnSleep:         &lockOnSleep,
+			ClipboardClearSeconds:    s.ClipboardClearSeconds,
+			RequireBiometricAutofill: &requireBio,
+			UpdatedAt:                updatedAt,
+			UpdatedBy:                updatedBy,
+		},
+	}
+}
+
+func (st *settingsStore) SyncEnvelope() MeshSettingsEnvelope {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.updatedAt == "" {
+		st.loadSyncMetaLocked()
+	}
+	return buildEnvelopeLocked(st.settings, st.updatedAt, st.updatedBy)
+}
+
+func (st *settingsStore) StampSyncMeta(nodeID string) MeshSettingsEnvelope {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	now := time.Now().UTC()
+	if prev, ok := parseSyncTimestamp(st.updatedAt); ok && !now.After(prev) {
+		now = prev.Add(time.Nanosecond)
+	}
+	st.updatedAt = now.Format(settingsFixedWidthUTCFormat)
+	st.updatedBy = strings.TrimSpace(nodeID)
+	_ = st.persistSyncMetaLocked(st.updatedAt, st.updatedBy)
+	return buildEnvelopeLocked(st.settings, st.updatedAt, st.updatedBy)
+}
+
+func parseSyncTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC(), true
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func envelopeDigestHex(env MeshSettingsEnvelope) string {
+	b, _ := json.Marshal(struct {
+		Settings      SharedRemoteDesktopSettings `json:"settings"`
+		VaultSecurity VaultSecuritySyncPayload    `json:"vaultSecurity"`
+	}{
+		Settings: env.Settings,
+		VaultSecurity: VaultSecuritySyncPayload{
+			VaultAutoLockSeconds:     env.VaultSecurity.VaultAutoLockSeconds,
+			VaultLockOnSleep:         env.VaultSecurity.VaultLockOnSleep,
+			ClipboardClearSeconds:    env.VaultSecurity.ClipboardClearSeconds,
+			RequireBiometricAutofill: env.VaultSecurity.RequireBiometricAutofill,
+		},
+	})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+func isRemoteSettingsEnvelopeNewer(remote, local MeshSettingsEnvelope) bool {
+	rt, rOK := parseSyncTimestamp(remote.UpdatedAt)
+	lt, lOK := parseSyncTimestamp(local.UpdatedAt)
+	if rOK && !lOK {
+		return true
+	}
+	if !rOK && lOK {
+		return false
+	}
+	if rOK && lOK && !rt.Equal(lt) {
+		return rt.After(lt)
+	}
+	rBy, lBy := strings.TrimSpace(remote.UpdatedBy), strings.TrimSpace(local.UpdatedBy)
+	if rBy != lBy {
+		return rBy > lBy
+	}
+	return envelopeDigestHex(remote) > envelopeDigestHex(local)
+}
+
+func mergeEnvelopeIntoHostSettings(cur HostSettings, env MeshSettingsEnvelope) (HostSettings, error) {
+	next := cur
+	next.DefaultPreset = strings.ToLower(strings.TrimSpace(env.Settings.DefaultPreset))
+	next.DefaultFPS = env.Settings.DefaultFPS
+	next.AudioEnabled = env.Settings.AudioEnabled
+	next.CurtainEnabled = env.Settings.CurtainEnabled
+	next.AllowPeerView = env.Settings.AllowPeerView
+	next.AllowPeerControl = env.Settings.AllowPeerControl
+	next.VaultAutoLockSeconds = env.VaultSecurity.VaultAutoLockSeconds
+	if env.VaultSecurity.VaultLockOnSleep != nil {
+		next.VaultLockOnSleep = *env.VaultSecurity.VaultLockOnSleep
+	}
+	next.ClipboardClearSeconds = env.VaultSecurity.ClipboardClearSeconds
+	if env.VaultSecurity.RequireBiometricAutofill != nil {
+		next.RequireBiometricAutofill = *env.VaultSecurity.RequireBiometricAutofill
+	}
+	if err := validateHostSettings(next); err != nil {
+		return cur, err
+	}
+	return next, nil
+}
+
+// MergeSyncEnvelope validates and merges an incoming MeshSettingsEnvelope using
+// deterministic last-writer-wins (LWW) ordering. It returns the winning envelope
+// and applied=true only when the incoming envelope supersedes local state.
+func (st *settingsStore) MergeSyncEnvelope(remote MeshSettingsEnvelope) (MeshSettingsEnvelope, bool, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.updatedAt == "" {
+		st.loadSyncMetaLocked()
+	}
+	if remote.Version != 0 && remote.Version != meshSettingsSchemaVersion {
+		return buildEnvelopeLocked(st.settings, st.updatedAt, st.updatedBy), false, fmt.Errorf("unsupported settings sync version %d", remote.Version)
+	}
+	next, err := mergeEnvelopeIntoHostSettings(st.settings, remote)
+	if err != nil {
+		return buildEnvelopeLocked(st.settings, st.updatedAt, st.updatedBy), false, err
+	}
+	localEnv := buildEnvelopeLocked(st.settings, st.updatedAt, st.updatedBy)
+	if !isRemoteSettingsEnvelopeNewer(remote, localEnv) {
+		return localEnv, false, nil
+	}
+	nextAt := strings.TrimSpace(remote.UpdatedAt)
+	if rt, ok := parseSyncTimestamp(nextAt); ok {
+		nextAt = rt.Format(settingsFixedWidthUTCFormat)
+	}
+	nextBy := strings.TrimSpace(remote.UpdatedBy)
+	if next == st.settings && nextAt == st.updatedAt && nextBy == st.updatedBy {
+		return localEnv, false, nil
+	}
+	if err := st.persistLocked(next); err != nil {
+		return localEnv, false, err
+	}
+	if err := st.persistSyncMetaLocked(nextAt, nextBy); err != nil {
+		return localEnv, false, err
+	}
+	st.settings = next
+	st.updatedAt = nextAt
+	st.updatedBy = nextBy
+	st.storeCachedLocked()
+	return buildEnvelopeLocked(st.settings, st.updatedAt, st.updatedBy), true, nil
+}
+
+type syncSettingsPostReply struct {
+	OK       bool                 `json:"ok"`
+	Applied  bool                 `json:"applied"`
+	Envelope MeshSettingsEnvelope `json:"envelope"`
+}
+
+func (s *Server) handleSyncSettingsGet(w http.ResponseWriter, _ *http.Request) {
+	env := s.settings.SyncEnvelope()
+	writeJSON(w, http.StatusOK, env)
+}
+
+func (s *Server) handleSyncSettingsPost(w http.ResponseWriter, r *http.Request) {
+	var incoming MeshSettingsEnvelope
+	if err := decodeJSON(r, &incoming, false); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	env, applied, err := s.settings.MergeSyncEnvelope(incoming)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if applied {
+		s.bootstrapCache.Store(nil)
+		rawJSON := s.settings.JSON()
+		eventJSON := rawJSON
+		if len(eventJSON) > 0 && eventJSON[len(eventJSON)-1] == '\n' {
+			eventJSON = eventJSON[:len(eventJSON)-1]
+		}
+		s.broadcastRawEvent("settings_changed", eventJSON)
+	}
+	writeJSON(w, http.StatusOK, syncSettingsPostReply{
+		OK:       true,
+		Applied:  applied,
+		Envelope: env,
+	})
+}
+
+func (s *Server) pushSettingsEnvelopeAsync(env MeshSettingsEnvelope) {
+	if s == nil {
+		return
+	}
+	s.meshPairing.mu.RLock()
+	peers := s.meshPairing.snapshotPeersLocked()
+	s.meshPairing.mu.RUnlock()
+
+	hasPeers := len(peers) > 0
+	hasPebble := s.pebbleClient != nil
+	if !hasPeers && !hasPebble {
+		return
+	}
+	go func() {
+		payload, err := json.Marshal(env)
+		if err != nil {
+			return
+		}
+		cli := &http.Client{Timeout: 3 * time.Second}
+		for _, p := range peers {
+			base := strings.TrimRight(strings.TrimSpace(p.HostURL), "/")
+			if base == "" || p.IsSelf {
+				continue
+			}
+			req, rErr := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/api/sync/settings", bytes.NewReader(payload))
+			if rErr != nil {
+				continue
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if resp, dErr := cli.Do(req); dErr == nil {
+				_ = resp.Body.Close()
+			}
+		}
+		if s.pebbleClient != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = s.pebbleClient.PushVaultSecurity(ctx, env.VaultSecurity, env.UpdatedBy)
+		}
+	}()
+}
