@@ -839,6 +839,11 @@ function buildAuditScript({ mode, locale, route, openAutofill }) {
         if (edgeBtn && !document.querySelector('.stage-drawer.is-open')) {
           edgeBtn.click();
           await sleep(40);
+          const openDrawerLink = document.querySelector('.phd-diag-foot-link');
+          if (openDrawerLink && !document.querySelector('.stage-drawer.is-open')) {
+            openDrawerLink.click();
+            await sleep(40);
+          }
         }
         const btns = [...document.querySelectorAll('.stage-drawer-tiles .stage-tile')];
         const afBtn = btns[1]; // Keys, Autofill, Fullscreen, Refresh

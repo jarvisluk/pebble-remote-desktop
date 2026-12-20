@@ -7,6 +7,7 @@ import './styles/tokens.css';
 import './styles/primitives.css';
 import './styles/layout.css';
 import './styles/features.css';
+import './styles/pebble-health-dock.css';
 
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';

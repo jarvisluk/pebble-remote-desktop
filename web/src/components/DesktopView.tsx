@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson, buildWsUrl, getSessionToken, isMacOSPlatform } from '../lib/api';
 import { diagLogger } from '../lib/diagnosticsLogger';
+import { DesktopHealthDock } from './DesktopHealthDock';
+import { appendHealthSample, type DesktopHealthSample } from '../lib/desktopHealthCore';
 import {
   CODEC_JPEG,
   classifyDesktopV2SocketClose,
@@ -167,6 +169,14 @@ export function DesktopView({
   const userOverrodePresetRef = useRef(false);
   const [activeCodec, setActiveCodec] = useState<PreferredCodec>('h264');
   const [forcedJpeg, setForcedJpeg] = useState(false);
+  const [healthSamples, setHealthSamples] = useState<DesktopHealthSample[]>([]);
+  const [healthSnap, setHealthSnap] = useState({
+    fps: 0,
+    rttMs: 0,
+    deltaDrops: 0,
+    stallGapMs: 0,
+    resolution: '',
+  });
   const [status, setStatus] = useState<StreamStatus>('connecting');
   const [connectPhase, setConnectPhase] = useState<ConnectPhase>('handshake');
   const [frameRevealed, setFrameRevealed] = useState(false);
@@ -808,12 +818,14 @@ export function DesktopView({
             : 0;
         lastReportedDropsRef.current = stats.droppedFrames;
         const nowPerf = performance.now();
+        let measuredStallGap = 0;
         if (
           !document.hidden &&
           lastFrameAtRef.current > 0 &&
           (stats.queueDepth > 0 || deltaDrops > 0)
         ) {
           const idleGapMs = nowPerf - lastFrameAtRef.current;
+          measuredStallGap = Math.round(idleGapMs);
           if (idleGapMs > 250 && nowPerf - lastStallLogRef.current >= 3000) {
             lastStallLogRef.current = nowPerf;
             stallCountRef.current += 1;
@@ -832,6 +844,25 @@ export function DesktopView({
             );
           }
         }
+        const liveFps = Math.round(stats.decodedFps || lastMeasuredFpsRef.current || 0);
+        const liveRtt = Math.round(lastVideoRttMsRef.current || lastInputRttMsRef.current || 0);
+        const res = lastRenderedResRef.current;
+        setHealthSnap({
+          fps: liveFps,
+          rttMs: liveRtt,
+          deltaDrops,
+          stallGapMs: measuredStallGap,
+          resolution: res.w > 0 && res.h > 0 ? `${res.w}×${res.h}` : '',
+        });
+        setHealthSamples((prev) =>
+          appendHealthSample(prev, {
+            ts: Date.now(),
+            fps: liveFps,
+            rttMs: liveRtt,
+            droppedFrames: deltaDrops,
+            bitrateKbps: 0,
+          })
+        );
         try {
           curWs.send(
             encodeQoSFeedback(
@@ -1589,22 +1620,35 @@ export function DesktopView({
 
   return (
     <div className="desktop-workspace" ref={stageRef}>
-      {/* Scheme B1 Ultra-Stealth 3px Flush Edge Sliver */}
-      {!drawerOpen && (
-        <button
-          type="button"
-          className={`stage-edge-zone stage-edge-${edgeSide}${viewOnly || status === 'error' || status === 'disconnected' ? ' is-alert' : status === 'connecting' ? ' is-connecting' : ''}`}
-          aria-label={t('deskOpenControls')}
-          title={t('deskControlCenter')}
-          onClick={() => setDrawerOpen(true)}
-        >
-          <span className="stage-edge-sliver" aria-hidden="true" />
-          <span className="stage-edge-tab" aria-hidden="true">
-            <span className="stage-edge-dot" />
-            <span className="stage-edge-grip" />
-          </span>
-        </button>
-      )}
+      {/* Pebble Native Connection Health Dock (A + C + Soft-Jade Pebble above 3-bar sliver) */}
+      <DesktopHealthDock
+        brand="prd"
+        edgeSide={edgeSide}
+        connectionState={status}
+        fps={healthSnap.fps}
+        rttMs={healthSnap.rttMs}
+        droppedFramesDelta={healthSnap.deltaDrops}
+        stallGapMs={healthSnap.stallGapMs}
+        resolution={healthSnap.resolution}
+        transportLabel={codecLabel}
+        viewOnly={viewOnly}
+        hasAlert={status === 'error' || status === 'disconnected'}
+        drawerOpen={drawerOpen}
+        samples={healthSamples}
+        lowQualityActive={preset === 'low' || fps <= 30}
+        anchorClassName={`stage-edge-zone stage-edge-${edgeSide}`}
+        ariaLabel={t('deskOpenControls')}
+        title={t('deskControlCenter')}
+        onOpenDrawer={() => setDrawerOpen(true)}
+        onLowerQuality={() => {
+          userOverrodePresetRef.current = true;
+          userOverrodeFpsRef.current = true;
+          setPreset('low');
+          setFps(30);
+          onToast?.('30 fps · Low');
+        }}
+        onRefreshStream={() => setReconnectNonce((n) => n + 1)}
+      />
 
       {/* Scheme B1 Control Center Drawer Backdrop */}
       {drawerOpen && (
