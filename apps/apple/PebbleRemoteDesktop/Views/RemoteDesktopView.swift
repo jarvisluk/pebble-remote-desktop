@@ -197,7 +197,7 @@ private struct RemoteDesktopStageContent: View {
 
             if isStageActive {
                 SmoothHardwareDesktopView(session: session)
-                    .ignoresSafeArea()
+                    .pebbleDesktopStageSafeArea(isFullScreen: isFullscreen)
 
                 if !isConnected {
                     StageConnectingBanner(

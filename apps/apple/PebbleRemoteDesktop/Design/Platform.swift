@@ -667,6 +667,19 @@ extension View {
     }
 
     @ViewBuilder
+    func pebbleDesktopStageSafeArea(isFullScreen: Bool) -> some View {
+        #if os(macOS)
+        if DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: isFullScreen) {
+            self.ignoresSafeArea()
+        } else {
+            self
+        }
+        #else
+        self.ignoresSafeArea()
+        #endif
+    }
+
+    @ViewBuilder
     func pebbleDesktopWindowFit(
         hostKey: String = "local",
         videoWidth: Int,
@@ -1214,6 +1227,23 @@ enum DesktopWindowSizing {
         originY = min(max(originY, visibleFrame.minY), max(visibleFrame.minY, visibleFrame.maxY - clampedH))
         return CGRect(x: originX, y: originY, width: clampedW, height: clampedH)
     }
+
+    /// Computes the outer frame size needed to display `contentSize` cleanly below a window's titlebar.
+    static func frameSize(forContentSize contentSize: CGSize, titlebarHeight: CGFloat) -> CGSize {
+        let inset = titlebarHeight.isFinite ? max(0, titlebarHeight) : 0
+        return CGSize(width: contentSize.width, height: contentSize.height + inset)
+    }
+
+    /// Computes the remote content size from an outer frame size by subtracting the titlebar height.
+    static func contentSize(forFrameSize frameSize: CGSize, titlebarHeight: CGFloat) -> CGSize {
+        let inset = titlebarHeight.isFinite ? max(0, titlebarHeight) : 0
+        return CGSize(width: frameSize.width, height: max(1, frameSize.height - inset))
+    }
+
+    /// Windowed mode must respect the titlebar safe area so the remote menu bar is never clipped or blurred.
+    static func shouldIgnoreSafeArea(isFullScreen: Bool) -> Bool {
+        isFullScreen
+    }
 }
 
 final class DesktopWindowSizeStore {
@@ -1369,7 +1399,9 @@ private final class PebbleMacDesktopWindowFitView: NSView {
                   !self.isTransitioningFullScreen,
                   !win.styleMask.contains(.fullScreen) else { return }
             self.hasUserResizedInSession = true
-            Self.sizeStore.saveSize(win.frame.size, forHost: self.currentHostKey)
+            let titlebarHeight = max(0, win.frame.height - win.contentLayoutRect.height)
+            let contentSize = DesktopWindowSizing.contentSize(forFrameSize: win.frame.size, titlebarHeight: titlebarHeight)
+            Self.sizeStore.saveSize(contentSize, forHost: self.currentHostKey)
         }
 
         let initialFullScreen = window.styleMask.contains(.fullScreen)
@@ -1416,11 +1448,13 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         if window.titleVisibility != .hidden {
             window.titleVisibility = .hidden
         }
-        if !window.titlebarAppearsTransparent {
-            window.titlebarAppearsTransparent = true
+        // Keep the macOS titlebar opaque and strictly above contentView in windowed mode
+        // so traffic lights never overlap or blur the remote desktop menu bar.
+        if window.titlebarAppearsTransparent {
+            window.titlebarAppearsTransparent = false
         }
-        if !window.styleMask.contains(.fullSizeContentView) {
-            window.styleMask.insert(.fullSizeContentView)
+        if window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.remove(.fullSizeContentView)
         }
     }
 
@@ -1443,11 +1477,18 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         let screenVisible = window.screen?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let titlebarHeight = max(0, window.frame.height - window.contentLayoutRect.height)
+        let contentVisible = CGRect(
+            x: screenVisible.minX,
+            y: screenVisible.minY,
+            width: screenVisible.width,
+            height: max(240, screenVisible.height - titlebarHeight)
+        )
 
         let minSize = DesktopWindowSizing.aspectClampedMinSize(
             videoWidth: videoWidth,
             videoHeight: videoHeight,
-            visibleFrame: screenVisible
+            visibleFrame: contentVisible
         )
         window.contentMinSize = NSSize(width: minSize.width, height: minSize.height)
 
@@ -1465,15 +1506,16 @@ private final class PebbleMacDesktopWindowFitView: NSView {
             return
         }
 
-        let targetSize = DesktopWindowSizing.resolveWindowSize(
+        let targetContentSize = DesktopWindowSizing.resolveWindowSize(
             savedSize: saved,
             videoWidth: videoWidth,
             videoHeight: videoHeight,
-            visibleFrame: screenVisible
+            visibleFrame: contentVisible
         )
+        let targetFrameSize = DesktopWindowSizing.frameSize(forContentSize: targetContentSize, titlebarHeight: titlebarHeight)
         let currentFrame = window.frame
         let newFrame = DesktopWindowSizing.centeredFrame(
-            size: targetSize,
+            size: targetFrameSize,
             around: CGPoint(x: currentFrame.midX, y: currentFrame.midY),
             visibleFrame: screenVisible
         )
