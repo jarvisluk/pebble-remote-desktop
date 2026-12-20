@@ -1061,6 +1061,8 @@ private struct PebbleMacSeamlessWindowToolbarModifier: ViewModifier {
     }
 }
 
+#endif
+
 // MARK: - Remote Desktop Standalone Window Sizing & Persistence (1:1 Default + Manual Resize Memory)
 
 enum DesktopWindowSizing {
@@ -1246,6 +1248,7 @@ final class DesktopWindowSizeStore {
     }
 }
 
+#if os(macOS)
 private final class PebbleMacDesktopWindowFitView: NSView {
     private static let sizeStore = DesktopWindowSizeStore(keyPrefix: "pebble.remoteDesktop.windowSize")
 
