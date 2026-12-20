@@ -76,83 +76,77 @@ p {
   border: 0;
 }
 
-/* Buttons */
+/* Buttons — aligned with canonical pebble-primitives.css (.pb-btn) */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--sp-2);
   min-height: 36px;
-  padding: var(--sp-1) var(--sp-3);
-  border-radius: var(--r-sm);
-  border: 1px solid var(--s2);
-  background: var(--float);
+  padding: 0 var(--sp-4);
+  border-radius: var(--radius-pill, 9999px);
+  border: none;
+  background: var(--s1);
   color: var(--text);
   font-size: var(--fs-base);
-  font-weight: 500;
-  line-height: 1.25;
+  font-weight: 600;
+  line-height: 1.35;
   white-space: nowrap;
   touch-action: manipulation;
-  transition: none;
+  transition: background var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--s1);
-  border-color: var(--s3);
+  background: var(--s2);
 }
 
 .btn:active:not(:disabled) {
-  background: var(--s2);
+  background: var(--s3);
 }
 
 .btn-primary {
   background: var(--accent);
   color: var(--accent-text);
-  border-color: var(--accent);
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--accent);
-  border-color: var(--accent);
-  opacity: 0.88;
+  opacity: 0.9;
 }
 
 .btn-ghost {
   background: transparent;
-  border-color: transparent;
   color: var(--text-2);
 }
 
 .btn-ghost:hover:not(:disabled) {
   background: var(--s1);
-  border-color: transparent;
   color: var(--text);
 }
 
 .btn-danger {
   background: var(--danger);
-  color: #ffffff;
-  border-color: var(--danger);
+  color: var(--accent-text);
 }
 
 .btn-danger:hover:not(:disabled) {
   background: var(--danger);
-  border-color: var(--danger);
   opacity: 0.9;
 }
 
 .btn-sm {
   min-height: 30px;
-  padding: var(--sp-1) var(--sp-2);
+  padding: 0 var(--sp-3);
   font-size: var(--fs-sm);
-  line-height: 1.25;
+  line-height: 1.3;
 }
 
 .btn-icon {
-  width: 34px;
-  min-height: 34px;
-  height: 34px;
+  width: 36px;
+  min-height: 36px;
+  height: 36px;
   padding: 0;
+  border-radius: var(--radius-pill, 9999px);
   flex-shrink: 0;
 }
 
@@ -182,12 +176,12 @@ p {
   width: 100%;
   min-height: 36px;
   padding: 0 var(--sp-3);
-  border-radius: var(--r-sm);
-  border: 1px solid var(--s2);
-  background: var(--page);
+  border-radius: var(--radius-row, 12px);
+  border: 1px solid transparent;
+  background: var(--s1);
   color: var(--text);
   font-size: var(--fs-base);
-  transition: border-color var(--dur-fast) var(--ease-out);
+  transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 
 .textarea {
@@ -205,7 +199,14 @@ p {
 .select:focus,
 .textarea:focus {
   border-color: var(--accent);
-  outline: none;
+  background: var(--float);
+}
+
+.input:focus-visible,
+.select:focus-visible,
+.textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .select-sm {
@@ -215,15 +216,14 @@ p {
   line-height: 1.25;
 }
 
-/* Segmented control */
+/* Segmented control — aligned with canonical pebble-primitives.css */
 .segmented {
   display: inline-flex;
   flex-wrap: wrap;
   max-width: 100%;
-  padding: 2px;
-  border-radius: var(--r-sm);
+  padding: 3px;
+  border-radius: var(--radius-pill, 9999px);
   background: var(--s1);
-  border: 1px solid var(--s2);
   gap: 2px;
 }
 
@@ -231,22 +231,22 @@ p {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 28px;
-  padding: var(--sp-1) var(--sp-3);
-  border-radius: var(--r-xs);
+  min-height: 30px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-pill, 9999px);
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.25;
   white-space: nowrap;
   color: var(--text-2);
   touch-action: manipulation;
-  transition: none;
+  transition: background var(--dur-view) var(--ease-out), color var(--dur-view) var(--ease-out);
 }
 
 .segmented-btn[aria-pressed="true"] {
   background: var(--float);
   color: var(--text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-subtle, 0 2px 8px rgba(0, 0, 0, 0.06));
 }
 
 /* Toggle switch */
@@ -337,18 +337,17 @@ p {
   background: var(--danger);
 }
 
-/* Cards */
+/* Cards — aligned with canonical pebble-primitives.css */
 .card {
   background: var(--card);
-  border: 1px solid var(--s2);
-  border-radius: var(--r-md);
+  border-radius: var(--radius-card, 16px);
   padding: var(--sp-4);
 }
 
 .card-surface {
   background: var(--float);
   border: 1px solid var(--s2);
-  border-radius: var(--r-md);
+  border-radius: var(--radius-card, 16px);
   padding: var(--sp-4);
 }
 

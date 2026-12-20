@@ -3,6 +3,7 @@ import type { MessageKey } from '../i18n/messages';
 import { ApiError, apiJson, cleanPeerName, formatOSLabel } from '../lib/api';
 import type { PendingJoinRequest } from '../types/api';
 import { IconShieldCheck } from './Icons';
+import { PebbleButton, PebblePill } from './PebblePrimitives';
 
 interface PairingApprovalModalProps {
   requests: PendingJoinRequest[];
@@ -157,13 +158,13 @@ export function PairingApprovalModal({
           </div>
           <div className="pairing-approval-badges">
             {extraCount > 0 && (
-              <span className="badge badge-info">
+              <PebblePill tone="lilac">
                 +{extraCount} {t('pairQueueMore')}
-              </span>
+              </PebblePill>
             )}
-            <span className="badge mono" aria-label={t('pairExpiresIn')}>
-              {remainingSec}s
-            </span>
+            <PebblePill className="pb-mono">
+              <span aria-label={t('pairExpiresIn')}>{remainingSec}s</span>
+            </PebblePill>
           </div>
         </div>
 
@@ -214,22 +215,19 @@ export function PairingApprovalModal({
         )}
 
         <div className="modal-footer pairing-approval-actions">
-          <button
-            type="button"
-            className="btn"
+          <PebbleButton
             disabled={busyAction !== null}
             onClick={handleReject}
           >
             {busyAction === 'reject' ? t('pairRejectingBtn') : t('pairRejectBtn')}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
+          </PebbleButton>
+          <PebbleButton
+            variant="primary"
             disabled={busyAction !== null}
             onClick={handleApprove}
           >
             {busyAction === 'approve' ? t('pairApprovingBtn') : t('pairApproveBtn')}
-          </button>
+          </PebbleButton>
         </div>
       </div>
     </div>

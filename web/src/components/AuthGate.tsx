@@ -3,6 +3,7 @@ import type { MessageKey } from '../i18n/messages';
 import { apiJson, setSessionToken } from '../lib/api';
 import type { MeshBootstrap } from '../types/api';
 import { IconPebbleMark } from './Icons';
+import { PebbleButton, PebbleSegmented } from './PebblePrimitives';
 
 interface AuthGateProps {
   t: (k: MessageKey) => string;
@@ -90,30 +91,18 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
           </div>
         </div>
 
-        <div className="segmented" role="group" aria-label="Authentication mode">
-          <button
-            type="button"
-            className="segmented-btn"
-            aria-pressed={mode === 'token'}
-            onClick={() => {
-              setMode('token');
-              setError('');
-            }}
-          >
-            {t('authModeToken')}
-          </button>
-          <button
-            type="button"
-            className="segmented-btn"
-            aria-pressed={mode === 'pair'}
-            onClick={() => {
-              setMode('pair');
-              setError('');
-            }}
-          >
-            {t('authModePair')}
-          </button>
-        </div>
+        <PebbleSegmented
+          value={mode}
+          ariaLabel="Authentication mode"
+          options={[
+            { value: 'token', label: t('authModeToken') },
+            { value: 'pair', label: t('authModePair') },
+          ]}
+          onChange={(next) => {
+            setMode(next);
+            setError('');
+          }}
+        />
 
         {mode === 'token' ? (
           <label className="field">
@@ -155,9 +144,9 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
 
         {error && <div className="auth-error">{error}</div>}
 
-        <button type="submit" className="btn btn-primary" disabled={submitting}>
+        <PebbleButton type="submit" variant="primary" disabled={submitting}>
           {submitting ? t('loading') : mode === 'token' ? t('authUnlockBtn') : t('authJoinBtn')}
-        </button>
+        </PebbleButton>
       </form>
     </div>
   );

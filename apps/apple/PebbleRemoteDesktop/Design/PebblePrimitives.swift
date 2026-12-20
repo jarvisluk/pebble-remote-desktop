@@ -1,9 +1,13 @@
 import SwiftUI
 import PebbleDesktopKit
 
-// PebblePressButtonStyle and PebbleListRowButtonStyle are provided canonically by PebbleDesktopKit.
+// Canonical cross-app primitives re-exported from PebbleDesktopKit.
 typealias PebblePressButtonStyle = PebbleDesktopKit.PebblePressButtonStyle
 typealias PebbleListRowButtonStyle = PebbleDesktopKit.PebbleListRowButtonStyle
+typealias PebbleStatusTone = PebbleDesktopKit.PebbleStatusTone
+typealias PebbleUnboxedStatus = PebbleDesktopKit.PebbleUnboxedStatus
+typealias PebbleStatusBadge = PebbleDesktopKit.PebbleStatusBadge
+typealias PebbleSurfaceCard = PebbleDesktopKit.PebbleSurfaceCard
 
 /// Ensures `.borderedProminent` button labels remain high-contrast in both active and inactive macOS windows.
 private struct PebbleProminentForegroundModifier: ViewModifier {
