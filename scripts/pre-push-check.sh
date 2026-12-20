@@ -9,7 +9,7 @@ if [[ "${SKIP_PRE_PUSH:-0}" == "1" ]]; then
   exit 0
 fi
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 # Git hooks invoked from worktrees export GIT_DIR/GIT_WORK_TREE/etc., which break
@@ -146,19 +146,30 @@ if (( ${#guard_pkgs[@]} > 0 )); then
   go test "${guard_pkgs[@]}"
 fi
 
+ui_race_ran=0
 if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
   echo "[pre-push] -> arch check + go vet + changed package race tests"
   make check-arch
-  go vet ./...
   go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-180s}"
+  go_count_flag=()
+  if [[ "${PRE_PUSH_NO_CACHE:-0}" == "1" ]]; then
+    go_count_flag=(-count=1)
+  fi
   if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
-    go test -race -count=1 -timeout="$go_test_timeout" ./...
+    go vet ./...
+    go test -race "${go_count_flag[@]}" -timeout="$go_test_timeout" ./...
+    ui_race_ran=1
   else
     go_pkgs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
     if [[ -n "$go_pkgs" ]]; then
-      # Cache-friendly incremental race tests (use PRE_PUSH_FULL=1 to force -count=1 ./...).
       # shellcheck disable=SC2086
-      go test -race -short -timeout="$go_test_timeout" $go_pkgs
+      go vet $go_pkgs
+      # Cache-friendly incremental race tests (use PRE_PUSH_FULL=1 for ./...).
+      # shellcheck disable=SC2086
+      go test -race -short "${go_count_flag[@]}" -timeout="$go_test_timeout" $go_pkgs
+      if printf '%s\n' "$go_pkgs" | grep -qxE '\./ui(/\.\.\.)?'; then
+        ui_race_ran=1
+      fi
     fi
   fi
 
@@ -218,7 +229,11 @@ if has_match '^(web/|ui/|scripts/web-layout-audit\.mjs$)'; then
   if [[ -f scripts/web-layout-audit.mjs ]] && command -v node >/dev/null 2>&1; then
     node scripts/web-layout-audit.mjs
   fi
-  PEBBLE_REQUIRE_WEB_DIST=1 go test -race -count=1 ./ui
+  if [[ "$ui_race_ran" != "1" ]]; then
+    PEBBLE_REQUIRE_WEB_DIST=1 go test -race ./ui
+  else
+    echo "[pre-push] -> skipping duplicate ./ui -race test (already ran in go-test phase)"
+  fi
 fi
 
 if has_match '^apps/android/' && [[ -x apps/android/gradlew ]]; then

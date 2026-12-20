@@ -20,7 +20,8 @@ IOS_DEVICE ?=
 GO_LDFLAGS ?= -s -w -X main.version=$(VERSION)
 AUTO_RELEASE_THRESHOLD ?= 30
 FORCE_REBUILD ?= 0
-PEBBLE_GO_JOBS ?= $(shell sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+PEBBLE_GO_JOBS ?=
+GO_JOBS_FLAG := $(if $(strip $(PEBBLE_GO_JOBS)),-p "$(PEBBLE_GO_JOBS)",)
 PEBBLE_ABIS ?=
 FAST_ABIS := $(or $(strip $(PEBBLE_ABIS)),arm64-v8a)
 PEBBLE_KIT_EXTRA := $(if $(wildcard ../pebble-kit/go.mod),--extra-path ../pebble-kit,)
@@ -81,7 +82,7 @@ build:
 		exit 0; \
 	fi; \
 	mkdir -p "$(DIST_DIR)"; \
-	go build -p "$(PEBBLE_GO_JOBS)" -trimpath -ldflags "$(GO_LDFLAGS)" -o "$(DIST_DIR)/$(BIN_NAME)" ./cmd/pebble-remote-desktop; \
+	go build $(GO_JOBS_FLAG) -trimpath -ldflags "$(GO_LDFLAGS)" -o "$(DIST_DIR)/$(BIN_NAME)" ./cmd/pebble-remote-desktop; \
 	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store \
 		--namespace go-desktop --key-file "$$key_file" \
 		--git-path cmd/pebble-remote-desktop --git-path internal --git-path ui/embed.go --git-path go.mod --git-path go.sum \
@@ -125,7 +126,7 @@ desktop-wails:
 		exit 0; \
 	fi; \
 	mkdir -p "$(DIST_DIR)"; \
-	go build -p "$(PEBBLE_GO_JOBS)" -trimpath -tags wails -ldflags "$(GO_LDFLAGS)" -o "$(DIST_DIR)/$(WAILS_BIN)" ./cmd/pebble-remote-desktop-wails; \
+	go build $(GO_JOBS_FLAG) -trimpath -tags wails -ldflags "$(GO_LDFLAGS)" -o "$(DIST_DIR)/$(WAILS_BIN)" ./cmd/pebble-remote-desktop-wails; \
 	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store \
 		--namespace go-desktop-wails --key-file "$$key_file" \
 		--git-path cmd/pebble-remote-desktop-wails --git-path internal --git-path ui/embed.go --git-path go.mod --git-path go.sum \
@@ -148,7 +149,7 @@ windows-gui: web
 	fi; \
 	mkdir -p "$(DIST_DIR)"; \
 	CGO_ENABLED=0 GOOS=windows GOARCH="$$win_arch" \
-		go build -p "$(PEBBLE_GO_JOBS)" -trimpath -tags wails -ldflags "$(GO_LDFLAGS) -H=windowsgui" \
+		go build $(GO_JOBS_FLAG) -trimpath -tags wails -ldflags "$(GO_LDFLAGS) -H=windowsgui" \
 		-o "$(DIST_DIR)/$(APP_NAME).exe" ./cmd/pebble-remote-desktop-wails; \
 	CGO_ENABLED=0 GOOS=windows GOARCH="$$win_arch" FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store \
 		--namespace go-windows-gui --key-file "$$key_file" \
@@ -162,7 +163,7 @@ test-web: ensure-web-deps
 
 verify-wails: web
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -p "$(PEBBLE_GO_JOBS)" -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build $(GO_JOBS_FLAG) -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails
 
 app:
 	@set -euo pipefail; \
@@ -231,7 +232,7 @@ test:
 	go test -race -count=1 ./...
 
 test-fast:
-	go test -p "$(PEBBLE_GO_JOBS)" ./...
+	go test $(GO_JOBS_FLAG) ./...
 
 check-arch:
 	go test -v ./internal/archcheck
@@ -253,7 +254,7 @@ check-web-layout:
 
 check-ui:
 	@set -eu; \
-	go test -p "$(PEBBLE_GO_JOBS)" ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck & \
+	go test $(GO_JOBS_FLAG) ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck & \
 	P_GO=$$!; \
 	python3 scripts/sync_icons.py --check & \
 	P_ICONS=$$!; \
