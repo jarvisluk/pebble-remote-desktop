@@ -167,19 +167,27 @@ final class MacDaemonManager: ObservableObject {
             statusText = "Starting (Bundled)…"
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                for _ in 0..<30 {
-                    guard self.process === proc else { return }
+                var tokenVerified = false
+                for _ in 0..<50 {
+                    guard self.process === proc, proc.isRunning else { return }
                     if await self.probeLocalHealth(),
                        let token = Self.readLocalSessionToken(),
                        !token.isEmpty,
                        await self.verifyLocalSessionToken(token) {
+                        tokenVerified = true
                         break
                     }
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
-                guard self.process === proc else { return }
-                self.statusText = "Running (Bundled)"
-                self.isStarting = false
+                guard self.process === proc, proc.isRunning else { return }
+                if tokenVerified {
+                    self.statusText = "Running (Bundled)"
+                    self.isStarting = false
+                } else {
+                    // Keep isStarting true until token verification succeeds or terminationHandler fires,
+                    // avoiding premature 401 "Session Expired" banners while the daemon finishes initializing.
+                    self.statusText = "Starting (Waiting for session token)…"
+                }
             }
         } catch {
             try? logHandle?.close()

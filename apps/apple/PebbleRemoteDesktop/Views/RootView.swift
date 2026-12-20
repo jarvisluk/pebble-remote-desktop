@@ -461,7 +461,11 @@ struct RootView: View {
         HStack(spacing: 6) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(client.hostInfo != nil || client.isConnected ? PebbleTheme.success : PebbleTheme.textMuted)
+                    .fill(
+                        client.isUnauthorized
+                            ? PebbleTheme.warning
+                            : (client.hostInfo != nil || client.isConnected ? PebbleTheme.success : PebbleTheme.textMuted)
+                    )
                     .frame(width: 7, height: 7)
                 Text(activeHostDisplayName)
                     .font(AppFont.font(.secondary, weight: .medium))

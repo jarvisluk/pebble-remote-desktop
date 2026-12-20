@@ -231,7 +231,11 @@ struct HostConnectView: View {
 
                 if tileItems.isEmpty {
                     if isLocalHostSelf {
-                        noRemoteComputersEmptyState
+                        if client.isUnauthorized || client.meshPeersSyncError != nil {
+                            meshSyncFailedEmptyState
+                        } else {
+                            noRemoteComputersEmptyState
+                        }
                     } else {
                         PairingOnboardingView(isGate: true)
                     }
@@ -301,6 +305,41 @@ struct HostConnectView: View {
         }
     }
 
+    private var meshSyncFailedEmptyState: some View {
+        ContentUnavailableView {
+            Label(
+                client.isUnauthorized ? "Reconnect to Load Computers" : "Unable to Sync Computers",
+                systemImage: "exclamationmark.triangle"
+            )
+        } description: {
+            Text(
+                client.isUnauthorized
+                    ? "Reconnect your local Pebble host to refresh your paired computers."
+                    : (client.meshPeersSyncError ?? "Could not fetch paired computers from your local Pebble host.")
+            )
+        } actions: {
+            Button {
+                Task {
+                    if client.isUnauthorized {
+                        await client.reconnectLocalHost()
+                    } else {
+                        await client.refreshMeshPeers()
+                    }
+                }
+            } label: {
+                Label(
+                    client.isUnauthorized ? "Reconnect Local Host" : "Retry",
+                    systemImage: "arrow.clockwise"
+                )
+                .foregroundStyle(PebbleTheme.onAccent)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(platformControlSize)
+            .tint(PebbleTheme.accent)
+        }
+        .frame(maxWidth: .infinity, minHeight: 320)
+    }
+
     private var noRemoteComputersEmptyState: some View {
         ContentUnavailableView {
             Label("No Remote Computers Yet", systemImage: "desktopcomputer")
@@ -331,6 +370,9 @@ struct HostConnectView: View {
         }
         if !client.permissionsCoordinator.items.isEmpty {
             return client.permissionsCoordinator.hasMissingCorePermissions
+        }
+        if info.permissions.unknown {
+            return false
         }
         return !info.permissions.screenRecording || !info.permissions.accessibility
     }

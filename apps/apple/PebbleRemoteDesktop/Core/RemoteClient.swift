@@ -73,6 +73,7 @@ final class RemoteClient: ObservableObject {
     @Published var connectionState: RemoteConnectionState = .disconnected
     @Published var connectionError: String?
     @Published var isUnauthorized: Bool = false
+    @Published var meshPeersSyncError: String? = nil
     var currentFPS: Double { desktopSession.fps }
     @Published var vaultItems: [VaultItem] = []
     @Published var auditEvents: [AuditEvent] = []
@@ -406,6 +407,7 @@ final class RemoteClient: ObservableObject {
         hostDiagnostics = nil
         settingsSyncNotice = nil
         isUnauthorized = false
+        meshPeersSyncError = nil
         UserDefaults.standard.set(normalized, forKey: Self.hostURLDefaultsKey)
 
         if let cleanToken = token?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanToken.isEmpty {
@@ -1670,20 +1672,34 @@ final class RemoteClient: ObservableObject {
             var peers: [MeshPeer]?
         }
         var resolvedPeers: [MeshPeer] = []
+        var primarySucceeded = false
+        var lastError: Error?
         do {
             let resp: PeersListResponse = try await requestJSON(method: "GET", path: "/api/mesh/peers")
             resolvedPeers = resp.peers ?? []
+            primarySucceeded = true
         } catch {
+            lastError = error
             // Fall through to Pebble Bot native mesh endpoints (/api/cluster/status + /api/bootstrap).
         }
 
         // If /api/mesh/peers failed (e.g. direct connection to Pebble Bot :3789) or returned no computers,
         // hydrate the full Pebble Mesh peer list from Pebble Bot's native cluster/bootstrap endpoints.
+        var fallbackSucceeded = false
         if Self.deduplicatedComputerPeers(resolvedPeers).isEmpty {
-            let fallbackPeers = await fetchPebbleDaemonMeshPeers()
+            let (fallbackPeers, ok) = await fetchPebbleDaemonMeshPeersWithStatus()
+            fallbackSucceeded = ok
             if !fallbackPeers.isEmpty {
                 resolvedPeers = fallbackPeers
             }
+        }
+
+        if primarySucceeded || fallbackSucceeded {
+            meshPeersSyncError = nil
+        } else if let lastError {
+            meshPeersSyncError = lastError.localizedDescription
+        } else {
+            meshPeersSyncError = "Unable to sync mesh peers from host."
         }
 
         if !resolvedPeers.isEmpty {
@@ -1731,19 +1747,20 @@ final class RemoteClient: ObservableObject {
 
     /// Queries Pebble Bot's `/api/cluster/status` and `/api/bootstrap` in parallel and normalizes
     /// all Pebble Mesh computers into `[MeshPeer]`.
-    private func fetchPebbleDaemonMeshPeers() async -> [MeshPeer] {
-        async let clusterObj = fetchRawJSONObject(path: "/api/cluster/status")
-        async let bootstrapObj = fetchRawJSONObject(path: "/api/bootstrap")
+    private func fetchPebbleDaemonMeshPeersWithStatus() async -> ([MeshPeer], Bool) {
+        async let clusterObj = fetchRawJSONObject(path: "/api/cluster/status", markUnauthorizedOn401: false)
+        async let bootstrapObj = fetchRawJSONObject(path: "/api/bootstrap", markUnauthorizedOn401: false)
         let (cluster, bootstrap) = await (clusterObj, bootstrapObj)
         if let bootstrap {
             let entryLinks = (bootstrap["meshEntryLinks"] as? [String]) ?? []
             let directLink = bootstrap["directMeshLink"] as? String
             upgradeLegacyHostAddressIfNeeded(meshEntryLinks: entryLinks, directMeshLink: directLink)
         }
-        return Self.parsePebbleDaemonMeshPeers(cluster: cluster, bootstrap: bootstrap)
+        let ok = cluster != nil || bootstrap != nil
+        return (Self.parsePebbleDaemonMeshPeers(cluster: cluster, bootstrap: bootstrap), ok)
     }
 
-    private func fetchRawJSONObject(path: String) async -> [String: Any]? {
+    private func fetchRawJSONObject(path: String, markUnauthorizedOn401: Bool = false) async -> [String: Any]? {
         guard let url = makeHTTPURL(path: path) else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
@@ -1759,7 +1776,7 @@ final class RemoteClient: ObservableObject {
                 http = retryHTTP
             }
             if http.statusCode == 401 {
-                if !(isLocalHostLoopback && platformIsLocalDaemonStarting()) {
+                if markUnauthorizedOn401 && !(isLocalHostLoopback && platformIsLocalDaemonStarting()) {
                     markUnauthorized()
                 }
                 return nil
@@ -2252,16 +2269,19 @@ final class RemoteClient: ObservableObject {
     private func resolvedSessionToken(for hostURL: String) -> String? {
         let normalized = Self.normalizeBaseURL(hostURL)
         guard !normalized.isEmpty else { return nil }
-        // Check in-memory-cached Keychain token first to avoid synchronous main-thread disk I/O
-        // on every loopback API request; stale loopback tokens auto-refresh on HTTP 401.
-        if let saved = keychain.sessionToken(for: normalized), !saved.isEmpty {
-            return saved
-        }
+        // For loopback hosts, prefer the live on-disk local-session.token over any stale
+        // Keychain/memory entry so daemon restarts and --link-pebble transitions do not
+        // send an outdated token and trigger a false 401 banner.
         if Self.isLoopbackURLString(normalized),
            let liveToken = platformReadLocalHostSessionToken(),
            !liveToken.isEmpty {
-            keychain.saveSessionToken(liveToken, for: normalized)
+            if keychain.sessionToken(for: normalized) != liveToken {
+                keychain.saveSessionToken(liveToken, for: normalized)
+            }
             return liveToken
+        }
+        if let saved = keychain.sessionToken(for: normalized), !saved.isEmpty {
+            return saved
         }
         return nil
     }

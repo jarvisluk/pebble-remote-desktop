@@ -280,6 +280,7 @@ type PermissionsSummary struct {
 	Required        bool   `json:"required"`
 	ScreenRecording bool   `json:"screenRecording"`
 	Accessibility   bool   `json:"accessibility"`
+	Unknown         bool   `json:"unknown,omitempty"`
 }
 
 func appendPermissionsSummaryJSON(dst []byte, p PermissionsSummary) []byte {
@@ -295,6 +296,9 @@ func appendPermissionsSummaryJSON(dst []byte, p PermissionsSummary) []byte {
 	dst = strconv.AppendBool(dst, p.ScreenRecording)
 	dst = append(dst, `,"accessibility":`...)
 	dst = strconv.AppendBool(dst, p.Accessibility)
+	if p.Unknown {
+		dst = append(dst, `,"unknown":true`...)
+	}
 	dst = append(dst, '}')
 	return dst
 }
@@ -994,16 +998,28 @@ func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {
 		out = snap.summary
 	} else {
 		out = permissionsSummaryFromResponse(nil)
+		if out.Required {
+			// Local permission inspection failed or returned nil; degrade to unknown
+			// rather than falsely reporting TCC permissions as denied.
+			out.Unknown = true
+		}
 	}
 	// When linked to a local Pebble host-daemon on macOS, frames can be proxied through it
-	// even if this standalone CLI binary lacks macOS TCC grants.
+	// even if this standalone CLI binary lacks macOS TCC grants. If the fallback probe fails,
+	// degrade to unknown instead of asserting denied.
 	if s.pebbleClient != nil && out.Required && (!out.ScreenRecording || !out.Accessibility) {
 		if daemonResp, pErr := s.pebbleClient.FetchDesktopPermissions(ctx, "local"); pErr == nil && daemonResp != nil {
 			daemonPerms := permissionsSummaryFromResponse(daemonResp)
 			out.ScreenRecording = out.ScreenRecording || daemonPerms.ScreenRecording
 			out.Accessibility = out.Accessibility || daemonPerms.Accessibility
-		} else if pErr != nil {
-			s.logPebblePermissionsFetchErr("info_permissions", pErr)
+			if out.ScreenRecording && out.Accessibility {
+				out.Unknown = false
+			}
+		} else {
+			out.Unknown = true
+			if pErr != nil {
+				s.logPebblePermissionsFetchErr("info_permissions", pErr)
+			}
 		}
 	}
 	return out

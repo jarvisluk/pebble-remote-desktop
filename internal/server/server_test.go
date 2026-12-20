@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
+	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
@@ -474,5 +475,58 @@ func TestLANCORSMiddleware(t *testing.T) {
 		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
 			t.Fatalf("cross-origin %q against host 127.0.0.1:7890 should not be reflected, got ACAO=%q", origin, got)
 		}
+	}
+}
+
+func TestPermissionsSummaryUnknownJSONAndDegradation(t *testing.T) {
+	// JSON serialization omits unknown when false and includes it when true.
+	knownJSON := string(appendPermissionsSummaryJSON(nil, PermissionsSummary{
+		Platform:        "darwin",
+		Required:        true,
+		ScreenRecording: false,
+		Accessibility:   false,
+		Unknown:         false,
+	}))
+	if strings.Contains(knownJSON, `"unknown"`) {
+		t.Fatalf("expected unknown omitted when false, got %s", knownJSON)
+	}
+
+	unknownJSON := string(appendPermissionsSummaryJSON(nil, PermissionsSummary{
+		Platform:        "darwin",
+		Required:        true,
+		ScreenRecording: false,
+		Accessibility:   false,
+		Unknown:         true,
+	}))
+	if !strings.Contains(unknownJSON, `"unknown":true`) {
+		t.Fatalf("expected unknown:true when true, got %s", unknownJSON)
+	}
+
+	// Local inspection returning nil/error on a required platform degrades to Unknown: true
+	// rather than asserting TCC permissions are denied.
+	srv, cleanup := newTestServer(t, &testProber{}, &testInjector{})
+	defer cleanup()
+	srv.permissionsFn = nil
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return nil, context.DeadlineExceeded
+	}
+	got := srv.getPermissions(context.Background())
+	if got.Required && !got.Unknown {
+		t.Fatalf("expected Unknown=true when local permissions probe fails on required platform, got %+v", got)
+	}
+
+	// Successful local inspection with granted permissions clears Unknown.
+	srv.listPermissionsFn = func(_ context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Platform: "darwin",
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "granted"},
+				{ID: "accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+	got = srv.getPermissions(context.Background())
+	if got.Unknown {
+		t.Fatalf("expected Unknown=false on successful permissions probe, got %+v", got)
 	}
 }

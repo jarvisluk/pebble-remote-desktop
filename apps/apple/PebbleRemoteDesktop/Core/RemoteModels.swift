@@ -5,16 +5,19 @@ import Foundation
 struct HostPermissions: Codable, Hashable, Sendable {
     var screenRecording: Bool
     var accessibility: Bool
+    var unknown: Bool
 
-    init(screenRecording: Bool = false, accessibility: Bool = false) {
+    init(screenRecording: Bool = false, accessibility: Bool = false, unknown: Bool = false) {
         self.screenRecording = screenRecording
         self.accessibility = accessibility
+        self.unknown = unknown
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         screenRecording = try c.decodeIfPresent(Bool.self, forKey: .screenRecording) ?? false
         accessibility = try c.decodeIfPresent(Bool.self, forKey: .accessibility) ?? false
+        unknown = try c.decodeIfPresent(Bool.self, forKey: .unknown) ?? false
     }
 }
 
