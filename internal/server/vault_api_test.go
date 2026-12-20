@@ -1,10 +1,12 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -315,4 +317,97 @@ func TestVaultItemDTOMaskedPaymentFields(t *testing.T) {
 			t.Fatalf("masked DTO JSON leaked forbidden key %s: %s", forbidden, raw)
 		}
 	}
+}
+
+
+// assertNoCanaryLeak5Variants verifies none of the synthetic secret canaries appear
+// in payload under any of the 5 leak variants: raw, URL-encoded, JSON-escaped,
+// Base64 (standard/raw), or any 8-character sliding window substring.
+func assertNoCanaryLeak5Variants(t *testing.T, label, payload string, canaries []string) {
+	t.Helper()
+	for _, secret := range canaries {
+		if len(secret) < 8 {
+			t.Fatalf("canary %q must be at least 8 chars for sliding-window scan", secret)
+		}
+		if strings.Contains(payload, secret) {
+			t.Fatalf("%s leaked raw canary", label)
+		}
+		if esc := url.QueryEscape(secret); esc != secret && strings.Contains(payload, esc) {
+			t.Fatalf("%s leaked URL-encoded canary", label)
+		}
+		if jb, err := json.Marshal(secret); err == nil {
+			je := strings.Trim(string(jb), `"`)
+			if je != secret && strings.Contains(payload, je) {
+				t.Fatalf("%s leaked JSON-escaped canary", label)
+			}
+		}
+		if b64 := base64.StdEncoding.EncodeToString([]byte(secret)); strings.Contains(payload, b64) {
+			t.Fatalf("%s leaked Base64-std canary", label)
+		}
+		if b64r := base64.RawStdEncoding.EncodeToString([]byte(secret)); strings.Contains(payload, b64r) {
+			t.Fatalf("%s leaked Base64-raw canary", label)
+		}
+		for i := 0; i+8 <= len(secret); i++ {
+			win := secret[i : i+8]
+			if strings.Contains(payload, win) {
+				t.Fatalf("%s leaked 8-char sliding window at offset %d", label, i)
+			}
+		}
+	}
+}
+
+func TestVaultCanary5VariantLeakScan(t *testing.T) {
+	srv, cleanup := newVaultTestServerWithPebble(t, nil)
+	defer cleanup()
+	h := hostTestHandler(srv)
+
+	canaryPass := "CNRY-PASS-9f8e7d6c-5b4a!"
+	canaryTOTP := "JBSWY3DPEHPK3PXPQ7Z5K2M4"
+	canaryEnv := "CNRY-ENV-a1b2c3d4e5f6+g7h="
+	canaryNote := "CNRY-NOTE-private-line-998877"
+	canaries := []string{canaryPass, canaryTOTP, canaryEnv, canaryNote}
+
+	rec := doJSON(t, h, http.MethodPost, "/api/vault/items", map[string]any{
+		"kind":       "website_login",
+		"title":      "Canary Login",
+		"username":   "canary-user",
+		"url":        "https://example.invalid/login",
+		"password":   canaryPass,
+		"totpSecret": canaryTOTP,
+		"env":        map[string]string{"CANARY_API_KEY": canaryEnv},
+		"note":       canaryNote,
+	})
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/vault/items status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertNoCanaryLeak5Variants(t, "POST /api/vault/items", rec.Body.String(), canaries)
+
+	var created VaultItemDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal created DTO: %v", err)
+	}
+	if created.ID == "" {
+		t.Fatalf("created ID is empty: %s", rec.Body.String())
+	}
+
+	// List endpoint (fast-path appendVaultItemsListJSON)
+	listRec := doJSON(t, h, http.MethodGet, "/api/vault/items", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/vault/items status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	assertNoCanaryLeak5Variants(t, "GET /api/vault/items", listRec.Body.String(), canaries)
+
+	// Status endpoint must also never leak any canary variant.
+	statusRec := doJSON(t, h, http.MethodGet, "/api/vault/status", nil)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/vault/status status=%d body=%s", statusRec.Code, statusRec.Body.String())
+	}
+	assertNoCanaryLeak5Variants(t, "GET /api/vault/status", statusRec.Body.String(), canaries)
+
+	// Single-item GET is disallowed (405) to prevent accidental raw secret exposure.
+	getRec := doJSON(t, h, http.MethodGet, "/api/vault/items/"+created.ID, nil)
+	if getRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/vault/items/%s status=%d, want 405 body=%s", created.ID, getRec.Code, getRec.Body.String())
+	}
+	assertNoCanaryLeak5Variants(t, "GET /api/vault/items/{id}", getRec.Body.String(), canaries)
 }
