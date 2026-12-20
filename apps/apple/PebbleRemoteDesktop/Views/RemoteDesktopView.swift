@@ -4,6 +4,7 @@ import SwiftUI
 
 struct RemoteDesktopView: View {
     @EnvironmentObject var client: RemoteClient
+    var hostKeyOverride: String? = nil
     @Binding var isFullscreen: Bool
     var onOpenAutofill: () -> Void
     var onExitSession: (() -> Void)? = nil
@@ -18,9 +19,23 @@ struct RemoteDesktopView: View {
         return raw.hasSuffix(".local") ? String(raw.dropLast(6)) : raw
     }
 
+    private var resolvedWindowHostKey: String {
+        if let hostKeyOverride, !hostKeyOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return DesktopWindowSizing.normalizeHostKey(hostKeyOverride)
+        }
+        if let active = client.activeComputerName, !active.isEmpty {
+            return DesktopWindowSizing.normalizeHostKey(active)
+        }
+        if let host = client.hostInfo?.hostname, !host.isEmpty {
+            return DesktopWindowSizing.normalizeHostKey(host)
+        }
+        return DesktopWindowSizing.normalizeHostKey(URL(string: client.hostURLString)?.host ?? client.hostURLString)
+    }
+
     var body: some View {
         RemoteDesktopStageContent(
             session: client.desktopSession,
+            hostKey: resolvedWindowHostKey,
             hostName: resolvedHostName,
             targetName: client.activeDesktopTarget ?? "local",
             isFullscreen: $isFullscreen,
@@ -66,6 +81,7 @@ private struct RemoteDesktopStageContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let session: SmoothDesktopSession
+    let hostKey: String
     let hostName: String
     let targetName: String
     @Binding var isFullscreen: Bool
@@ -92,6 +108,7 @@ private struct RemoteDesktopStageContent: View {
 
     init(
         session: SmoothDesktopSession,
+        hostKey: String,
         hostName: String,
         targetName: String,
         isFullscreen: Binding<Bool>,
@@ -102,6 +119,7 @@ private struct RemoteDesktopStageContent: View {
         diagnosticsSheetBuilder: @escaping () -> AnyView
     ) {
         self.session = session
+        self.hostKey = hostKey
         self.hostName = hostName
         self.targetName = targetName
         self._isFullscreen = isFullscreen
@@ -271,6 +289,7 @@ private struct RemoteDesktopStageContent: View {
         }
         .pebbleHideSystemOverlays()
         .pebbleDesktopWindowFit(
+            hostKey: hostKey,
             videoWidth: stageResolution.width,
             videoHeight: stageResolution.height,
             onFullScreenChanged: handleWindowFullScreenChanged

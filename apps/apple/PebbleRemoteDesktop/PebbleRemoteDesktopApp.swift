@@ -72,6 +72,17 @@ struct PebbleRemoteDesktopApp: App {
         .commands {
             PebbleRemoteCommands()
         }
+
+        WindowGroup("Remote Desktop", id: "remote-desktop", for: String.self) { $hostKey in
+            RemoteDesktopWindowSceneView(hostKey: hostKey ?? "local")
+                .environmentObject(client)
+                .tint(PebbleTheme.accent)
+                .font(AppFont.font(.body))
+                .pebbleApplyAppearance(client.appAppearance)
+                .frame(minWidth: 320, minHeight: 240)
+        }
+        .defaultSize(width: 1280, height: 720)
+        .windowToolbarStyle(.unifiedCompact)
         #else
         WindowGroup {
             RootView()
@@ -102,6 +113,39 @@ struct PebbleRemoteDesktopApp: App {
 }
 
 #if os(macOS)
+private struct RemoteDesktopWindowSceneView: View {
+    @EnvironmentObject var client: RemoteClient
+    @Environment(\.dismissWindow) private var dismissWindow
+    let hostKey: String
+    @State private var isFullscreen = false
+    @State private var showAutofillSheet = false
+
+    var body: some View {
+        RemoteDesktopView(
+            hostKeyOverride: hostKey,
+            isFullscreen: $isFullscreen,
+            onOpenAutofill: { showAutofillSheet = true },
+            onExitSession: {
+                showAutofillSheet = false
+                dismissWindow(id: "remote-desktop", value: hostKey)
+                Task { @MainActor in
+                    client.disconnect()
+                }
+            }
+        )
+        .environmentObject(client)
+        .sheet(isPresented: $showAutofillSheet) {
+            AutofillSheetView()
+                .environmentObject(client)
+                .pebblePresentationDragIndicatorVisible()
+        }
+        .onDisappear {
+            showAutofillSheet = false
+            client.disconnect()
+        }
+    }
+}
+
 private struct MacWindowHostView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.openWindow) private var openWindow

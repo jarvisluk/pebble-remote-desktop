@@ -34,6 +34,7 @@ struct RootView: View {
     @StateObject private var terminalStore = TerminalWorkspaceStore()
 
     @State private var isSessionPresented = false
+    @State private var pendingDesktopWindowHostKey: String? = nil
     @State private var sessionGeneration = 0
     @State private var isDesktopFullscreen = true
     @State private var showAutofillSheet = false
@@ -138,6 +139,13 @@ struct RootView: View {
             hostPairingApprovalSheet(request)
                 .interactiveDismissDisabled(resolvingJoinRequestID == request.id)
         }
+        .pebbleRemoteDesktopWindowLauncher(
+            requestHostKey: $pendingDesktopWindowHostKey,
+            onFallbackOpen: {
+                sessionGeneration &+= 1
+                isSessionPresented = true
+            }
+        )
         .pebbleSessionPresentation(
             isPresented: $isSessionPresented,
             onDismiss: {
@@ -193,9 +201,18 @@ struct RootView: View {
         }
     }
 
+    private var activeSessionHostKey: String {
+        if let active = client.activeComputerName, !active.isEmpty {
+            return DesktopWindowSizing.normalizeHostKey(active)
+        }
+        if let host = client.hostInfo?.hostname, !host.isEmpty {
+            return DesktopWindowSizing.normalizeHostKey(host)
+        }
+        return DesktopWindowSizing.normalizeHostKey(URL(string: client.hostURLString)?.host ?? client.hostURLString)
+    }
+
     private func openRemoteSession() {
-        sessionGeneration &+= 1
-        isSessionPresented = true
+        pendingDesktopWindowHostKey = activeSessionHostKey
     }
 
     private func exitRemoteSession() {
