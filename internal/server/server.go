@@ -716,6 +716,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/events", s.handleEventsSSE)
 	s.mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	s.mux.HandleFunc("PATCH /api/settings", s.handleSettingsPatch)
+	s.mux.HandleFunc("GET /api/sync/settings", s.handleSyncSettingsGet)
+	s.mux.HandleFunc("POST /api/sync/settings", s.handleSyncSettingsPost)
 
 	// Desktop Capture & V2 Hardware Streaming (Video, Control, Audio, File Transfer)
 	s.mux.HandleFunc("GET /api/desktop/displays", s.handleDesktopDisplays)
