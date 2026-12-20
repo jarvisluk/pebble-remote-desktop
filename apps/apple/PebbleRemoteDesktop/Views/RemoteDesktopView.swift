@@ -223,6 +223,34 @@ private struct RemoteDesktopStageContent: View {
                 statusTone: stageStatusTone,
                 accentColor: stageAccent,
                 inkColor: hudInk,
+                healthProvider: {
+                    let connState: String = {
+                        switch session.state {
+                        case .streaming: return "streaming"
+                        case .reconnecting: return "reconnecting"
+                        case .connecting: return "connecting"
+                        case .failed: return "error"
+                        case .idle: return "disconnected"
+                        }
+                    }()
+                    return PebbleDesktopHealthMetrics(
+                        connectionState: connState,
+                        fps: session.fps,
+                        rttMs: Double(session.rttMs ?? 0),
+                        bitrateKbps: Double(session.liveBitrateKbps),
+                        totalDroppedFrames: Int(session.frameDropCount),
+                        stallGapMs: Double(session.lastFreezeMs),
+                        codecLabel: session.codecLabel,
+                        isIdleFrame: false,
+                        isLowQuality: session.preset == .lowLatency
+                    )
+                },
+                onLowerQuality: {
+                    session.setPreset(.lowLatency)
+                },
+                onRefreshStream: {
+                    session.refreshStream()
+                },
                 topBanner: {
                     if isViewOnly && isConnected {
                         HStack(spacing: 10) {

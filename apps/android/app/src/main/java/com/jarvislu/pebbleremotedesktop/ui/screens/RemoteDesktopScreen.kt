@@ -101,6 +101,7 @@ import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import com.jarvislu.pebbleremotedesktop.ui.components.HardwareDesktopSurface
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleConnectPhase
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleConnectProgress
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleDesktopHealthMetrics
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMotion
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageBarIconButton
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageChromeColors
@@ -635,6 +636,23 @@ fun RemoteDesktopScreen(
             colors = chromeColors,
             edgeSide = edgeSide,
             statusTone = statusTone,
+            healthProvider = {
+                val connState = when (state.streamStatus) {
+                    StreamStatus.Connected -> "streaming"
+                    StreamStatus.Connecting -> "connecting"
+                    StreamStatus.Error, StreamStatus.PermissionDenied -> "error"
+                    StreamStatus.Disconnected -> "disconnected"
+                }
+                PebbleDesktopHealthMetrics(
+                    connectionState = connState,
+                    fps = state.measuredFps.toDouble(),
+                    rttMs = if (state.rttMs >= 0) state.rttMs.toDouble() else 0.0,
+                    bitrateKbps = state.bitrateKbps.toDouble(),
+                    codecLabel = state.activeCodec,
+                    isLowQuality = state.codecPreference == "jpeg",
+                )
+            },
+            onRefreshStream = { state.connectStream() },
             drawerContent = { _ ->
                 // Header: status pill + close button
                 Row(
