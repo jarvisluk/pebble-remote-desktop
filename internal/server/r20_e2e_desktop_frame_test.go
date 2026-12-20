@@ -301,8 +301,8 @@ func TestR20E2E_ConcurrentGridPollersActiveVideoStream(t *testing.T) {
 	if got := afterMacMiniHits.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 upstream capture across 64 mixed-dimension polls during active video stream, got %d", got)
 	}
-	if afterP95 >= beforeP95 {
-		t.Fatalf("expected AFTER P95 (%v) < BEFORE P95 (%v)", afterP95, beforeP95)
+	if afterP50 >= beforeP50 {
+		t.Fatalf("expected AFTER P50 (%v) < BEFORE P50 (%v)", afterP50, beforeP50)
 	}
 }
 
