@@ -450,6 +450,7 @@ private struct StageTelemetryPillButton: View {
     @State private var viewOnly: Bool
     @State private var showPopover = false
     @State private var decodeMs: Double
+    @State private var frameLatencyMs: Double?
     @State private var bitrateExactKbps: Double
     @State private var decodedFrames: UInt64
     @State private var droppedFrames: UInt64
@@ -475,6 +476,7 @@ private struct StageTelemetryPillButton: View {
         self._rttMs = State(initialValue: session.rttMs)
         self._viewOnly = State(initialValue: session.viewOnly)
         self._decodeMs = State(initialValue: session.decodeMs)
+        self._frameLatencyMs = State(initialValue: session.frameLatencyMs)
         self._bitrateExactKbps = State(initialValue: session.liveBitrateExactKbps)
         self._decodedFrames = State(initialValue: session.decodedFrameCount)
         self._droppedFrames = State(initialValue: session.frameDropCount)
@@ -505,8 +507,8 @@ private struct StageTelemetryPillButton: View {
     }
 
     private var telemetryCompact: String {
-        if let rtt = rttMs {
-            return "\(roundedFPS) FPS · \(rtt)ms"
+        if let badge = DesktopTelemetryDetailFormat.frameLatencyBadgeText(frameLatencyMs, live: isConnected) {
+            return "\(roundedFPS) FPS · \(badge)"
         }
         return "\(roundedFPS) FPS"
     }
@@ -599,6 +601,7 @@ private struct StageTelemetryPillButton: View {
         .onReceive(session.$rttMs.removeDuplicates()) { rttMs = $0 }
         .onReceive(session.$viewOnly.removeDuplicates()) { viewOnly = $0 }
         .onReceive(session.$decodeMs.removeDuplicates()) { decodeMs = $0 }
+        .onReceive(session.$frameLatencyMs.removeDuplicates()) { frameLatencyMs = $0 }
         .onReceive(session.$liveBitrateExactKbps.removeDuplicates()) { bitrateExactKbps = $0 }
         .onReceive(session.$decodedFrameCount.removeDuplicates()) { decodedFrames = $0 }
         .onReceive(session.$frameDropCount.removeDuplicates()) { droppedFrames = $0 }
@@ -611,7 +614,7 @@ private struct StageTelemetryPillButton: View {
         let clientIP = (videoReadyMeta?.clientIP ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let filledBars = DesktopTelemetryDetailFormat.signalBarsFilled(for: healthLevel, rttMs: rttMs)
         let rttLabel = DesktopTelemetryDetailFormat.rttText(rttMs, live: isConnected)
-        let frameLatencyLabel = DesktopTelemetryDetailFormat.frameLatencyText(decodeMs > 0 ? decodeMs : nil, live: isConnected)
+        let frameLatencyLabel = DesktopTelemetryDetailFormat.frameLatencyText(frameLatencyMs, live: isConnected)
         let fpsLabel = DesktopTelemetryDetailFormat.fpsText(roundedFPS, live: isConnected)
         let bitrateLabel = DesktopTelemetryDetailFormat.bitrateText(exactKbps: bitrateExactKbps, live: isConnected)
         let lossLabel = DesktopTelemetryDetailFormat.lossPercentText(decoded: decodedFrames, dropped: droppedFrames, live: isConnected)

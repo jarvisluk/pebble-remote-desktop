@@ -87,6 +87,7 @@ final class SmoothDesktopSession: ObservableObject {
     @Published var liveBitrateKbps: Int = 0
     @Published var liveBitrateExactKbps: Double = 0
     @Published var decodeMs: Double = 0
+    @Published var frameLatencyMs: Double? = nil
     @Published var decodedFrameCount: UInt64 = 0
     @Published var videoReadyMeta: DesktopVideoReadyMeta? = nil
     @Published var rttMs: Int? = nil
@@ -283,6 +284,7 @@ final class SmoothDesktopSession: ObservableObject {
             frameDropCount = 0
             decodedFrameCount = 0
             decodeMs = 0
+            frameLatencyMs = nil
             liveBitrateExactKbps = 0
             videoReadyMeta = nil
             pliCount = 0
@@ -910,7 +912,16 @@ final class SmoothDesktopSession: ObservableObject {
                     if abs(self.effectiveFPS - snap.fps) >= 0.2 { self.effectiveFPS = snap.fps }
                     if self.liveBitrateKbps != snap.bitrateKbps { self.liveBitrateKbps = snap.bitrateKbps }
                     if abs(self.liveBitrateExactKbps - Double(snap.bitrateKbps)) >= 0.1 { self.liveBitrateExactKbps = Double(snap.bitrateKbps) }
-                    if abs(self.decodeMs - snap.decodeMs) >= 0.2 { self.decodeMs = snap.decodeMs }
+                    if (self.decodeMs == 0 && snap.decodeMs > 0) || abs(self.decodeMs - snap.decodeMs) >= 0.05 { self.decodeMs = snap.decodeMs }
+                    if let nextLatency = snap.frameLatencyMs {
+                        if let cur = self.frameLatencyMs {
+                            if abs(cur - nextLatency) >= 0.5 { self.frameLatencyMs = nextLatency }
+                        } else {
+                            self.frameLatencyMs = nextLatency
+                        }
+                    } else if self.frameLatencyMs != nil {
+                        self.frameLatencyMs = nil
+                    }
                     if self.decodedFrameCount != snap.decodedFrames { self.decodedFrameCount = snap.decodedFrames }
                     if self.frameDropCount != snap.droppedFrames { self.frameDropCount = snap.droppedFrames }
                     if self.pliCount != snap.pliRequests { self.pliCount = snap.pliRequests }
@@ -1004,6 +1015,10 @@ final class SmoothDesktopSession: ObservableObject {
         controlClient.onRTTChanged = { [weak self] rtt in
             guard let self else { return }
             if self.rttMs != rtt { self.rttMs = rtt }
+        }
+        controlClient.onClockOffsetChanged = { [weak self] offsetMs in
+            guard let self else { return }
+            self.decoderWorker.setClockOffsetMs(offsetMs)
         }
         controlClient.onCursorShapeChanged = { [weak self] shape in
             guard let self else { return }
