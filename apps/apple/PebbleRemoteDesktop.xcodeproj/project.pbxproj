@@ -40,6 +40,7 @@
 		A100000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A100002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
+		A100002D2C00000100000001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = B100002D2C00000100000001 /* InfoPlist.strings */; };
 		A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000012C00000100000001 /* PebbleDesktopKit */; };
 		A20000012C00000100000001 /* PebbleRemoteDesktopApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000012C00000100000001 /* PebbleRemoteDesktopApp.swift */; };
 		A20000022C00000100000001 /* PebbleTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000022C00000100000001 /* PebbleTheme.swift */; };
@@ -74,6 +75,7 @@
 		A200000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A200002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
+		A200002D2C00000100000001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = B100002D2C00000100000001 /* InfoPlist.strings */; };
 		A20000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000022C00000100000001 /* PebbleDesktopKit */; };
 /* End PBXBuildFile section */
 
@@ -109,6 +111,8 @@
 		B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWorkspaceStore.swift; sourceTree = "<group>"; };
 		B100002B2C00000100000001 /* TerminalWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWorkspaceView.swift; sourceTree = "<group>"; };
 		B100002C2C00000100000001 /* terminal-embed.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = "terminal-embed.html"; path = "Resources/terminal-embed.html"; sourceTree = "<group>"; };
+		B100002E2C00000100000001 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B100002F2C00000100000001 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		B100000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B100000D2C00000100000001 /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
 		B100000E2C00000100000001 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
@@ -165,6 +169,7 @@
 				B100000C2C00000100000001 /* Assets.xcassets */,
 				B100000D2C00000100000001 /* Info-iOS.plist */,
 				B100000E2C00000100000001 /* Info-macOS.plist */,
+				B100002D2C00000100000001 /* InfoPlist.strings */,
 				B10000112C00000100000001 /* PrivacyInfo.xcprivacy */,
 				B100002C2C00000100000001 /* terminal-embed.html */,
 			);
@@ -297,6 +302,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = D10000002C00000100000001;
@@ -321,6 +327,7 @@
 				A100000C2C00000100000001 /* Assets.xcassets in Resources */,
 				A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */,
 				A100002C2C00000100000001 /* terminal-embed.html in Resources */,
+				A100002D2C00000100000001 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -331,6 +338,7 @@
 				A200000C2C00000100000001 /* Assets.xcassets in Resources */,
 				A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */,
 				A200002C2C00000100000001 /* terminal-embed.html in Resources */,
+				A200002D2C00000100000001 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -412,6 +420,18 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		B100002D2C00000100000001 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				B100002E2C00000100000001 /* en */,
+				B100002F2C00000100000001 /* zh-Hans */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		E00000012C00000100000001 /* Debug */ = {

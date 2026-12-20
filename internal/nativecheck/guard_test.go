@@ -412,3 +412,56 @@ func TestAppleFatalErrorAndReconnectBannerGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestMacOSDisplayNameAndLaunchWindowGuards(t *testing.T) {
+	root := repoRoot(t)
+
+	infoMacPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Info-macOS.plist")
+	infoMacRaw, err := os.ReadFile(infoMacPath)
+	if err != nil {
+		t.Fatalf("read Info-macOS.plist: %v", err)
+	}
+	infoMac := string(infoMacRaw)
+	for _, want := range []string{
+		"<key>CFBundleDisplayName</key>\n\t<string>Pebble Desktop</string>",
+		"<key>CFBundleName</key>\n\t<string>Pebble Desktop</string>",
+		"<key>LSHasLocalizedDisplayName</key>\n\t<true/>",
+	} {
+		if !strings.Contains(infoMac, want) {
+			t.Errorf("Info-macOS.plist missing %q", want)
+		}
+	}
+
+	for _, locale := range []string{"en.lproj", "zh-Hans.lproj"} {
+		stringsPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", locale, "InfoPlist.strings")
+		raw, err := os.ReadFile(stringsPath)
+		if err != nil {
+			t.Fatalf("read %s/InfoPlist.strings: %v", locale, err)
+		}
+		src := string(raw)
+		for _, want := range []string{
+			`"CFBundleDisplayName" = "Pebble Desktop";`,
+			`"CFBundleName" = "Pebble Desktop";`,
+		} {
+			if !strings.Contains(src, want) {
+				t.Errorf("%s/InfoPlist.strings missing %q", locale, want)
+			}
+		}
+	}
+
+	appSwiftPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "PebbleRemoteDesktopApp.swift")
+	appSwiftRaw, err := os.ReadFile(appSwiftPath)
+	if err != nil {
+		t.Fatalf("read PebbleRemoteDesktopApp.swift: %v", err)
+	}
+	appSwift := string(appSwiftRaw)
+	if !strings.Contains(appSwift, `Window("Pebble Desktop", id: "main")`) {
+		t.Errorf(`PebbleRemoteDesktopApp.swift must title the main Window scene "Pebble Desktop"`)
+	}
+	if idx := strings.Index(appSwift, "appDelegate.onReopenWindow = {"); idx >= 0 {
+		end := strings.Index(appSwift[idx:], "MacStatusBarController")
+		if end > 0 && strings.Contains(appSwift[idx:idx+end], "revealMainWindow") {
+			t.Errorf("appDelegate.onReopenWindow must not recursively call revealMainWindow")
+		}
+	}
+}

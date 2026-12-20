@@ -540,12 +540,12 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
         if let icon = NSImage(named: "MenuBarIcon") {
             icon.isTemplate = true
             button.image = icon
-        } else if let sym = NSImage(systemSymbolName: "display", accessibilityDescription: "Pebble Remote Desktop") {
+        } else if let sym = NSImage(systemSymbolName: "display", accessibilityDescription: "Pebble Desktop") {
             sym.isTemplate = true
             button.image = sym
         }
         button.imagePosition = .imageOnly
-        button.setAccessibilityLabel("Pebble Remote Desktop")
+        button.setAccessibilityLabel("Pebble Desktop")
     }
 
     private func symbolImage(_ name: String) -> NSImage? {
@@ -609,7 +609,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        menu.addItem(makeActionItem(title: "Open Pebble Remote Desktop", image: symbolImage("macwindow")) { [weak self] in
+        menu.addItem(makeActionItem(title: "Open Pebble Desktop", image: symbolImage("macwindow")) { [weak self] in
             self?.bringMainWindowFront()
         })
 
@@ -653,7 +653,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
             }
         })
 
-        menu.addItem(makeActionItem(title: "Quit Pebble Remote Desktop", image: symbolImage("power"), keyEquivalent: "q") {
+        menu.addItem(makeActionItem(title: "Quit Pebble Desktop", image: symbolImage("power"), keyEquivalent: "q") {
             NSApp.terminate(nil)
         })
     }
@@ -673,6 +673,14 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if PebbleRemoteDesktopLaunchAtLogin.shared.evaluateInitialLaunch() {
             MacStatusBarController.shared.updateStatusItem()
+        } else {
+            // Ensure the single-window SwiftUI scene is visible and focused on normal launch.
+            DispatchQueue.main.async { [weak self] in
+                self?.ensureMainWindowVisible()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.ensureMainWindowVisible()
+            }
         }
         PebbleRemoteDesktopLaunchAtLogin.shared.refreshStatus()
         MacDaemonManager.shared.startIfNeeded()
@@ -688,11 +696,48 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession || !flag {
-            PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: onReopenWindow)
+            PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: { [weak self] in
+                self?.triggerOpenMainWindow()
+            })
             MacStatusBarController.shared.updateStatusItem()
             return false
         }
         return true
+    }
+
+    private func triggerOpenMainWindow() {
+        if let onReopenWindow {
+            onReopenWindow()
+            return
+        }
+        // Fallback when SwiftUI has not yet mounted MacWindowHostView (e.g. window closed on previous launch).
+        if let windowMenu = NSApp.windowsMenu ?? NSApp.mainMenu?.items.first(where: { $0.title == "Window" })?.submenu,
+           let item = windowMenu.items.first(where: { $0.title == "Pebble Desktop" || $0.title == "Pebble Remote Desktop" }) {
+            if let action = item.action {
+                NSApp.sendAction(action, to: item.target, from: item)
+            }
+        }
+    }
+
+    private func ensureMainWindowVisible() {
+        guard !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession else { return }
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        if let win = NSApp.windows.first(where: { $0.level == .normal && $0.canBecomeMain }) {
+            if win.isMiniaturized {
+                win.deminiaturize(nil)
+            }
+            if win.alphaValue < 1 {
+                win.alphaValue = 1
+            }
+            win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: { [weak self] in
+            self?.triggerOpenMainWindow()
+        })
     }
 
     func applicationWillTerminate(_ notification: Notification) {

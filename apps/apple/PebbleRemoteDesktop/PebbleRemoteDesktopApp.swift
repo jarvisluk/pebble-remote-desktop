@@ -45,7 +45,7 @@ struct PebbleRemoteDesktopApp: App {
 
     var body: some Scene {
         #if os(macOS)
-        Window("Pebble Remote Desktop", id: "main") {
+        Window("Pebble Desktop", id: "main") {
             MacWindowHostView(appDelegate: appDelegate)
                 .environmentObject(client)
                 .tint(PebbleTheme.accent)
@@ -112,10 +112,7 @@ private struct MacWindowHostView: View {
             .background(PebbleMacBackgroundLaunchWindowSuppressor(manager: PebbleRemoteDesktopLaunchAtLogin.shared))
             .onAppear {
                 appDelegate.onReopenWindow = {
-                    PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: {
-                        openWindow(id: "main")
-                    })
-                    MacStatusBarController.shared.updateStatusItem()
+                    openWindow(id: "main")
                 }
                 MacStatusBarController.shared.configure(
                     client: client,
