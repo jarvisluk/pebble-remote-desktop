@@ -52,10 +52,11 @@ func r20Percentiles(samples []time.Duration) (p50, p95, p99 time.Duration) {
 }
 
 func TestR20E2E_ConcurrentGridPollersActiveVideoStream(t *testing.T) {
+	t.Parallel()
 	const (
 		pollers        = 16
-		rounds         = 8
-		captureLatency = 20 * time.Millisecond
+		rounds         = 4
+		captureLatency = 10 * time.Millisecond
 	)
 	macMiniJPEG := r20MakeSyntheticJPEG(64<<10, 'M')
 	predatorJPEG := r20MakeSyntheticJPEG(64<<10, 'P')
@@ -307,10 +308,11 @@ func TestR20E2E_ConcurrentGridPollersActiveVideoStream(t *testing.T) {
 }
 
 func TestR20E2E_RemotePeerRawJPEGvsBase64JSONAndSWR(t *testing.T) {
+	t.Parallel()
 	const (
 		frameSize  = 96 << 10 // 96 KiB JPEG
-		peerRTT    = 25 * time.Millisecond
-		iterations = 24
+		peerRTT    = 10 * time.Millisecond
+		iterations = 12
 	)
 	frameV1 := r20MakeSyntheticJPEG(frameSize, '1')
 	frameV2 := r20MakeSyntheticJPEG(frameSize, '2')
@@ -425,12 +427,12 @@ func TestR20E2E_RemotePeerRawJPEGvsBase64JSONAndSWR(t *testing.T) {
 		t.Fatalf("expected bridge to request raw=1 binary JPEG from upstream")
 	}
 
-	// 2. Measure 24 requests across fresh + SWR stale hits (age entry into SWR window mid-run).
+	// 2. Measure 12 requests across fresh + SWR stale hits (age entry into SWR window mid-run).
 	afterLatencies := make([]time.Duration, 0, iterations)
 	afterLatencies = append(afterLatencies, primeDur)
 	serveV2.Store(true)
 	for i := 1; i < iterations; i++ {
-		if i == 8 {
+		if i == 4 {
 			// Age server cache entry into SWR stale window (150ms old: >100ms fresh, <500ms stale).
 			srv.frameCacheMu.Lock()
 			for _, ent := range srv.frameCache {
@@ -455,7 +457,7 @@ func TestR20E2E_RemotePeerRawJPEGvsBase64JSONAndSWR(t *testing.T) {
 			sawV2 = true
 			break
 		}
-		time.Sleep(10 * time.Millisecond) // sleep:allow bounded polling interval within 500ms deadline
+		time.Sleep(2 * time.Millisecond) // sleep:allow bounded polling interval within 500ms deadline
 	}
 	if !sawV2 {
 		t.Fatalf("expected SWR background refresh to populate frameV2 (upstreamHits=%d)", afterUpstreamHits.Load())

@@ -1233,6 +1233,7 @@ func TestDesktopV2MeshWebSocketAndInputProxy(t *testing.T) {
 }
 
 func TestDesktopFrameSingleflightAndSWR(t *testing.T) {
+	t.Parallel()
 	frame1 := []byte{0xff, 0xd8, 0xff, 0xe0, 'F', 'R', 'M', '1', 0xff, 0xd9}
 	frame2 := []byte{0xff, 0xd8, 0xff, 0xe0, 'F', 'R', 'M', '2', 0xff, 0xd9}
 	frame1B64 := base64.StdEncoding.EncodeToString(frame1)
@@ -1275,9 +1276,14 @@ func TestDesktopFrameSingleflightAndSWR(t *testing.T) {
 		t.Fatalf("expected 1 capture across 32 concurrent requests, got %d", got)
 	}
 
-	// 2. Wait past 100ms fresh TTL (still within 500ms SWR window):
+	// 2. Age entry past 100ms fresh TTL (still within 500ms SWR window):
 	// serves stale frame1 immediately while asynchronously refreshing to frame2.
-	time.Sleep(120 * time.Millisecond)
+	srv.frameCacheMu.Lock()
+	for _, ent := range srv.frameCache {
+		ent.freshUntil = time.Now().Add(-50 * time.Millisecond).UnixNano()
+		ent.staleUntil = time.Now().Add(350 * time.Millisecond).UnixNano()
+	}
+	srv.frameCacheMu.Unlock()
 	start := time.Now()
 	recStale := httptest.NewRecorder()
 	reqStale := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?maxWidth=640", nil)
@@ -1301,7 +1307,7 @@ func TestDesktopFrameSingleflightAndSWR(t *testing.T) {
 		if bytes.Equal(recFresh.Body.Bytes(), frame2) {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond) // sleep:allow bounded polling interval within 500ms deadline
 	}
 	t.Fatalf("timed out waiting for SWR background refresh to serve frame2 (captures=%d)", captures.Load())
 }

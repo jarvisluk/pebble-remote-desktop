@@ -98,9 +98,10 @@ func TestBootstrapAndDiagnosticsEndpoints(t *testing.T) {
 }
 
 func TestEventsSSEBroadcastsAndHeartbeat(t *testing.T) {
+	t.Parallel()
 	srv, cleanup := newTestServer(t, &testProber{}, &testInjector{})
 	defer cleanup()
-	srv.sseHeartbeatInterval = 80 * time.Millisecond
+	srv.sseHeartbeatInterval = 25 * time.Millisecond
 
 	ts := httptest.NewServer(hostTestHandler(srv))
 	defer ts.Close()

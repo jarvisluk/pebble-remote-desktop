@@ -15,6 +15,7 @@ import (
 )
 
 func TestMeshFallbackUsesPersistedHostIdentity(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	persisted, err := mesh.LoadOrCreateIdentity(dir)
 	if err != nil {
@@ -66,6 +67,7 @@ func TestMeshFallbackUsesPersistedHostIdentity(t *testing.T) {
 }
 
 func TestMeshFallbackListenersDispatchAndEnforcePeerTrust(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		proto string
@@ -77,7 +79,9 @@ func TestMeshFallbackListenersDispatchAndEnforcePeerTrust(t *testing.T) {
 	}
 
 	for _, tc := range cases {
+		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			srv := New(Config{
 				NodeID:   "rd-fallback-host",

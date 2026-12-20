@@ -156,6 +156,7 @@ func TestDebugLogsPostBodyLimitAndValidation(t *testing.T) {
 }
 
 func TestSlowHTTPAPIMiddleware(t *testing.T) {
+	t.Parallel()
 	srv := New(Config{NodeID: "node-slow"})
 	srv.slowAPIThreshold = 25 * time.Millisecond
 	srv.mux.HandleFunc("GET /api/test/slow", func(w http.ResponseWriter, _ *http.Request) {
@@ -182,6 +183,7 @@ func TestSlowHTTPAPIMiddleware(t *testing.T) {
 }
 
 func TestDesktopTelemetryInstrumentation(t *testing.T) {
+	t.Parallel()
 	srv := New(Config{NodeID: "node-desk"})
 	srv.sendInputFn = func(_ context.Context, _ desktop.UnifiedInput) error {
 		time.Sleep(130 * time.Millisecond) // sleep:allow simulate slow input RTT
@@ -240,6 +242,7 @@ func TestDesktopTelemetryInstrumentation(t *testing.T) {
 }
 
 func TestDebugLogsConcurrentRace(t *testing.T) {
+	t.Parallel()
 	srv := New(Config{NodeID: "node-race"})
 	h := localHostHandler(srv)
 

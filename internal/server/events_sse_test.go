@@ -13,6 +13,7 @@ import (
 )
 
 func TestEventsSSEReplayAndResyncRequired(t *testing.T) {
+	t.Parallel()
 	srv, cleanup := newTestServer(t, &testProber{}, &testInjector{})
 	defer cleanup()
 
@@ -77,6 +78,7 @@ func TestEventsSSEReplayAndResyncRequired(t *testing.T) {
 }
 
 func TestDaemonSSEBridgesToClientSSE(t *testing.T) {
+	t.Parallel()
 	daemonPush := make(chan string, 4)
 	daemonConnected := make(chan struct{}, 2)
 
