@@ -432,7 +432,7 @@ struct RootView: View {
             }
             .background(PebbleTheme.bgSecondary.ignoresSafeArea())
             .navigationTitle("")
-            .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
+            .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 300)
         } detail: {
             NavigationStack {
                 switch sidebarSelection {
@@ -490,7 +490,7 @@ struct RootView: View {
     }
 
     private var sidebarFooterBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(
@@ -504,8 +504,10 @@ struct RootView: View {
                     .foregroundStyle(PebbleTheme.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .layoutPriority(1)
             }
-            .padding(.horizontal, 6)
+            .padding(.leading, 6)
+            .help(activeHostDisplayName)
 
             Spacer(minLength: 4)
 
@@ -513,15 +515,13 @@ struct RootView: View {
             Button {
                 sidebarSelection = .settings
             } label: {
-                Label("Settings", systemImage: "gearshape")
-                    .font(AppFont.font(.secondary, weight: settingsActive ? .semibold : .medium))
+                Image(systemName: settingsActive ? "gearshape.fill" : "gearshape")
+                    .font(AppFont.font(.body, weight: settingsActive ? .semibold : .regular))
                     .foregroundStyle(settingsActive ? PebbleTheme.textPrimary : PebbleTheme.textSecondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: platformMinHitTarget)
-                    .contentShape(Rectangle())
+                    .frame(width: max(28, platformMinHitTarget), height: max(28, platformMinHitTarget))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .buttonStyle(PebbleListRowButtonStyle(selected: settingsActive, cornerRadius: 10, fullWidth: false))
+            .buttonStyle(PebbleListRowButtonStyle(selected: settingsActive, cornerRadius: 8, fullWidth: false))
             .accessibilityLabel("Settings")
             .help("Settings")
         }
