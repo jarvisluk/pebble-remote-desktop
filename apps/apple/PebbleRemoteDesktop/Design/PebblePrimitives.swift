@@ -1,48 +1,9 @@
 import SwiftUI
+import PebbleDesktopKit
 
-/// Pebble press feedback button style (ported from `HubPrimitives.swift`).
-struct PebblePressButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.97 : 1.0)
-            .opacity(configuration.isPressed ? 0.88 : 1.0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: configuration.isPressed)
-    }
-}
-
-/// Pebble monochrome sidebar/list row button style (ported directly from Pebble's `HubListRowButtonStyle`).
-struct PebbleListRowButtonStyle: ButtonStyle {
-    @Environment(\.colorScheme) private var colorScheme
-    var selected: Bool = false
-    var cornerRadius: CGFloat = 12
-    var fullWidth: Bool = true
-    @State private var hovering = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        let isDark = colorScheme == .dark
-        let fill: Color = if selected {
-            Color.primary.opacity(isDark ? 0.14 : 0.08)
-        } else if configuration.isPressed {
-            Color.primary.opacity(isDark ? 0.12 : 0.07)
-        } else if hovering {
-            Color.primary.opacity(isDark ? 0.06 : 0.04)
-        } else {
-            Color.clear
-        }
-        configuration.label
-            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(fill)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .animation(.easeOut(duration: 0.12), value: hovering)
-            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
-            .onHover { hovering = $0 }
-    }
-}
+// PebblePressButtonStyle and PebbleListRowButtonStyle are provided canonically by PebbleDesktopKit.
+typealias PebblePressButtonStyle = PebbleDesktopKit.PebblePressButtonStyle
+typealias PebbleListRowButtonStyle = PebbleDesktopKit.PebbleListRowButtonStyle
 
 /// Ensures `.borderedProminent` button labels remain high-contrast in both active and inactive macOS windows.
 private struct PebbleProminentForegroundModifier: ViewModifier {

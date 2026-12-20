@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 // Strict 4-layer Pebble CSS architecture (canonical motion SSOT first)
 import './styles/pebble-motion.css';
 import './styles/tokens.css';
+import './styles/pebble-primitives.css';
 import './styles/primitives.css';
 import './styles/layout.css';
 import './styles/features.css';
