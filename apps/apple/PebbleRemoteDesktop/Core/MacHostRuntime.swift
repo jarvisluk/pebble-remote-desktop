@@ -102,6 +102,7 @@ final class MacDaemonManager: ObservableObject {
                     isManagedProcess = false
                     statusText = "Running (External)"
                     isStarting = false
+                    NotificationCenter.default.post(name: .pebbleLocalDaemonReady, object: nil)
                     return
                 }
                 // External daemon is outdated, has a mismatched local-session.token, or lacks --link-pebble; replace it.
@@ -183,6 +184,7 @@ final class MacDaemonManager: ObservableObject {
                 if tokenVerified {
                     self.statusText = "Running (Bundled)"
                     self.isStarting = false
+                    NotificationCenter.default.post(name: .pebbleLocalDaemonReady, object: nil)
                 } else {
                     // Keep isStarting true until token verification succeeds or terminationHandler fires,
                     // avoiding premature 401 "Session Expired" banners while the daemon finishes initializing.

@@ -6,6 +6,7 @@ extension Notification.Name {
     static let pebbleToggleFullscreen = Notification.Name("com.jarvislu.pebbleRemoteDesktop.toggleFullscreen")
     static let pebbleOpenSettings = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openSettings")
     static let pebbleOpenAddComputer = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openAddComputer")
+    static let pebbleLocalDaemonReady = Notification.Name("com.jarvislu.pebbleRemoteDesktop.localDaemonReady")
 }
 
 private struct PebbleRemoteCommands: Commands {

@@ -180,11 +180,26 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .pebbleOpenAddComputer)) { _ in
             showAddDeviceSheet = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: .pebbleLocalDaemonReady)) { _ in
+            guard client.hasConfiguredHost, client.isLocalHostLoopback else { return }
+            Task { @MainActor in
+                async let info: Void = client.refreshInfo()
+                async let peers: Void = client.refreshMeshPeers()
+                async let vault: Void = client.refreshVault()
+                async let audit: Void = client.refreshAudit()
+                async let settings: Void = client.refreshSettings()
+                _ = await (info, peers, vault, audit, settings)
+                if !client.isConnected && client.connectionState == .disconnected {
+                    await client.refreshMeshThumbnails()
+                }
+            }
+        }
         .task {
             if ProcessInfo.processInfo.arguments.contains("--auto-connect") && client.hasConfiguredHost {
                 openRemoteSession()
                 client.connect()
-            } else if client.hasConfiguredHost {
+            } else if client.hasConfiguredHost,
+                      !(client.isLocalHostLoopback && platformIsLocalDaemonStarting()) {
                 async let info: Void = client.refreshInfo()
                 async let vault: Void = client.refreshVault()
                 async let audit: Void = client.refreshAudit()
