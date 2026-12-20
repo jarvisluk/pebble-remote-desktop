@@ -29,6 +29,11 @@ import {
   type DesktopInputCoalescer,
 } from '../lib/desktopInputCoalescer';
 import {
+  isImeComposingKeyEvent,
+  resolveCompositionEndCommitText,
+  resolveImeInputCommitText,
+} from '../lib/desktopImeCore';
+import {
   createJpegBlob,
   encodeKeyControl,
   encodeMouseButtonControl,
@@ -131,6 +136,7 @@ export function DesktopView({
   const lastSentMoveRef = useRef({ valid: false, nx: 0, ny: 0 });
   const wheelRafRef = useRef(0);
   const composingRef = useRef(false);
+  const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingWheelRef = useRef({ active: false, clientX: 0, clientY: 0, deltaX: 0, deltaY: 0 });
   const activeButtonsRef = useRef<Set<number>>(new Set());
   const normCoordScratchRef = useRef({ x: 0, y: 0 });
@@ -1336,10 +1342,19 @@ export function DesktopView({
     }
   };
 
+  const focusDesktopInput = useCallback(() => {
+    const ime = imeInputRef.current;
+    if (ime && !viewOnly) {
+      ime.focus({ preventScroll: true });
+      return;
+    }
+    canvasRef.current?.focus({ preventScroll: true });
+  }, [viewOnly]);
+
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     canvasRectRef.current = null;
-    canvasRef.current?.focus();
+    focusDesktopInput();
     activeButtonsRef.current.add(e.button);
     mouseCoalescerRef.current?.onButtonTransition(e.buttons);
     const coords = fillNormCoords(e.clientX, e.clientY);
@@ -1453,8 +1468,54 @@ export function DesktopView({
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (composingRef.current || e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229) {
+  const handleCompositionStart = () => {
+    if (viewOnly) return;
+    composingRef.current = true;
+  };
+
+  const handleCompositionEnd = (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+    composingRef.current = false;
+    const text = resolveCompositionEndCommitText({ readOnly: viewOnly, data: e.data });
+    e.currentTarget.value = '';
+    if (text) {
+      sendControl({ type: 'type_text', text });
+    }
+  };
+
+  const handleImeInput = (e: React.FormEvent<HTMLTextAreaElement>) => {
+    const el = e.currentTarget;
+    const val = el.value;
+    if (!val || viewOnly || composingRef.current) return;
+    el.value = '';
+    const native = e.nativeEvent as InputEvent;
+    const text = resolveImeInputCommitText({
+      readOnly: viewOnly,
+      composing: composingRef.current,
+      value: val,
+      inputType: native?.inputType,
+    });
+    if (text) {
+      sendControl({ type: 'type_text', text });
+    }
+  };
+
+  const releaseAllDesktopInputs = useCallback(() => {
+    canvasRectRef.current = null;
+    activeButtonsRef.current.clear();
+    mouseCoalescerRef.current?.reset();
+    lastSentMoveRef.current.valid = false;
+    resetPendingWheel();
+    sendControl({ type: 'release_all' });
+  }, [resetPendingWheel, sendControl]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (
+      isImeComposingKeyEvent(composingRef.current, {
+        isComposing: e.nativeEvent.isComposing,
+        key: e.key,
+        keyCode: e.keyCode,
+      })
+    ) {
       return;
     }
     e.preventDefault();
@@ -1469,8 +1530,14 @@ export function DesktopView({
     );
   };
 
-  const handleKeyUp = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (composingRef.current || e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229) {
+  const handleKeyUp = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (
+      isImeComposingKeyEvent(composingRef.current, {
+        isComposing: e.nativeEvent.isComposing,
+        key: e.key,
+        keyCode: e.keyCode,
+      })
+    ) {
       return;
     }
     e.preventDefault();
@@ -2058,6 +2125,29 @@ export function DesktopView({
 
       {/* Remote Desktop Canvas Stage */}
       <div className="desktop-stage">
+        {!viewOnly && (
+          <textarea
+            ref={imeInputRef}
+            id="deskImeProxy"
+            className="desk-ime-proxy"
+            aria-label={t('deskImeInput')}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            tabIndex={-1}
+            onCompositionStart={handleCompositionStart}
+            onCompositionEnd={handleCompositionEnd}
+            onInput={handleImeInput}
+            onKeyDown={handleKeyDown}
+            onKeyUp={handleKeyUp}
+            onBlur={(e) => {
+              composingRef.current = false;
+              e.currentTarget.value = '';
+              releaseAllDesktopInputs();
+            }}
+          />
+        )}
         <canvas
           ref={canvasRef}
           className={frameRevealed ? 'desktop-canvas desktop-canvas-revealed' : 'desktop-canvas'}
@@ -2073,14 +2163,7 @@ export function DesktopView({
           onWheel={handleWheel}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
-          onBlur={() => {
-            canvasRectRef.current = null;
-            activeButtonsRef.current.clear();
-            mouseCoalescerRef.current?.reset();
-            lastSentMoveRef.current.valid = false;
-            resetPendingWheel();
-            sendControl({ type: 'release_all' });
-          }}
+          onBlur={releaseAllDesktopInputs}
         />
 
         {viewOnly && (status === 'live' || status === 'http') && (

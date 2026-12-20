@@ -1156,24 +1156,16 @@ private fun SoftKeyboardBar(
                     .focusRequester(focusRequester)
                     .onPreviewKeyEvent { ev ->
                         if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        when (ev.key) {
-                            Key.Enter, Key.NumPadEnter -> {
-                                sendKeyDirect("Enter")
-                                true
-                            }
-                            Key.Backspace -> {
-                                if (hiddenField.composition == null && hiddenField.text == sentinel) {
-                                    sendKeyDirect("Backspace")
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            Key.Tab -> {
-                                sendKeyDirect("Tab")
-                                true
-                            }
-                            else -> false
+                        val mapped = resolveDirectImePreviewKey(
+                            key = ev.key,
+                            hasComposition = hiddenField.composition != null,
+                            textEqualsSentinel = hiddenField.text == sentinel,
+                        )
+                        if (mapped != null) {
+                            sendKeyDirect(mapped)
+                            true
+                        } else {
+                            false
                         }
                     },
             )
@@ -1221,6 +1213,20 @@ private fun SoftKeyboardBar(
                 }
             }
         }
+    }
+}
+
+internal fun resolveDirectImePreviewKey(
+    key: Key,
+    hasComposition: Boolean,
+    textEqualsSentinel: Boolean,
+): String? {
+    if (hasComposition) return null
+    return when (key) {
+        Key.Enter, Key.NumPadEnter -> "Enter"
+        Key.Backspace -> if (textEqualsSentinel) "Backspace" else null
+        Key.Tab -> "Tab"
+        else -> null
     }
 }
 
