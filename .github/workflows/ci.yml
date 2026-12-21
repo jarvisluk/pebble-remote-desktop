@@ -32,6 +32,7 @@ jobs:
       scripts: ${{ steps.filter.outputs.scripts }}
       guards: ${{ steps.filter.outputs.guards }}
       android: ${{ steps.filter.outputs.android }}
+      apple: ${{ steps.filter.outputs.apple }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v3
@@ -71,6 +72,10 @@ jobs:
               - '.github/workflows/ci.yml'
             android:
               - 'apps/android/**'
+              - '.github/workflows/ci.yml'
+            apple:
+              - 'apps/apple/**'
+              - 'i18n/**'
               - '.github/workflows/ci.yml'
 
   verify-scripts:
@@ -272,3 +277,40 @@ jobs:
       - name: Run Android unit tests
         working-directory: pebble-remote-desktop/apps/android
         run: ./gradlew testDebugUnitTest --no-daemon
+
+  verify-apple:
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout pebble-remote-desktop
+        uses: actions/checkout@v7
+        with:
+          path: pebble-remote-desktop
+
+      - name: Checkout private pebble-kit
+        uses: actions/checkout@v7
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./pebble-remote-desktop/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Build macOS and iOS schemes (unsigned)
+        working-directory: pebble-remote-desktop
+        run: |
+          set -euo pipefail
+          xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-macOS \
+            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES build -quiet
+          xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-iOS \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES build -quiet
+
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"

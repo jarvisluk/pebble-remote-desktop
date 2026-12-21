@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Path-aware local pre-push verification for pebble-remote-desktop.
-# Mirrors key CI checks locally before code hits GitHub / Xcode builds.
-# Set SKIP_PRE_PUSH=1 to bypass in emergencies.
+# Path-aware fast local pre-push verification for pebble-remote-desktop.
+# Environment knobs:
+#   SKIP_PRE_PUSH=1       Bypass all checks in emergencies.
+#   PEBBLE_FULL_PREPUSH=1 Run full local suite (alias: PRE_PUSH_FULL=1): Go -race ./..., cross-compile, xcodebuild, Android tests, Web browser audit.
 set -euo pipefail
 
 if [[ "${SKIP_PRE_PUSH:-0}" == "1" ]]; then
   echo "[pre-push] SKIP_PRE_PUSH=1 set; skipping local verification."
   exit 0
+fi
+
+FULL_PREPUSH=0
+if [[ "${PEBBLE_FULL_PREPUSH:-0}" == "1" || "${PRE_PUSH_FULL:-0}" == "1" ]]; then
+  FULL_PREPUSH=1
 fi
 
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -148,39 +154,34 @@ fi
 
 ui_race_ran=0
 if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
-  echo "[pre-push] -> arch check + go vet + changed package race tests"
+  echo "[pre-push] -> arch check + go vet + changed package tests"
   make check-arch
-  go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-180s}"
+  go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-120s}"
   go_count_flag=()
   if [[ "${PRE_PUSH_NO_CACHE:-0}" == "1" ]]; then
     go_count_flag=(-count=1)
   fi
-  if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
+  if [[ "$FULL_PREPUSH" == "1" ]]; then
+    go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-180s}"
     go vet ./...
     go test -race ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" ./...
     ui_race_ran=1
+  elif has_match '(^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
+    go vet ./...
+    go test -short ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" ./...
   else
     go_pkgs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
     if [[ -n "$go_pkgs" ]]; then
       # shellcheck disable=SC2086
       go vet $go_pkgs
-      # Cache-friendly incremental race tests (use PRE_PUSH_FULL=1 for ./...).
+      # Fast diff-aware -short tests locally (-race runs in CI verify-go; set PEBBLE_FULL_PREPUSH=1 for local -race ./...).
       # shellcheck disable=SC2086
-      go test -race -short ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" $go_pkgs
-      if printf '%s\n' "$go_pkgs" | grep -qxE '\./ui(/\.\.\.)?'; then
-        ui_race_ran=1
-      fi
+      go test -short ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" $go_pkgs
     fi
   fi
 
-  # Skip Windows/Wails cross-compiles when only *_test.go files changed.
-  needs_cross_build=0
-  if [[ "${PRE_PUSH_FULL:-0}" == "1" ]] || has_match '(^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
-    needs_cross_build=1
-  elif printf '%s\n' "$changed_files" | grep -E '\.go$' | grep -vqE '_test\.go$'; then
-    needs_cross_build=1
-  fi
-  if [[ "$needs_cross_build" == "1" ]]; then
+  # Windows/Wails cross-compile is covered by CI verify-go.
+  if [[ "$FULL_PREPUSH" == "1" ]]; then
     echo "[pre-push] -> Windows/Wails cross-compile (parallel)"
     (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails) &
     P_VET=$!
@@ -190,12 +191,14 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
     P_DESK=$!
     wait "$P_VET" && wait "$P_WAILS" && wait "$P_DESK"
   else
-    echo "[pre-push] -> skipping cross-compile (only *_test.go changed)"
+    echo "[pre-push] -> skipping Windows/Wails cross-compile (covered by CI verify-go; set PEBBLE_FULL_PREPUSH=1 to run locally)"
   fi
 fi
 
 if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|txt)$|/\.gitignore$'; then
-  if [[ "$(uname -s)" != "Darwin" ]]; then
+  if [[ "$FULL_PREPUSH" != "1" ]]; then
+    echo "[pre-push] -> skipping Xcode build (covered by CI verify-apple; set PEBBLE_FULL_PREPUSH=1 to run locally)"
+  elif [[ "$(uname -s)" != "Darwin" ]]; then
     echo "[pre-push] -> skipping Xcode build (non-Darwin host: $(uname -s))"
   elif ! command -v xcodebuild >/dev/null 2>&1; then
     echo "[pre-push] -> skipping Xcode build (xcodebuild not installed)"
@@ -222,23 +225,31 @@ if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|tx
 fi
 
 if has_match '^(web/|ui/|scripts/web-layout-audit\.mjs$)'; then
-  echo "[pre-push] -> web build, layout audit & embedded UI tests"
-  if [[ -d web/node_modules ]] && command -v npm >/dev/null 2>&1; then
-    npm --prefix web run build
-  fi
-  if [[ -f scripts/web-layout-audit.mjs ]] && command -v node >/dev/null 2>&1; then
-    node scripts/web-layout-audit.mjs
-  fi
-  if [[ "$ui_race_ran" != "1" ]]; then
-    PEBBLE_REQUIRE_WEB_DIST=1 go test -race ./ui
+  if [[ "$FULL_PREPUSH" == "1" ]]; then
+    echo "[pre-push] -> web build, layout audit & embedded UI tests"
+    if [[ -d web/node_modules ]] && command -v npm >/dev/null 2>&1; then
+      npm --prefix web run build
+    fi
+    if [[ -f scripts/web-layout-audit.mjs ]] && command -v node >/dev/null 2>&1; then
+      node scripts/web-layout-audit.mjs
+    fi
+    if [[ "$ui_race_ran" != "1" ]]; then
+      PEBBLE_REQUIRE_WEB_DIST=1 go test -race ./ui
+    else
+      echo "[pre-push] -> skipping duplicate ./ui -race test (already ran in go-test phase)"
+    fi
   else
-    echo "[pre-push] -> skipping duplicate ./ui -race test (already ran in go-test phase)"
+    echo "[pre-push] -> skipping full Web build, browser layout/FPS audit & PEBBLE_REQUIRE_WEB_DIST -race tests (covered by CI verify-web; set PEBBLE_FULL_PREPUSH=1 to run locally)"
   fi
 fi
 
 if has_match '^apps/android/' && [[ -x apps/android/gradlew ]]; then
-  echo "[pre-push] -> Android unit tests"
-  (cd apps/android && ./gradlew testDebugUnitTest --quiet)
+  if [[ "$FULL_PREPUSH" == "1" ]]; then
+    echo "[pre-push] -> Android unit tests"
+    (cd apps/android && ./gradlew testDebugUnitTest --quiet)
+  else
+    echo "[pre-push] -> skipping Android unit tests (covered by CI android-test; set PEBBLE_FULL_PREPUSH=1 to run locally)"
+  fi
 fi
 
 if [[ -x scripts/check-generated-sync.sh ]] && has_match '^(apps/apple/|apps/android/|web/|site/|scripts/version\.py$|scripts/sync_i18n\.py$|scripts/release/|scripts/check-generated-sync\.sh$)'; then

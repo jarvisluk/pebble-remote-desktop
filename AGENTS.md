@@ -24,6 +24,8 @@
 
 ## 改动范围与验证矩阵
 
+> 本地 `pre-push`（`scripts/pre-push-check.sh`）已瘦身为 **30–60s 内的 diff-aware 快门禁**：默认仅跑版本/图标/脚本校验、静态守卫（`check-arch`/`i18ncheck`/`nativecheck`/`webcheck`）、消费仓镜像校验与改动 Go 包的 `go vet` + `go test -short`；Go `-race` 全量测试、Windows/Wails 交叉编译、无签名 `xcodebuild`、Android Gradle 单测与 Web 浏览器布局/FPS 审计统一交由 GitHub Actions CI（`ci.yml`）覆盖。如需在本地显式执行全量，运行 `PEBBLE_FULL_PREPUSH=1 git push`（兼容别名 `PRE_PUSH_FULL=1`）。
+
 | 改动范围 | 必做验证 | 明确免除项 |
 |---|---|---|
 | **纯文档 / 规则**（`*.md`） | 核对引用路径、链接与命令准确性 | 不编包、不跑单测、不做视觉回归 |
