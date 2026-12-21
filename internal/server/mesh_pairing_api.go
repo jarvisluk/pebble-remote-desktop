@@ -656,6 +656,37 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		notifyCh:        make(chan struct{}),
 	}
 	s.meshPairing.mu.Lock()
+	s.meshPairing.pruneInvitesLocked(now)
+	s.meshPairing.prunePendingJoinsLocked(now)
+	inv := s.meshPairing.invites[matchedInviteID]
+	if inv == nil {
+		s.meshPairing.mu.Unlock()
+		writeCodeError(w, http.StatusUnauthorized, "invite_exhausted", "invite max uses exhausted")
+		return
+	}
+	if reqPeerID != "" {
+		if existingPending := s.meshPairing.findPendingJoinByInviteAndPeerLocked(matchedInviteID, reqPeerID); existingPending != nil {
+			reqID := existingPending.ID
+			sas := existingPending.SASCode
+			nonce := existingPending.pollNonce
+			exp := existingPending.ExpiresAt
+			s.meshPairing.mu.Unlock()
+			var respBuf [384]byte
+			writePreEncodedJSON(w, http.StatusAccepted, appendMeshJoinPendingJSON(respBuf[:0], reqID, sas, nonce, "", exp))
+			return
+		}
+	}
+	pendingForInvite := 0
+	for _, pr := range s.meshPairing.pendingJoins {
+		if pr != nil && pr.Status == "pending" && pr.InviteID == matchedInviteID {
+			pendingForInvite++
+		}
+	}
+	if inv.UsedCount+pendingForInvite >= inv.MaxUses {
+		s.meshPairing.mu.Unlock()
+		writeCodeError(w, http.StatusUnauthorized, "invite_exhausted", "invite max uses exhausted")
+		return
+	}
 	s.meshPairing.pendingJoins[pending.ID] = pending
 	s.meshPairing.pendingJoinsVersion.Add(1)
 	s.meshPairing.mu.Unlock()

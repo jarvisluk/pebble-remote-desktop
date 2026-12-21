@@ -260,7 +260,8 @@ func TestMeshJoinValidWrongTokenConflictAndPersistence(t *testing.T) {
 		t.Fatalf("expected persisted peers file at %s: %v", peersPath, err)
 	}
 
-	// HIGH-1: Re-joining with already-paired peerId MUST be rejected with 409 Conflict (no silent overwrite).
+	// P1 rebind semantics: re-joining with an already-paired peerId enters 202 pending with rebind=true
+	// (never silently overwrites the existing peer until explicit host approval).
 	now = now.Add(30 * time.Second)
 	dupRec := doRemoteJSON(t, h, http.MethodPost, "/api/mesh/join", "10.0.0.52:4444", "", map[string]any{
 		"inviteId":   invResp.Invite.ID,
@@ -270,8 +271,24 @@ func TestMeshJoinValidWrongTokenConflictAndPersistence(t *testing.T) {
 		"arch":       "arm64",
 		"peerId":     "ios_peer_abc",
 	})
-	if dupRec.Code != http.StatusConflict {
-		t.Fatalf("duplicate peerId join status = %d, want 409, body = %s", dupRec.Code, dupRec.Body.String())
+	if dupRec.Code != http.StatusAccepted {
+		t.Fatalf("duplicate peerId join status = %d, want 202, body = %s", dupRec.Code, dupRec.Body.String())
+	}
+	var dupResp struct {
+		Status    string `json:"status"`
+		RequestID string `json:"requestId"`
+	}
+	if err := json.Unmarshal(dupRec.Body.Bytes(), &dupResp); err != nil {
+		t.Fatalf("unmarshal duplicate join response: %v", err)
+	}
+	if dupResp.Status != "pending" || dupResp.RequestID == "" {
+		t.Fatalf("expected pending rebind join request, got %+v", dupResp)
+	}
+	srv.meshPairing.mu.RLock()
+	dupReq := srv.meshPairing.pendingJoins[dupResp.RequestID]
+	srv.meshPairing.mu.RUnlock()
+	if dupReq == nil || !dupReq.Rebind {
+		t.Fatalf("expected pending join %q to be marked rebind=true, got %+v", dupResp.RequestID, dupReq)
 	}
 
 	// Verify a fresh Server initialized with the same dataDir loads the original persisted peer unchanged.
