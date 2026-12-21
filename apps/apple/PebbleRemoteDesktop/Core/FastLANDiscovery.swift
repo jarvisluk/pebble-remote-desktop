@@ -23,6 +23,7 @@ final class FastLANDiscoveryBrowser {
     @ObservationIgnored private let inner: LANDiscoveryBrowser
 
     var peers: [FastLANDiscoveredPeer] {
+        #if DEBUG
         if AppShowcaseFixtures.isActive {
             return [
                 FastLANDiscoveredPeer(
@@ -43,9 +44,15 @@ final class FastLANDiscoveryBrowser {
                 ),
             ]
         }
+        #endif
         return inner.peers
     }
-    var isScanning: Bool { AppShowcaseFixtures.isActive ? false : inner.isScanning }
+    var isScanning: Bool {
+        #if DEBUG
+        if AppShowcaseFixtures.isActive { return false }
+        #endif
+        return inner.isScanning
+    }
     var serviceTypes: [String] { inner.serviceTypes }
 
     init(
@@ -65,12 +72,16 @@ final class FastLANDiscoveryBrowser {
     }
 
     func start(clearCache: Bool = false) {
+        #if DEBUG
         if AppShowcaseFixtures.isActive { return }
+        #endif
         inner.start(clearCache: clearCache)
     }
 
     func rescan() {
+        #if DEBUG
         if AppShowcaseFixtures.isActive { return }
+        #endif
         inner.rescan()
     }
 
