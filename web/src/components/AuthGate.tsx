@@ -8,9 +8,11 @@ import { PebbleButton, PebbleSegmented } from './PebblePrimitives';
 interface AuthGateProps {
   t: (k: MessageKey) => string;
   onUnlocked: () => void;
+  /** Optional initial retry backoff (ms) when a long-poll returns pending immediately. */
+  pollBackoffMs?: number;
 }
 
-export function AuthGate({ t, onUnlocked }: AuthGateProps) {
+export function AuthGate({ t, onUnlocked, pollBackoffMs = 50 }: AuthGateProps) {
   const [mode, setMode] = useState<'token' | 'pair'>('token');
   const [tokenInput, setTokenInput] = useState('');
   const [pairUri, setPairUri] = useState('');
@@ -45,6 +47,12 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
           const allowed = ['pebble:', 'pebble-remote:', 'pebble-mesh:', 'bothub:', 'http:', 'https:'];
           if (!allowed.includes(parsed.protocol)) {
             throw new Error('bad scheme');
+          }
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            const action = (parsed.hostname || '').toLowerCase();
+            if (action !== 'pair' && action !== 'join') {
+              throw new Error('bad action');
+            }
           }
           enrollToken = (
             parsed.searchParams.get('token') ||
@@ -83,6 +91,7 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
           const compactSAS = (res.sasCode || '').replace(/\s+/g, '');
           setPendingSAS(compactSAS.length === 6 ? `${compactSAS.slice(0, 3)} ${compactSAS.slice(3)}` : (res.sasCode || ''));
           const deadline = Date.now() + 95_000;
+          let retryDelayMs = Math.max(0, pollBackoffMs);
           while (Date.now() < deadline) {
             const poll = await apiJson<{ status?: string; bootstrap?: MeshBootstrap }>(
               `/api/mesh/join-requests/${encodeURIComponent(res.requestId)}?wait=1`,
@@ -101,7 +110,10 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
               setError(t('authFailed'));
               return;
             }
-            await new Promise((r) => setTimeout(r, 800));
+            if (retryDelayMs > 0) {
+              await new Promise((r) => setTimeout(r, retryDelayMs));
+              retryDelayMs = Math.min(800, retryDelayMs * 2);
+            }
           }
           setPendingSAS('');
         }

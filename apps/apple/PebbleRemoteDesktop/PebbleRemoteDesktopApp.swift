@@ -7,6 +7,26 @@ extension Notification.Name {
     static let pebbleOpenSettings = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openSettings")
     static let pebbleOpenAddComputer = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openAddComputer")
     static let pebbleLocalDaemonReady = Notification.Name("com.jarvislu.pebbleRemoteDesktop.localDaemonReady")
+    static let pebbleUITestInjectQR = Notification.Name("com.jarvislu.pebbleRemoteDesktop.uiTestInjectQR")
+}
+
+/// Parses `-UITestInjectQR <uri>` from launch arguments for headless simulator/macOS UI testing.
+enum UITestQRInjection {
+    static func extractURI(from arguments: [String] = CommandLine.arguments) -> String? {
+        for idx in arguments.indices {
+            if arguments[idx] == "-UITestInjectQR" || arguments[idx] == "--uitest-inject-qr" {
+                let next = idx + 1
+                if next < arguments.count {
+                    let raw = arguments[next].trimmingCharacters(in: .whitespacesAndNewlines)
+                    return raw.isEmpty ? nil : raw
+                }
+            } else if arguments[idx].hasPrefix("-UITestInjectQR=") {
+                let raw = String(arguments[idx].dropFirst("-UITestInjectQR=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return raw.isEmpty ? nil : raw
+            }
+        }
+        return nil
+    }
 }
 
 private struct PebbleRemoteCommands: Commands {
@@ -57,6 +77,10 @@ struct PebbleRemoteDesktopApp: App {
                 .onAppear {
                     ClientDiagnosticsLogger.shared.attach(client: client)
                     ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "macos_window_appear")
+                    if let injectedURI = UITestQRInjection.extractURI() {
+                        client.pendingUITestQRURI = injectedURI
+                        NotificationCenter.default.post(name: .pebbleUITestInjectQR, object: injectedURI)
+                    }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
@@ -94,6 +118,10 @@ struct PebbleRemoteDesktopApp: App {
                 .onAppear {
                     ClientDiagnosticsLogger.shared.attach(client: client)
                     ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "ios_window_appear")
+                    if let injectedURI = UITestQRInjection.extractURI() {
+                        client.pendingUITestQRURI = injectedURI
+                        NotificationCenter.default.post(name: .pebbleUITestInjectQR, object: injectedURI)
+                    }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {

@@ -132,6 +132,12 @@ final class RemoteClient: ObservableObject {
         defaultsPrefix: "pebble.remoteDesktop.perms"
     )
 
+    /// Injectable retry backoff when a long-poll returns `pending` immediately.
+    /// Real servers block via `notifyCh` (`?wait=1`), so a short initial retry avoids 1s stalls.
+    var pollJoinRetryDelayNanoseconds: UInt64 = 100_000_000
+    /// Optional QR URI injected via `-UITestInjectQR <uri>` for headless UI testing.
+    @Published var pendingUITestQRURI: String? = nil
+
     private let session: URLSession
     private let keychain = AuthKeychainStore.shared
     private var shouldStayConnected: Bool = false
@@ -1641,6 +1647,7 @@ final class RemoteClient: ObservableObject {
             throw RemoteClientError.invalidURL(hostBaseURL)
         }
         let deadline = Date().addingTimeInterval(95)
+        var retryDelayNs = pollJoinRetryDelayNanoseconds
         while Date() < deadline {
             var pollReq = URLRequest(url: pollURL)
             pollReq.httpMethod = "GET"
@@ -1660,7 +1667,10 @@ final class RemoteClient: ObservableObject {
             case "expired":
                 throw RemoteClientError.serverError(statusCode: 408, message: "Pairing request expired")
             default:
-                try await Task.sleep(nanoseconds: 1_000_000_000)
+                if retryDelayNs > 0 {
+                    try await Task.sleep(nanoseconds: retryDelayNs)
+                    retryDelayNs = min(1_000_000_000, retryDelayNs * 2)
+                }
             }
         }
         throw RemoteClientError.serverError(statusCode: 408, message: "Pairing confirmation timed out")

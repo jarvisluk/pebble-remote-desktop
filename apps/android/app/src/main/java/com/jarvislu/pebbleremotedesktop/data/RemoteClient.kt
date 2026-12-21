@@ -80,6 +80,12 @@ class RemoteClient(
         explicitNulls = false
     }
 
+    /**
+     * Injectable retry backoff when a long-poll returns `pending` immediately.
+     * Real servers block via `notifyCh` (`?wait=1`), so a short initial retry avoids 1s stalls.
+     */
+    internal var pollJoinRetryDelayMs: Long = 100L
+
     private val ownerAuthTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private val httpClient = OkHttpClient.Builder()
@@ -669,6 +675,7 @@ class RemoteClient(
     ): MeshJoinBootstrap {
         val encId = URLEncoder.encode(requestId, "UTF-8")
         val deadlineMs = System.currentTimeMillis() + 95_000L
+        var retryDelayMs = pollJoinRetryDelayMs.coerceAtLeast(0L)
         while (System.currentTimeMillis() < deadlineMs) {
             val poll = requestJson<MeshJoinResponse>(
                 baseUrl = hostUrl,
@@ -683,7 +690,12 @@ class RemoteClient(
                     ?: throw RemoteApiException("Approved pairing response missing bootstrap", 502)
                 "rejected" -> throw RemoteApiException("Pairing request rejected by host", 403)
                 "expired" -> throw RemoteApiException("Pairing request expired", 408)
-                else -> delay(1_000L)
+                else -> {
+                    if (retryDelayMs > 0L) {
+                        delay(retryDelayMs)
+                        retryDelayMs = (retryDelayMs * 2L).coerceAtMost(1_000L)
+                    }
+                }
             }
         }
         throw RemoteApiException("Pairing confirmation timed out", 408)

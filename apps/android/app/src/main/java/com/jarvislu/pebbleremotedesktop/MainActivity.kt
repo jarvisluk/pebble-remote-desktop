@@ -101,16 +101,31 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun extractPairingUri(intent: Intent?): String? {
-        val data = intent?.data ?: return null
-        val scheme = data.scheme?.lowercase().orEmpty()
-        val host = data.host?.lowercase().orEmpty()
-        if ((scheme == "pebble" || scheme == "pebble-remote") && (host == "pair" || host == "mesh" || host == "join")) {
-            return data.toString()
+    private fun extractPairingUri(intent: Intent?): String? =
+        extractPairingUriFromString(intent?.data?.toString())
+
+    companion object {
+        internal fun extractPairingUriFromString(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val schemeSep = trimmed.indexOf("://")
+            if (schemeSep <= 0) return null
+            val scheme = trimmed.substring(0, schemeSep).lowercase()
+            if (scheme == "mesh" || scheme == "tailcat") {
+                return trimmed
+            }
+            val rest = trimmed.substring(schemeSep + 3)
+            val hostEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let {
+                if (it < 0) rest.length else it
+            }
+            val host = rest.substring(0, hostEnd).lowercase()
+            return when (scheme) {
+                "pebble", "pebble-remote", "pebble-mesh" ->
+                    if (host == "pair" || host == "mesh" || host == "join") trimmed else null
+                "bothub" ->
+                    if (host == "join") trimmed else null
+                else -> null
+            }
         }
-        if (scheme == "mesh" || scheme == "tailcat") {
-            return data.toString()
-        }
-        return null
     }
 }

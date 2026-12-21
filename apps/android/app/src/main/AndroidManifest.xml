@@ -34,6 +34,8 @@
                 <data android:scheme="pebble" android:host="mesh" />
                 <data android:scheme="pebble" android:host="join" />
                 <data android:scheme="pebble-remote" />
+                <data android:scheme="pebble-mesh" />
+                <data android:scheme="bothub" android:host="join" />
                 <data android:scheme="mesh" />
                 <data android:scheme="tailcat" />
             </intent-filter>
