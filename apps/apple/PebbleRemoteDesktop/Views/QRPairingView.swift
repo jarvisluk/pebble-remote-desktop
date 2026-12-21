@@ -607,7 +607,29 @@ struct PebbleQRScannerSheet: View {
 
     private func joinWithURI(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = ParsedPairingURI.parse(trimmed) else {
+        let parsed: ParsedPairingURI
+        if let v1 = ParsedPairingURI.parse(trimmed) {
+            parsed = v1
+        } else if let invite = ParsedMeshInviteURI.parse(trimmed) {
+            guard let firstAddr = invite.addrs.first, !firstAddr.isEmpty else {
+                scannerError = "This Pebble invite only has relay/tailcat addresses; open it in Pebble or paste a direct host URL."
+                handledCode = false
+                return
+            }
+            let normalizedHost = (firstAddr.lowercased().hasPrefix("http://") || firstAddr.lowercased().hasPrefix("https://"))
+                ? firstAddr
+                : "http://\(firstAddr)"
+            parsed = ParsedPairingURI(
+                rawURI: trimmed,
+                hostUrl: normalizedHost,
+                token: invite.enrollToken,
+                peerId: invite.peerId,
+                hostname: invite.name,
+                inviteId: "",
+                meshId: invite.meshId,
+                meshSize: invite.meshSize
+            )
+        } else {
             scannerError = "Invalid pairing URI. Expected pebble://pair?..."
             handledCode = false
             return

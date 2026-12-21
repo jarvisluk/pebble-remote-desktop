@@ -80,8 +80,8 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
         });
         let bootstrap = res.bootstrap;
         if (!bootstrap?.sessionToken && res.status === 'pending' && res.requestId && res.pollNonce) {
-          const sas = res.sasCode || '';
-          setPendingSAS(sas.length === 6 ? `${sas.slice(0, 3)} ${sas.slice(3)}` : sas);
+          const compactSAS = (res.sasCode || '').replace(/\s+/g, '');
+          setPendingSAS(compactSAS.length === 6 ? `${compactSAS.slice(0, 3)} ${compactSAS.slice(3)}` : (res.sasCode || ''));
           const deadline = Date.now() + 95_000;
           while (Date.now() < deadline) {
             const poll = await apiJson<{ status?: string; bootstrap?: MeshBootstrap }>(

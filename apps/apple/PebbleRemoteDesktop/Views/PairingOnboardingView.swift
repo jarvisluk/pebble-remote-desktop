@@ -1022,7 +1022,28 @@ struct PairingOnboardingView: View {
     }
 
     private func joinPairingURI(_ uri: String, fromScan: Bool) {
-        guard let parsed = ParsedPairingURI.parse(uri) else {
+        let parsed: ParsedPairingURI
+        if let v1 = ParsedPairingURI.parse(uri) {
+            parsed = v1
+        } else if let invite = ParsedMeshInviteURI.parse(uri) {
+            guard let firstAddr = invite.addrs.first, !firstAddr.isEmpty else {
+                errorMessage = "This Pebble invite only has relay/tailcat addresses; open it in Pebble or paste a direct host URL."
+                return
+            }
+            let normalizedHost = (firstAddr.lowercased().hasPrefix("http://") || firstAddr.lowercased().hasPrefix("https://"))
+                ? firstAddr
+                : "http://\(firstAddr)"
+            parsed = ParsedPairingURI(
+                rawURI: uri,
+                hostUrl: normalizedHost,
+                token: invite.enrollToken,
+                peerId: invite.peerId,
+                hostname: invite.name,
+                inviteId: "",
+                meshId: invite.meshId,
+                meshSize: invite.meshSize
+            )
+        } else {
             errorMessage = "Not a valid Pebble pairing QR code."
             return
         }
