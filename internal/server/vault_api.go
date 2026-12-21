@@ -116,8 +116,35 @@ type createVaultItemRequest struct {
 	SSHPort      int               `json:"sshPort,omitempty"`
 	TOTPSecret   *string           `json:"totpSecret,omitempty"`
 	Note         *string           `json:"note,omitempty"`
-	TargetNodeID string            `json:"targetNodeId,omitempty"`
-	Tags         []string          `json:"tags,omitempty"`
+	TargetNodeID     string            `json:"targetNodeId,omitempty"`
+	Tags             []string          `json:"tags,omitempty"`
+	PAN              *string           `json:"pan,omitempty"`
+	Cardholder       *string           `json:"cardholder,omitempty"`
+	ExpMonth         *int              `json:"expMonth,omitempty"`
+	ExpYear          *int              `json:"expYear,omitempty"`
+	CVV              *string           `json:"cvv,omitempty"`
+	CardPIN          *string           `json:"cardPin,omitempty"`
+	SkipLuhn         bool              `json:"skipLuhn,omitempty"`
+	CardNickname     *string           `json:"cardNickname,omitempty"`
+	BillingAddressID *string           `json:"billingAddressId,omitempty"`
+	BankName         *string           `json:"bankName,omitempty"`
+	AccountType      *string           `json:"accountType,omitempty"`
+	AccountHolder    *string           `json:"accountHolder,omitempty"`
+	AccountNumber    *string           `json:"accountNumber,omitempty"`
+	RoutingNumber    *string           `json:"routingNumber,omitempty"`
+	SwiftBIC         *string           `json:"swiftBic,omitempty"`
+	IBAN             *string           `json:"iban,omitempty"`
+	Branch           *string           `json:"branch,omitempty"`
+	AddrLabel        *string           `json:"addrLabel,omitempty"`
+	Recipient        *string           `json:"recipient,omitempty"`
+	Line1            *string           `json:"line1,omitempty"`
+	Line2            *string           `json:"line2,omitempty"`
+	City             *string           `json:"city,omitempty"`
+	StateProvince    *string           `json:"stateProvince,omitempty"`
+	PostalCode       *string           `json:"postalCode,omitempty"`
+	Country          *string           `json:"country,omitempty"`
+	Phone            *string           `json:"phone,omitempty"`
+	Email            *string           `json:"email,omitempty"`
 }
 
 func (s *Server) proxyVaultToPebble(w http.ResponseWriter, r *http.Request) bool {
@@ -494,8 +521,35 @@ func (s *Server) upsertVaultItem(w http.ResponseWriter, r *http.Request, overrid
 		SSHPort:      req.SSHPort,
 		TOTPSecret:   req.TOTPSecret,
 		Note:         req.Note,
-		TargetNodeID: req.TargetNodeID,
-		Tags:         req.Tags,
+		TargetNodeID:     req.TargetNodeID,
+		Tags:             req.Tags,
+		PAN:              req.PAN,
+		Cardholder:       req.Cardholder,
+		ExpMonth:         req.ExpMonth,
+		ExpYear:          req.ExpYear,
+		CVV:              req.CVV,
+		CardPIN:          req.CardPIN,
+		SkipLuhn:         req.SkipLuhn,
+		CardNickname:     req.CardNickname,
+		BillingAddressID: req.BillingAddressID,
+		BankName:         req.BankName,
+		AccountType:      req.AccountType,
+		AccountHolder:    req.AccountHolder,
+		AccountNumber:    req.AccountNumber,
+		RoutingNumber:    req.RoutingNumber,
+		SwiftBIC:         req.SwiftBIC,
+		IBAN:             req.IBAN,
+		Branch:           req.Branch,
+		AddrLabel:        req.AddrLabel,
+		Recipient:        req.Recipient,
+		Line1:            req.Line1,
+		Line2:            req.Line2,
+		City:             req.City,
+		StateProvince:    req.StateProvince,
+		PostalCode:       req.PostalCode,
+		Country:          req.Country,
+		Phone:            req.Phone,
+		Email:            req.Email,
 	})
 	if err != nil {
 		status := http.StatusInternalServerError

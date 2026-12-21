@@ -411,3 +411,150 @@ func TestVaultCanary5VariantLeakScan(t *testing.T) {
 	}
 	assertNoCanaryLeak5Variants(t, "GET /api/vault/items/{id}", getRec.Body.String(), canaries)
 }
+
+func TestVaultPaymentTypesCreateAndCanary5VariantLeakScan(t *testing.T) {
+	srv, cleanup := newVaultTestServerWithPebble(t, nil)
+	defer cleanup()
+	h := hostTestHandler(srv)
+
+	// Invalid PAN must be rejected with 400 (Luhn check delegated to pebble-kit/vault).
+	badRec := doJSON(t, h, http.MethodPost, "/api/vault/items", map[string]any{
+		"kind":     "payment_card",
+		"title":    "Bad Card",
+		"pan":      "4242424242424243",
+		"expMonth": 12,
+		"expYear":  2029,
+	})
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid PAN status=%d, want 400 body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	canaryPAN := "4242424242424242"
+	canaryHolder := "CNRY-HOLDER-ALICE-VANCE"
+	canaryCVV := "8741"
+	canaryPIN := "9632"
+	canaryAcct := "9876543210987654"
+	canaryRouting := "021000021"
+	canarySwift := "CNRYUS33XXX"
+	canaryIBAN := "GB29NWBK60161331926819"
+	canaryBranch := "CNRY-MIDTOWN-BRANCH"
+	canaryRecipient := "CNRY-RECIPIENT-BOB"
+	canaryLine1 := "742 Evergreen Canary Terrace"
+	canaryLine2 := "Suite 904B-Secret"
+	canaryPostal := "94107-8842"
+	canaryPhone := "+14155550199"
+	canaryEmail := "canary.billing@example.invalid"
+
+	// 8+ char canaries for 5-variant leak scanning.
+	canaries := []string{
+		canaryPAN, canaryHolder,
+		canaryAcct, canaryRouting, canarySwift, canaryIBAN, canaryBranch,
+		canaryRecipient, canaryLine1, canaryLine2, canaryPostal, canaryPhone, canaryEmail,
+	}
+
+	// 1. Billing address
+	addrRec := doJSON(t, h, http.MethodPost, "/api/vault/items", map[string]any{
+		"kind":          "billing_address",
+		"title":         "Canary Address",
+		"addrLabel":     "Office",
+		"recipient":     canaryRecipient,
+		"line1":         canaryLine1,
+		"line2":         canaryLine2,
+		"city":          "San Francisco",
+		"stateProvince": "CA",
+		"postalCode":    canaryPostal,
+		"country":       "US",
+		"phone":         canaryPhone,
+		"email":         canaryEmail,
+	})
+	if addrRec.Code != http.StatusCreated && addrRec.Code != http.StatusOK {
+		t.Fatalf("POST billing_address status=%d body=%s", addrRec.Code, addrRec.Body.String())
+	}
+	assertNoCanaryLeak5Variants(t, "POST billing_address", addrRec.Body.String(), canaries)
+	var addrDTO VaultItemDTO
+	if err := json.Unmarshal(addrRec.Body.Bytes(), &addrDTO); err != nil {
+		t.Fatalf("unmarshal billing_address: %v", err)
+	}
+	if addrDTO.ID == "" || addrDTO.AddrLabel != "Office" || !strings.Contains(addrDTO.AddrCitySummary, "San Francisco") {
+		t.Fatalf("unexpected billing_address DTO: %+v", addrDTO)
+	}
+
+	// 2. Payment card linked to billing address
+	cardRec := doJSON(t, h, http.MethodPost, "/api/vault/items", map[string]any{
+		"kind":             "payment_card",
+		"title":            "Canary Visa",
+		"pan":              canaryPAN,
+		"cardholder":       canaryHolder,
+		"expMonth":         12,
+		"expYear":          2029,
+		"cvv":              canaryCVV,
+		"cardPin":          canaryPIN,
+		"cardNickname":     "Travel",
+		"billingAddressId": addrDTO.ID,
+	})
+	if cardRec.Code != http.StatusCreated && cardRec.Code != http.StatusOK {
+		t.Fatalf("POST payment_card status=%d body=%s", cardRec.Code, cardRec.Body.String())
+	}
+	assertNoCanaryLeak5Variants(t, "POST payment_card", cardRec.Body.String(), canaries)
+	var cardDTO VaultItemDTO
+	if err := json.Unmarshal(cardRec.Body.Bytes(), &cardDTO); err != nil {
+		t.Fatalf("unmarshal payment_card: %v", err)
+	}
+	if cardDTO.ID == "" || cardDTO.CardBrand != "visa" || cardDTO.CardLast4 != "4242" || !cardDTO.HasCVV || cardDTO.BillingAddressID != addrDTO.ID {
+		t.Fatalf("unexpected payment_card DTO: %+v", cardDTO)
+	}
+
+	// 3. Bank account
+	bankRec := doJSON(t, h, http.MethodPost, "/api/vault/items", map[string]any{
+		"kind":          "bank_account",
+		"title":         "Canary Checking",
+		"bankName":      "Example Bank",
+		"accountType":   "checking",
+		"accountHolder": canaryHolder,
+		"accountNumber": canaryAcct,
+		"routingNumber": canaryRouting,
+		"swiftBic":      canarySwift,
+		"iban":          canaryIBAN,
+		"branch":        canaryBranch,
+	})
+	if bankRec.Code != http.StatusCreated && bankRec.Code != http.StatusOK {
+		t.Fatalf("POST bank_account status=%d body=%s", bankRec.Code, bankRec.Body.String())
+	}
+	assertNoCanaryLeak5Variants(t, "POST bank_account", bankRec.Body.String(), canaries)
+	var bankDTO VaultItemDTO
+	if err := json.Unmarshal(bankRec.Body.Bytes(), &bankDTO); err != nil {
+		t.Fatalf("unmarshal bank_account: %v", err)
+	}
+	if bankDTO.ID == "" || bankDTO.BankName != "Example Bank" || bankDTO.AccountType != "checking" || bankDTO.AccountLast4 != "7654" {
+		t.Fatalf("unexpected bank_account DTO: %+v", bankDTO)
+	}
+
+	// Verify list & status endpoints leak zero canaries and short CVV/PIN never appear as raw JSON values.
+	for _, ep := range []string{"/api/vault/items", "/api/vault/status"} {
+		rec := doJSON(t, h, http.MethodGet, ep, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", ep, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		assertNoCanaryLeak5Variants(t, "GET "+ep, body, canaries)
+		for _, shortSec := range []string{`"` + canaryCVV + `"`, `"` + canaryPIN + `"`} {
+			if strings.Contains(body, shortSec) {
+				t.Fatalf("GET %s leaked short secret %s", ep, shortSec)
+			}
+		}
+		for _, forbidden := range []string{`"pan"`, `"cvv"`, `"cardPin"`, `"accountNumber"`, `"routingNumber"`, `"swiftBic"`, `"iban"`, `"line1"`, `"postalCode"`} {
+			if strings.Contains(body, forbidden) {
+				t.Fatalf("GET %s leaked forbidden key %s", ep, forbidden)
+			}
+		}
+	}
+
+	// Single-item GET must remain disallowed (405) for all 3 new types.
+	for _, id := range []string{addrDTO.ID, cardDTO.ID, bankDTO.ID} {
+		getRec := doJSON(t, h, http.MethodGet, "/api/vault/items/"+id, nil)
+		if getRec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET /api/vault/items/%s status=%d, want 405 body=%s", id, getRec.Code, getRec.Body.String())
+		}
+		assertNoCanaryLeak5Variants(t, "GET /api/vault/items/{id}", getRec.Body.String(), canaries)
+	}
+}
