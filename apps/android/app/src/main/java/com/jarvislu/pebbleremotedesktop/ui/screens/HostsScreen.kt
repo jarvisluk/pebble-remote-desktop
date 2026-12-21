@@ -1,5 +1,7 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,14 +29,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,15 +68,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.random.Random
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.jarvislu.pebbleremotedesktop.data.DiscoveredLanHost
 import com.jarvislu.pebbleremotedesktop.data.MeshPeer
 import com.jarvislu.pebbleremotedesktop.data.ParsedPairingUri
@@ -1036,6 +1043,7 @@ private fun hostShortLabel(url: String): String {
     return cleaned.ifBlank { "Pebble Host" }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddComputerModal(
     state: RemoteAppState,
@@ -1044,20 +1052,20 @@ private fun AddComputerModal(
     onConnect: () -> Unit,
 ) {
     val p = LocalPalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var urlInput by remember { mutableStateOf(state.hostUrl) }
 
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        sheetState = sheetState,
+        containerColor = p.card,
+        contentColor = p.text,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .clip(PebbleDimens.cardShape)
-                .background(p.card)
-                .border(1.dp, p.s2, PebbleDimens.cardShape)
-                .padding(18.dp),
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
@@ -1067,18 +1075,15 @@ private fun AddComputerModal(
             ) {
                 Text(
                     text = "Add Computer",
+                    style = MaterialTheme.typography.titleMedium,
                     color = p.text,
-                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(p.s1)
-                        .clickable(onClick = onDismiss)
-                        .padding(8.dp),
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    PebbleIcon(PebbleIcons.Close, contentDescription = "Close", tint = p.text2, size = 18.dp)
+                    PebbleIcon(PebbleIcons.Close, contentDescription = "Close", tint = p.text2, size = 20.dp)
                 }
             }
 
@@ -1096,33 +1101,18 @@ private fun AddComputerModal(
             ) {
                 PebbleIcon(PebbleIcons.QrCodeScanner, contentDescription = "QR Mesh Pair", tint = p.eye, size = 20.dp)
                 Spacer(Modifier.width(8.dp))
-                Text("扫码组网 · QR Mesh Pair", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("扫码组网 · QR Mesh Pair", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Manual Daemon Endpoint",
-                    color = p.text2,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("Manual Daemon Endpoint") },
+                    singleLine = true,
+                    textStyle = TextStyle(color = p.text, fontSize = 14.sp, fontFamily = MonoFont),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(PebbleDimens.rowShape)
-                        .background(p.s1)
-                        .border(0.75.dp, p.s2, PebbleDimens.rowShape)
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                ) {
-                    BasicTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = p.text, fontSize = 14.sp, fontFamily = MonoFont),
-                        cursorBrush = SolidColor(p.brand),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
                 Button(
                     onClick = {
                         state.updateHostUrl(urlInput)
@@ -1139,6 +1129,7 @@ private fun AddComputerModal(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MeshPairingModal(
     state: RemoteAppState,
@@ -1146,7 +1137,8 @@ private fun MeshPairingModal(
     onPaired: () -> Unit,
 ) {
     val p = LocalPalette.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var uriInput by remember { mutableStateOf("") }
 
     LaunchedEffect(state.pendingPairingUri) {
@@ -1162,18 +1154,18 @@ private fun MeshPairingModal(
     val parsedUri = parseResult?.getOrNull()
     val validationError = parseResult?.exceptionOrNull()?.message
 
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = { if (!state.isJoiningMesh) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        sheetState = sheetState,
+        containerColor = p.card,
+        contentColor = p.text,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .clip(PebbleDimens.cardShape)
-                .background(p.card)
-                .border(1.dp, p.s2, PebbleDimens.cardShape)
-                .padding(18.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -1202,8 +1194,8 @@ private fun MeshPairingModal(
                     Column {
                         Text(
                             text = "扫码组网",
+                            style = MaterialTheme.typography.titleMedium,
                             color = p.text,
-                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
@@ -1214,27 +1206,24 @@ private fun MeshPairingModal(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(p.s1)
-                        .clickable(enabled = !state.isJoiningMesh) { onDismiss() }
-                        .padding(8.dp),
+                IconButton(
+                    onClick = onDismiss,
+                    enabled = !state.isJoiningMesh,
+                    modifier = Modifier.size(48.dp),
                 ) {
                     PebbleIcon(
                         iconRes = PebbleIcons.Close,
                         contentDescription = "关闭",
                         tint = p.text2,
-                        size = 18.dp,
+                        size = 20.dp,
                     )
                 }
             }
 
             Text(
                 text = "使用系统相机扫描桌面端二维码，或直接粘贴 pebble://pair 邀请链接。校验通过后将自动加入组网并切换主机连接。",
+                style = MaterialTheme.typography.bodySmall,
                 color = p.text2,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
             )
 
             Row(
@@ -1242,92 +1231,53 @@ private fun MeshPairingModal(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(PebbleDimens.pillShape)
-                        .background(p.s1)
-                        .border(0.75.dp, p.s2, PebbleDimens.pillShape)
-                        .clickable {
-                            val clipText = clipboard.getText()?.text?.trim().orEmpty()
-                            if (clipText.isNotEmpty()) {
-                                uriInput = clipText
-                            } else {
-                                state.showToast("剪贴板为空")
-                            }
+                FilledTonalButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                        if (clipText.isNotEmpty()) {
+                            uriInput = clipText
+                        } else {
+                            state.showToast("剪贴板为空")
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    },
                 ) {
                     PebbleIcon(
                         iconRes = PebbleIcons.ContentPaste,
-                        contentDescription = "从剪贴板粘贴",
+                        contentDescription = null,
                         tint = p.brand,
-                        size = 15.dp,
+                        size = 16.dp,
                     )
-                    Text(
-                        text = "从剪贴板粘贴",
-                        color = p.text,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(text = "从剪贴板粘贴")
                 }
                 if (uriInput.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(PebbleDimens.pillShape)
-                            .background(p.s1)
-                            .clickable { uriInput = "" }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = "清空",
-                            color = p.mute,
-                            fontSize = 12.sp,
-                        )
+                    TextButton(onClick = { uriInput = "" }) {
+                        Text(text = "清空", color = p.mute)
                     }
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 84.dp)
-                    .clip(PebbleDimens.rowShape)
-                    .background(p.s1)
-                    .border(
-                        width = 1.dp,
-                        color = when {
-                            parsedUri != null -> p.brand
-                            validationError != null -> p.pinkInk
-                            else -> p.s2
-                        },
-                        shape = PebbleDimens.rowShape,
-                    )
-                    .padding(12.dp),
-            ) {
-                if (uriInput.isEmpty()) {
+            OutlinedTextField(
+                value = uriInput,
+                onValueChange = { uriInput = it },
+                placeholder = {
                     Text(
                         text = "pebble://pair?host=http%3A%2F%2F...&token=...&peer=...&name=...&invite=...",
-                        color = p.mute,
                         fontSize = 12.sp,
                         fontFamily = MonoFont,
-                        lineHeight = 17.sp,
                     )
-                }
-                BasicTextField(
-                    value = uriInput,
-                    onValueChange = { uriInput = it },
-                    textStyle = TextStyle(
-                        color = p.text,
-                        fontSize = 12.sp,
-                        fontFamily = MonoFont,
-                        lineHeight = 17.sp,
-                    ),
-                    cursorBrush = SolidColor(p.brand),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+                },
+                isError = validationError != null,
+                minLines = 3,
+                textStyle = TextStyle(
+                    color = p.text,
+                    fontSize = 12.sp,
+                    fontFamily = MonoFont,
+                    lineHeight = 17.sp,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             if (parsedUri != null) {
                 Column(

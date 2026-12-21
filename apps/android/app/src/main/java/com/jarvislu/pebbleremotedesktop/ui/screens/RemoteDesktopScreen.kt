@@ -1,11 +1,13 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,7 +44,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -145,6 +151,14 @@ fun RemoteDesktopScreen(
     var isDrawerOpen by remember { mutableStateOf(false) }
     var edgeSide by remember { mutableStateOf(PebbleStageEdgeSide.END) }
     var isExiting by remember { mutableStateOf(false) }
+
+    // System Back priority: dismiss keyboard -> collapse control drawer -> exit session (MainScreen).
+    BackHandler(enabled = showKeyboardBar || isDrawerOpen) {
+        when {
+            showKeyboardBar -> showKeyboardBar = false
+            isDrawerOpen -> isDrawerOpen = false
+        }
+    }
 
     val handleExit: (() -> Unit)? = remember(onExitSession) {
         onExitSession?.let { exit ->
@@ -696,7 +710,7 @@ fun RemoteDesktopScreen(
             },
             onRefreshStream = { state.connectStream() },
             drawerContent = { _ ->
-                // Header: status pill + close button
+                // Header: status pill + close-drawer IconButton (48dp touch target)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -715,13 +729,9 @@ fun RemoteDesktopScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(p.s1)
-                            .clickable { isDrawerOpen = false },
-                        contentAlignment = Alignment.Center,
+                    IconButton(
+                        onClick = { isDrawerOpen = false },
+                        modifier = Modifier.size(48.dp),
                     ) {
                         PebbleIcon(
                             iconRes = PebbleIcons.Close,
@@ -730,6 +740,27 @@ fun RemoteDesktopScreen(
                             size = 18.dp,
                         )
                     }
+                }
+
+                // Pinned top session exit action (outside the lower scrolled options area)
+                if (handleExit != null) {
+                    PebbleStageDrawerRow(
+                        title = "Exit Session",
+                        destructive = true,
+                        colors = chromeColors,
+                        onClick = {
+                            isDrawerOpen = false
+                            handleExit()
+                        },
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.ArrowBack,
+                            contentDescription = "Exit Session",
+                            tint = p.danger,
+                            size = 18.dp,
+                        )
+                    }
+                    HorizontalDivider(color = p.s2)
                 }
 
                 // 2x2 Quick Action Tiles
@@ -811,34 +842,38 @@ fun RemoteDesktopScreen(
                     }
                 }
 
-                // Codec selection chips
-                Row(
+                // Native Material 3 Codec selector
+                val codecOptions = remember {
+                    listOf("auto" to "Auto", "hevc" to "HEVC", "h264" to "H.264", "jpeg" to "JPEG")
+                }
+                SingleChoiceSegmentedButtonRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    listOf("auto" to "Auto", "hevc" to "HEVC", "h264" to "H.264", "jpeg" to "JPEG").forEach { (wire, label) ->
+                    codecOptions.forEachIndexed { idx, (wire, label) ->
                         val active = state.codecPreference == wire
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 36.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) p.brand.copy(alpha = 0.22f) else p.s1)
-                                .border(
-                                    0.75.dp,
-                                    if (active) p.brand.copy(alpha = 0.55f) else p.s2,
-                                    RoundedCornerShape(10.dp),
+                        SegmentedButton(
+                            selected = active,
+                            onClick = { state.selectCodec(wire) },
+                            shape = SegmentedButtonDefaults.itemShape(idx, codecOptions.size),
+                            icon = {},
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = p.brand.copy(alpha = 0.22f),
+                                activeContentColor = p.brand,
+                                activeBorderColor = p.brand.copy(alpha = 0.55f),
+                                inactiveContainerColor = p.s1,
+                                inactiveContentColor = p.text,
+                                inactiveBorderColor = p.s2,
+                            ),
+                            label = {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                .clickable { state.selectCodec(wire) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (active) p.brand else p.text,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                            },
+                        )
                     }
                 }
 
@@ -946,25 +981,6 @@ fun RemoteDesktopScreen(
                         tint = p.text,
                         size = 18.dp,
                     )
-                }
-
-                if (handleExit != null) {
-                    PebbleStageDrawerRow(
-                        title = "Exit Session",
-                        destructive = true,
-                        colors = chromeColors,
-                        onClick = {
-                            isDrawerOpen = false
-                            handleExit()
-                        },
-                    ) {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.ArrowBack,
-                            contentDescription = "Exit Session",
-                            tint = p.danger,
-                            size = 18.dp,
-                        )
-                    }
                 }
             },
         )
@@ -1166,14 +1182,18 @@ private fun SoftKeyboardBar(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(p.card.copy(alpha = 0.94f))
-            .border(0.75.dp, p.s2, RoundedCornerShape(20.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = p.card.copy(alpha = 0.94f),
+        tonalElevation = 6.dp,
+        border = BorderStroke(0.75.dp, p.s2),
+        modifier = Modifier.fillMaxWidth(),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+        ) {
         // Zero-footprint direct-input IME bridge (no visible draft box or Submit button)
         if (!state.isReadOnly) {
             BasicTextField(
@@ -1272,6 +1292,7 @@ private fun SoftKeyboardBar(
                     state.client.sendReleaseAll()
                 }
             }
+        }
         }
     }
 }

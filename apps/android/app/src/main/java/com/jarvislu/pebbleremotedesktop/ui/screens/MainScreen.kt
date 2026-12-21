@@ -84,6 +84,9 @@ fun MainScreen(state: RemoteAppState) {
         }
     }
 
+    // Back precedence inside an active session is handled innermost-first:
+    // RemoteDesktopScreen consumes Back to dismiss SoftKeyboardBar -> close control drawer,
+    // and only falls through here to exit the session once both are closed.
     BackHandler(enabled = isSessionOpen && !showDiagnostics) {
         isSessionOpen = false
         state.exitDesktopSession()
