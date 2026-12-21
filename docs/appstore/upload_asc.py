@@ -151,17 +151,25 @@ def main():
     print(f"Authenticated with ASC key {key_id} for appId={aid}")
 
     if args.check_only:
-        vers = client.req("GET", f"/v1/apps/{aid}/appStoreVersions?include=appStoreVersionLocalizations")
+        vers = client.req("GET", f"/v1/apps/{aid}/appStoreVersions?include=appStoreVersionLocalizations,build")
+        builds_by_id = {x["id"]: x["attributes"] for x in vers.get("included", []) if x["type"] == "builds"}
+        locs_by_id = {x["id"]: x["attributes"] for x in vers.get("included", []) if x["type"] == "appStoreVersionLocalizations"}
         for v in vers.get("data", []):
             at = v["attributes"]
-            print("Version:", v["id"], at.get("platform"), at.get("versionString"), at.get("appStoreState"))
-        for inc in vers.get("included", []):
-            if inc["type"] == "appStoreVersionLocalizations":
-                lid = inc["id"]
-                loc = inc["attributes"]["locale"]
+            bid = ((v.get("relationships", {}).get("build") or {}).get("data") or {}).get("id")
+            binfo = builds_by_id.get(bid, {}).get("version") if bid else None
+            print(f"Version: {v['id']} {at.get('platform')} {at.get('versionString')} {at.get('appStoreState')} (build={binfo})")
+            for lref in (v.get("relationships", {}).get("appStoreVersionLocalizations") or {}).get("data", []):
+                lid = lref["id"]
+                loc = locs_by_id.get(lid, {}).get("locale")
                 sets_r = client.req("GET", f"/v1/appStoreVersionLocalizations/{lid}/appScreenshotSets?include=appScreenshots")
+                ss_states = {x["id"]: (x["attributes"].get("assetDeliveryState") or {}).get("state") for x in sets_r.get("included", []) if x["type"] == "appScreenshots"}
                 summary = [
-                    (s["attributes"]["screenshotDisplayType"], len(s.get("relationships", {}).get("appScreenshots", {}).get("data", [])))
+                    (
+                        s["attributes"]["screenshotDisplayType"],
+                        len(s.get("relationships", {}).get("appScreenshots", {}).get("data", [])),
+                        list({ss_states.get(d["id"]) for d in s.get("relationships", {}).get("appScreenshots", {}).get("data", [])}),
+                    )
                     for s in sets_r.get("data", [])
                 ]
                 print(f"  Localization {loc} ({lid}): {summary}")
