@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -81,6 +83,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -123,6 +126,9 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun RemoteDesktopScreen(
@@ -132,6 +138,8 @@ fun RemoteDesktopScreen(
 ) {
     val p = LocalPalette.current
     val reducedMotion = rememberPebbleReducedMotion()
+    val haptic = LocalHapticFeedback.current
+    val gestureScope = rememberCoroutineScope()
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var showKeyboardBar by remember { mutableStateOf(false) }
     var isDrawerOpen by remember { mutableStateOf(false) }
@@ -290,6 +298,19 @@ fun RemoteDesktopScreen(
                                 (downPos.y - lastTapPos.y).toDouble(),
                             ) < slopPx * 4
 
+                        var longPressJob: Job? = if (state.isReadOnly || dragArmedOnDown) {
+                            null
+                        } else {
+                            gestureScope.launch {
+                                delay(longPressMs)
+                                if (!isMultiTouch && !isPanningViewport && !isRemoteMouseDragging && !isTrackpadMoving && !longPressArmed) {
+                                    longPressArmed = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            }
+                        }
+
+                        try {
                         while (true) {
                             val event = awaitPointerEvent()
                             var pressedCount = 0
@@ -304,6 +325,9 @@ fun RemoteDesktopScreen(
                             }
 
                             if (pressedCount >= 2) {
+                                longPressJob?.cancel()
+                                longPressJob = null
+                                longPressArmed = false
                                 if (isRemoteMouseDragging && !state.isReadOnly) {
                                     lastDragNorm?.let { (nx, ny) ->
                                         state.client.sendMouseUp(nx, ny, button = "left")
@@ -431,12 +455,17 @@ fun RemoteDesktopScreen(
                                 if (!isPanningViewport && !isRemoteMouseDragging && !isTrackpadMoving &&
                                     !longPressArmed && elapsed >= longPressMs && distFromDown < slopPx
                                 ) {
+                                    longPressJob?.cancel()
+                                    longPressJob = null
                                     longPressArmed = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     change.consume()
                                     continue
                                 }
 
                                 if (distFromDown >= slopPx) {
+                                    longPressJob?.cancel()
+                                    longPressJob = null
                                     val delta = pos - lastSinglePos
                                     lastSinglePos = pos
 
@@ -444,6 +473,7 @@ fun RemoteDesktopScreen(
                                         if (!isTrackpadMoving) {
                                             isTrackpadMoving = true
                                             if (dragArmedOnDown || longPressArmed) {
+                                                longPressArmed = false
                                                 isRemoteMouseDragging = true
                                                 val nx = cursorNormX.toDouble()
                                                 val ny = cursorNormY.toDouble()
@@ -482,7 +512,11 @@ fun RemoteDesktopScreen(
                                         val nx = cursorNormX.toDouble()
                                         val ny = cursorNormY.toDouble()
                                         if (isRemoteMouseDragging) lastDragNorm = nx to ny
-                                        state.client.sendMouseMove(nx, ny)
+                                        state.client.sendMouseMove(
+                                            nx,
+                                            ny,
+                                            buttons = if (isRemoteMouseDragging) 1 else 0,
+                                        )
                                         change.consume()
                                     } else {
                                         // Direct Touch mode (Pebble parity):
@@ -491,6 +525,7 @@ fun RemoteDesktopScreen(
                                             if (zoomScale > 1.03f && !dragArmedOnDown && !longPressArmed) {
                                                 isPanningViewport = true
                                             } else {
+                                                longPressArmed = false
                                                 isRemoteMouseDragging = true
                                                 mapScreenOffsetToNormalized(downPos)?.let { (nx, ny) ->
                                                     lastDragNorm = nx to ny
@@ -503,13 +538,20 @@ fun RemoteDesktopScreen(
                                         } else {
                                             mapScreenOffsetToNormalized(pos)?.let { (nx, ny) ->
                                                 lastDragNorm = nx to ny
-                                                state.client.sendMouseMove(nx, ny)
+                                                state.client.sendMouseMove(
+                                                    nx,
+                                                    ny,
+                                                    buttons = if (isRemoteMouseDragging) 1 else 0,
+                                                )
                                             }
                                         }
                                         change.consume()
                                     }
                                 }
                             }
+                        }
+                        } finally {
+                            longPressJob?.cancel()
                         }
                     }
                 },

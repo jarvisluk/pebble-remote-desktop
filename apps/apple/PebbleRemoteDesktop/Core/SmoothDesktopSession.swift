@@ -449,15 +449,17 @@ final class SmoothDesktopSession: ObservableObject {
         }
     }
 
-    func sendKeyDown(key: String, modifiers: [String] = []) {
+    func sendKeyDown(key: String, modifiers: [String] = [], isRepeat: Bool = false) {
         var payload: [String: Any] = ["type": "key_down", "key": key]
         if !modifiers.isEmpty { payload["modifiers"] = modifiers }
+        if isRepeat { payload["repeat"] = true }
         #if os(macOS)
         let isMacClient = true
         #else
         let isMacClient = false
         #endif
-        let translated = DesktopShortcutMapper.translate(payload, clientIsMac: isMacClient, remotePlatform: remotePlatform, mode: keyRemapMode)
+        var translated = DesktopShortcutMapper.translate(payload, clientIsMac: isMacClient, remotePlatform: remotePlatform, mode: keyRemapMode)
+        if isRepeat { translated["repeat"] = true }
         controlClient.sendInput(translated)
     }
 

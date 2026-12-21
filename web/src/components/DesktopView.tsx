@@ -133,7 +133,30 @@ export function DesktopView({
   const lastMeasuredFpsRef = useRef(0);
   const inputSeqRef = useRef(0);
   const mouseCoalescerRef = useRef<DesktopInputCoalescer | null>(null);
-  const lastSentMoveRef = useRef({ valid: false, nx: 0, ny: 0 });
+  const lastSentMoveRef = useRef({ valid: false, nx: 0, ny: 0, buttons: 0 });
+  const touchGestureRef = useRef<{
+    active: boolean;
+    multiTouch: boolean;
+    longPressArmed: boolean;
+    dragging: boolean;
+    startClientX: number;
+    startClientY: number;
+    lastClientX: number;
+    lastClientY: number;
+    startAt: number;
+    timerId: number | null;
+  }>({
+    active: false,
+    multiTouch: false,
+    longPressArmed: false,
+    dragging: false,
+    startClientX: 0,
+    startClientY: 0,
+    lastClientX: 0,
+    lastClientY: 0,
+    startAt: 0,
+    timerId: null,
+  });
   const wheelRafRef = useRef(0);
   const composingRef = useRef(false);
   const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1295,17 +1318,22 @@ export function DesktopView({
     b === 2 ? 'right' : b === 1 ? 'middle' : b === 3 ? 'back' : b === 4 ? 'forward' : 'left';
 
   const emitMouseMoveSample = useCallback(
-    (nx: number, ny: number) => {
+    (nx: number, ny: number, buttons = 0) => {
       const prev = lastSentMoveRef.current;
-      if (!prev.valid || prev.nx !== nx || prev.ny !== ny) {
+      if (!prev.valid || prev.nx !== nx || prev.ny !== ny || prev.buttons !== buttons) {
         prev.valid = true;
         prev.nx = nx;
         prev.ny = ny;
+        prev.buttons = buttons;
         const ws = controlWsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
           inputSeqRef.current += 1;
           const seqId = inputSeqRef.current;
-          sendControlRaw('mouse_move', encodeMouseMoveControl(seqId, nx, ny), seqId);
+          const payload =
+            buttons > 0
+              ? `{"id":${seqId},"type":"mouse_move","nx":${nx},"ny":${ny},"buttons":${buttons},"buttonsSet":true}`
+              : encodeMouseMoveControl(seqId, nx, ny);
+          sendControlRaw('mouse_move', payload, seqId);
         }
       }
     },
@@ -1318,7 +1346,7 @@ export function DesktopView({
       hoverIntervalMs: 16,
       onEmit: (sample) => {
         if (typeof sample.nx === 'number' && typeof sample.ny === 'number') {
-          emitMouseMoveSample(sample.nx, sample.ny);
+          emitMouseMoveSample(sample.nx, sample.ny, sample.buttons ?? 0);
         }
       },
     });
@@ -1338,7 +1366,7 @@ export function DesktopView({
     if (coalescer) {
       coalescer.enqueue({ nx: coords.x, ny: coords.y, buttons: e.buttons });
     } else {
-      emitMouseMoveSample(coords.x, coords.y);
+      emitMouseMoveSample(coords.x, coords.y, e.buttons);
     }
   };
 
@@ -1499,14 +1527,177 @@ export function DesktopView({
     }
   };
 
+  const clearTouchLongPressTimer = useCallback(() => {
+    const tg = touchGestureRef.current;
+    if (tg.timerId !== null) {
+      window.clearTimeout(tg.timerId);
+      tg.timerId = null;
+    }
+  }, []);
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (viewOnly) return;
+    canvasRectRef.current = null;
+    const tg = touchGestureRef.current;
+    if (e.touches.length >= 2) {
+      clearTouchLongPressTimer();
+      if (tg.dragging) {
+        const coords = fillNormCoords(tg.lastClientX, tg.lastClientY);
+        const ws = controlWsRef.current;
+        if (coords && ws && ws.readyState === WebSocket.OPEN) {
+          mouseCoalescerRef.current?.onButtonTransition(0);
+          inputSeqRef.current += 1;
+          const seqId = inputSeqRef.current;
+          sendControlRaw(
+            'mouse_up',
+            encodeMouseButtonControl(seqId, 'mouse_up', coords.x, coords.y, 'left'),
+            seqId
+          );
+        }
+        tg.dragging = false;
+      }
+      tg.multiTouch = true;
+      tg.longPressArmed = false;
+      return;
+    }
+    if (e.touches.length === 1) {
+      const t0 = e.touches[0];
+      clearTouchLongPressTimer();
+      tg.active = true;
+      tg.multiTouch = false;
+      tg.longPressArmed = false;
+      tg.dragging = false;
+      tg.startClientX = t0.clientX;
+      tg.startClientY = t0.clientY;
+      tg.lastClientX = t0.clientX;
+      tg.lastClientY = t0.clientY;
+      tg.startAt = performance.now();
+      tg.timerId = window.setTimeout(() => {
+        tg.timerId = null;
+        if (tg.active && !tg.multiTouch && !tg.dragging) {
+          tg.longPressArmed = true;
+        }
+      }, 400);
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (viewOnly) return;
+    const tg = touchGestureRef.current;
+    if (!tg.active || tg.multiTouch || e.touches.length !== 1) return;
+    const t0 = e.touches[0];
+    tg.lastClientX = t0.clientX;
+    tg.lastClientY = t0.clientY;
+    const dist = Math.hypot(t0.clientX - tg.startClientX, t0.clientY - tg.startClientY);
+    if (!tg.dragging && dist >= 10) {
+      e.preventDefault();
+      clearTouchLongPressTimer();
+      tg.longPressArmed = false;
+      tg.dragging = true;
+      const startCoords = fillNormCoords(tg.startClientX, tg.startClientY);
+      const ws = controlWsRef.current;
+      if (startCoords && ws && ws.readyState === WebSocket.OPEN) {
+        mouseCoalescerRef.current?.onButtonTransition(1);
+        inputSeqRef.current += 1;
+        const seqId = inputSeqRef.current;
+        sendControlRaw(
+          'mouse_down',
+          encodeMouseButtonControl(seqId, 'mouse_down', startCoords.x, startCoords.y, 'left'),
+          seqId
+        );
+      }
+    }
+    if (tg.dragging) {
+      e.preventDefault();
+      const coords = fillNormCoords(t0.clientX, t0.clientY);
+      if (!coords) return;
+      const coalescer = mouseCoalescerRef.current;
+      if (coalescer) {
+        coalescer.enqueue({ nx: coords.x, ny: coords.y, buttons: 1 });
+      } else {
+        emitMouseMoveSample(coords.x, coords.y, 1);
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const tg = touchGestureRef.current;
+    if (e.touches.length > 0) return;
+    clearTouchLongPressTimer();
+    if (!tg.active || viewOnly) {
+      tg.active = false;
+      return;
+    }
+    const ws = controlWsRef.current;
+    if (!tg.multiTouch && ws && ws.readyState === WebSocket.OPEN) {
+      if (tg.dragging) {
+        e.preventDefault();
+        mouseCoalescerRef.current?.onButtonTransition(0);
+        const coords = fillNormCoords(tg.lastClientX, tg.lastClientY);
+        if (coords) {
+          inputSeqRef.current += 1;
+          const seqId = inputSeqRef.current;
+          sendControlRaw(
+            'mouse_up',
+            encodeMouseButtonControl(seqId, 'mouse_up', coords.x, coords.y, 'left'),
+            seqId
+          );
+        }
+      } else if (tg.longPressArmed || performance.now() - tg.startAt >= 400) {
+        e.preventDefault();
+        const coords = fillNormCoords(tg.startClientX, tg.startClientY);
+        if (coords) {
+          inputSeqRef.current += 1;
+          const seqId = inputSeqRef.current;
+          sendControlRaw(
+            'right_click',
+            `{"id":${seqId},"type":"right_click","nx":${coords.x},"ny":${coords.y},"button":"right","clickCount":1}`,
+            seqId
+          );
+        }
+      }
+    }
+    tg.active = false;
+    tg.multiTouch = false;
+    tg.longPressArmed = false;
+    tg.dragging = false;
+  };
+
+  const handleTouchCancel = () => {
+    const tg = touchGestureRef.current;
+    clearTouchLongPressTimer();
+    if (tg.dragging && !viewOnly) {
+      mouseCoalescerRef.current?.onButtonTransition(0);
+      const coords = fillNormCoords(tg.lastClientX, tg.lastClientY);
+      const ws = controlWsRef.current;
+      if (coords && ws && ws.readyState === WebSocket.OPEN) {
+        inputSeqRef.current += 1;
+        const seqId = inputSeqRef.current;
+        sendControlRaw(
+          'mouse_up',
+          encodeMouseButtonControl(seqId, 'mouse_up', coords.x, coords.y, 'left'),
+          seqId
+        );
+      }
+    }
+    tg.active = false;
+    tg.multiTouch = false;
+    tg.longPressArmed = false;
+    tg.dragging = false;
+  };
+
   const releaseAllDesktopInputs = useCallback(() => {
+    clearTouchLongPressTimer();
+    touchGestureRef.current.active = false;
+    touchGestureRef.current.dragging = false;
+    touchGestureRef.current.longPressArmed = false;
     canvasRectRef.current = null;
     activeButtonsRef.current.clear();
     mouseCoalescerRef.current?.reset();
     lastSentMoveRef.current.valid = false;
     resetPendingWheel();
     sendControl({ type: 'release_all' });
-  }, [resetPendingWheel, sendControl]);
+  }, [clearTouchLongPressTimer, resetPendingWheel, sendControl]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (
@@ -1523,11 +1714,18 @@ export function DesktopView({
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     inputSeqRef.current += 1;
     const seqId = inputSeqRef.current;
-    sendControlRaw(
+    const basePayload = encodeKeyControl(
+      seqId,
       'key_down',
-      encodeKeyControl(seqId, 'key_down', e.key, e.code, e.shiftKey, e.ctrlKey, e.altKey, e.metaKey),
-      seqId
+      e.key,
+      e.code,
+      e.shiftKey,
+      e.ctrlKey,
+      e.altKey,
+      e.metaKey
     );
+    const payload = e.repeat ? `${basePayload.slice(0, -1)},"repeat":true}` : basePayload;
+    sendControlRaw('key_down', payload, seqId);
   };
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLElement>) => {
@@ -2160,6 +2358,10 @@ export function DesktopView({
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchCancel}
           onWheel={handleWheel}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}

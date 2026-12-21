@@ -71,6 +71,16 @@ class RemoteClient(
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val OCTET_MEDIA = "application/octet-stream".toMediaType()
+
+        internal fun encodeFastMouseMoveJson(nx: Double, ny: Double, buttons: Int = 0): String {
+            val sx = nx.toString()
+            val sy = ny.toString()
+            return if (buttons > 0) {
+                """{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy,"buttons":$buttons,"buttonsSet":true}"""
+            } else {
+                """{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy}"""
+            }
+        }
     }
 
     val json = Json {
@@ -127,7 +137,7 @@ class RemoteClient(
             return@DesktopAdaptiveMoveCoalescer { future.cancel(false) }
         },
         onEmit = { sample ->
-            emitMouseMoveNow(sample.nx, sample.ny)
+            emitMouseMoveNow(sample.nx, sample.ny, sample.buttons)
         },
     )
 
@@ -1312,12 +1322,10 @@ class RemoteClient(
         return ws.send(encoded)
     }
 
-    private fun emitMouseMoveNow(nx: Double, ny: Double): Boolean {
+    private fun emitMouseMoveNow(nx: Double, ny: Double, buttons: Int = 0): Boolean {
         val ws = controlWebSocket.get() ?: return false
         if (!nx.isFinite() || !ny.isFinite()) return false
-        val sx = nx.toString()
-        val sy = ny.toString()
-        return ws.send("""{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy}""")
+        return ws.send(encodeFastMouseMoveJson(nx, ny, buttons))
     }
 
     fun sendMouseMove(nx: Double, ny: Double, force: Boolean = false, buttons: Int = 0): Boolean {
@@ -1325,7 +1333,7 @@ class RemoteClient(
         if (!nx.isFinite() || !ny.isFinite()) return false
         if (force) {
             moveCoalescer.reset()
-            return emitMouseMoveNow(nx, ny)
+            return emitMouseMoveNow(nx, ny, buttons)
         }
         moveCoalescer.enqueue(DesktopPointerMoveSample(nx = nx, ny = ny, buttons = buttons))
         return true

@@ -282,6 +282,25 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        !viewOnly
+    }
+
+    static func shouldBypassPressAndHoldOnRepeat(
+        isARepeat: Bool,
+        hasMarkedText: Bool,
+        hasShortcutMod: Bool,
+        isSpecialKey: Bool,
+        characters: String?
+    ) -> Bool {
+        guard isARepeat, !hasMarkedText, !hasShortcutMod, !isSpecialKey,
+              let chars = characters, !chars.isEmpty else {
+            return false
+        }
+        return true
+    }
 
     init(displayLayer: AVSampleBufferDisplayLayer, session: SmoothDesktopSession) {
         self.displayLayer = displayLayer
@@ -705,10 +724,26 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func keyDown(with event: NSEvent) {
         guard !viewOnly else { return }
+        if hasMarkedText() {
+            interpretKeyEvents([event])
+            return
+        }
         let mods = Self.modifierNames(from: event.modifierFlags)
         let hasShortcutMod = mods.contains("Meta") || mods.contains("Control") || mods.contains("Alt")
+        let isSpecialKey = DesktopMacKeyCodeMapper.isSpecialKeyCode(event.keyCode)
 
-        if !hasShortcutMod && !DesktopMacKeyCodeMapper.isSpecialKeyCode(event.keyCode) {
+        if Self.shouldBypassPressAndHoldOnRepeat(
+            isARepeat: event.isARepeat,
+            hasMarkedText: false,
+            hasShortcutMod: hasShortcutMod,
+            isSpecialKey: isSpecialKey,
+            characters: event.characters
+        ), let chars = event.characters {
+            session?.sendTypeText(chars)
+            return
+        }
+
+        if !hasShortcutMod && !isSpecialKey {
             interpretKeyEvents([event])
             return
         }
@@ -718,7 +753,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             characters: event.characters,
             charactersIgnoringModifiers: event.charactersIgnoringModifiers
         ) {
-            session?.sendKeyDown(key: key, modifiers: mods)
+            session?.sendKeyDown(key: key, modifiers: mods, isRepeat: event.isARepeat)
         }
     }
 
@@ -915,6 +950,9 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     private var isDirectDragActive: Bool = false
     private var isTrackpadDragActive: Bool = false
     private var isLongPressDragActive: Bool = false
+    private var longPressStartPoint: CGPoint = .zero
+    private var longPressDidMove: Bool = false
+    private var heldHardwareKeys: [String: [String]] = [:]
     private var lastDirectDragNorm: (Double, Double)?
     private var resignActiveObserver: NSObjectProtocol?
 
@@ -979,6 +1017,13 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         lastTrackpadMoveAt = 0
         isViewportPanActive = false
         isLongPressDragActive = false
+        longPressDidMove = false
+        if !heldHardwareKeys.isEmpty {
+            for (key, mods) in heldHardwareKeys {
+                session?.sendKeyUp(key: key, modifiers: mods)
+            }
+            heldHardwareKeys.removeAll()
+        }
         if isDirectDragActive {
             isDirectDragActive = false
             if let last = lastDirectDragNorm {
@@ -1053,6 +1098,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         longPress.minimumPressDuration = DesktopSingleFingerGesture.longPressDragDelay
         longPress.allowableMovement = 14
         longPress.delegate = self
+        singleTap.require(toFail: longPress)
 
         let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
         twoFingerPan.minimumNumberOfTouches = 2
@@ -1074,7 +1120,11 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     }
 
     @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
-        guard !viewOnly, gr.state == .began || gr.state == .changed else { return }
+        guard !viewOnly,
+              !isLongPressDragActive,
+              !isDirectDragActive,
+              !isTrackpadDragActive,
+              gr.state == .began || gr.state == .changed else { return }
         if let (nx, ny) = normalizedPoint(in: gr.location(in: self), clamp: false) {
             sendCoalescedMove(x: nx, y: ny, buttons: 0)
         }
@@ -1134,26 +1184,38 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         switch gr.state {
         case .began:
             isLongPressDragActive = true
+            longPressStartPoint = pt
+            longPressDidMove = false
+            lastPanPoint = pt
+            lastTrackpadMoveAt = now
             pebbleTriggerDesktopHaptic(.dragStart)
-            if pointerMode == .trackpad {
-                isTrackpadDragActive = true
-                lastPanPoint = pt
-                lastTrackpadMoveAt = now
-                session.virtualCursor.isDragging = true
-                let pos = session.virtualCursor.normalizedPosition
-                moveFlushWorkItem?.cancel()
-                moveFlushWorkItem = nil
-                moveCoalescer.recordSent(buttons: DesktopPointerButtonMask.left, point: pos, now: now)
-                session.sendMouseDown(x: Double(pos.x), y: Double(pos.y), button: "left")
-            } else if let (nx, ny) = normalizedPoint(in: pt, clamp: false) {
-                isDirectDragActive = true
-                lastDirectDragNorm = (nx, ny)
-                moveFlushWorkItem?.cancel()
-                moveFlushWorkItem = nil
-                moveCoalescer.recordSent(buttons: DesktopPointerButtonMask.left, point: CGPoint(x: nx, y: ny), now: now)
-                session.sendMouseDown(x: nx, y: ny, button: "left")
-            }
         case .changed:
+            if !longPressDidMove {
+                let dist = hypot(pt.x - longPressStartPoint.x, pt.y - longPressStartPoint.y)
+                let threshold = DesktopSingleFingerGesture.longPressMoveThreshold(pointerMode: pointerMode)
+                guard dist >= threshold else { return }
+                longPressDidMove = true
+                if pointerMode == .trackpad {
+                    isTrackpadDragActive = true
+                    session.virtualCursor.isDragging = true
+                    let pos = session.virtualCursor.normalizedPosition
+                    moveFlushWorkItem?.cancel()
+                    moveFlushWorkItem = nil
+                    moveCoalescer.recordSent(buttons: DesktopPointerButtonMask.left, point: pos, now: now)
+                    session.sendMouseDown(x: Double(pos.x), y: Double(pos.y), button: "left")
+                } else if let (startX, startY) = normalizedPoint(in: longPressStartPoint, clamp: false) ?? normalizedPoint(in: pt, clamp: true) {
+                    isDirectDragActive = true
+                    lastDirectDragNorm = (startX, startY)
+                    moveFlushWorkItem?.cancel()
+                    moveFlushWorkItem = nil
+                    moveCoalescer.recordSent(
+                        buttons: DesktopPointerButtonMask.left,
+                        point: CGPoint(x: startX, y: startY),
+                        now: now
+                    )
+                    session.sendMouseDown(x: startX, y: startY, button: "left")
+                }
+            }
             if pointerMode == .trackpad, isTrackpadDragActive {
                 updateTrackpadCursor(from: lastPanPoint, to: pt, now: now, isDrag: true)
                 lastPanPoint = pt
@@ -1161,16 +1223,61 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                 lastDirectDragNorm = (nx, ny)
                 sendCoalescedMove(x: nx, y: ny, buttons: DesktopPointerButtonMask.left)
             }
-        case .ended, .cancelled, .failed:
+        case .ended:
+            let didMove = longPressDidMove
             isLongPressDragActive = false
+            longPressDidMove = false
             lastTrackpadMoveAt = 0
-            if isTrackpadDragActive {
-                isTrackpadDragActive = false
-                session.virtualCursor.isDragging = false
+            switch DesktopSingleFingerGesture.classifyLongPressRelease(readOnly: viewOnly, didMove: didMove) {
+            case .rightClick:
+                pebbleTriggerDesktopHaptic(.rightClick)
+                if pointerMode == .trackpad {
+                    let pos = session.virtualCursor.normalizedPosition
+                    session.sendClick(x: Double(pos.x), y: Double(pos.y), button: "right", double: false)
+                    session.triggerTapRipple(at: pos, isRightClick: true)
+                } else if let (nx, ny) = normalizedPoint(in: longPressStartPoint, clamp: false) ?? normalizedPoint(in: pt, clamp: false) {
+                    session.sendClick(x: nx, y: ny, button: "right", double: false)
+                    session.triggerTapRipple(at: CGPoint(x: nx, y: ny), isRightClick: true)
+                }
+            case .endDrag:
+                finishActiveLongPressDrag(at: pt, now: now, session: session)
+            case .ignore:
+                break
+            }
+        case .cancelled, .failed:
+            isLongPressDragActive = false
+            longPressDidMove = false
+            lastTrackpadMoveAt = 0
+            finishActiveLongPressDrag(at: pt, now: now, session: session)
+        default:
+            break
+        }
+    }
+
+    private func finishActiveLongPressDrag(at pt: CGPoint, now: TimeInterval, session: SmoothDesktopSession) {
+        if isTrackpadDragActive {
+            isTrackpadDragActive = false
+            session.virtualCursor.isDragging = false
+            moveFlushWorkItem?.cancel()
+            moveFlushWorkItem = nil
+            let pos = session.virtualCursor.normalizedPosition
+            if let finalPt = moveCoalescer.flushIfMoved(to: pos, now: now) {
+                session.sendMouseMove(
+                    x: Double(finalPt.x),
+                    y: Double(finalPt.y),
+                    buttons: DesktopPointerButtonMask.left,
+                    buttonsSet: true
+                )
+            }
+            session.sendMouseUp(x: Double(pos.x), y: Double(pos.y), button: "left")
+        } else if isDirectDragActive {
+            isDirectDragActive = false
+            let finalNorm = normalizedPoint(in: pt, clamp: true) ?? lastDirectDragNorm
+            lastDirectDragNorm = nil
+            if let (nx, ny) = finalNorm {
                 moveFlushWorkItem?.cancel()
                 moveFlushWorkItem = nil
-                let pos = session.virtualCursor.normalizedPosition
-                if let finalPt = moveCoalescer.flushIfMoved(to: pos, now: now) {
+                if let finalPt = moveCoalescer.flushIfMoved(to: CGPoint(x: nx, y: ny), now: now) {
                     session.sendMouseMove(
                         x: Double(finalPt.x),
                         y: Double(finalPt.y),
@@ -1178,27 +1285,8 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                         buttonsSet: true
                     )
                 }
-                session.sendMouseUp(x: Double(pos.x), y: Double(pos.y), button: "left")
-            } else if isDirectDragActive {
-                isDirectDragActive = false
-                let finalNorm = normalizedPoint(in: pt, clamp: true) ?? lastDirectDragNorm
-                lastDirectDragNorm = nil
-                if let (nx, ny) = finalNorm {
-                    moveFlushWorkItem?.cancel()
-                    moveFlushWorkItem = nil
-                    if let finalPt = moveCoalescer.flushIfMoved(to: CGPoint(x: nx, y: ny), now: now) {
-                        session.sendMouseMove(
-                            x: Double(finalPt.x),
-                            y: Double(finalPt.y),
-                            buttons: DesktopPointerButtonMask.left,
-                            buttonsSet: true
-                        )
-                    }
-                    session.sendMouseUp(x: nx, y: ny, button: "left")
-                }
+                session.sendMouseUp(x: nx, y: ny, button: "left")
             }
-        default:
-            break
         }
     }
 
@@ -1539,7 +1627,9 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         var handled = false
         for press in presses {
             guard let key = press.key, let mapped = Self.mapUIKey(key) else { continue }
-            session.sendKeyDown(key: mapped.key, modifiers: mapped.modifiers)
+            let isRepeat = heldHardwareKeys[mapped.key] != nil
+            heldHardwareKeys[mapped.key] = mapped.modifiers
+            session.sendKeyDown(key: mapped.key, modifiers: mapped.modifiers, isRepeat: isRepeat)
             handled = true
         }
         if !handled {
@@ -1555,11 +1645,29 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         var handled = false
         for press in presses {
             guard let key = press.key, let mapped = Self.mapUIKey(key) else { continue }
+            heldHardwareKeys.removeValue(forKey: mapped.key)
             session.sendKeyUp(key: mapped.key, modifiers: mapped.modifiers)
             handled = true
         }
         if !handled {
             super.pressesEnded(presses, with: event)
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard !viewOnly, let session else {
+            super.pressesCancelled(presses, with: event)
+            return
+        }
+        var handled = false
+        for press in presses {
+            guard let key = press.key, let mapped = Self.mapUIKey(key) else { continue }
+            heldHardwareKeys.removeValue(forKey: mapped.key)
+            session.sendKeyUp(key: mapped.key, modifiers: mapped.modifiers)
+            handled = true
+        }
+        if !handled {
+            super.pressesCancelled(presses, with: event)
         }
     }
 
