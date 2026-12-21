@@ -116,6 +116,7 @@ import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageBarIconButton
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageChromeColors
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageChromeLayout
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCircleButton
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCompactTopPillConfig
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageDrawerRow
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageDrawerTile
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageEdgeSide
@@ -680,6 +681,30 @@ fun RemoteDesktopScreen(
             else -> PebbleStageStatusTone.CONNECTED
         }
 
+        val compactTopPill = remember(
+            handleExit,
+            state.streamStatus,
+            state.measuredFps,
+            showKeyboardBar,
+        ) {
+            handleExit?.let { exit ->
+                PebbleStageCompactTopPillConfig(
+                    fpsText = if (state.streamStatus == StreamStatus.Connected && state.measuredFps > 0) {
+                        "${state.measuredFps} FPS"
+                    } else {
+                        null
+                    },
+                    isKeyboardActive = showKeyboardBar,
+                    backLabel = "Exit Session",
+                    keyboardLabel = "Keyboard",
+                    menuLabel = "Open Controls",
+                    onBack = exit,
+                    onToggleKeyboard = { showKeyboardBar = !showKeyboardBar },
+                    onOpenMenu = { isDrawerOpen = true },
+                )
+            }
+        }
+
         PebbleStageChromeLayout(
             isZoomed = isZoomed,
             zoomScale = if (isZoomed) zoomScale else 1f,
@@ -692,6 +717,7 @@ fun RemoteDesktopScreen(
             colors = chromeColors,
             edgeSide = edgeSide,
             statusTone = statusTone,
+            compactTopPill = compactTopPill,
             healthProvider = {
                 val connState = when (state.streamStatus) {
                     StreamStatus.Connected -> "streaming"
