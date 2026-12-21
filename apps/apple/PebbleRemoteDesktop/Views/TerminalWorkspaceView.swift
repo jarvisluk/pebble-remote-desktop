@@ -124,6 +124,7 @@ struct TerminalWorkspaceView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(PebbleTheme.accent)
+            .pebbleProminentForeground(disabled: store.isCreating)
             .controlSize(.small)
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("New Terminal")
@@ -259,6 +260,7 @@ struct TerminalWorkspaceView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(PebbleTheme.accent)
+                    .pebbleProminentForeground(disabled: store.isCreating)
                     .disabled(store.isCreating)
                 }
             } else {
@@ -289,7 +291,7 @@ struct TerminalWorkspaceView: View {
                             ctrlArmed ? PebbleTheme.accent : PebbleTheme.surfaceElevated,
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                         )
-                        .foregroundStyle(ctrlArmed ? Color.white : PebbleTheme.textPrimary)
+                        .foregroundStyle(ctrlArmed ? PebbleTheme.onAccent : PebbleTheme.textPrimary)
                 }
                 .buttonStyle(.plain)
                 keyButton("^C") { sendKey("\u{03}") }

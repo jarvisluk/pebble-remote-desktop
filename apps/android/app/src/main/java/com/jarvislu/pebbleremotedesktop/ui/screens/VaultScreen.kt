@@ -615,7 +615,7 @@ fun VaultScreen(state: RemoteAppState) {
                         state.deleteVaultItem(target)
                         pendingDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = p.danger, contentColor = p.text),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.danger, contentColor = MaterialTheme.colorScheme.onError),
                 ) {
                     Text("Delete", fontWeight = FontWeight.SemiBold)
                 }
