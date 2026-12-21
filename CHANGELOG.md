@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.0] - 2026-12-21
+
+### Features
+- **vault**: open HTTP create/update fields for payment_card, bank_account, and billing_address (`337e113`)
+- **settings**: add authenticated LWW mesh settings sync and shared Vault lock fields (`a1e119c`)
+- **vault**: expose masked payment card, bank account, and billing address DTOs (`ee097d8`)
+- **ui**: adopt unified pebble-kit design tokens and cross-platform primitives (`53cf770`)
+- **stage**: wire native Apple and Android PebbleDesktopHealthDock (`dd19090`)
+- **remote-ui**: adopt Pebble connection health dock with 30s diagnostics popover (`6a57082`)
+- **apple**: open remote desktop in standalone 1:1 window with per-host size memory (`7c00e93`)
+- **remote-ui**: refactor remote desktop controls to Scheme B1 edge sliver + drawer (`2b07011`)
+- **desktop**: compute real proxy transport class, propagate traceId, and emit proxy summary (`73ae0c1`)
+
+### Bug Fixes
+- **ci**: guard empty go_count_flag array for bash 3.2 set -u (`31f5b0d`)
+- **site**: sync nav, Scheme B1 health dock drawer, tokens, version, and site-sync rule (`1f924ca`)
+- **ime**: add web IME proxy textarea and Android Enter/Tab composition guard (`0c4b6a1`)
+- **desktop**: prevent titlebar from overlapping remote frame in fullscreen (`4a0c16b`)
+- **ci**: grant pull-requests:read for paths-filter (`bc1c506`)
+- **apple**: refresh mesh peers on preview poll and sync on daemon ready (`8f9ea6d`)
+- **remote-ui**: sync pebble-health-dock.css amber token parity (`1d095ab`)
+- **remote-ui**: sync aligned pebble-health-dock.css tokens (`058c3af`)
+- **remote-ui**: sync token-pure pebble-health-dock.css from pebble-kit (`6e0e89f`)
+- **remote-ui**: sync i18n-clean DesktopHealthDock from pebble-kit (`be66845`)
+- **apple**: expose DesktopWindowSizing outside #if os(macOS) for iOS build (`9edc595`)
+- **apple**: show E2E frame latency in top pill and fix decodeMs publish deadzone (`a386ddc`)
+- **mesh**: harden local session token rotation, auth state UI, peer sync errors, and unknown TCC status (`a884706`)
+- **macos**: localize Pebble Desktop display name and ensure main window opens on launch (`de7e7ba`)
+- **apple**: preserve drag button mask on release and gate pinch zoomPan deadzone (`b79150e`)
+- **desktop**: harden mouse/wheel/blur input parity and add headless Chrome E2E suite (`824eb5c`)
+- **desktop**: prevent pointer offset after window switch (`a274ca0`)
+- **desktop**: bump pebble-kit to dee69a1 and send -1 for unknown RTT in qos_feedback (`c4e6ab4`)
+
+### Performance
+- **ci**: respect wrapper PATH/jobs, scope go vet, avoid duplicate ui race test (`62694ed`)
+- **build**: parallelize internal/bridge tests, Makefile check-ui, pre-push guards, and cache CI tools (`83e00bf`)
+- **test**: parallelize and tighten E2E, mesh fallback, and SSE tests (`7bc876c`)
+
+### Refactoring
+- **macos-vault**: use native unified toolbar, master-detail split, and grouped form cards (`84b9cb2`)
+- **ui**: unify web primitives styling and migrate components to PebblePrimitives (`1eb2677`)
+- **server**: harden isolation, lock ordering, shutdown, and split pairing/bench files (`1610b2d`)
+- **desktop**: bump pebble-kit to 5cc2a5a and sync Web/Android desktop cores (`6ef70a8`)
+- **diag**: bump pebble-kit to c86be5d and redact warn/error stderr fields (`d844abe`)
+
+### Maintenance
+- **vault**: add 5-variant canary leak scan for vault item HTTP endpoints (`6cc1581`)
+- **deps**: bump pebble-kit to a982d5d (`c81884a`)
+- **deps**: bump pebble-kit to ae82a22865cc (`d2c92fc`)
+- **server**: make R20/R21 E2E SWR/coalescing checks resilient to -race jitter (`0c97dd6`)
+- **license**: update license from MIT to MIT-NC (non-commercial) (`98f9d68`)
+- **server**: assert median P50 latency in R20 grid poller test to avoid CI -race tail flake (`d5f2e95`)
+- **deps**: bump pebble-kit to v0.4.1-0.20261220031715-178d75b7f9d7 (`e029178`)
+- **layout-audit**: update /desktop selectors for Scheme B1 edge sliver + drawer (`5d1648d`)
+
 ## [v1.1.26] - 2026-12-19
 
 ### Features
