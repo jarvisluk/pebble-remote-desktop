@@ -1314,6 +1314,87 @@ enum DesktopWindowSizing {
     static func shouldIgnoreSafeArea(isFullScreen: Bool) -> Bool {
         isFullScreen
     }
+
+    #if os(macOS)
+    private final class WeakWindowBox {
+        weak var window: NSWindow?
+        init(_ window: NSWindow) { self.window = window }
+    }
+
+    @MainActor
+    private static var registeredWindows: [String: WeakWindowBox] = [:]
+
+    /// Clears aspect-ratio locking safely on macOS AppKit windows.
+    /// Never assign `window.contentAspectRatio = .zero`: AppKit leaves `resizeIncrements` at `(0, 0)`,
+    /// which causes `_NSExitFullScreenTransitionController` to compute a NaN frame and throw
+    /// `NSInternalInconsistencyException` (`NSWindow.m:1086`) when exiting full screen.
+    @MainActor
+    static func clearContentAspectRatio(on window: NSWindow) {
+        window.contentResizeIncrements = NSSize(width: 1, height: 1)
+    }
+
+    /// Applies a 1:1 content aspect ratio lock when positive dimensions are given, or cleanly unlocks resizing.
+    @MainActor
+    static func applyContentAspectRatio(videoWidth: Int, videoHeight: Int, unlocked: Bool, to window: NSWindow) {
+        if !unlocked, videoWidth > 0, videoHeight > 0 {
+            window.contentAspectRatio = NSSize(width: CGFloat(videoWidth), height: CGFloat(videoHeight))
+        } else {
+            clearContentAspectRatio(on: window)
+        }
+    }
+
+    @MainActor
+    static func registerRemoteDesktopWindow(_ window: NSWindow, forHost hostKey: String) {
+        let key = normalizeHostKey(hostKey)
+        registeredWindows[key] = WeakWindowBox(window)
+    }
+
+    @MainActor
+    static func unregisterRemoteDesktopWindow(_ window: NSWindow) {
+        registeredWindows = registeredWindows.filter { $0.value.window != nil && $0.value.window !== window }
+    }
+
+    /// Safely dismisses a standalone remote-desktop window even if it is currently in native macOS Full Screen.
+    /// Exits full screen first so AppKit tears down the Full Screen Space cleanly before closing the window.
+    @MainActor
+    static func dismissRemoteDesktopWindowSafely(hostKey: String, dismiss: @escaping @MainActor () -> Void) {
+        let key = normalizeHostKey(hostKey)
+        let candidate = registeredWindows[key]?.window
+            ?? NSApp?.keyWindow
+            ?? NSApp?.mainWindow
+        guard let window = candidate, window.styleMask.contains(.fullScreen) else {
+            dismiss()
+            return
+        }
+        clearContentAspectRatio(on: window)
+        var didFinish = false
+        var observer: NSObjectProtocol?
+        let finish: @MainActor () -> Void = {
+            guard !didFinish else { return }
+            didFinish = true
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observer = nil
+            DispatchQueue.main.async {
+                dismiss()
+            }
+        }
+        observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.didExitFullScreenNotification,
+            object: window,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                finish()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            finish()
+        }
+        window.toggleFullScreen(nil)
+    }
+    #endif
 }
 
 final class DesktopWindowSizeStore {
@@ -1395,6 +1476,8 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         let needsAttach = managedWindow !== window
         if needsAttach {
             attach(to: window)
+        } else if hostChanged {
+            DesktopWindowSizing.registerRemoteDesktopWindow(window, forHost: currentHostKey)
         }
         guard needsAttach || hostChanged || resolutionChanged else { return }
         applyChromeAndSize(hostKey: currentHostKey, videoWidth: videoWidth, videoHeight: videoHeight, force: needsAttach || hostChanged)
@@ -1408,6 +1491,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         isTransitioningFullScreen = false
         isApplyingProgrammaticResize = false
         managedWindow = window
+        DesktopWindowSizing.registerRemoteDesktopWindow(window, forHost: currentHostKey)
 
         willEnterFullScreenObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willEnterFullScreenNotification,
@@ -1416,7 +1500,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         ) { [weak self] _ in
             guard let self, let win = self.managedWindow else { return }
             self.isTransitioningFullScreen = true
-            win.contentAspectRatio = .zero
+            DesktopWindowSizing.clearContentAspectRatio(on: win)
             win.contentMinSize = NSSize(width: 420, height: 280)
         }
 
@@ -1447,16 +1531,22 @@ private final class PebbleMacDesktopWindowFitView: NSView {
             guard let self, let win = self.managedWindow else { return }
             self.isTransitioningFullScreen = false
             self.lastAppliedSignature = nil
-            self.applyImmersiveChrome(to: win)
             self.onFullScreenChanged?(false)
-            self.applyResolvedSize(
-                to: win,
-                hostKey: self.currentHostKey,
-                videoWidth: self.currentResolution.0,
-                videoHeight: self.currentResolution.1,
-                animate: true,
-                force: true
-            )
+            // Defer chrome & frame restoration to the next runloop tick so AppKit completes
+            // _NSExitFullScreenTransitionController teardown before any styleMask or setFrame change.
+            DispatchQueue.main.async { [weak self, weak win] in
+                guard let self, let win, self.managedWindow === win, !self.didDetach else { return }
+                guard !self.isTransitioningFullScreen, !win.styleMask.contains(.fullScreen) else { return }
+                self.applyImmersiveChrome(to: win)
+                self.applyResolvedSize(
+                    to: win,
+                    hostKey: self.currentHostKey,
+                    videoWidth: self.currentResolution.0,
+                    videoHeight: self.currentResolution.1,
+                    animate: false,
+                    force: true
+                )
+            }
         }
 
         endLiveResizeObserver = NotificationCenter.default.addObserver(
@@ -1563,13 +1653,12 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         window.contentMinSize = NSSize(width: minSize.width, height: minSize.height)
 
         // Allow free manual resizing when user already customized the window; keep 1:1 aspect ratio lock otherwise.
-        if saved != nil || hasUserResizedInSession {
-            window.contentAspectRatio = .zero
-        } else if videoWidth > 0, videoHeight > 0 {
-            window.contentAspectRatio = NSSize(width: CGFloat(videoWidth), height: CGFloat(videoHeight))
-        } else {
-            window.contentAspectRatio = .zero
-        }
+        DesktopWindowSizing.applyContentAspectRatio(
+            videoWidth: videoWidth,
+            videoHeight: videoHeight,
+            unlocked: saved != nil || hasUserResizedInSession,
+            to: window
+        )
 
         // Never override an active session's manual resize on late video resolution updates.
         if hasUserResizedInSession && !force {
@@ -1604,6 +1693,9 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         isTransitioningFullScreen = false
         isApplyingProgrammaticResize = false
         removeObservers()
+        if let managedWindow {
+            DesktopWindowSizing.unregisterRemoteDesktopWindow(managedWindow)
+        }
         managedWindow = nil
         lastAppliedSignature = nil
     }

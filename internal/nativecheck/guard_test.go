@@ -667,3 +667,34 @@ func TestAppleDesktopHoverMoveOmitsButtonsSetClobber(t *testing.T) {
 		t.Fatalf("SmoothHardwareDesktopView.swift emitMovePayload must only set buttonsSet when buttons > 0 so hover moves never clobber held drag/long-press buttons")
 	}
 }
+
+func TestAppleNoZeroContentAspectRatioGuard(t *testing.T) {
+	root := repoRoot(t)
+	appleDir := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop")
+	reZeroAspect := regexp.MustCompile(`\.(?:contentAspectRatio|aspectRatio)\s*=\s*(?:\.zero|NSZeroSize|CGSize\.zero|NSSize\.zero)`)
+	var violations []string
+	err := filepath.WalkDir(appleDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || filepath.Ext(path) != ".swift" {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		lines := strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n")
+		for i, line := range lines {
+			if reZeroAspect.MatchString(line) {
+				violations = append(violations, fmt.Sprintf("%s:%d: use DesktopWindowSizing.clearContentAspectRatio(on:) (contentResizeIncrements = 1x1) instead of assigning .zero to contentAspectRatio (triggers NSWindow.m:1086 fullscreen exit freeze)", rel, i+1))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk appleDir: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Apple NSWindow contentAspectRatio=.zero violations:\n%s", strings.Join(violations, "\n"))
+	}
+}

@@ -162,9 +162,11 @@ private struct RemoteDesktopWindowSceneView: View {
             onOpenAutofill: { showAutofillSheet = true },
             onExitSession: {
                 showAutofillSheet = false
-                dismissWindow(id: "remote-desktop", value: hostKey)
                 Task { @MainActor in
                     client.disconnect()
+                }
+                DesktopWindowSizing.dismissRemoteDesktopWindowSafely(hostKey: hostKey) {
+                    dismissWindow(id: "remote-desktop", value: hostKey)
                 }
             }
         )
