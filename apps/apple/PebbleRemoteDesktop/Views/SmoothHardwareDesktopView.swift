@@ -562,7 +562,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
               let x = payload["x"] as? Double,
               let y = payload["y"] as? Double else { return }
         let buttons = (payload["buttons"] as? Int) ?? 0
-        session?.sendMouseMove(x: x, y: y, buttons: buttons, buttonsSet: true)
+        session?.sendMouseMove(x: x, y: y, buttons: buttons > 0 ? buttons : nil, buttonsSet: buttons > 0)
     }
 
     private func flushMoveBeforeMouseUp(x: Double, y: Double, remainingButtons: Int) {
@@ -1330,7 +1330,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
               let x = payload["x"] as? Double,
               let y = payload["y"] as? Double else { return }
         let buttons = (payload["buttons"] as? Int) ?? 0
-        session?.sendMouseMove(x: x, y: y, buttons: buttons, buttonsSet: true)
+        session?.sendMouseMove(x: x, y: y, buttons: buttons > 0 ? buttons : nil, buttonsSet: buttons > 0)
     }
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {

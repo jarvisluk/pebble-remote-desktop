@@ -655,3 +655,15 @@ func TestAppleProminentButtonContrast(t *testing.T) {
 		t.Fatalf("Apple .borderedProminent contrast violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
+
+func TestAppleDesktopHoverMoveOmitsButtonsSetClobber(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views", "SmoothHardwareDesktopView.swift"))
+	if err != nil {
+		t.Fatalf("read SmoothHardwareDesktopView.swift: %v", err)
+	}
+	text := checkkit.StripCommentsLineByLine(string(raw))
+	if strings.Contains(text, "sendMouseMove(x: x, y: y, buttons: buttons, buttonsSet: true)") {
+		t.Fatalf("SmoothHardwareDesktopView.swift emitMovePayload must only set buttonsSet when buttons > 0 so hover moves never clobber held drag/long-press buttons")
+	}
+}
