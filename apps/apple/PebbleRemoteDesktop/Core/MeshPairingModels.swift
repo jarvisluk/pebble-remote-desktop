@@ -9,6 +9,7 @@ typealias MeshPeer = PebbleMeshPeer
 typealias MeshJoinBootstrap = PebbleMeshJoinBootstrap
 typealias PairingDirection = PebblePairingDirection
 typealias ParsedPairingURI = PebbleParsedPairingURI
+typealias ParsedMeshInviteURI = PebbleParsedMeshInviteURI
 typealias MeshDateParser = PebbleMeshDateParser
 
 /// Decides automatic pairing direction from both sides' Mesh identity and peer counts (matches pebble-kit ResolvePairingDirection).

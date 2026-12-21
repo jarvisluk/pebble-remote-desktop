@@ -79,8 +79,23 @@ class ParsedPairingUriTest {
     @Test
     fun rejectsWrongSchemeOrMissingParams() {
         assertTrue(ParsedPairingUri.parse("https://example.com/pair?host=1.2.3.4&token=t&invite=i").isFailure)
-        assertTrue(ParsedPairingUri.parse("pebble://pair?host=http%3A%2F%2F192.168.31.86%3A7890&invite=inv_1").isFailure)
-        assertTrue(ParsedPairingUri.parse("pebble://pair?host=http%3A%2F%2F192.168.31.86%3A7890&token=tok_1").isFailure)
+        assertTrue(ParsedPairingUri.parse("pebble://pair?host=http%3A%2F%2F192.168.31.86%3A7890").isFailure)
+        assertTrue(ParsedPairingUri.parse("pebble://pair?token=tok_1&invite=inv_1").isFailure)
+        assertTrue(ParsedPairingUri.parse("pebble://join?t=tok_only").isFailure)
+    }
+
+    @Test
+    fun parsesCrossAppSchemesAndSingleAuthParam() {
+        assertTrue(ParsedPairingUri.parse("pebble-mesh://pair?host=10.0.0.2:7890&invite=inv_9").isSuccess)
+        assertTrue(ParsedPairingUri.parse("pebble-remote://pair?host=10.0.0.2:7890&token=tok_9").isSuccess)
+        val join = ParsedPairingUri.parse("pebble://join?p=peer_abc&t=enr_1&a=192.168.1.10:3789&n=Mac%20Mini&m=mesh1&s=2").getOrThrow()
+        assertEquals("peer_abc", join.peerId)
+        assertEquals("enr_1", join.token)
+        assertEquals("http://192.168.1.10:3789", join.hostUrl)
+        assertEquals("Mac Mini", join.hostname)
+        assertEquals("mesh1", join.meshId)
+        assertEquals(2, join.meshSize)
+        assertTrue(ParsedPairingUri.parse("bothub://join?p=peer_leg&t=enr_2&a=10.0.0.8:3789").isSuccess)
     }
 
     @Test

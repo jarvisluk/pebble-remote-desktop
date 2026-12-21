@@ -915,7 +915,7 @@ struct PairingOnboardingView: View {
 
     private func handleScannedCode(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ParsedPairingURI.isValid(trimmed) else {
+        guard ParsedPairingURI.isValid(trimmed) || ParsedMeshInviteURI.isValid(trimmed) else {
             errorMessage = "Not a valid Pebble pairing QR code."
             return
         }

@@ -827,10 +827,11 @@ data class ParsedPairingUri(
                 return Result.failure(IllegalArgumentException("链接格式无效，请检查完整 URI"))
             }
             val scheme = uri.scheme?.lowercase().orEmpty()
-            if ((scheme != "pebble" && scheme != "pebble-remote") ||
-                !"pair".equals(uri.host, ignoreCase = true)
-            ) {
-                return Result.failure(IllegalArgumentException("链接必须以 pebble://pair? 开头"))
+            val hostAction = uri.host?.lowercase().orEmpty()
+            val isPairAction = (scheme == "pebble" || scheme == "pebble-remote" || scheme == "pebble-mesh") && hostAction == "pair"
+            val isJoinAction = (scheme == "pebble" || scheme == "bothub" || scheme == "pebble-mesh") && hostAction == "join"
+            if (!isPairAction && !isJoinAction) {
+                return Result.failure(IllegalArgumentException("链接必须以 pebble://pair? 或 pebble://join? 开头"))
             }
 
             val rawQuery = uri.rawQuery.orEmpty()
@@ -846,6 +847,42 @@ data class ParsedPairingUri(
                 val key = URLDecoder.decode(part.substring(0, idx), StandardCharsets.UTF_8.name()).lowercase()
                 val value = URLDecoder.decode(part.substring(idx + 1), StandardCharsets.UTF_8.name())
                 params[key] = value.trim()
+            }
+
+            if (isJoinAction) {
+                val peerId = (params["p"] ?: params["peer"]).orEmpty()
+                val token = (params["t"] ?: params["token"]).orEmpty()
+                val addrs = (params["a"] ?: params["addr"]).orEmpty()
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val rawHost = addrs.firstOrNull().orEmpty()
+                val hostname = (params["n"] ?: params["name"]).orEmpty()
+                val meshId = (params["m"] ?: params["mesh"]).orEmpty()
+                val rawSize = (params["s"] ?: params["size"]).orEmpty()
+                val meshSize = maxOf(1, rawSize.toIntOrNull() ?: 1)
+                if (peerId.isBlank()) {
+                    return Result.failure(IllegalArgumentException("缺少必需参数: p (peerId)"))
+                }
+                val normalizedHost = if (rawHost.isBlank()) {
+                    ""
+                } else if (rawHost.startsWith("http://", ignoreCase = true) || rawHost.startsWith("https://", ignoreCase = true)) {
+                    rawHost.trimEnd('/')
+                } else {
+                    "http://${rawHost.trimEnd('/')}"
+                }
+                return Result.success(
+                    ParsedPairingUri(
+                        rawUri = trimmed,
+                        hostUrl = normalizedHost,
+                        token = token,
+                        peerId = peerId,
+                        hostname = hostname.ifBlank { peerId.take(12) },
+                        inviteId = "",
+                        meshId = meshId,
+                        meshSize = meshSize,
+                    ),
+                )
             }
 
             val rawHost = params["host"].orEmpty()
@@ -872,11 +909,8 @@ data class ParsedPairingUri(
                 return Result.failure(IllegalArgumentException("host 地址无效: $rawHost"))
             }
 
-            if (token.isBlank()) {
-                return Result.failure(IllegalArgumentException("缺少必需参数: token"))
-            }
-            if (inviteId.isBlank()) {
-                return Result.failure(IllegalArgumentException("缺少必需参数: invite"))
+            if (token.isBlank() && inviteId.isBlank()) {
+                return Result.failure(IllegalArgumentException("缺少必需参数: token 或 invite"))
             }
 
             return Result.success(

@@ -492,26 +492,55 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Forbid silently overwriting an already-paired PeerID.
-	if reqPeerID != "" && s.meshPairing.hasPairedPeerIDLocked(reqPeerID) {
-		s.meshPairing.mu.Unlock()
-		writeCodeError(w, http.StatusConflict, "peer_already_paired", "peer id is already paired")
-		return
-	}
-
-	// Burn invite use immediately so the invite token cannot be replayed while awaiting host confirmation.
-	matched.UsedCount++
-	s.meshPairing.invitesVersion.Add(1)
+	isPullEnrollInvite := matched.PullEnroll
 	hostURL := matched.HostURL
 	matchedInviteID := matched.ID
-	isPullEnrollInvite := matched.PullEnroll
-	if matched.UsedCount >= matched.MaxUses {
-		delete(s.meshPairing.invites, matched.ID)
+
+	// Idempotent pending replay: if the same peer already has a pending request for this invite,
+	// return the existing pending request instead of burning Uses or returning 401/409.
+	if !isPullEnrollInvite && reqPeerID != "" {
+		if existingPending := s.meshPairing.findPendingJoinByInviteAndPeerLocked(matchedInviteID, reqPeerID); existingPending != nil {
+			reqID := existingPending.ID
+			sas := existingPending.SASCode
+			nonce := existingPending.pollNonce
+			exp := existingPending.ExpiresAt
+			s.meshPairing.mu.Unlock()
+			var respBuf [384]byte
+			writePreEncodedJSON(w, http.StatusAccepted, appendMeshJoinPendingJSON(respBuf[:0], reqID, sas, nonce, "", exp))
+			return
+		}
+	}
+
+	// Enforce MaxUses across both already-approved uses and active pending requests from distinct peers,
+	// while still deferring UsedCount increment until explicit host approval so rejected/expired attempts don't burn the invite.
+	if !isPullEnrollInvite {
+		pendingForInvite := 0
+		for _, pr := range s.meshPairing.pendingJoins {
+			if pr != nil && pr.Status == "pending" && pr.InviteID == matchedInviteID {
+				pendingForInvite++
+			}
+		}
+		if matched.UsedCount+pendingForInvite >= matched.MaxUses {
+			s.meshPairing.mu.Unlock()
+			writeCodeError(w, http.StatusUnauthorized, "invite_exhausted", "invite max uses exhausted")
+			return
+		}
+	}
+
+	isRebind := reqPeerID != "" && s.meshPairing.hasPairedPeerIDLocked(reqPeerID)
+	existingPeerID := ""
+	if isRebind {
+		existingPeerID = s.meshPairing.peerIDIndex[reqPeerID]
 	}
 
 	// Pre-authorized single-use pull-enroll invite (minted by an authenticated existing Mesh member
 	// and redeemed by a newly approved computer joining this Mesh).
 	if isPullEnrollInvite {
+		matched.UsedCount++
+		s.meshPairing.invitesVersion.Add(1)
+		if matched.UsedCount >= matched.MaxUses {
+			delete(s.meshPairing.invites, matched.ID)
+		}
 		s.meshPairing.mu.Unlock()
 
 		sessionToken, err := mesh.RandomHexToken(32)
@@ -611,6 +640,8 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		RemoteAddr:      clientIP,
 		HostURL:         hostURL,
 		Direction:       direction,
+		Rebind:          isRebind,
+		ExistingPeerID:  existingPeerID,
 		TargetMeshID:    strings.TrimSpace(body.TargetMeshID),
 		TargetMeshName:  strings.TrimSpace(body.TargetMeshName),
 		TargetHostURL:   strings.TrimSpace(body.TargetHostURL),
@@ -639,6 +670,8 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			"peerId":         pending.PeerID,
 			"remoteAddr":     pending.RemoteAddr,
 			"direction":      pending.Direction,
+			"rebind":         pending.Rebind,
+			"existingPeerId": pending.ExistingPeerID,
 			"targetMeshId":   pending.TargetMeshID,
 			"targetMeshName": pending.TargetMeshName,
 			"sasCode":        pending.SASCode,
@@ -705,23 +738,25 @@ func (s *Server) handleMeshLANJoin(w http.ResponseWriter, r *http.Request) {
 	s.meshPairing.mu.Lock()
 	s.meshPairing.prunePendingJoinsLocked(now)
 
-	if reqPeerID != "" && s.meshPairing.hasPairedPeerIDLocked(reqPeerID) {
-		s.meshPairing.mu.Unlock()
-		writeCodeError(w, http.StatusConflict, "peer_already_paired", "peer id is already paired")
-		return
+	isRebind := reqPeerID != "" && s.meshPairing.hasPairedPeerIDLocked(reqPeerID)
+	existingPeerID := ""
+	if isRebind {
+		existingPeerID = s.meshPairing.peerIDIndex[reqPeerID]
 	}
 
 	expiresAt := now.Add(pendingJoinRequestTTL)
 	pending := &PendingJoinRequest{
-		ID:            "req_" + reqIDHex,
-		InviteID:      "lan",
-		DeviceName:    deviceName,
-		OS:            reqOS,
-		Arch:          reqArch,
-		PeerID:        reqPeerID,
-		RemoteAddr:    clientIP,
-		HostURL:       hostURL,
-		SASCode:       sasCode,
+		ID:             "req_" + reqIDHex,
+		InviteID:       "lan",
+		DeviceName:     deviceName,
+		OS:             reqOS,
+		Arch:           reqArch,
+		PeerID:         reqPeerID,
+		RemoteAddr:     clientIP,
+		HostURL:        hostURL,
+		Rebind:         isRebind,
+		ExistingPeerID: existingPeerID,
+		SASCode:        sasCode,
 		Status:        "pending",
 		CreatedAt:     now.Format(time.RFC3339),
 		ExpiresAt:     expiresAt.Format(time.RFC3339),
@@ -1044,30 +1079,64 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 		writeCodeError(w, http.StatusConflict, "join_request_"+st, "join request is no longer pending")
 		return
 	}
-	if req.PeerID != "" && s.meshPairing.hasPairedPeerIDLocked(req.PeerID) {
-		req.Status = "rejected"
-		req.bootstrap = nil
-		req.signalResolvedLocked()
-		s.meshPairing.pendingJoinsVersion.Add(1)
-		s.meshPairing.mu.Unlock()
-		writeCodeError(w, http.StatusConflict, "peer_already_paired", "peer id is already paired")
-		return
+	// Burn invite use upon explicit host approval (prevents failed/retried 202 pending attempts from burning invites).
+	if req.InviteID != "" && req.InviteID != "lan" {
+		if inv := s.meshPairing.invites[req.InviteID]; inv != nil {
+			inv.UsedCount++
+			s.meshPairing.invitesVersion.Add(1)
+			if inv.UsedCount >= inv.MaxUses {
+				delete(s.meshPairing.invites, inv.ID)
+			}
+		}
 	}
 
-	createdID := "peer_" + newPeerHex
-	peerID := req.PeerID
-	if peerID == "" {
-		peerID = createdID
+	var (
+		createdID  string
+		peerID     string
+		newPeer    *MeshPeer
+		revokeID   string
+		wasRebind  bool
+	)
+	if req.PeerID != "" && s.meshPairing.hasPairedPeerIDLocked(req.PeerID) {
+		// Explicit host approval + OS owner auth succeeded: atomically rotate token for the existing peer.
+		existingID := s.meshPairing.peerIDIndex[req.PeerID]
+		if existingID == "" {
+			existingID = req.ExistingPeerID
+		}
+		if existingID != "" && s.meshPairing.peers[existingID] != nil {
+			createdID = existingID
+			revokeID = existingID
+			peerID = req.PeerID
+			curPeer := s.meshPairing.peers[existingID]
+			curPeer.DeviceName = req.DeviceName
+			if req.OS != "" {
+				curPeer.OS = req.OS
+			}
+			if req.Arch != "" {
+				curPeer.Arch = req.Arch
+			}
+			curPeer.LastSeenAt = nowStr
+			curPeer.SessionTokenHash = tokenHash
+			newPeer = curPeer
+			wasRebind = true
+		}
 	}
-	newPeer := &MeshPeer{
-		ID:               createdID,
-		PeerID:           peerID,
-		DeviceName:       req.DeviceName,
-		OS:               req.OS,
-		Arch:             req.Arch,
-		JoinedAt:         nowStr,
-		LastSeenAt:       nowStr,
-		SessionTokenHash: tokenHash,
+	if newPeer == nil {
+		createdID = "peer_" + newPeerHex
+		peerID = req.PeerID
+		if peerID == "" {
+			peerID = createdID
+		}
+		newPeer = &MeshPeer{
+			ID:               createdID,
+			PeerID:           peerID,
+			DeviceName:       req.DeviceName,
+			OS:               req.OS,
+			Arch:             req.Arch,
+			JoinedAt:         nowStr,
+			LastSeenAt:       nowStr,
+			SessionTokenHash: tokenHash,
+		}
 	}
 	s.meshPairing.putPeerLocked(newPeer)
 	s.meshPairing.peerIDs[createdID] = struct{}{}
@@ -1075,6 +1144,7 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 		s.meshPairing.peerIDs[peerID] = struct{}{}
 	}
 	s.meshPairing.rebuildTokenIndexLocked()
+	_ = wasRebind
 
 	hostURL := req.HostURL
 	localPeers := s.meshPairing.snapshotPeersLocked()
@@ -1121,6 +1191,9 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 
 	// Schedule coalesced async persistence outside the mutex.
 	s.meshPairing.schedulePersist()
+	if revokeID != "" && s.peerSessions != nil {
+		s.peerSessions.revoke(revokeID)
+	}
 
 	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_joined", "peerId": createdID})
 	s.broadcastEvent("pairing_request_resolved", map[string]any{

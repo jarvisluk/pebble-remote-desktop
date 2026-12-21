@@ -18,11 +18,13 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
     typeof navigator !== 'undefined' ? `${navigator.platform || 'Web'} Browser` : 'Web Browser'
   );
   const [error, setError] = useState('');
+  const [pendingSAS, setPendingSAS] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
+    setPendingSAS('');
     setSubmitting(true);
     try {
       if (mode === 'token') {
@@ -40,34 +42,74 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
         let enrollToken = '';
         try {
           const parsed = new URL(raw);
-          if (parsed.protocol !== 'pebble:' && parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          const allowed = ['pebble:', 'pebble-remote:', 'pebble-mesh:', 'bothub:', 'http:', 'https:'];
+          if (!allowed.includes(parsed.protocol)) {
             throw new Error('bad scheme');
           }
-          enrollToken = (parsed.searchParams.get('token') || '').trim();
+          enrollToken = (
+            parsed.searchParams.get('token') ||
+            parsed.searchParams.get('t') ||
+            ''
+          ).trim();
           inviteId = (parsed.searchParams.get('invite') || '').trim();
         } catch {
           setError(t('authInvalidPairUri'));
           return;
         }
-        if (!enrollToken) {
+        if (!enrollToken && !inviteId) {
           setError(t('authInvalidPairUri'));
           return;
         }
-        const res = await apiJson<{ bootstrap: MeshBootstrap }>('/api/mesh/join', {
+        const res = await apiJson<{
+          status?: string;
+          requestId?: string;
+          sasCode?: string;
+          pollNonce?: string;
+          bootstrap?: MeshBootstrap;
+        }>('/api/mesh/join', {
           method: 'POST',
           skipAuthTrigger: true,
           body: JSON.stringify({
             inviteId,
             token: enrollToken,
+            enrollToken,
             deviceName: deviceName.trim() || 'Web Browser',
+            name: deviceName.trim() || 'Web Browser',
             os: 'web',
           }),
         });
-        if (!res.bootstrap?.sessionToken) {
+        let bootstrap = res.bootstrap;
+        if (!bootstrap?.sessionToken && res.status === 'pending' && res.requestId && res.pollNonce) {
+          const sas = res.sasCode || '';
+          setPendingSAS(sas.length === 6 ? `${sas.slice(0, 3)} ${sas.slice(3)}` : sas);
+          const deadline = Date.now() + 95_000;
+          while (Date.now() < deadline) {
+            const poll = await apiJson<{ status?: string; bootstrap?: MeshBootstrap }>(
+              `/api/mesh/join-requests/${encodeURIComponent(res.requestId)}?wait=1`,
+              {
+                method: 'GET',
+                skipAuthTrigger: true,
+                headers: { 'X-Pebble-Join-Nonce': res.pollNonce },
+              }
+            );
+            if (poll.status === 'approved' && poll.bootstrap?.sessionToken) {
+              bootstrap = poll.bootstrap;
+              break;
+            }
+            if (poll.status === 'rejected' || poll.status === 'expired') {
+              setPendingSAS('');
+              setError(t('authFailed'));
+              return;
+            }
+            await new Promise((r) => setTimeout(r, 800));
+          }
+          setPendingSAS('');
+        }
+        if (!bootstrap?.sessionToken) {
           setError(t('authFailed'));
           return;
         }
-        setSessionToken(res.bootstrap.sessionToken);
+        setSessionToken(bootstrap.sessionToken);
         onUnlocked();
       }
     } catch (err) {
@@ -142,6 +184,11 @@ export function AuthGate({ t, onUnlocked }: AuthGateProps) {
           </>
         )}
 
+        {pendingSAS && (
+          <div className="pairing-sas-code" role="status" aria-live="polite" style={{ textAlign: 'center', padding: '10px', fontWeight: 600, fontSize: '1.25rem', letterSpacing: '0.12em' }}>
+            {pendingSAS}
+          </div>
+        )}
         {error && <div className="auth-error">{error}</div>}
 
         <PebbleButton type="submit" variant="primary" disabled={submitting}>

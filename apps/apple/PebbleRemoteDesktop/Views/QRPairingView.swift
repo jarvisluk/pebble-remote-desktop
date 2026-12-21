@@ -595,7 +595,7 @@ struct PebbleQRScannerSheet: View {
     private func handleScannedCode(_ raw: String) {
         guard !handledCode, !isJoining else { return }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ParsedPairingURI.isValid(trimmed) else {
+        guard ParsedPairingURI.isValid(trimmed) || ParsedMeshInviteURI.isValid(trimmed) else {
             scannerError = "Not a Pebble pairing QR code."
             return
         }

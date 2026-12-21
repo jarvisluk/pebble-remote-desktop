@@ -105,6 +105,8 @@ type PendingJoinRequest struct {
 	RemoteAddr      string `json:"remoteAddr,omitempty"`
 	HostURL         string `json:"hostUrl,omitempty"`
 	Direction       string `json:"direction,omitempty"`
+	Rebind          bool   `json:"rebind,omitempty"`
+	ExistingPeerID  string `json:"existingPeerId,omitempty"`
 	TargetMeshID    string `json:"targetMeshId,omitempty"`
 	TargetMeshName  string `json:"targetMeshName,omitempty"`
 	TargetHostURL   string `json:"targetHostUrl,omitempty"`
@@ -646,6 +648,20 @@ func (st *meshPairingStore) hasPairedPeerIDLocked(peerID string) bool {
 	}
 	_, ok := st.peerIDs[peerID]
 	return ok
+}
+
+func (st *meshPairingStore) findPendingJoinByInviteAndPeerLocked(inviteID, peerID string) *PendingJoinRequest {
+	inviteID = trimASCIIWhitespace(inviteID)
+	peerID = trimASCIIWhitespace(peerID)
+	if inviteID == "" || peerID == "" {
+		return nil
+	}
+	for _, req := range st.pendingJoins {
+		if req != nil && req.Status == "pending" && req.InviteID == inviteID && req.PeerID == peerID {
+			return req
+		}
+	}
+	return nil
 }
 
 func (st *meshPairingStore) snapshotInvitesLocked() []MeshInvite {
