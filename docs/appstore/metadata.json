@@ -27,7 +27,7 @@
       "description": "Pebble Desktop lets you view and control your personal workstations over a private, pure-Go peer-to-peer Mesh network—no cloud relay account required, engineered for ultra-low latency and end-to-end privacy.\n\nWorkstation Matrix at a Glance\n- Manage your Mac, Linux, and Windows hosts from a single unified dashboard with live online status and one-tap low-latency remote sessions.\n- Monitor long-running builds, GPU training jobs, or desktop apps smoothly from your iPhone or iPad.\n\nPure-Go 5-Stage Multi-Protocol Mesh Fallback\n- Built-in 5-stage Happy Eyeballs connection racing automatically selects the fastest path across LAN/USB direct, QUIC/UDP, Tailcat, TCP/TLS 443, WSS, and HTTP/2 streaming—staying connected even behind strict corporate firewalls or CGNAT.\n- Dual-channel (data + media) real-time link diagnostics optimize video clarity while keeping keyboard and pointer input responsive.\n\nUnified QR Mesh Pairing\n- Scan a single QR code to join your private mesh, protected by 6-digit SAS verification and OS-level device owner authentication (Face ID, Touch ID, or passcode).\n- Seamless same-machine mesh bridging with Pebble without re-pairing.\n\nPost-Quantum Credential Vault\n- Sync SSH keys, environment variables, and logins (with live RFC 6238 TOTP codes) across your paired devices.\n- Protected end-to-end with XChaCha20-Poly1305 and hybrid post-quantum key exchange (X25519 + ML-KEM-1024).",
       "keywords": "remote desktop,screen sharing,P2P,QUIC,mesh,SSH,terminal,vault,workstation,developer,LAN",
       "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
-      "marketingUrl": "https://github.com/jarvisluk/pebble-remote-desktop"
+      "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/"
     },
     "zh-Hans": {
       "name": "Pebble Desktop",
@@ -37,7 +37,7 @@
       "description": "Pebble Desktop 让你通过私有纯 Go 点对点 Mesh 网络随时查看并操控个人工作站，无需云端中转账号，兼顾低延迟与隐私安全。\n\n工作站矩阵一目了然\n- 在统一面板中集中管理 Mac、Linux 与 Windows 主机，实时掌握在线状态并一键发起低延迟远程连接。\n- 在 iPhone 或 iPad 上随时查看长时间编译、GPU 训练进度或桌面应用画面。\n\n纯 Go 5 阶段多协议 Mesh 自动回落\n- 内置 5 阶段 Happy Eyeballs 竞速引擎，自动在局域网/USB 直连、QUIC/UDP、Tailcat、TCP/TLS 443、WSS 与 HTTP/2/L7 流式回落间择优连通，即使处于严格企业防火墙或运营商级 NAT 后也能稳定在线。\n- 双通道（数据 / 媒体）实时链路诊断，在优化桌面视频流画质的同时保持键鼠与控制指令跟手流畅。\n\n统一二维码 Mesh 配对\n- 扫描单个二维码即可秒速入网，全程由 6 位 SAS 校验码与系统级机主认证（面容 ID、触控 ID 或设备密码）守护。\n- 同机安装 Pebble 时支持一键桥接共享本地 Mesh 身份，免重复配对。\n\n后量子加密凭据库（Vault）\n- 跨已配对设备同步 SSH 密钥、环境变量与网站登录（含实时 RFC 6238 TOTP 动态验证码）。\n- 采用 XChaCha20-Poly1305 与混合后量子密钥交换（X25519 + ML-KEM-1024）端到端加密。",
       "keywords": "远程桌面,远程控制,屏幕共享,局域网直连,QUIC,P2P,Mesh,SSH,凭据库,工作站,跨端协同,开发者",
       "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
-      "marketingUrl": "https://github.com/jarvisluk/pebble-remote-desktop"
+      "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/zh/"
     }
   }
 }

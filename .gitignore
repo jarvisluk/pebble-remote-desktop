@@ -19,3 +19,5 @@ web/dist/
 docs/appstore/screenshots/raw/
 docs/appstore/screenshots/en-US/
 docs/appstore/screenshots/zh-Hans/
+__pycache__/
+*.pyc

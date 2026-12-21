@@ -137,6 +137,7 @@ def main():
     parser.add_argument("--screenshots-dir", default="")
     parser.add_argument("--screenshots-only", action="store_true")
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--attach-latest-build", action="store_true")
     parser.add_argument("--set-version", default="")
     args = parser.parse_args()
 
@@ -167,6 +168,18 @@ def main():
         return
 
     if not args.screenshots_only:
+        # 0. Content Rights Declaration
+        client.req("PATCH", f"/v1/apps/{aid}", {
+            "data": {
+                "type": "apps",
+                "id": aid,
+                "attributes": {
+                    "contentRightsDeclaration": meta.get("contentRightsDeclaration", "DOES_NOT_USE_THIRD_PARTY_CONTENT"),
+                },
+            }
+        })
+        print("OK: Content Rights Declaration updated")
+
         # 1. AppInfo & categories & age rating
         infos = client.req("GET", f"/v1/apps/{aid}/appInfos?include=appInfoLocalizations")
         app_info_id = infos["data"][0]["id"]
@@ -254,12 +267,13 @@ def main():
     ver_loc_ids = dict(existing_ver_locs)
     if not args.screenshots_only:
         for locale, loc in meta["localizations"].items():
+            marketing_url = loc["marketingUrl"]
             attrs = {
                 "description": loc["description"],
                 "keywords": loc["keywords"],
                 "promotionalText": loc["promotionalText"],
                 "supportUrl": loc["supportUrl"],
-                "marketingUrl": loc["marketingUrl"],
+                "marketingUrl": marketing_url,
             }
             if locale in existing_ver_locs:
                 lid = existing_ver_locs[locale]
@@ -293,6 +307,84 @@ def main():
                 }
             })
         print("OK: App Store Review Detail updated")
+
+        # 3b. Free ($0.00) Pricing Schedule & Worldwide (175 Territories) Availability
+        try:
+            client.req("GET", f"/v1/appPriceSchedules/{aid}")
+            print("OK: AppPriceSchedule already configured")
+        except Exception:
+            pts = client.req("GET", f"/v1/apps/{aid}/appPricePoints?filter[territory]=USA&limit=50")
+            free_pt = next((p["id"] for p in pts.get("data", []) if float(p["attributes"].get("customerPrice", "999")) == 0.0), None)
+            if free_pt:
+                client.req("POST", "/v1/appPriceSchedules", {
+                    "data": {
+                        "type": "appPriceSchedules",
+                        "relationships": {
+                            "app": {"data": {"type": "apps", "id": aid}},
+                            "baseTerritory": {"data": {"type": "territories", "id": "USA"}},
+                            "manualPrices": {"data": [{"type": "appPrices", "id": "${price1}"}]},
+                        },
+                    },
+                    "included": [{
+                        "type": "appPrices",
+                        "id": "${price1}",
+                        "attributes": {"startDate": None},
+                        "relationships": {"appPricePoint": {"data": {"type": "appPricePoints", "id": free_pt}}},
+                    }],
+                })
+                print("OK: Created Free ($0.00) AppPriceSchedule")
+
+        try:
+            client.req("GET", f"/v2/appAvailabilities/{aid}")
+            print("OK: AppAvailability already configured")
+        except Exception:
+            terrs = client.req("GET", "/v1/territories?limit=200")["data"]
+            inc, rel_data = [], []
+            for idx, t in enumerate(terrs):
+                local_id = f"${{ta{idx}}}"
+                rel_data.append({"type": "territoryAvailabilities", "id": local_id})
+                inc.append({
+                    "type": "territoryAvailabilities",
+                    "id": local_id,
+                    "attributes": {"available": True},
+                    "relationships": {"territory": {"data": {"type": "territories", "id": t["id"]}}},
+                })
+            client.req("POST", "/v2/appAvailabilities", {
+                "data": {
+                    "type": "appAvailabilities",
+                    "attributes": {"availableInNewTerritories": True},
+                    "relationships": {
+                        "app": {"data": {"type": "apps", "id": aid}},
+                        "territoryAvailabilities": {"data": rel_data},
+                    },
+                },
+                "included": inc,
+            })
+            print(f"OK: Enabled AppAvailability across {len(terrs)} territories")
+
+    if args.attach_latest_build:
+        builds = client.req("GET", f"/v1/builds?filter[app]={aid}&sort=-uploadedDate&limit=5&include=preReleaseVersion")
+        pre_map = {x["id"]: x["attributes"] for x in builds.get("included", []) if x["type"] == "preReleaseVersions"}
+        for b in builds.get("data", []):
+            ba = b["attributes"]
+            pr_id = ((b.get("relationships", {}).get("preReleaseVersion") or {}).get("data") or {}).get("id")
+            pr = pre_map.get(pr_id, {})
+            if pr.get("platform") == "IOS" and ba.get("processingState") == "VALID" and not ba.get("expired"):
+                bid = b["id"]
+                if ba.get("usesNonExemptEncryption") is None:
+                    client.req("PATCH", f"/v1/builds/{bid}", {
+                        "data": {"type": "builds", "id": bid, "attributes": {"usesNonExemptEncryption": False}}
+                    })
+                mver = pr.get("version")
+                if mver:
+                    client.req("PATCH", f"/v1/appStoreVersions/{ver_id}", {
+                        "data": {"type": "appStoreVersions", "id": ver_id, "attributes": {"versionString": mver}}
+                    })
+                client.req("PATCH", f"/v1/appStoreVersions/{ver_id}/relationships/build", {
+                    "data": {"type": "builds", "id": bid}
+                })
+                print(f"OK: Attached Build {mver} ({ba.get('version')}) to AppStoreVersion")
+                break
 
     # 4. Screenshots (optional)
     if args.screenshots_dir:
