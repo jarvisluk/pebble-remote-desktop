@@ -277,10 +277,12 @@ struct PebbleQRScannerSheet: View {
                 } else {
                     manualFallbackContent
                 }
-
-                if isJoining {
-                    joiningOverlay
-                }
+            }
+            .sheet(isPresented: Binding(get: { isJoining }, set: { _ in })) {
+                joiningSheetContent
+                    .interactiveDismissDisabled(true)
+                    .presentationDetents([.medium])
+                    .presentationBackground(.regularMaterial)
             }
             .navigationTitle("Pair via Mesh QR")
             .pebbleNavTitleDisplayMode(.inline)
@@ -527,43 +529,38 @@ struct PebbleQRScannerSheet: View {
         }
     }
 
-    private var joiningOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.55).ignoresSafeArea()
-            VStack(spacing: 12) {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(PebbleTheme.accent)
-                if let sas = client.pendingPairingSASCode, !sas.isEmpty {
-                    Text("Confirm on Computer")
-                        .font(PebbleTheme.headlineFont(.semibold))
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                    Text(PebblePairingHelpers.formatSASCode(sas))
-                        .font(.system(size: 30, weight: .bold, design: .monospaced))
-                        .tracking(4)
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-                        )
-                    Text("Match this code and approve on your computer.")
-                        .font(PebbleTheme.captionFont())
-                        .foregroundStyle(PebbleTheme.textSecondary)
-                        .multilineTextAlignment(.center)
-                } else {
-                    Text("Pairing with Computer…")
-                        .font(PebbleTheme.headlineFont(.semibold))
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                }
+    private var joiningSheetContent: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+                .tint(PebbleTheme.accent)
+            if let sas = client.pendingPairingSASCode, !sas.isEmpty {
+                Text("Confirm on Computer")
+                    .font(PebbleTheme.headlineFont(.semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Text(PebblePairingHelpers.formatSASCode(sas))
+                    .font(.system(size: 30, weight: .bold, design: .monospaced))
+                    .tracking(4)
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                    )
+                Text("Match this code and approve on your computer.")
+                    .font(PebbleTheme.captionFont())
+                    .foregroundStyle(PebbleTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                Text("Pairing with Computer…")
+                    .font(PebbleTheme.headlineFont(.semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
             }
-            .frame(maxWidth: 300)
-            .padding(24)
-            .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PebbleTheme.borderSubtle, lineWidth: 1))
         }
+        .frame(maxWidth: 320, maxHeight: .infinity)
+        .padding(24)
     }
 
     private var fallbackSubtitle: String {

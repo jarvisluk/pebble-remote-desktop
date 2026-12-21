@@ -815,7 +815,7 @@ private struct StageControlCenterDrawer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Header: isolated telemetry pill + close button
+            // Header: isolated telemetry pill + explicit exit & close controls
             HStack(spacing: 8) {
                 StageTelemetryPillButton(
                     session: session,
@@ -826,12 +826,25 @@ private struct StageControlCenterDrawer: View {
                     onTap: onOpenDiagnostics
                 )
                 Spacer(minLength: 4)
+                if let onExit {
+                    Button(role: .destructive, action: onExit) {
+                        Label("Exit", systemImage: "rectangle.portrait.and.arrow.right")
+                            .font(PebbleTheme.captionFont(.semibold))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .tint(Color(red: 0.95, green: 0.42, blue: 0.40))
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Exit Session")
+                }
                 Button(action: onCloseDrawer) {
                     Image(systemName: "xmark")
                         .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(hudInk.opacity(0.8))
+                        .foregroundStyle(hudInk.opacity(0.85))
                         .frame(width: 30, height: 30)
                         .background(Color.white.opacity(0.08), in: Circle())
+                        .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(PebblePressButtonStyle())
@@ -889,29 +902,25 @@ private struct StageControlCenterDrawer: View {
                 )
             }
 
-            // Stream Quality Preset Chips
+            // Stream Quality Preset Picker
             VStack(alignment: .leading, spacing: 6) {
                 Text("Stream Quality")
                     .font(PebbleTheme.captionFont(.semibold))
                     .foregroundStyle(hudInk.opacity(0.62))
-                HStack(spacing: 6) {
+                Picker("Stream Quality", selection: Binding(
+                    get: { preset },
+                    set: { next in
+                        preset = next
+                        session.setPreset(next)
+                    }
+                )) {
                     ForEach(DesktopQualityPreset.allCases) { item in
-                        Button {
-                            preset = item
-                            session.setPreset(item)
-                        } label: {
-                            Text(item.label)
-                                .font(PebbleTheme.captionFont(.semibold))
-                                .foregroundStyle(preset == item ? Color(hex: "#111110") : hudInk)
-                                .frame(maxWidth: .infinity, minHeight: 30)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(preset == item ? stageAccent : Color.white.opacity(0.06))
-                                )
-                        }
-                        .buttonStyle(PebblePressButtonStyle())
+                        Text(item.label).tag(item)
                     }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(minHeight: 44)
             }
 
             // Display Switcher (only when >1 display)
@@ -932,77 +941,94 @@ private struct StageControlCenterDrawer: View {
                             activeDisplayId = display.id
                             session.switchDisplay(display.id)
                         }
+                        .frame(minHeight: 44)
                     }
                 }
             }
 
             // Session Toggles & Actions
             VStack(spacing: 6) {
-                PebbleStageDrawerRow(
-                    systemName: curtainEnabled ? "eye.slash.fill" : "eye.slash",
-                    title: "Privacy Curtain",
-                    value: curtainEnabled ? "On" : "Off",
-                    active: curtainEnabled,
-                    accentColor: stageAccent,
-                    inkColor: hudInk
-                ) {
-                    let next = !curtainEnabled
-                    curtainEnabled = next
-                    session.setCurtainEnabled(next)
+                Toggle(isOn: Binding(
+                    get: { curtainEnabled },
+                    set: { next in
+                        curtainEnabled = next
+                        session.setCurtainEnabled(next)
+                    }
+                )) {
+                    Label("Privacy Curtain", systemImage: curtainEnabled ? "eye.slash.fill" : "eye.slash")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(hudInk)
+                        .lineLimit(1)
                 }
+                .toggleStyle(.switch)
+                .tint(stageAccent)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 0.75)
+                )
 
-                PebbleStageDrawerRow(
-                    systemName: viewOnly ? "lock.fill" : "hand.draw",
-                    title: "View-Only Mode",
-                    value: viewOnly ? "On" : "Off",
-                    active: viewOnly,
-                    accentColor: stageAccent,
-                    inkColor: hudInk
-                ) {
-                    let next = !viewOnly
-                    viewOnly = next
-                    session.setViewOnly(next)
+                Toggle(isOn: Binding(
+                    get: { viewOnly },
+                    set: { next in
+                        viewOnly = next
+                        session.setViewOnly(next)
+                    }
+                )) {
+                    Label("View-Only Mode", systemImage: viewOnly ? "lock.fill" : "hand.draw")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(hudInk)
+                        .lineLimit(1)
                 }
+                .toggleStyle(.switch)
+                .tint(stageAccent)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 0.75)
+                )
 
-                Menu {
-                    ForEach(DesktopKeyRemapMode.allCases) { mode in
-                        Button {
-                            keyRemapMode = mode
-                            session.keyRemapMode = mode
-                        } label: {
-                            if keyRemapMode == mode {
-                                Label(mode.label, systemImage: "checkmark")
-                            } else {
-                                Text(mode.label)
-                            }
+                HStack(spacing: 10) {
+                    Label("Key Remap", systemImage: "command")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(hudInk)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Picker("Key Remap", selection: Binding(
+                        get: { keyRemapMode },
+                        set: { next in
+                            keyRemapMode = next
+                            session.keyRemapMode = next
+                        }
+                    )) {
+                        ForEach(DesktopKeyRemapMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
                         }
                     }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "command")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(hudInk)
-                            .frame(width: 20)
-                        Text("Key Remap")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(hudInk)
-                        Spacer(minLength: 4)
-                        Text(keyRemapMode.label)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(hudInk.opacity(0.62))
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.white.opacity(0.05))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color.white.opacity(0.08), lineWidth: 0.75)
-                    )
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .tint(hudInk.opacity(0.85))
                 }
-                .pebbleStageBorderlessMenu()
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 0.75)
+                )
 
                 PebbleStageDrawerRow(
                     systemName: "arrow.clockwise",
@@ -1013,6 +1039,7 @@ private struct StageControlCenterDrawer: View {
                     session.refreshStream()
                     onCloseDrawer()
                 }
+                .frame(minHeight: 44)
 
                 PebbleStageDrawerRow(
                     systemName: "waveform.path.ecg",
@@ -1021,6 +1048,7 @@ private struct StageControlCenterDrawer: View {
                     inkColor: hudInk,
                     action: onOpenDiagnostics
                 )
+                .frame(minHeight: 44)
 
                 PebbleStageDrawerRow(
                     systemName: "sidebar.right",
@@ -1030,17 +1058,7 @@ private struct StageControlCenterDrawer: View {
                     inkColor: hudInk,
                     action: onToggleEdgeSide
                 )
-
-                if let onExit {
-                    PebbleStageDrawerRow(
-                        systemName: "rectangle.portrait.and.arrow.right",
-                        title: "Exit Session",
-                        destructive: true,
-                        accentColor: stageAccent,
-                        inkColor: hudInk,
-                        action: onExit
-                    )
-                }
+                .frame(minHeight: 44)
             }
         }
         .onReceive(session.$pointerMode.removeDuplicates()) { pointerMode = $0 }

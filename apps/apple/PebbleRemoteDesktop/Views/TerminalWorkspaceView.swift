@@ -194,16 +194,23 @@ struct TerminalWorkspaceView: View {
                 ForEach(Array(store.tabs.enumerated()), id: \.element.id) { index, tab in
                     let isSelected = tab.id == store.activeTab?.id
                     HStack(spacing: 6) {
-                        Circle()
-                            .fill(tab.controller.connected ? PebbleTheme.success : PebbleTheme.textMuted)
-                            .frame(width: 6, height: 6)
-                        Text(tab.hostLabel)
-                            .font(AppFont.font(.caption, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? PebbleTheme.textPrimary : PebbleTheme.textSecondary)
-                            .lineLimit(1)
-                        Text("#\(index + 1)")
-                            .font(AppFont.mono(.caption))
-                            .foregroundStyle(PebbleTheme.textMuted)
+                        Button {
+                            store.selectTab(tab.id)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(tab.controller.connected ? PebbleTheme.success : PebbleTheme.textMuted)
+                                    .frame(width: 6, height: 6)
+                                Text(tab.hostLabel)
+                                    .font(AppFont.font(.caption, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? PebbleTheme.textPrimary : PebbleTheme.textSecondary)
+                                    .lineLimit(1)
+                                Text("#\(index + 1)")
+                                    .font(AppFont.mono(.caption))
+                                    .foregroundStyle(PebbleTheme.textMuted)
+                            }
+                        }
+                        .buttonStyle(.plain)
                         Button {
                             Task {
                                 await store.closeTab(client: client, id: tab.id)
@@ -226,10 +233,6 @@ struct TerminalWorkspaceView: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .stroke(isSelected ? PebbleTheme.accent.opacity(0.6) : PebbleTheme.borderSubtle, lineWidth: 1)
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .onTapGesture {
-                        store.selectTab(tab.id)
-                    }
                 }
             }
             .padding(.horizontal, 12)

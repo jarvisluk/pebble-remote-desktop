@@ -638,19 +638,13 @@ struct HostConnectView: View {
                                         : item.peerID)
                                 onOpenTerminal(target, item.title)
                             } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "terminal")
-                                        .font(AppFont.font(.caption, weight: .semibold))
-                                    Text("Terminal")
-                                        .font(AppFont.font(.caption, weight: .semibold))
-                                }
-                                .foregroundStyle(Color(hex: "#f3f1ee"))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(PebbleTheme.stageGlass, in: Capsule())
-                                .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.75))
+                                Label("Terminal", systemImage: "terminal")
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(Color(hex: "#f3f1ee"))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
                             .accessibilityLabel("Open Terminal on \(item.title)")
                         }
                         Spacer()

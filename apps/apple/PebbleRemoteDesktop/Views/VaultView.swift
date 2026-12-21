@@ -1559,16 +1559,6 @@ struct VaultItemDetailView: View {
                         .lineLimit(1)
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if sensitive {
-                    if visibleFieldIDs.contains(id) {
-                        visibleFieldIDs.remove(id)
-                    } else {
-                        visibleFieldIDs.insert(id)
-                    }
-                }
-            }
 
             Spacer(minLength: 6)
 
