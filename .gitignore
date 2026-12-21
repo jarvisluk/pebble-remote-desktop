@@ -16,3 +16,6 @@ apps/apple/build-sim/
 worktrees/
 node_modules/
 web/dist/
+docs/appstore/screenshots/raw/
+docs/appstore/screenshots/en-US/
+docs/appstore/screenshots/zh-Hans/

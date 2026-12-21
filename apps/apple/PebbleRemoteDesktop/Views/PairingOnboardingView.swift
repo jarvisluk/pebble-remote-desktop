@@ -493,7 +493,7 @@ struct PairingOnboardingView: View {
                                     )
                                     .frame(width: 96, height: 96)
 
-                                    Text("Pebble Remote Desktop")
+                                    Text("Pebble Desktop")
                                         .font(PebbleTheme.heroFont(.bold))
                                         .foregroundStyle(PebbleTheme.textPrimary)
                                         .multilineTextAlignment(.center)

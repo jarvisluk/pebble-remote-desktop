@@ -362,6 +362,14 @@ var platformMinHitTarget: CGFloat {
     #endif
 }
 
+var platformSplitViewTopClearance: CGFloat {
+    #if os(iOS)
+    return 22
+    #else
+    return 0
+    #endif
+}
+
 var platformStageControlSize: CGFloat {
     #if os(macOS)
     return 28

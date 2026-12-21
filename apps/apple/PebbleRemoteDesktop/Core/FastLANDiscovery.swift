@@ -22,8 +22,30 @@ final class FastLANDiscoveryBrowser {
 
     @ObservationIgnored private let inner: LANDiscoveryBrowser
 
-    var peers: [FastLANDiscoveredPeer] { inner.peers }
-    var isScanning: Bool { inner.isScanning }
+    var peers: [FastLANDiscoveredPeer] {
+        if AppShowcaseFixtures.isActive {
+            return [
+                FastLANDiscoveredPeer(
+                    id: "showcase-mbp-m4-max",
+                    name: "MacBook Pro M4 Max",
+                    host: "mbp-m4-max.local",
+                    port: 7890,
+                    serviceType: "_pebble-remote._tcp.",
+                    urlString: "https://mbp-m4-max.local:7890"
+                ),
+                FastLANDiscoveredPeer(
+                    id: "showcase-mac-studio-ultra",
+                    name: "Mac Studio Ultra",
+                    host: "mac-studio-ultra.local",
+                    port: 7890,
+                    serviceType: "_pebble-remote._tcp.",
+                    urlString: "https://mac-studio-ultra.local:7890"
+                ),
+            ]
+        }
+        return inner.peers
+    }
+    var isScanning: Bool { AppShowcaseFixtures.isActive ? false : inner.isScanning }
     var serviceTypes: [String] { inner.serviceTypes }
 
     init(
@@ -43,10 +65,12 @@ final class FastLANDiscoveryBrowser {
     }
 
     func start(clearCache: Bool = false) {
+        if AppShowcaseFixtures.isActive { return }
         inner.start(clearCache: clearCache)
     }
 
     func rescan() {
+        if AppShowcaseFixtures.isActive { return }
         inner.rescan()
     }
 

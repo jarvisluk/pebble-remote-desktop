@@ -57,7 +57,13 @@ struct PebbleRemoteDesktopApp: App {
     #if os(macOS)
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
     #endif
-    @StateObject private var client = RemoteClient()
+    @StateObject private var client: RemoteClient = {
+        let c = RemoteClient()
+        #if DEBUG
+        AppShowcaseFixtures.applyIfNeeded(client: c)
+        #endif
+        return c
+    }()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {

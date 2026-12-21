@@ -3,8 +3,13 @@ import SwiftUI
 struct TerminalWorkspaceView: View {
     @EnvironmentObject var client: RemoteClient
     @ObservedObject var store: TerminalWorkspaceStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var ctrlArmed = false
+
+    private var isCompactWidth: Bool {
+        !platformDefaultWideLayout && horizontalSizeClass == .compact
+    }
 
     private var selectedTargetName: String {
         if let found = store.targets.first(where: { $0.id == store.selectedTargetID }) {
@@ -53,6 +58,9 @@ struct TerminalWorkspaceView: View {
         }
         .background(PebbleTheme.bgPrimary)
         .task {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive { return }
+            #endif
             await store.refreshTargetsAndSessions(client: client)
         }
     }
@@ -104,12 +112,21 @@ struct TerminalWorkspaceView: View {
                     await store.openNewTab(client: client)
                 }
             } label: {
-                Label("New Terminal", systemImage: "plus")
-                    .font(AppFont.font(.caption, weight: .semibold))
+                if isCompactWidth {
+                    Image(systemName: "plus")
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                } else {
+                    Label("New Terminal", systemImage: "plus")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
             .buttonStyle(.borderedProminent)
             .tint(PebbleTheme.accent)
             .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("New Terminal")
             .disabled(store.isCreating)
 
             Spacer(minLength: 4)

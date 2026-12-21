@@ -257,6 +257,17 @@ struct HostConnectView: View {
             await client.refreshMeshThumbnails()
         }
         .onAppear {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive {
+                for (key, data) in client.peerThumbnails {
+                    if decodedThumbnails[key] == nil, let img = decodePlatformImage(from: data) {
+                        decodedThumbnails[key] = img
+                        decodedThumbnailData[key] = data
+                    }
+                }
+                return
+            }
+            #endif
             client.lanBrowser.start()
         }
         .onDisappear {
@@ -290,6 +301,9 @@ struct HostConnectView: View {
             }
         }
         .task {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive { return }
+            #endif
             if !(client.isLocalHostLoopback && platformIsLocalDaemonStarting()) {
                 await client.refreshInfo()
                 await client.refreshMeshPeers()
@@ -640,6 +654,17 @@ struct HostConnectView: View {
                             .accessibilityLabel("Open Terminal on \(item.title)")
                         }
                         Spacer()
+                        #if DEBUG
+                        if let latency = AppShowcaseFixtures.latencyBadge(for: item.peerID) {
+                            Text(latency)
+                                .font(AppFont.mono(.caption, weight: .semibold))
+                                .foregroundStyle(Color(hex: "#f3f1ee"))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(PebbleTheme.stageGlass, in: Capsule())
+                                .overlay(Capsule().stroke(Color(hex: "#E05A2B").opacity(0.45), lineWidth: 0.75))
+                        }
+                        #endif
                         HStack(spacing: 5) {
                             Circle()
                                 .fill(item.isOnline ? PebbleTheme.success : Color(hex: "#948e88"))

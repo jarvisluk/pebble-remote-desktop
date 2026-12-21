@@ -199,6 +199,10 @@
       <a href="#clients">Clients</a>
       <a href="#faq">FAQ</a>
       <a href="https://jarvisluk.github.io/Pebble-Bot/" target="_blank" rel="noopener noreferrer">Pebble Bot (Multi-Agent AI) ↗</a>
+      <div class="mobile-nav-quick-row">
+        <button class="icon-btn" type="button" data-theme-toggle aria-label="Toggle color theme">Dark</button>
+        <a class="icon-btn" href="zh/" hreflang="zh-Hans">中文</a>
+      </div>
       <a id="mobile-nav-download-btn" class="btn btn-primary btn-sm" href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
     </nav>
   </div>
@@ -803,6 +807,106 @@
       <p>Four unified workspaces—Computers, Terminal, Vault, and Settings—with Remote Desktop as a dedicated full-screen stage/session, built natively with SwiftUI, Jetpack Compose Material 3, and Wails v3 + React.</p>
     </div>
 
+    <div id="showcase-gallery" class="showcase-gallery" aria-label="Native Apple &amp; Multi-Device Showcase">
+      <div class="showcase-bar">
+        <div class="showcase-tabs" role="tablist" aria-label="Device Form Factors">
+          <button type="button" class="showcase-tab is-active" role="tab" aria-selected="true" data-showcase-tab="combo">Multi-Device Mesh</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase-tab="macos">macOS</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase-tab="ipad">iPad Pro</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase-tab="iphone">iPhone Pro</button>
+        </div>
+        <span class="showcase-hint">Adaptive Light &amp; Dark · Click any card to inspect</span>
+      </div>
+
+      <div class="showcase-panel is-active" data-showcase-panel="combo">
+        <div class="showcase-grid-3">
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/combo/01_ecosystem_mesh.webp" data-dark-src="assets/showcase/en/dark/combo/01_ecosystem_mesh.webp" data-caption="Native across Apple — Unified SwiftUI craft on iPhone and iPad">
+            <img class="shot-light" src="assets/showcase/en/light/combo/01_ecosystem_mesh.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="Native across Apple (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/combo/01_ecosystem_mesh.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="Native across Apple (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/combo/02_stream_and_vault.webp" data-dark-src="assets/showcase/en/dark/combo/02_stream_and_vault.webp" data-caption="One vault, every device — Host logins &amp; TOTP synced securely">
+            <img class="shot-light" src="assets/showcase/en/light/combo/02_stream_and_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="One vault, every device (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/combo/02_stream_and_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="One vault, every device (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/combo/03_terminal_and_pairing.webp" data-dark-src="assets/showcase/en/dark/combo/03_terminal_and_pairing.webp" data-caption="Pick up on any screen — Switch from iPhone to iPad seamlessly">
+            <img class="shot-light" src="assets/showcase/en/light/combo/03_terminal_and_pairing.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="Pick up on any screen (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/combo/03_terminal_and_pairing.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="Pick up on any screen (Dark)">
+          </div>
+        </div>
+      </div>
+
+      <div class="showcase-panel" data-showcase-panel="macos" hidden>
+        <div class="showcase-grid-2">
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/macos/01_computers.webp" data-dark-src="assets/showcase/en/dark/macos/01_computers.webp" data-caption="One Mac. Every host. — Manage Mac, Windows &amp; Linux from one app">
+            <img class="shot-light" src="assets/showcase/en/light/macos/01_computers.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS Computers Matrix (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/macos/01_computers.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS Computers Matrix (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/macos/02_desktop.webp" data-dark-src="assets/showcase/en/dark/macos/02_desktop.webp" data-caption="Native speed in every window — 60 FPS Metal streaming over direct LAN">
+            <img class="shot-light" src="assets/showcase/en/light/macos/02_desktop.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 60 FPS Stream (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/macos/02_desktop.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 60 FPS Stream (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/macos/03_terminal.webp" data-dark-src="assets/showcase/en/dark/macos/03_terminal.webp" data-caption="Quiet host. Ready anytime. — Host &amp; client, quietly in your menu bar">
+            <img class="shot-light" src="assets/showcase/en/light/macos/03_terminal.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS Menu Bar Host &amp; Terminal (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/macos/03_terminal.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS Menu Bar Host &amp; Terminal (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/macos/04_vault.webp" data-dark-src="assets/showcase/en/dark/macos/04_vault.webp" data-caption="Post-quantum by default — ML-KEM-1024 E2E keys stay on your devices">
+            <img class="shot-light" src="assets/showcase/en/light/macos/04_vault.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS Post-Quantum Vault (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/macos/04_vault.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS Post-Quantum Vault (Dark)">
+          </div>
+        </div>
+      </div>
+
+      <div class="showcase-panel" data-showcase-panel="ipad" hidden>
+        <div class="showcase-grid-3">
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/ipad/01_computers.webp" data-dark-src="assets/showcase/en/dark/ipad/01_computers.webp" data-caption="Turn iPad into your workstation — Crisp remote access to Mac, Win &amp; Linux">
+            <img class="shot-light" src="assets/showcase/en/light/ipad/01_computers.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro Workstation Matrix (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/ipad/01_computers.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro Workstation Matrix (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/ipad/02_desktop.webp" data-dark-src="assets/showcase/en/dark/ipad/02_desktop.webp" data-caption="Sharp at full scale — Metal 60 FPS streaming, crisp Retina text">
+            <img class="shot-light" src="assets/showcase/en/light/ipad/02_desktop.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 60 FPS Stream (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/ipad/02_desktop.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 60 FPS Stream (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/ipad/03_terminal.webp" data-dark-src="assets/showcase/en/dark/ipad/03_terminal.webp" data-caption="Built for keyboard &amp; mouse — Hardware shortcuts &amp; quick-action bar">
+            <img class="shot-light" src="assets/showcase/en/light/ipad/03_terminal.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro Terminal (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/ipad/03_terminal.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro Terminal (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/ipad/04_vault.webp" data-dark-src="assets/showcase/en/dark/ipad/04_vault.webp" data-caption="Passwords &amp; TOTP, one tap — Autofill logins without the clipboard">
+            <img class="shot-light" src="assets/showcase/en/light/ipad/04_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro Vault (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/ipad/04_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro Vault (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/ipad/05_onboarding.webp" data-dark-src="assets/showcase/en/dark/ipad/05_onboarding.webp" data-caption="Direct from anywhere — Direct QUIC mesh with post-quantum E2E">
+            <img class="shot-light" src="assets/showcase/en/light/ipad/05_onboarding.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro QR Pairing (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/ipad/05_onboarding.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro QR Pairing (Dark)">
+          </div>
+        </div>
+      </div>
+
+      <div class="showcase-panel" data-showcase-panel="iphone" hidden>
+        <div class="showcase-grid-5">
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/iphone/01_computers.webp" data-dark-src="assets/showcase/en/dark/iphone/01_computers.webp" data-caption="Control every desktop — Direct access to Mac, Windows &amp; Linux">
+            <img class="shot-light" src="assets/showcase/en/light/iphone/01_computers.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro Computers (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/iphone/01_computers.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro Computers (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/iphone/02_desktop.webp" data-dark-src="assets/showcase/en/dark/iphone/02_desktop.webp" data-caption="Local-grade fluidity — Metal rendering at 60 FPS on direct LAN">
+            <img class="shot-light" src="assets/showcase/en/light/iphone/02_desktop.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 60 FPS Stream (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/iphone/02_desktop.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 60 FPS Stream (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/iphone/03_terminal.webp" data-dark-src="assets/showcase/en/dark/iphone/03_terminal.webp" data-caption="Touch, tuned for desktop — Direct shell, quick bar &amp; native input">
+            <img class="shot-light" src="assets/showcase/en/light/iphone/03_terminal.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro Terminal (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/iphone/03_terminal.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro Terminal (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/iphone/04_vault.webp" data-dark-src="assets/showcase/en/dark/iphone/04_vault.webp" data-caption="Unlock remote logins — Face ID autofill without the clipboard">
+            <img class="shot-light" src="assets/showcase/en/light/iphone/04_vault.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro Vault (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/iphone/04_vault.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro Vault (Dark)">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="assets/showcase/en/light/iphone/05_onboarding.webp" data-dark-src="assets/showcase/en/dark/iphone/05_onboarding.webp" data-caption="Scan to pair securely — Post-quantum encryption, zero port setup">
+            <img class="shot-light" src="assets/showcase/en/light/iphone/05_onboarding.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro QR Pairing (Light)">
+            <img class="shot-dark" src="assets/showcase/en/dark/iphone/05_onboarding.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro QR Pairing (Dark)">
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="platform-grid">
       <article class="platform-card" data-platform-card="macos">
         <div class="platform-head">
@@ -909,15 +1013,26 @@
     <span data-pebble-seed="brand" data-pebble-color="var(--brand)" data-pebble-size="22"></span>
     <span>Pebble Desktop · Built with Go, SwiftUI, Jetpack Compose, and React.</span>
   </div>
-  <div class="footer-links">
+    <div class="footer-links">
     <a href="https://jarvisluk.github.io/Pebble-Bot/" target="_blank" rel="noopener noreferrer">Pebble Bot</a>
     <a href="https://testflight.apple.com/join/j6FUgSM9" target="_blank" rel="noopener noreferrer">iOS TestFlight ↗</a>
     <a href="https://github.com/jarvisluk/pebble-remote-desktop" target="_blank" rel="noopener noreferrer">GitHub</a>
     <a href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+    <a href="privacy.html">Privacy</a>
     <a href="zh/" hreflang="zh-Hans">简体中文</a>
     <a href="llms.txt">llms.txt</a>
   </div>
 </footer>
+
+<div id="showcase-lightbox" class="showcase-lightbox" hidden role="dialog" aria-modal="true" aria-label="Device Showcase Preview">
+  <img id="showcase-lb-img" src="" alt="">
+  <div class="showcase-lb-bar">
+    <button id="showcase-lb-prev" class="showcase-lb-btn" type="button">← Prev</button>
+    <span id="showcase-lb-caption"></span>
+    <button id="showcase-lb-next" class="showcase-lb-btn" type="button">Next →</button>
+    <button id="showcase-lb-close" class="showcase-lb-btn" type="button">Close (Esc)</button>
+  </div>
+</div>
 
 <script type="module" src="app.js"></script>
 </body>

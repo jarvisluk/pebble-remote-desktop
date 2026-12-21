@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy — Pebble Desktop</title>
+<meta name="description" content="Privacy Policy for Pebble Desktop across iOS, iPadOS, macOS, Android, Windows, Linux, and Web.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jarvisluk.github.io/pebble-remote-desktop/privacy.html">
+<link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/pebble-remote-desktop/privacy.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/pebble-remote-desktop/zh/privacy.html">
+<script>
+(function () {
+  var r = document.documentElement;
+  try {
+    var saved = localStorage.getItem('pebble-site-theme');
+    if (saved === 'dark' || saved === 'light') {
+      r.setAttribute('data-theme', saved);
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      r.setAttribute('data-theme', 'dark');
+    }
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="styles.css">
+<style>
+  .policy-wrap { max-width: 760px; margin: 0 auto; padding: 64px 24px 96px; line-height: 1.7; }
+  .policy-wrap h1 { font-size: 2rem; margin-bottom: 8px; }
+  .policy-meta { color: var(--mute); margin-bottom: 32px; font-size: 0.95rem; }
+  .policy-wrap h2 { font-size: 1.25rem; margin-top: 32px; margin-bottom: 10px; }
+  .policy-wrap ul { padding-left: 20px; }
+  .policy-wrap li { margin-bottom: 8px; }
+  .policy-nav { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 36px; font-size: 0.95rem; }
+  .policy-nav-actions { display: inline-flex; align-items: center; gap: 8px; }
+  .policy-wrap a.inline-link { text-decoration: underline; text-underline-offset: 3px; }
+</style>
+</head>
+<body>
+<main class="policy-wrap">
+  <div class="policy-nav">
+    <a class="icon-btn" href="./">&larr; Back to Pebble Desktop</a>
+    <div class="policy-nav-actions">
+      <button id="policy-theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme">Dark</button>
+      <a class="icon-btn" href="zh/privacy.html" hreflang="zh-Hans">简体中文</a>
+    </div>
+  </div>
+
+  <h1>Privacy Policy</h1>
+  <p class="policy-meta">Effective Date: December 20, 2026 &middot; Pebble Desktop (com.jarvislu.pebble-remote-desktop)</p>
+
+  <p>Pebble Desktop is a local-first, self-hosted peer-to-peer remote desktop application developed by Jarvis Lu. We do not collect, store, sell, or share your personal data.</p>
+
+  <h2>1. No Data Collection or Cloud Accounts</h2>
+  <ul>
+    <li>Pebble Desktop does not require a cloud account, login, or third-party registration.</li>
+    <li>We do not collect analytics, usage telemetry, crash logs, advertising identifiers (IDFA), or personal information on any developer-operated server.</li>
+    <li>All remote desktop sessions, terminal streams, and Vault secrets stay strictly between your own paired devices.</li>
+  </ul>
+
+  <h2>2. End-to-End Encryption &amp; Local Storage</h2>
+  <ul>
+    <li>Device-to-device connections are encrypted using hybrid post-quantum cryptography (X25519 + ML-KEM-1024, Ed25519 + ML-DSA-65, and XChaCha20-Poly1305) over QUIC/TLS.</li>
+    <li>Pairing keys, host addresses, and Vault credentials are stored locally in your device's Keychain / encrypted keyring and never transmitted to the developer.</li>
+  </ul>
+
+  <h2>3. Device Permissions</h2>
+  <ul>
+    <li><strong>Local Network</strong>: Used solely to discover and connect to your own workstations on your LAN for low-latency screen streaming and input control.</li>
+    <li><strong>Camera</strong>: Used solely to scan QR codes when pairing a device to your private Pebble Mesh. No camera frames are saved or transmitted.</li>
+    <li><strong>Face ID / Touch ID</strong>: Handled entirely by Apple's LocalAuthentication framework on-device to protect Vault secret reveals and pairing confirmations. Biometric data never leaves your device.</li>
+  </ul>
+
+  <h2>4. Third-Party Services</h2>
+  <p>Pebble Desktop contains no third-party advertising SDKs, analytics trackers, or data brokers. If you optionally configure your own relay or Tailcat endpoint, traffic passes only through infrastructure you explicitly choose.</p>
+
+  <h2>5. Contact</h2>
+  <p>If you have questions about this Privacy Policy, please contact <a class="inline-link" href="mailto:lu_junrong@icloud.com">lu_junrong@icloud.com</a> or open an issue on <a class="inline-link" href="https://github.com/jarvisluk/pebble-remote-desktop/issues" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
+</main>
+<script>
+(function () {
+  var btn = document.getElementById('policy-theme-toggle');
+  var r = document.documentElement;
+  function sync() {
+    var dark = r.getAttribute('data-theme') === 'dark';
+    if (btn) btn.textContent = dark ? 'Light' : 'Dark';
+  }
+  sync();
+  if (btn) {
+    btn.addEventListener('click', function () {
+      var next = r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem('pebble-site-theme', next); } catch (e) {}
+      sync();
+    });
+  }
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) {
+      mq.addEventListener('change', function (ev) {
+        try { if (localStorage.getItem('pebble-site-theme')) return; } catch (e) {}
+        r.setAttribute('data-theme', ev.matches ? 'dark' : 'light');
+        sync();
+      });
+    }
+  }
+})();
+</script>
+</body>
+</html>

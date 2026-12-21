@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>隐私政策 — Pebble Desktop</title>
+<meta name="description" content="Pebble Desktop 隐私政策（适用于 iOS、iPadOS、macOS、Android、Windows、Linux 及 Web 端）。">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jarvisluk.github.io/pebble-remote-desktop/zh/privacy.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/pebble-remote-desktop/zh/privacy.html">
+<link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/pebble-remote-desktop/privacy.html">
+<script>
+(function () {
+  var r = document.documentElement;
+  try {
+    var saved = localStorage.getItem('pebble-site-theme');
+    if (saved === 'dark' || saved === 'light') {
+      r.setAttribute('data-theme', saved);
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      r.setAttribute('data-theme', 'dark');
+    }
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="../styles.css">
+<style>
+  .policy-wrap { max-width: 760px; margin: 0 auto; padding: 64px 24px 96px; line-height: 1.75; }
+  .policy-wrap h1 { font-size: 2rem; margin-bottom: 8px; }
+  .policy-meta { color: var(--mute); margin-bottom: 32px; font-size: 0.95rem; }
+  .policy-wrap h2 { font-size: 1.25rem; margin-top: 32px; margin-bottom: 10px; }
+  .policy-wrap ul { padding-left: 20px; }
+  .policy-wrap li { margin-bottom: 8px; }
+  .policy-nav { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 36px; font-size: 0.95rem; }
+  .policy-nav-actions { display: inline-flex; align-items: center; gap: 8px; }
+  .policy-wrap a.inline-link { text-decoration: underline; text-underline-offset: 3px; }
+</style>
+</head>
+<body>
+<main class="policy-wrap">
+  <div class="policy-nav">
+    <a class="icon-btn" href="./">&larr; 返回 Pebble Desktop 主页</a>
+    <div class="policy-nav-actions">
+      <button id="policy-theme-toggle" class="icon-btn" type="button" aria-label="切换浅色/深色主题">深色</button>
+      <a class="icon-btn" href="../privacy.html" hreflang="en">English</a>
+    </div>
+  </div>
+
+  <h1>隐私政策</h1>
+  <p class="policy-meta">生效日期：2026 年 12 月 20 日 &middot; Pebble Desktop (com.jarvislu.pebble-remote-desktop)</p>
+
+  <p>Pebble Desktop 是由 Jarvis Lu 开发的本地优先、自托管点对点（P2P）远程桌面应用。我们不收集、不存储、不出售，也不向任何第三方共享您的个人数据。</p>
+
+  <h2>1. 零数据收集与无云端账号</h2>
+  <ul>
+    <li>使用 Pebble Desktop 无需注册云端账号或登录第三方服务。</li>
+    <li>我们不收集任何分析统计、使用遥测、崩溃日志、广告标识符（IDFA）或个人身份信息，也不在开发者服务器上留存您的数据。</li>
+    <li>所有远程桌面画面、终端会话与凭据库（Vault）内容仅在您自己配对的设备之间传输。</li>
+  </ul>
+
+  <h2>2. 端到端加密与本地存储</h2>
+  <ul>
+    <li>设备间的 Mesh 连接采用混合后量子密码学（X25519 + ML-KEM-1024、Ed25519 + ML-DSA-65、XChaCha20-Poly1305）及 QUIC/TLS 进行端到端加密。</li>
+    <li>配对密钥、主机地址和凭据库条目均加密保存在您设备的系统钥匙串（Keychain）或本地加密密钥环中，绝不会发送给开发者。</li>
+  </ul>
+
+  <h2>3. 系统权限说明</h2>
+  <ul>
+    <li><strong>本地网络（Local Network）</strong>：仅用于在同一局域网内发现并直连您自己的主机，提供低延迟画面传输与键鼠控制。</li>
+    <li><strong>相机（Camera）</strong>：仅用于扫描私有 Pebble Mesh 配对二维码，不会保存或上传任何相机画面。</li>
+    <li><strong>面容 ID / 触控 ID（Face ID / Touch ID）</strong>：完全由 Apple 系统级 LocalAuthentication 框架在本地完成，仅用于保护凭据库查看与设备配对确认，生物识别数据不会离开您的设备。</li>
+  </ul>
+
+  <h2>4. 第三方服务</h2>
+  <p>本应用不包含任何第三方广告 SDK、统计追踪器或数据经纪商组件。若您自行配置中继节点或 Tailcat 入口，流量仅经过您明确指定的自有基础设施。</p>
+
+  <h2>5. 联系方式</h2>
+  <p>如对本隐私政策有任何疑问，请发送邮件至 <a class="inline-link" href="mailto:lu_junrong@icloud.com">lu_junrong@icloud.com</a>，或在 <a class="inline-link" href="https://github.com/jarvisluk/pebble-remote-desktop/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a> 中反馈。</p>
+</main>
+<script>
+(function () {
+  var btn = document.getElementById('policy-theme-toggle');
+  var r = document.documentElement;
+  function sync() {
+    var dark = r.getAttribute('data-theme') === 'dark';
+    if (btn) btn.textContent = dark ? '浅色' : '深色';
+  }
+  sync();
+  if (btn) {
+    btn.addEventListener('click', function () {
+      var next = r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem('pebble-site-theme', next); } catch (e) {}
+      sync();
+    });
+  }
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) {
+      mq.addEventListener('change', function (ev) {
+        try { if (localStorage.getItem('pebble-site-theme')) return; } catch (e) {}
+        r.setAttribute('data-theme', ev.matches ? 'dark' : 'light');
+        sync();
+      });
+    }
+  }
+})();
+</script>
+</body>
+</html>

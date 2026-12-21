@@ -47,16 +47,33 @@ struct RootView: View {
 
     private var hasExplicitTabLaunchArg: Bool {
         let args = ProcessInfo.processInfo.arguments
+        #if DEBUG
+        if AppShowcaseFixtures.isActive { return true }
+        #endif
         return args.contains("--tab-vault") || args.contains("--tab-settings")
     }
 
     private var shouldShowOnboardingGate: Bool {
         let args = ProcessInfo.processInfo.arguments
+        #if DEBUG
+        if let scene = AppShowcaseFixtures.currentScene {
+            return scene == .onboarding
+        }
+        #endif
         if args.contains("--onboarding") { return true }
         return !client.hasConfiguredHost && !hasExplicitTabLaunchArg
     }
 
     @State private var selectedTab: RootDestination = {
+        #if DEBUG
+        if let scene = AppShowcaseFixtures.currentScene {
+            switch scene {
+            case .terminal: return .terminal
+            case .vault: return .vault
+            case .computers, .desktop, .onboarding: return .computers
+            }
+        }
+        #endif
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--tab-vault") { return .vault }
         if args.contains("--tab-settings") { return .settings }
@@ -64,6 +81,15 @@ struct RootView: View {
     }()
 
     @State private var sidebarSelection: RootDestination = {
+        #if DEBUG
+        if let scene = AppShowcaseFixtures.currentScene {
+            switch scene {
+            case .terminal: return .terminal
+            case .vault: return .vault
+            case .computers, .desktop, .onboarding: return .computers
+            }
+        }
+        #endif
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--tab-vault") { return .vault }
         if args.contains("--tab-settings") { return .settings }
@@ -87,6 +113,22 @@ struct RootView: View {
 
     var body: some View {
         Group {
+            #if DEBUG
+            if AppShowcaseFixtures.currentScene == .desktop {
+                RemoteDesktopView(
+                    isFullscreen: $isDesktopFullscreen,
+                    onOpenAutofill: { showAutofillSheet = true },
+                    onExitSession: exitRemoteSession
+                )
+                .environmentObject(client)
+            } else if shouldShowOnboardingGate {
+                PairingOnboardingView(isGate: true)
+            } else if useWideSplitLayout {
+                wideSplitLayout
+            } else {
+                compactTabLayout
+            }
+            #else
             if shouldShowOnboardingGate {
                 PairingOnboardingView(isGate: true)
             } else if useWideSplitLayout {
@@ -94,6 +136,7 @@ struct RootView: View {
             } else {
                 compactTabLayout
             }
+            #endif
         }
         .tint(PebbleTheme.accent)
         .sheet(isPresented: $showAddDeviceSheet, onDismiss: {
@@ -194,7 +237,20 @@ struct RootView: View {
                 }
             }
         }
+        .onAppear {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive {
+                AppShowcaseFixtures.applyIfNeeded(client: client, terminalStore: terminalStore)
+            }
+            #endif
+        }
         .task {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive {
+                AppShowcaseFixtures.applyIfNeeded(client: client, terminalStore: terminalStore)
+                return
+            }
+            #endif
             if ProcessInfo.processInfo.arguments.contains("--auto-connect") && client.hasConfiguredHost {
                 openRemoteSession()
                 client.connect()
@@ -208,6 +264,9 @@ struct RootView: View {
             }
         }
         .task(id: client.hostURLString) {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive { return }
+            #endif
             guard client.hasConfiguredHost, client.isLocalHostLoopback else { return }
             while !Task.isCancelled {
                 await client.refreshPendingHostJoinRequests()
@@ -432,7 +491,7 @@ struct RootView: View {
             }
             .background(PebbleTheme.bgSecondary.ignoresSafeArea())
             .navigationTitle("")
-            .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 300)
+            .navigationSplitViewColumnWidth(min: 220, ideal: 252, max: 300)
         } detail: {
             NavigationStack {
                 switch sidebarSelection {
@@ -453,6 +512,8 @@ struct RootView: View {
                 }
             }
         }
+        .padding(.top, platformSplitViewTopClearance)
+        .background(PebbleTheme.bgPrimary.ignoresSafeArea())
     }
 
     private func sidebarNavButton(_ destination: RootDestination, badgeCount: Int = 0) -> some View {

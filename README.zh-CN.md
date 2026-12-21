@@ -11,6 +11,14 @@
 
 [English](README.md) · **简体中文** · [官方网站](https://jarvisluk.github.io/pebble-remote-desktop/zh/) · [iOS TestFlight](https://testflight.apple.com/join/j6FUgSM9) · [版本下载](https://github.com/jarvisluk/pebble-remote-desktop/releases)
 
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/showcase/zh/dark/combo/01_ecosystem_mesh.webp">
+  <source media="(prefers-color-scheme: light)" srcset="site/assets/showcase/zh/light/combo/01_ecosystem_mesh.webp">
+  <img alt="Pebble Desktop iPad Pro 与 iPhone Pro 双端原生协同" src="site/assets/showcase/zh/light/combo/01_ecosystem_mesh.webp" width="920">
+</picture>
+
 </div>
 
 **Pebble Desktop** 是一款开源、自托管、跨平台的超低延迟远程桌面与后量子加密密码库，底层基于 [`github.com/jarvisluk/pebble-kit`](https://github.com/jarvisluk/pebble-kit) 构建。无需外部 VPN 或系统 TUN 驱动，即可通过局域网直连或内置纯 Go QUIC P2P 网格在 **macOS、iOS、iPadOS、Android、Windows、Linux 与 Web** 之间流畅串流 4K 120Hz HEVC 桌面，并提供 Touch ID / Face ID 零信任配对与零剪贴板 TOTP 自动填充。

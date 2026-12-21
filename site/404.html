@@ -50,7 +50,37 @@ a:hover { opacity: 0.85; }
     <a href="/pebble-remote-desktop/zh/" hreflang="zh-Hans">简体中文首页</a>
     <a href="https://testflight.apple.com/join/j6FUgSM9" target="_blank" rel="noopener noreferrer">iOS TestFlight ↗</a>
     <a href="https://github.com/jarvisluk/pebble-remote-desktop/releases" rel="noopener noreferrer">Releases</a>
+    <button id="theme-404" type="button" style="display:inline-flex;align-items:center;justify-content:center;padding:10px 18px;border-radius:999px;font:inherit;font-size:14px;font-weight:600;border:1px solid var(--border);background:transparent;color:var(--fg);cursor:pointer">Dark</button>
   </div>
 </main>
+<script>
+(function () {
+  var btn = document.getElementById('theme-404');
+  var r = document.documentElement;
+  function sync() {
+    var dark = r.getAttribute('data-theme') === 'dark';
+    if (btn) btn.textContent = dark ? 'Light' : 'Dark';
+  }
+  sync();
+  if (btn) {
+    btn.addEventListener('click', function () {
+      var next = r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem('pebble-site-theme', next); } catch (e) {}
+      sync();
+    });
+  }
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) {
+      mq.addEventListener('change', function (ev) {
+        try { if (localStorage.getItem('pebble-site-theme')) return; } catch (e) {}
+        r.setAttribute('data-theme', ev.matches ? 'dark' : 'light');
+        sync();
+      });
+    }
+  }
+})();
+</script>
 </body>
 </html>

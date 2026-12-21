@@ -180,6 +180,18 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         connected = false
     }
 
+    #if DEBUG
+    func seedShowcaseOutput(_ ansiText: String) {
+        connected = true
+        let b64 = Data(ansiText.utf8).base64EncodedString()
+        if isWebReady {
+            writeBase64Batch([b64])
+        } else {
+            pendingChunks.append(b64)
+        }
+    }
+    #endif
+
     func sendInput(_ text: String) {
         guard !text.isEmpty else { return }
         sendJSON(["type": "input", "data": text])

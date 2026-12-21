@@ -791,7 +791,17 @@ struct RemoteSettings: Codable, Equatable, Sendable {
 
 enum PebbleI18n {
     private static let table: [String: String] = {
-        let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
+        let lang: String = {
+            #if DEBUG
+            if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--showcase-lang=") }) {
+                return String(arg.dropFirst("--showcase-lang=".count)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+            #endif
+            if let udLang = UserDefaults.standard.stringArray(forKey: "AppleLanguages")?.first?.lowercased(), !udLang.isEmpty {
+                return udLang
+            }
+            return Locale.preferredLanguages.first?.lowercased() ?? "en"
+        }()
         let resource = lang.hasPrefix("zh") ? "strings-zh" : "strings-en"
         if let url = Bundle.main.url(forResource: resource, withExtension: "json"),
            let data = try? Data(contentsOf: url),

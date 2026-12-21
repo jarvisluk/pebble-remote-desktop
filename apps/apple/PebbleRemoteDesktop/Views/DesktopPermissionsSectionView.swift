@@ -365,6 +365,8 @@ struct DesktopPermissionsSectionView: View {
             return ("Not required", PebbleTheme.textMuted)
         case .notDetermined:
             return ("Not Requested", PebbleTheme.textSecondary)
+        default:
+            return ("Unknown", PebbleTheme.textSecondary)
         }
     }
 }

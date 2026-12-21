@@ -266,12 +266,28 @@ struct VaultView: View {
             .pebblePresentationDragIndicatorVisible()
         }
         .task(id: client.hostURLString) {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive {
+                if totpByItemID.isEmpty {
+                    totpByItemID = AppShowcaseFixtures.totpFixtures()
+                }
+                return
+            }
+            #endif
             syncVaultLockState()
             guard !isVaultAccessLocked else { return }
             await reloadVault()
             ensureValidSelection()
         }
         .onAppear {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive {
+                if totpByItemID.isEmpty {
+                    totpByItemID = AppShowcaseFixtures.totpFixtures()
+                }
+                return
+            }
+            #endif
             syncVaultLockState()
             ensureValidSelection()
             guard !isVaultAccessLocked else { return }
@@ -980,6 +996,12 @@ struct VaultView: View {
     }
 
     private func loadTOTP(for itemID: String) async {
+        #if DEBUG
+        if AppShowcaseFixtures.isActive, let fixture = AppShowcaseFixtures.totpFixtures()[itemID] {
+            totpByItemID[itemID] = fixture
+            return
+        }
+        #endif
         loadingTOTPIDs.insert(itemID)
         defer { loadingTOTPIDs.remove(itemID) }
         do {

@@ -182,6 +182,10 @@
       <a href="#clients">原生端下载</a>
       <a href="#faq">常见问题</a>
       <a href="https://jarvisluk.github.io/Pebble-Bot/zh/" target="_blank" rel="noopener noreferrer">Pebble 多智能体编排 ↗</a>
+      <div class="mobile-nav-quick-row">
+        <button class="icon-btn" type="button" data-theme-toggle aria-label="切换浅色/深色主题">深色</button>
+        <a class="icon-btn" href="../" hreflang="en">EN</a>
+      </div>
       <a id="mobile-nav-download-btn" class="btn btn-primary btn-sm" href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">版本发布</a>
     </nav>
   </div>
@@ -791,6 +795,106 @@
       <p>全端统一设备、终端、密码库与设置四大分区（远程桌面作为独立全屏会话呈现），严格使用 SwiftUI、Jetpack Compose Material 3 与 Wails v3 + React 打造。</p>
     </div>
 
+    <div id="showcase-gallery" class="showcase-gallery" aria-label="Apple 全端原生实机画廊">
+      <div class="showcase-bar">
+        <div class="showcase-tabs" role="tablist" aria-label="设备形态切换">
+          <button type="button" class="showcase-tab is-active" role="tab" aria-selected="true" data-showcase-tab="combo">双端生态协同</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase-tab="macos">macOS</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase-tab="ipad">iPad Pro</button>
+          <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase-tab="iphone">iPhone Pro</button>
+        </div>
+        <span class="showcase-hint">浅色 / 夜间模式自适应 · 点击卡片放大预览</span>
+      </div>
+
+      <div class="showcase-panel is-active" data-showcase-panel="combo">
+        <div class="showcase-grid-3">
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/combo/01_ecosystem_mesh.webp" data-dark-src="../assets/showcase/zh/dark/combo/01_ecosystem_mesh.webp" data-caption="为苹果生态原生打造 — iPhone 与 iPad 统一交互，开箱即用">
+            <img class="shot-light" src="../assets/showcase/zh/light/combo/01_ecosystem_mesh.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="为苹果生态原生打造（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/combo/01_ecosystem_mesh.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="为苹果生态原生打造（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/combo/02_stream_and_vault.webp" data-dark-src="../assets/showcase/zh/dark/combo/02_stream_and_vault.webp" data-caption="双端共享加密密码库 — 主机凭据与动态码随身加密同步">
+            <img class="shot-light" src="../assets/showcase/zh/light/combo/02_stream_and_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="双端共享加密密码库（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/combo/02_stream_and_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="双端共享加密密码库（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/combo/03_terminal_and_pairing.webp" data-dark-src="../assets/showcase/zh/dark/combo/03_terminal_and_pairing.webp" data-caption="多端接力不中断会话 — 同一套安全网络，手机与平板无缝切换">
+            <img class="shot-light" src="../assets/showcase/zh/light/combo/03_terminal_and_pairing.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="多端接力不中断会话（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/combo/03_terminal_and_pairing.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="多端接力不中断会话（深色）">
+          </div>
+        </div>
+      </div>
+
+      <div class="showcase-panel" data-showcase-panel="macos" hidden>
+        <div class="showcase-grid-2">
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/macos/01_computers.webp" data-dark-src="../assets/showcase/zh/dark/macos/01_computers.webp" data-caption="一台 Mac 掌控全网主机 — 统一管理 Mac、Windows 与 Linux">
+            <img class="shot-light" src="../assets/showcase/zh/light/macos/01_computers.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 主机矩阵（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/macos/01_computers.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 主机矩阵（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/macos/02_desktop.webp" data-dark-src="../assets/showcase/zh/dark/macos/02_desktop.webp" data-caption="原生窗口的本地级流畅 — Metal 加速 60 FPS 局域网直连">
+            <img class="shot-light" src="../assets/showcase/zh/light/macos/02_desktop.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 60 FPS 桌面流（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/macos/02_desktop.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 60 FPS 桌面流（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/macos/03_terminal.webp" data-dark-src="../assets/showcase/zh/dark/macos/03_terminal.webp" data-caption="常驻菜单栏随时就绪 — 主控与被控合一，后台低占静默运行">
+            <img class="shot-light" src="../assets/showcase/zh/light/macos/03_terminal.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 菜单栏与终端（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/macos/03_terminal.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 菜单栏与终端（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/macos/04_vault.webp" data-dark-src="../assets/showcase/zh/dark/macos/04_vault.webp" data-caption="默认开启后量子加密 — ML-KEM-1024 加密，密钥仅存于本地">
+            <img class="shot-light" src="../assets/showcase/zh/light/macos/04_vault.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 后量子密码库（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/macos/04_vault.webp" width="1440" height="900" loading="lazy" decoding="async" alt="macOS 后量子密码库（深色）">
+          </div>
+        </div>
+      </div>
+
+      <div class="showcase-panel" data-showcase-panel="ipad" hidden>
+        <div class="showcase-grid-3">
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/01_computers.webp" data-dark-src="../assets/showcase/zh/dark/ipad/01_computers.webp" data-caption="把工作站搬上 iPad — 原生高清直连 Mac、Windows 与 Linux">
+            <img class="shot-light" src="../assets/showcase/zh/light/ipad/01_computers.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 主机矩阵（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/ipad/01_computers.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 主机矩阵（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/02_desktop.webp" data-dark-src="../assets/showcase/zh/dark/ipad/02_desktop.webp" data-caption="满屏代码依然跟手 — Metal 渲染 60 FPS，高分屏清晰锐利">
+            <img class="shot-light" src="../assets/showcase/zh/light/ipad/02_desktop.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 60 FPS 桌面流（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/ipad/02_desktop.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 60 FPS 桌面流（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/03_terminal.webp" data-dark-src="../assets/showcase/zh/dark/ipad/03_terminal.webp" data-caption="键鼠与触控无缝衔接 — 支持硬件快捷键、快捷工具栏与触控手势">
+            <img class="shot-light" src="../assets/showcase/zh/light/ipad/03_terminal.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 终端（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/ipad/03_terminal.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 终端（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/04_vault.webp" data-dark-src="../assets/showcase/zh/dark/ipad/04_vault.webp" data-caption="账密与动态码直填 — 原生集成密码库，告别切屏与剪贴板">
+            <img class="shot-light" src="../assets/showcase/zh/light/ipad/04_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 密码库（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/ipad/04_vault.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 密码库（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/ipad/05_onboarding.webp" data-dark-src="../assets/showcase/zh/dark/ipad/05_onboarding.webp" data-caption="跨网直连同样稳妥 — QUIC 优先直连，后量子端到端加密">
+            <img class="shot-light" src="../assets/showcase/zh/light/ipad/05_onboarding.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 扫码配对（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/ipad/05_onboarding.webp" width="1440" height="1080" loading="lazy" decoding="async" alt="iPad Pro 扫码配对（深色）">
+          </div>
+        </div>
+      </div>
+
+      <div class="showcase-panel" data-showcase-panel="iphone" hidden>
+        <div class="showcase-grid-5">
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/01_computers.webp" data-dark-src="../assets/showcase/zh/dark/iphone/01_computers.webp" data-caption="远程掌控每台电脑 — 随时直连 Mac、Windows 与 Linux">
+            <img class="shot-light" src="../assets/showcase/zh/light/iphone/01_computers.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 主机列表（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/iphone/01_computers.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 主机列表（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/02_desktop.webp" data-dark-src="../assets/showcase/zh/dark/iphone/02_desktop.webp" data-caption="流畅如本地 — Metal 渲染，60 FPS 局域网直连">
+            <img class="shot-light" src="../assets/showcase/zh/light/iphone/02_desktop.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 60 FPS 桌面流（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/iphone/02_desktop.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 60 FPS 桌面流（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/03_terminal.webp" data-dark-src="../assets/showcase/zh/dark/iphone/03_terminal.webp" data-caption="为触屏重构操控 — 直连终端、快捷功能键与原生键盘">
+            <img class="shot-light" src="../assets/showcase/zh/light/iphone/03_terminal.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 终端（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/iphone/03_terminal.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 终端（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/04_vault.webp" data-dark-src="../assets/showcase/zh/dark/iphone/04_vault.webp" data-caption="刷脸登录远程主机 — Face ID 解锁密码库，免剪贴板直填">
+            <img class="shot-light" src="../assets/showcase/zh/light/iphone/04_vault.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 密码库（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/iphone/04_vault.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 密码库（深色）">
+          </div>
+          <div class="showcase-card" tabindex="0" role="button" data-light-src="../assets/showcase/zh/light/iphone/05_onboarding.webp" data-dark-src="../assets/showcase/zh/dark/iphone/05_onboarding.webp" data-caption="扫码配对即刻直连 — 后量子端到端加密，无需配置公网端口">
+            <img class="shot-light" src="../assets/showcase/zh/light/iphone/05_onboarding.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 扫码配对（浅色）">
+            <img class="shot-dark" src="../assets/showcase/zh/dark/iphone/05_onboarding.webp" width="720" height="1564" loading="lazy" decoding="async" alt="iPhone Pro 扫码配对（深色）">
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="platform-grid">
       <article class="platform-card" data-platform-card="macos">
         <div class="platform-head">
@@ -902,10 +1006,21 @@
     <a href="https://testflight.apple.com/join/j6FUgSM9" target="_blank" rel="noopener noreferrer">iOS TestFlight ↗</a>
     <a href="https://github.com/jarvisluk/pebble-remote-desktop" target="_blank" rel="noopener noreferrer">GitHub</a>
     <a href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+    <a href="privacy.html">隐私政策</a>
     <a href="../" hreflang="en">English</a>
     <a href="../llms.txt">llms.txt</a>
   </div>
 </footer>
+
+<div id="showcase-lightbox" class="showcase-lightbox" hidden role="dialog" aria-modal="true" aria-label="设备实机大图预览">
+  <img id="showcase-lb-img" src="" alt="">
+  <div class="showcase-lb-bar">
+    <button id="showcase-lb-prev" class="showcase-lb-btn" type="button">← 上一张</button>
+    <span id="showcase-lb-caption"></span>
+    <button id="showcase-lb-next" class="showcase-lb-btn" type="button">下一张 →</button>
+    <button id="showcase-lb-close" class="showcase-lb-btn" type="button">关闭 (Esc)</button>
+  </div>
+</div>
 
 <script type="module" src="../app.js"></script>
 </body>

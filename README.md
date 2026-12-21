@@ -11,6 +11,14 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Official Website](https://jarvisluk.github.io/pebble-remote-desktop/) · [iOS TestFlight](https://testflight.apple.com/join/j6FUgSM9) · [Releases](https://github.com/jarvisluk/pebble-remote-desktop/releases)
 
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/showcase/en/dark/combo/01_ecosystem_mesh.webp">
+  <source media="(prefers-color-scheme: light)" srcset="site/assets/showcase/en/light/combo/01_ecosystem_mesh.webp">
+  <img alt="Pebble Desktop across iPad Pro and iPhone Pro" src="site/assets/showcase/en/light/combo/01_ecosystem_mesh.webp" width="920">
+</picture>
+
 </div>
 
 **Pebble Desktop** is an open-source, self-hosted, cross-platform remote desktop and encrypted credential vault built on [`github.com/jarvisluk/pebble-kit`](https://github.com/jarvisluk/pebble-kit). Stream 4K 120Hz HEVC video over LAN direct or a pure-Go QUIC P2P mesh—with zero external VPN daemons, zero OS TUN drivers, Touch ID / Face ID zero-trust pairing, and zero-clipboard TOTP autofill across **macOS, iOS, iPadOS, Android, Windows, Linux, and Web**.

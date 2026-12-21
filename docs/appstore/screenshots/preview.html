@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Pebble Desktop — 方案 1 极简巨屏出血 34 张正式预览</title>
+<style>
+  :root {
+    --page: #ffffff;
+    --card: #f7f7f8;
+    --s1: #ededef;
+    --s2: #e4e4e7;
+    --text: #111111;
+    --text-2: #52525b;
+    --mute: #8e8e98;
+    --r-card: 20px;
+    --r-pill: 999px;
+    --shadow: 0 10px 28px rgba(17, 17, 17, 0.06), 0 1px 3px rgba(17, 17, 17, 0.04);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #fafafa;
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    min-height: 100vh;
+  }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--s2);
+    padding: 16px 28px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand-title h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand-title p { margin: 2px 0 0; font-size: 12.5px; color: var(--text-2); }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .tab-btn {
+    border: 1px solid var(--s2);
+    background: #fff;
+    color: var(--text-2);
+    padding: 8px 13px;
+    border-radius: var(--r-pill);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .tab-btn:hover { background: var(--s1); color: var(--text); }
+  .tab-btn.active { background: var(--text); color: #fff; border-color: var(--text); }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 12px;
+    border-radius: var(--r-pill);
+    background: #f4f4f5;
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  main { max-width: 1580px; margin: 0 auto; padding: 28px; }
+  .section { margin-bottom: 42px; }
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .section-head h2 { margin: 0; font-size: 17px; font-weight: 700; }
+  .section-head .meta { font-size: 12.5px; color: var(--mute); font-weight: 500; }
+  .grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 18px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+  @media (max-width: 1200px) {
+    .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 760px) {
+    .grid-5, .grid-3, .grid-2 { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: #fff;
+    border: 1px solid var(--s2);
+    border-radius: var(--r-card);
+    padding: 10px;
+    box-shadow: var(--shadow);
+    cursor: zoom-in;
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .card:hover { transform: translateY(-3px); box-shadow: 0 18px 40px rgba(17, 17, 17, 0.10); }
+  .card img {
+    width: 100%;
+    height: auto;
+    border-radius: 12px;
+    display: block;
+    background: var(--card);
+    border: 1px solid rgba(0,0,0,0.05);
+  }
+  .card-foot { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px; font-size: 12px; }
+  .card-title { font-weight: 600; color: var(--text); }
+  .card-dim { color: var(--mute); font-variant-numeric: tabular-nums; }
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: rgba(15, 15, 18, 0.88);
+    backdrop-filter: blur(12px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 28px;
+  }
+  .lightbox.open { display: flex; }
+  .lightbox-inner {
+    max-width: 94vw;
+    max-height: 94vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .lightbox img {
+    max-width: 90vw;
+    max-height: 82vh;
+    border-radius: 16px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  }
+  .lightbox-bar { display: flex; align-items: center; gap: 14px; color: #f3f1ee; font-size: 13.5px; font-weight: 600; }
+  .lb-btn {
+    background: rgba(255,255,255,0.14);
+    color: #fff;
+    border: 1px solid rgba(255,255,255,0.22);
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .lb-btn:hover { background: rgba(255,255,255,0.24); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="40" height="40" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+      <g transform="rotate(-10.1 50 50)">
+        <path d="M 85.73 56.25 Q 85.43 83.23 56.79 83.63 L 42.47 83.83 Q 13.82 84.23 14.47 57.25 L 14.79 43.76 Q 15.44 16.77 43.73 16.37 L 57.88 16.17 Q 86.18 15.77 85.88 42.75 Z" fill="#5B8BB5"/>
+      </g>
+      <rect x="40" y="36.5" width="10" height="19" rx="5" fill="#1C1917" fill-opacity="0.94" transform="rotate(-14 45 46)"/>
+      <rect x="59" y="36.5" width="10" height="19" rx="5" fill="#1C1917" fill-opacity="0.94" transform="rotate(-14 64 46)"/>
+    </svg>
+    <div class="brand-title">
+      <h1>Pebble Desktop · 方案 1 极简巨屏出血（34 张双语正式版）</h1>
+      <p>纯白单色底 · 7 个官方 pebble-kit 预设 · P3/T3 顶图底文翻转 · 0° Apple 官方机模</p>
+    </div>
+  </div>
+  <div class="controls" id="tabs">
+    <button class="tab-btn active" data-view="all">全部 (34)</button>
+    <button class="tab-btn" data-view="iphone-pro">iPhone Pro (10)</button>
+    <button class="tab-btn" data-view="ipad-11-landscape">iPad 11" 横屏 (10)</button>
+    <button class="tab-btn" data-view="combo">iPad + iPhone 组合 (6)</button>
+    <button class="tab-btn" data-view="macos">macOS 版 (8)</button>
+    <button class="tab-btn" data-view="zh-Hans">仅简体中文</button>
+    <button class="tab-btn" data-view="en-US">仅 English</button>
+    <span class="badge">点击放大 · ← → 翻页</span>
+  </div>
+</header>
+
+<main id="root"></main>
+
+<div class="lightbox" id="lightbox">
+  <div class="lightbox-inner">
+    <img id="lb-img" src="" alt="" />
+    <div class="lightbox-bar">
+      <button class="lb-btn" id="lb-prev">← 上一张</button>
+      <span id="lb-caption"></span>
+      <button class="lb-btn" id="lb-next">下一张 →</button>
+      <button class="lb-btn" id="lb-close">关闭 (Esc)</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const VER = 'scheme1-v11';
+const SCENES_IPHONE = [
+  { file: '01_computers.png', zh: 'P1 · 远程掌控每台电脑', en: 'P1 · Control every desktop.' },
+  { file: '02_desktop.png', zh: 'P2 · 流畅如本地', en: 'P2 · Local-grade fluidity.' },
+  { file: '03_terminal.png', zh: 'P3 · 为触屏重构操控（顶图）', en: 'P3 · Touch, tuned for desktop. (Flipped)' },
+  { file: '04_vault.png', zh: 'P4 · 刷脸登录远程主机', en: 'P4 · Unlock remote logins.' },
+  { file: '05_onboarding.png', zh: 'P5 · 扫码配对即刻直连', en: 'P5 · Scan to pair securely.' },
+];
+const SCENES_IPAD = [
+  { file: '01_computers.png', zh: 'T1 · 把工作站搬上 iPad', en: 'T1 · Turn iPad into your workstation.' },
+  { file: '02_desktop.png', zh: 'T2 · 满屏代码依然跟手', en: 'T2 · Sharp at full scale.' },
+  { file: '03_terminal.png', zh: 'T3 · 键鼠与触控无缝衔接（顶图）', en: 'T3 · Built for keyboard & mouse. (Flipped)' },
+  { file: '04_vault.png', zh: 'T4 · 账密与动态码直填', en: 'T4 · Passwords & TOTP, one tap.' },
+  { file: '05_onboarding.png', zh: 'T5 · 跨网直连同样稳妥', en: 'T5 · Direct from anywhere.' },
+];
+const SCENES_COMBO = [
+  { file: '01_ecosystem_mesh.png', zh: 'C1 · 为苹果生态原生打造', en: 'C1 · Native across Apple.' },
+  { file: '02_stream_and_vault.png', zh: 'C2 · 双端共享加密密码库', en: 'C2 · One vault, every device.' },
+  { file: '03_terminal_and_pairing.png', zh: 'C3 · 多端接力不中断会话', en: 'C3 · Pick up on any screen.' },
+];
+const SCENES_MAC = [
+  { file: '01_computers.png', zh: 'M1 · 一台 Mac 掌控全网主机', en: 'M1 · One Mac. Every host.' },
+  { file: '02_desktop.png', zh: 'M2 · 原生窗口的本地级流畅', en: 'M2 · Native speed in every window.' },
+  { file: '03_terminal.png', zh: 'M3 · 常驻菜单栏随时就绪', en: 'M3 · Quiet host. Ready anytime.' },
+  { file: '04_vault.png', zh: 'M4 · 默认开启后量子加密', en: 'M4 · Post-quantum by default.' },
+];
+
+const GROUPS = [
+  { key: 'iphone-pro', locale: 'zh-Hans', title: 'iPhone 18 Pro · 简体中文', dim: '1320 × 2868', grid: 'grid-5', items: SCENES_IPHONE },
+  { key: 'iphone-pro', locale: 'en-US', title: 'iPhone 18 Pro · English', dim: '1320 × 2868', grid: 'grid-5', items: SCENES_IPHONE },
+  { key: 'ipad-11-landscape', locale: 'zh-Hans', title: 'iPad Pro 11" 横屏 · 简体中文', dim: '2752 × 2064', grid: 'grid-3', items: SCENES_IPAD },
+  { key: 'ipad-11-landscape', locale: 'en-US', title: 'iPad Pro 11" Landscape · English', dim: '2752 × 2064', grid: 'grid-3', items: SCENES_IPAD },
+  { key: 'combo', locale: 'zh-Hans', title: 'iPad Pro 11" + iPhone Pro 组合 · 简体中文', dim: '2752 × 2064', grid: 'grid-3', items: SCENES_COMBO },
+  { key: 'combo', locale: 'en-US', title: 'iPad Pro 11" + iPhone Pro Combo · English', dim: '2752 × 2064', grid: 'grid-3', items: SCENES_COMBO },
+  { key: 'macos', locale: 'zh-Hans', title: 'macOS 原生版 (MacBook Pro) · 简体中文', dim: '2880 × 1800', grid: 'grid-2', items: SCENES_MAC },
+  { key: 'macos', locale: 'en-US', title: 'macOS Native (MacBook Pro) · English', dim: '2880 × 1800', grid: 'grid-2', items: SCENES_MAC },
+];
+
+const ALL_ITEMS = [];
+GROUPS.forEach(g => {
+  g.items.forEach(s => {
+    ALL_ITEMS.push({
+      src: `${g.locale}/${g.key}/${s.file}?v=${VER}`,
+      label: `${g.title} — ${g.locale === 'zh-Hans' ? s.zh : s.en} (${g.dim})`
+    });
+  });
+});
+
+let currentView = 'all';
+let lbIndex = 0;
+
+function render() {
+  const root = document.getElementById('root');
+  const groups = GROUPS.filter(g => {
+    if (currentView === 'all') return true;
+    if (currentView === 'en-US' || currentView === 'zh-Hans') return g.locale === currentView;
+    return g.key === currentView;
+  });
+
+  root.innerHTML = groups.map(g => `
+    <section class="section">
+      <div class="section-head">
+        <h2>${g.title}</h2>
+        <span class="meta">${g.dim} · 方案 1 极简巨屏出血 · RGB PNG</span>
+      </div>
+      <div class="${g.grid}">
+        ${g.items.map(s => {
+          const src = `${g.locale}/${g.key}/${s.file}?v=${VER}`;
+          const name = g.locale === 'zh-Hans' ? s.zh : s.en;
+          return `<div class="card" data-src="${src}">
+            <img src="${src}" alt="${name}" loading="lazy" />
+            <div class="card-foot">
+              <span class="card-title">${name}</span>
+              <span class="card-dim">${g.dim}</span>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </section>
+  `).join('');
+
+  root.querySelectorAll('[data-src]').forEach(el => {
+    el.addEventListener('click', () => openLightbox(el.getAttribute('data-src')));
+  });
+}
+
+function openLightbox(src) {
+  lbIndex = Math.max(0, ALL_ITEMS.findIndex(x => x.src === src));
+  updateLightbox();
+  document.getElementById('lightbox').classList.add('open');
+}
+function updateLightbox() {
+  const item = ALL_ITEMS[lbIndex];
+  document.getElementById('lb-img').src = item.src;
+  document.getElementById('lb-caption').textContent = `[${lbIndex + 1} / ${ALL_ITEMS.length}] ${item.label}`;
+}
+function closeLightbox() { document.getElementById('lightbox').classList.remove('open'); }
+
+document.getElementById('tabs').addEventListener('click', (e) => {
+  const btn = e.target.closest('.tab-btn');
+  if (!btn) return;
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  currentView = btn.dataset.view;
+  render();
+});
+document.getElementById('lb-prev').addEventListener('click', () => { lbIndex = (lbIndex - 1 + ALL_ITEMS.length) % ALL_ITEMS.length; updateLightbox(); });
+document.getElementById('lb-next').addEventListener('click', () => { lbIndex = (lbIndex + 1) % ALL_ITEMS.length; updateLightbox(); });
+document.getElementById('lb-close').addEventListener('click', closeLightbox);
+document.getElementById('lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox') closeLightbox(); });
+document.addEventListener('keydown', (e) => {
+  if (!document.getElementById('lightbox').classList.contains('open')) return;
+  if (e.key === 'Escape') closeLightbox();
+  if (e.key === 'ArrowLeft') { lbIndex = (lbIndex - 1 + ALL_ITEMS.length) % ALL_ITEMS.length; updateLightbox(); }
+  if (e.key === 'ArrowRight') { lbIndex = (lbIndex + 1) % ALL_ITEMS.length; updateLightbox(); }
+});
+render();
+</script>
+</body>
+</html>
