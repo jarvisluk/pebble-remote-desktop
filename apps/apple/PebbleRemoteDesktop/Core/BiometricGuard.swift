@@ -58,6 +58,12 @@ enum BiometricGuard {
     private static var lastAuthenticatedAt: Date?
 
     @MainActor
+    private static var activeAuthCount: Int = 0
+
+    @MainActor
+    static var isAuthenticating: Bool { activeAuthCount > 0 }
+
+    @MainActor
     private static var lifecycleObserversInstalled = false
 
     @MainActor
@@ -71,7 +77,10 @@ enum BiometricGuard {
             object: nil,
             queue: .main
         ) { _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
+                // Touch ID / Face ID / passcode sheets temporarily resign app focus;
+                // do not wipe the unlock session while an interactive auth prompt is active.
+                guard !BiometricGuard.isAuthenticating else { return }
                 BiometricGuard.invalidateSession()
             }
         }
@@ -80,7 +89,7 @@ enum BiometricGuard {
             object: nil,
             queue: .main
         ) { _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 BiometricGuard.invalidateSession()
             }
         }
@@ -123,6 +132,9 @@ enum BiometricGuard {
             // Fail-closed: never bypass authentication when passcode/biometry is not enrolled.
             return false
         }
+
+        activeAuthCount += 1
+        defer { activeAuthCount = max(0, activeAuthCount - 1) }
 
         let success: Bool = await withCheckedContinuation { continuation in
             context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in

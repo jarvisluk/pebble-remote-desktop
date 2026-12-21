@@ -315,10 +315,11 @@ struct VaultView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: platformAppWillResignActiveNotification)) { _ in
-            if client.biometricLockEnabled {
-                BiometricGuard.invalidateSession()
-                vaultGate.lock()
-            }
+            guard client.biometricLockEnabled,
+                  !vaultGate.isAuthenticating,
+                  !BiometricGuard.isAuthenticating else { return }
+            BiometricGuard.invalidateSession()
+            vaultGate.handleWillResignActive()
         }
         .onReceive(client.$connectionState.removeDuplicates()) { state in
             if state == .connected && !isVaultAccessLocked {
