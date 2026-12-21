@@ -196,6 +196,7 @@ export const en: Record<string, string> = {
   settings_perm_accessibility: 'Accessibility',
   settings_perm_denied: 'Not Granted',
   settings_perm_granted: 'Granted',
+  settings_perm_not_required: 'Not required',
   settings_perm_open_system: 'Open System Settings',
   settings_perm_screen_recording: 'Screen Recording',
   settings_section_about: 'About',

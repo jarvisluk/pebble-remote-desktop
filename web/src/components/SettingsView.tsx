@@ -307,37 +307,51 @@ export function SettingsView({
             )}
           </section>
 
-          {/* System Permissions (macOS TCC only) */}
-          {showPermissionsCard && (
-            <section className="card">
-              <div className="section-header">
-                <h2 className="section-title">{t('settingsPermissions')}</h2>
+          {/* System Permissions */}
+          <section className="card">
+            <div className="section-header">
+              <h2 className="section-title">{t('settingsPermissions')}</h2>
+              {showPermissionsCard && (
                 <button type="button" className="btn btn-sm" onClick={onRequestPermissions}>
                   {t('permRequest')}
                 </button>
-              </div>
+              )}
+            </div>
 
-              <div className="setting-row">
-                <div className="setting-info">
-                  <span className="setting-label">{t('permScreenLabel')}</span>
-                </div>
+            <div className="setting-row">
+              <div className="setting-info">
+                <span className="setting-label">{t('permScreenLabel')}</span>
+              </div>
+              {showPermissionsCard ? (
                 <span className={`badge ${permissions.screenRecording ? 'badge-ok' : 'badge-danger'}`}>
                   <span className={`status-dot ${permissions.screenRecording ? 'ok' : 'danger'}`} />
                   <span>{permissions.screenRecording ? t('permGranted') : t('permDenied')}</span>
                 </span>
-              </div>
+              ) : (
+                <span className="badge">
+                  <span className="status-dot" />
+                  <span>{t('permNotRequired')}</span>
+                </span>
+              )}
+            </div>
 
-              <div className="setting-row">
-                <div className="setting-info">
-                  <span className="setting-label">{t('permAxLabel')}</span>
-                </div>
+            <div className="setting-row">
+              <div className="setting-info">
+                <span className="setting-label">{t('permAxLabel')}</span>
+              </div>
+              {showPermissionsCard ? (
                 <span className={`badge ${permissions.accessibility ? 'badge-ok' : 'badge-warn'}`}>
                   <span className={`status-dot ${permissions.accessibility ? 'ok' : 'warn'}`} />
                   <span>{permissions.accessibility ? t('permGranted') : t('permDenied')}</span>
                 </span>
-              </div>
-            </section>
-          )}
+              ) : (
+                <span className="badge">
+                  <span className="status-dot" />
+                  <span>{t('permNotRequired')}</span>
+                </span>
+              )}
+            </div>
+          </section>
         </div>
 
         {/* Host Stream & Security Preferences */}

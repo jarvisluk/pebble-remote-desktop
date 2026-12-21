@@ -173,21 +173,24 @@ fun SettingsScreen(
             // Group 1: System Permissions (macOS Host TCC only)
             // =================================================================
             val currentHost = state.hostInfo
-            if (currentHost != null && currentHost.isMacOSHost) {
+            if (currentHost != null) {
+                val requiresMacOSPerms = currentHost.isMacOSHost
                 item(key = "group-permissions") {
                     SettingsSectionHeader(title = "System Permissions")
                     SettingsCard {
                         HostPermissionListItem(
                             title = "Screen Recording",
                             subtitle = "Required for remote desktop capture",
-                            granted = currentHost.permissions.screenRecording,
+                            granted = if (requiresMacOSPerms) currentHost.permissions.screenRecording else null,
+                            notRequired = !requiresMacOSPerms,
                             onRequest = { state.requestHostPermission("screen_recording") },
                         )
                         HorizontalDivider(color = cs.outlineVariant)
                         HostPermissionListItem(
                             title = "Accessibility (AX)",
                             subtitle = "Required for HID control & Smart Autofill",
-                            granted = currentHost.permissions.accessibility,
+                            granted = if (requiresMacOSPerms) currentHost.permissions.accessibility else null,
+                            notRequired = !requiresMacOSPerms,
                             onRequest = { state.requestHostPermission("accessibility") },
                         )
                     }
@@ -1027,14 +1030,16 @@ private fun HostPermissionListItem(
     title: String,
     subtitle: String,
     granted: Boolean?,
+    notRequired: Boolean = false,
     onRequest: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val p = LocalPalette.current
-    val (bg, ink, label) = when (granted) {
-        true -> Triple(p.sage, p.sageInk, "Granted")
-        false -> Triple(p.pink, p.pinkInk, "Denied")
-        null -> Triple(cs.surfaceContainerHighest, cs.onSurfaceVariant, "Unknown")
+    val (bg, ink, label) = when {
+        notRequired -> Triple(cs.surfaceContainerHighest, cs.onSurfaceVariant, "Not required")
+        granted == true -> Triple(p.sage, p.sageInk, "Granted")
+        granted == false -> Triple(p.pink, p.pinkInk, "Denied")
+        else -> Triple(cs.surfaceContainerHighest, cs.onSurfaceVariant, "Unknown")
     }
     ListItem(
         headlineContent = { Text(title) },
@@ -1053,7 +1058,7 @@ private fun HostPermissionListItem(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
-                if (granted == false) {
+                if (!notRequired && granted == false) {
                     TextButton(onClick = onRequest, contentPadding = PaddingValues(horizontal = 8.dp)) {
                         Text("Request")
                     }

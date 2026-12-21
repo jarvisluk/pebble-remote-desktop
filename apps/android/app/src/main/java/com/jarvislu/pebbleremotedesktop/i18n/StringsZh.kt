@@ -205,6 +205,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "settings_perm_accessibility" to "辅助功能",
     "settings_perm_denied" to "未授权",
     "settings_perm_granted" to "已授权",
+    "settings_perm_not_required" to "不需要",
     "settings_perm_open_system" to "打开系统设置",
     "settings_perm_screen_recording" to "录屏权限",
     "settings_section_about" to "关于",

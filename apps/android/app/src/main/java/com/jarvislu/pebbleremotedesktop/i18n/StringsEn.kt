@@ -205,6 +205,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "settings_perm_accessibility" to "Accessibility",
     "settings_perm_denied" to "Not Granted",
     "settings_perm_granted" to "Granted",
+    "settings_perm_not_required" to "Not required",
     "settings_perm_open_system" to "Open System Settings",
     "settings_perm_screen_recording" to "Screen Recording",
     "settings_section_about" to "About",

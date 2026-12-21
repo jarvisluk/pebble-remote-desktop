@@ -196,6 +196,7 @@ export const zhCN: Record<string, string> = {
   settings_perm_accessibility: '辅助功能',
   settings_perm_denied: '未授权',
   settings_perm_granted: '已授权',
+  settings_perm_not_required: '不需要',
   settings_perm_open_system: '打开系统设置',
   settings_perm_screen_recording: '录屏权限',
   settings_section_about: '关于',

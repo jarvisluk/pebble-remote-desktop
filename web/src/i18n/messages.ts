@@ -68,6 +68,7 @@ const en = {
   permAxLabel: 'Accessibility',
   permGranted: 'Granted',
   permDenied: 'Not granted',
+  permNotRequired: 'Not required',
   permRequest: 'Request access',
   permRequestedToast: 'Permission prompt opened in System Settings.',
 
@@ -337,6 +338,7 @@ const zhCN: Record<keyof typeof en, string> = {
   permAxLabel: '辅助功能',
   permGranted: '已授权',
   permDenied: '未授权',
+  permNotRequired: '不需要',
   permRequest: '请求授权',
   permRequestedToast: '已触发系统授权弹窗，请在系统设置中完成授权。',
 
