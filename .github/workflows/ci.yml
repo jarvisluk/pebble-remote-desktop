@@ -327,6 +327,9 @@ jobs:
           end = next(i for i, l in enumerate(lines[start:], start) if l.startswith("#if os(macOS)"))
           print("import CoreGraphics")
           print("import Foundation")
+          print("#if os(macOS)")
+          print("import AppKit")
+          print("#endif")
           print("\n".join(lines[start:end]))
           PY
           swiftc -parse-as-library "$TMPDIR_TEST/DesktopWindowSizingSlice.swift" apps/apple/Tests/DesktopWindowSizingTests.swift -o "$TMPDIR_TEST/dws_tests"
