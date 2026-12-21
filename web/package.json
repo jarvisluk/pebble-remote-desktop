@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "audit:layout": "node ../scripts/web-layout-audit.mjs",
     "test:unit": "node --test src/lib/*.test.mjs",
-    "test:e2e": "node tests/e2e/desktop-e2e.mjs",
+    "test:e2e": "node tests/e2e/desktop-e2e.mjs && node tests/e2e/pairing-e2e.mjs",
     "test": "npm run build && npm run audit:layout"
   },
   "dependencies": {

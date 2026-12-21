@@ -1,0 +1,122 @@
+package com.jarvislu.pebbleremotedesktop.ui.screens
+
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCompactTopPillConfig
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RemoteDesktopChromePolicyTest {
+
+    @Test
+    fun backHandlerPriorityKeyboardBeatsEverything() {
+        assertEquals(
+            RemoteDesktopBackAction.DISMISS_KEYBOARD,
+            resolveRemoteDesktopBackAction(
+                showKeyboardBar = true,
+                isDrawerOpen = true,
+                showDiagnostics = true,
+                isSessionOpen = true,
+            ),
+        )
+        assertEquals(
+            RemoteDesktopBackAction.DISMISS_KEYBOARD,
+            resolveRemoteDesktopBackAction(
+                showKeyboardBar = true,
+                isDrawerOpen = false,
+                showDiagnostics = false,
+                isSessionOpen = false,
+            ),
+        )
+    }
+
+    @Test
+    fun backHandlerPriorityDrawerBeatsDiagnosticsAndExit() {
+        assertEquals(
+            RemoteDesktopBackAction.CLOSE_DRAWER,
+            resolveRemoteDesktopBackAction(
+                showKeyboardBar = false,
+                isDrawerOpen = true,
+                showDiagnostics = true,
+                isSessionOpen = true,
+            ),
+        )
+    }
+
+    @Test
+    fun backHandlerPriorityDiagnosticsBeatsExit() {
+        assertEquals(
+            RemoteDesktopBackAction.CLOSE_DIAGNOSTICS,
+            resolveRemoteDesktopBackAction(
+                showKeyboardBar = false,
+                isDrawerOpen = false,
+                showDiagnostics = true,
+                isSessionOpen = true,
+            ),
+        )
+    }
+
+    @Test
+    fun backHandlerPriorityExitsSessionOnlyWhenOverlaysClosed() {
+        assertEquals(
+            RemoteDesktopBackAction.EXIT_SESSION,
+            resolveRemoteDesktopBackAction(
+                showKeyboardBar = false,
+                isDrawerOpen = false,
+                showDiagnostics = false,
+                isSessionOpen = true,
+            ),
+        )
+        assertEquals(
+            RemoteDesktopBackAction.NONE,
+            resolveRemoteDesktopBackAction(
+                showKeyboardBar = false,
+                isDrawerOpen = false,
+                showDiagnostics = false,
+                isSessionOpen = false,
+            ),
+        )
+    }
+
+    @Test
+    fun compactTopPillFpsTextBoundaries() {
+        assertEquals("60 FPS", resolveCompactTopPillFpsText(isConnected = true, measuredFps = 60))
+        assertEquals("1 FPS", resolveCompactTopPillFpsText(isConnected = true, measuredFps = 1))
+        assertNull(resolveCompactTopPillFpsText(isConnected = true, measuredFps = 0))
+        assertNull(resolveCompactTopPillFpsText(isConnected = true, measuredFps = -5))
+        assertNull(resolveCompactTopPillFpsText(isConnected = false, measuredFps = 60))
+    }
+
+    @Test
+    fun compactTopPillViewportAndConfigBoundaries() {
+        assertTrue(shouldShowCompactTopPill(viewportWidthDp = 390f, hasExitHandler = true))
+        assertTrue(shouldShowCompactTopPill(viewportWidthDp = 539.9f, hasExitHandler = true))
+        assertFalse(shouldShowCompactTopPill(viewportWidthDp = 540f, hasExitHandler = true))
+        assertFalse(shouldShowCompactTopPill(viewportWidthDp = 820f, hasExitHandler = true))
+        assertFalse(shouldShowCompactTopPill(viewportWidthDp = 390f, hasExitHandler = false))
+
+        var backCount = 0
+        var kbCount = 0
+        var menuCount = 0
+        val cfg = PebbleStageCompactTopPillConfig(
+            fpsText = resolveCompactTopPillFpsText(isConnected = true, measuredFps = 58),
+            isKeyboardActive = true,
+            backLabel = "Exit Session",
+            keyboardLabel = "Keyboard",
+            menuLabel = "Open Controls",
+            onBack = { backCount++ },
+            onToggleKeyboard = { kbCount++ },
+            onOpenMenu = { menuCount++ },
+        )
+        assertEquals("58 FPS", cfg.fpsText)
+        assertTrue(cfg.isKeyboardActive)
+        assertEquals(3_500L, cfg.autoFadeDelayMs)
+        cfg.onBack()
+        cfg.onToggleKeyboard()
+        cfg.onOpenMenu?.invoke()
+        assertEquals(1, backCount)
+        assertEquals(1, kbCount)
+        assertEquals(1, menuCount)
+    }
+}

@@ -155,9 +155,17 @@ fun RemoteDesktopScreen(
 
     // System Back priority: dismiss keyboard -> collapse control drawer -> exit session (MainScreen).
     BackHandler(enabled = showKeyboardBar || isDrawerOpen) {
-        when {
-            showKeyboardBar -> showKeyboardBar = false
-            isDrawerOpen -> isDrawerOpen = false
+        when (
+            resolveRemoteDesktopBackAction(
+                showKeyboardBar = showKeyboardBar,
+                isDrawerOpen = isDrawerOpen,
+                showDiagnostics = false,
+                isSessionOpen = false,
+            )
+        ) {
+            RemoteDesktopBackAction.DISMISS_KEYBOARD -> showKeyboardBar = false
+            RemoteDesktopBackAction.CLOSE_DRAWER -> isDrawerOpen = false
+            else -> Unit
         }
     }
 
@@ -689,11 +697,10 @@ fun RemoteDesktopScreen(
         ) {
             handleExit?.let { exit ->
                 PebbleStageCompactTopPillConfig(
-                    fpsText = if (state.streamStatus == StreamStatus.Connected && state.measuredFps > 0) {
-                        "${state.measuredFps} FPS"
-                    } else {
-                        null
-                    },
+                    fpsText = resolveCompactTopPillFpsText(
+                        isConnected = state.streamStatus == StreamStatus.Connected,
+                        measuredFps = state.measuredFps,
+                    ),
                     isKeyboardActive = showKeyboardBar,
                     backLabel = "Exit Session",
                     keyboardLabel = "Keyboard",

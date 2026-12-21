@@ -13,6 +13,8 @@ const DIST_DIR = path.resolve(__dirname, '../../../ui/dist');
 function findChrome() {
   const candidates = [
     process.env.CHROME_BIN,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
@@ -365,7 +367,7 @@ async function main() {
     if (cdp) cdp.close();
     chrome.kill('SIGKILL');
     await server.close();
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

@@ -77,10 +77,19 @@ fun MainScreen(state: RemoteAppState) {
     }
 
     BackHandler(enabled = showDiagnostics) {
-        showDiagnostics = false
-        if (returnToSessionAfterDiagnostics) {
-            returnToSessionAfterDiagnostics = false
-            isSessionOpen = true
+        if (
+            resolveRemoteDesktopBackAction(
+                showKeyboardBar = false,
+                isDrawerOpen = false,
+                showDiagnostics = showDiagnostics,
+                isSessionOpen = isSessionOpen,
+            ) == RemoteDesktopBackAction.CLOSE_DIAGNOSTICS
+        ) {
+            showDiagnostics = false
+            if (returnToSessionAfterDiagnostics) {
+                returnToSessionAfterDiagnostics = false
+                isSessionOpen = true
+            }
         }
     }
 
@@ -88,8 +97,17 @@ fun MainScreen(state: RemoteAppState) {
     // RemoteDesktopScreen consumes Back to dismiss SoftKeyboardBar -> close control drawer,
     // and only falls through here to exit the session once both are closed.
     BackHandler(enabled = isSessionOpen && !showDiagnostics) {
-        isSessionOpen = false
-        state.exitDesktopSession()
+        if (
+            resolveRemoteDesktopBackAction(
+                showKeyboardBar = false,
+                isDrawerOpen = false,
+                showDiagnostics = showDiagnostics,
+                isSessionOpen = isSessionOpen,
+            ) == RemoteDesktopBackAction.EXIT_SESSION
+        ) {
+            isSessionOpen = false
+            state.exitDesktopSession()
+        }
     }
 
     fun selectTab(tab: MainTab) {

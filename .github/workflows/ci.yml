@@ -119,11 +119,13 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Typecheck, build, and audit Web UI
+      - name: Typecheck, build, test, and audit Web UI
         run: |
           set -euo pipefail
-          (cd web && npm ci && npm run build)
+          (cd web && npm ci && npm run build && npm run test:unit)
           node scripts/web-layout-audit.mjs
+          node web/tests/e2e/desktop-e2e.mjs
+          node web/tests/e2e/pairing-e2e.mjs
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -309,6 +311,26 @@ jobs:
             -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES build -quiet
           xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-iOS \
             -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES build -quiet
+
+      - name: Run Apple Swift unit tests
+        working-directory: pebble-remote-desktop
+        run: |
+          set -euo pipefail
+          swift apps/apple/Tests/PairingCrossPlatformTests.swift
+          swift apps/apple/Tests/DesktopInteractionRegressionTests.swift
+          TMPDIR_TEST="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR_TEST"' EXIT
+          python3 - <<'PY' > "$TMPDIR_TEST/DesktopWindowSizingSlice.swift"
+          import pathlib
+          lines = pathlib.Path("apps/apple/PebbleRemoteDesktop/Design/Platform.swift").read_text().splitlines()
+          start = next(i for i, l in enumerate(lines) if l.startswith("enum DesktopWindowSizing {"))
+          end = next(i for i, l in enumerate(lines[start:], start) if l.startswith("#if os(macOS)"))
+          print("import CoreGraphics")
+          print("import Foundation")
+          print("\n".join(lines[start:end]))
+          PY
+          swiftc -parse-as-library "$TMPDIR_TEST/DesktopWindowSizingSlice.swift" apps/apple/Tests/DesktopWindowSizingTests.swift -o "$TMPDIR_TEST/dws_tests"
+          "$TMPDIR_TEST/dws_tests"
 
       - name: Cleanup ephemeral pebble-kit SSH key
         if: always()
