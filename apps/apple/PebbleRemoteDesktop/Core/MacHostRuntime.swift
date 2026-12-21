@@ -278,31 +278,104 @@ final class MacDaemonManager: ObservableObject {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Resolves the local Pebble host-daemon (`http://127.0.0.1:3789`) + API token so macOS
+    /// Resolves the local Pebble host-daemon (`http://127.0.0.1:3789`) + admin API token so macOS
     /// remote-mesh desktop streams can connect directly to `pebble host-daemon` without an
     /// extra local `:7890` WebSocket reverse-proxy hop.
-    nonisolated static func resolveLocalPebbleDirectEndpoint() -> (url: URL, token: String)? {
-        let env = ProcessInfo.processInfo.environment
-        let rawBase = (env["PEBBLE_URL"] ?? "http://127.0.0.1:3789")
+    nonisolated static func resolveLocalPebbleDirectEndpoint(
+        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> (url: URL, token: String)? {
+        let rawBase = (environment["PEBBLE_URL"] ?? "http://127.0.0.1:3789")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: rawBase),
               let host = url.host?.lowercased(),
               host == "127.0.0.1" || host == "localhost" || host == "::1" else {
             return nil
         }
-        if let envTok = env["PEBBLE_API_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envTok.isEmpty {
-            return (url, envTok)
+        guard let tok = discoverLocalPebbleAdminAPIToken(homeDirectory: homeDirectory, environment: environment),
+              !tok.isEmpty else {
+            return nil
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = [
-            "\(home)/.pebble/api.token",
-            "\(home)/.bot-hub/api.token",
-        ]
-        for path in candidates {
-            if let raw = try? String(contentsOfFile: path, encoding: .utf8) {
-                let tok = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !tok.isEmpty {
-                    return (url, tok)
+        return (url, tok)
+    }
+
+    /// Discovers the local Pebble host-daemon admin Bearer token across canonical `bots.json` locations
+    /// (picking the freshest modified config when both `Pebble` and `bot-hub` sibling directories exist).
+    /// Intentionally excludes vault-scoped `agent-vault.token` (`pbl_vag_...`), which lacks desktop WS scope.
+    nonisolated static func discoverLocalPebbleAdminAPIToken(
+        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        if let envTok = environment["PEBBLE_API_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envTok.isEmpty {
+            return envTok
+        }
+        let fm = FileManager.default
+        let decoder = JSONDecoder()
+
+        struct PartialConfig: Decodable {
+            struct HTTPConfig: Decodable { var apiToken: String? }
+            var http: HTTPConfig?
+        }
+
+        func readConfigToken(_ path: String) -> (token: String, mtime: Date)? {
+            guard let data = fm.contents(atPath: path),
+                  let cfg = try? decoder.decode(PartialConfig.self, from: data),
+                  let raw = cfg.http?.apiToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else {
+                return nil
+            }
+            let attrs = try? fm.attributesOfItem(atPath: path)
+            let mtime = (attrs?[.modificationDate] as? Date) ?? .distantPast
+            return (raw, mtime)
+        }
+
+        func pickFreshest(in baseDir: String) -> String? {
+            let paths = [
+                "\(baseDir)/Pebble/config/bots.json",
+                "\(baseDir)/bot-hub/config/bots.json",
+            ]
+            var best: (token: String, mtime: Date)?
+            for p in paths {
+                guard let hit = readConfigToken(p) else { continue }
+                if let cur = best {
+                    if hit.mtime > cur.mtime {
+                        best = hit
+                    }
+                } else {
+                    best = hit
+                }
+            }
+            return best?.token
+        }
+
+        for envKey in ["PEBBLE_DATA_DIR", "BOT_HUB_DATA_DIR"] {
+            if let dir = environment[envKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !dir.isEmpty,
+               let hit = readConfigToken("\(dir)/config/bots.json") {
+                return hit.token
+            }
+        }
+        if !homeDirectory.isEmpty,
+           let tok = pickFreshest(in: "\(homeDirectory)/Library/Application Support") {
+            return tok
+        }
+        if let xdg = environment["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !xdg.isEmpty,
+           let tok = pickFreshest(in: xdg) {
+            return tok
+        }
+        if !homeDirectory.isEmpty,
+           let tok = pickFreshest(in: "\(homeDirectory)/.config") {
+            return tok
+        }
+        if !homeDirectory.isEmpty {
+            for legacyPath in ["\(homeDirectory)/.pebble/api.token", "\(homeDirectory)/.bot-hub/api.token"] {
+                if let raw = try? String(contentsOfFile: legacyPath, encoding: .utf8) {
+                    let tok = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !tok.isEmpty {
+                        return tok
+                    }
                 }
             }
         }
@@ -410,7 +483,7 @@ enum MacLocalPebbleDetector {
             "\(home)/.config/Pebble/config/bots.json",
             "\(home)/.config/bot-hub/config/bots.json"
         ]
-        var apiToken = ProcessInfo.processInfo.environment["PEBBLE_API_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var apiToken = MacDaemonManager.discoverLocalPebbleAdminAPIToken(homeDirectory: home) ?? ""
         var configuredNodeName = ""
         let decoder = RemoteClient.sharedJSONDecoder
         for path in configCandidates {
@@ -418,13 +491,8 @@ enum MacLocalPebbleDetector {
                   let cfg = try? decoder.decode(BotHubConfigPartial.self, from: data) else {
                 continue
             }
-            if apiToken.isEmpty, let tok = cfg.http?.apiToken?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty {
-                apiToken = tok
-            }
             if configuredNodeName.isEmpty, let n = cfg.node?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
                 configuredNodeName = n
-            }
-            if !apiToken.isEmpty && !configuredNodeName.isEmpty {
                 break
             }
         }

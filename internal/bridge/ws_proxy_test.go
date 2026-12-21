@@ -166,22 +166,22 @@ func TestWSProxyQueueMediaQueueSheddingAndPLICooldown(t *testing.T) {
 	})
 	defer q.Close()
 
-	// 1. Depth cap = 2: first two deltas enqueue cleanly; third triggers shedding + PLI.
-	if q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, 1, 256)) {
-		t.Fatalf("delta 1 must not trigger PLI")
+	// 1. Depth cap = wsProxyVideoDeltaCap: first wsProxyVideoDeltaCap deltas enqueue cleanly; next triggers shedding + PLI.
+	for seq := uint32(1); seq <= uint32(wsProxyVideoDeltaCap); seq++ {
+		if q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, seq, 256)) {
+			t.Fatalf("delta %d must not trigger PLI", seq)
+		}
 	}
-	if q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, 2, 256)) {
-		t.Fatalf("delta 2 must not trigger PLI")
-	}
-	if !q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, 3, 256)) {
-		t.Fatalf("delta 3 must exceed MaxQueuedDeltas=2 and trigger PLI")
+	overflowSeq := uint32(wsProxyVideoDeltaCap + 1)
+	if !q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, overflowSeq, 256)) {
+		t.Fatalf("delta %d must exceed MaxQueuedDeltas=%d and trigger PLI", overflowSeq, wsProxyVideoDeltaCap)
 	}
 	if len(pliReasons) != 1 || pliReasons[0] != "queue_depth_exceeded" {
 		t.Fatalf("pliReasons = %v, want [queue_depth_exceeded]", pliReasons)
 	}
 
 	// Recover with an IDR and drain it.
-	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, v2.FlagKey, 4, 1024))
+	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, v2.FlagKey, overflowSeq+1, 1024))
 	if item, ok := q.PopNext(); !ok {
 		t.Fatalf("expected recovery IDR")
 	} else {
@@ -189,7 +189,7 @@ func TestWSProxyQueueMediaQueueSheddingAndPLICooldown(t *testing.T) {
 	}
 
 	// 2. Age shedding (>80ms) within 250ms PLI cooldown: sheds stale delta, suppresses duplicate PLI.
-	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, 5, 256))
+	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, overflowSeq+2, 256))
 	now = now.Add(90 * time.Millisecond)
 	if _, ok := q.PopNext(); ok {
 		t.Fatalf("expected stale delta (>80ms) to be shed on dequeue")
@@ -199,16 +199,16 @@ func TestWSProxyQueueMediaQueueSheddingAndPLICooldown(t *testing.T) {
 	}
 
 	// 3. Recover with IDR, advance past 250ms cooldown, then trigger age shedding on enqueue.
-	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, v2.FlagKey, 6, 1024))
+	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, v2.FlagKey, overflowSeq+3, 1024))
 	if item, ok := q.PopNext(); !ok {
 		t.Fatalf("expected second recovery IDR")
 	} else {
 		releaseWSFrameBuf(item.buf)
 	}
 	now = now.Add(200 * time.Millisecond) // total 290ms since first PLI
-	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, 7, 256))
+	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, overflowSeq+4, 256))
 	now = now.Add(85 * time.Millisecond)
-	if !q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, 8, 256)) {
+	if !q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, overflowSeq+5, 256)) {
 		t.Fatalf("expected head_frame_age_exceeded to trigger PLI after cooldown")
 	}
 	if len(pliReasons) != 2 || pliReasons[1] != "head_frame_age_exceeded" {
@@ -218,8 +218,52 @@ func TestWSProxyQueueMediaQueueSheddingAndPLICooldown(t *testing.T) {
 	if stats.PLIsSent != 2 {
 		t.Fatalf("PLIsSent = %d, want 2", stats.PLIsSent)
 	}
-	if stats.DeltasDropped != 6 {
-		t.Fatalf("DeltasDropped = %d, want 6", stats.DeltasDropped)
+	wantDropped := uint64(wsProxyVideoDeltaCap + 4)
+	if stats.DeltasDropped != wantDropped {
+		t.Fatalf("DeltasDropped = %d, want %d", stats.DeltasDropped, wantDropped)
+	}
+}
+
+func TestWSProxyQueueDeferredPLIRetryPrevents120HzBlackhole(t *testing.T) {
+	now := time.Date(2026, 12, 21, 15, 39, 39, 0, time.UTC)
+	var pliReasons []string
+	q := newWSProxyQueueWithHooks(wsProxyKindVideo, func(reason string) {
+		pliReasons = append(pliReasons, reason)
+	}, func() time.Time {
+		return now
+	})
+	defer q.Close()
+
+	// 1. Trigger initial overflow -> PLI #1.
+	for seq := uint32(1); seq <= uint32(wsProxyVideoDeltaCap+1); seq++ {
+		q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, seq, 256))
+	}
+	if len(pliReasons) != 1 {
+		t.Fatalf("expected initial PLI, got %v", pliReasons)
+	}
+
+	// 2. Fast LAN IDR arrives 20ms later, followed by another burst overflow inside 250ms cooldown.
+	now = now.Add(20 * time.Millisecond)
+	q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, v2.FlagKey, 20, 1024))
+	if item, ok := q.PopNext(); !ok {
+		t.Fatal("expected IDR pop")
+	} else {
+		releaseWSFrameBuf(item.buf)
+	}
+	for i := 0; i <= wsProxyVideoDeltaCap; i++ {
+		q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, uint32(21+i), 256))
+	}
+	if len(pliReasons) != 1 {
+		t.Fatalf("expected second PLI suppressed within cooldown, got %v", pliReasons)
+	}
+
+	// 3. Once 250ms cooldown elapses, the next arriving delta must automatically fire the deferred PLI.
+	now = now.Add(240 * time.Millisecond)
+	if !q.Enqueue(websocket.MessageBinary, makeV2TestFrame(v2.MsgVideoFrame, v2.CodecHEVC, 0, 50, 256)) {
+		t.Fatal("expected deferred PLI to fire after cooldown")
+	}
+	if len(pliReasons) != 2 {
+		t.Fatalf("expected deferred PLI #2, got %v", pliReasons)
 	}
 }
 

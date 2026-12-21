@@ -505,10 +505,10 @@ struct HostConnectView: View {
     private func handleTileTap(_ item: ComputerTileItem) {
         if item.isCurrentConfigured {
             tileStatusBanner = nil
-            onOpenDesktop?()
             if client.activeDesktopTarget != nil || !client.isConnected {
                 client.selectDesktopTarget(target: nil, name: item.title, os: item.rawOS)
             }
+            onOpenDesktop?()
             return
         }
 
@@ -516,8 +516,8 @@ struct HostConnectView: View {
            !target.isEmpty {
             if item.isOnline {
                 tileStatusBanner = nil
-                onOpenDesktop?()
                 client.selectDesktopTarget(target: target, name: item.title, os: item.rawOS)
+                onOpenDesktop?()
             } else {
                 tileStatusBanner = "\(item.title) is currently offline on Pebble Mesh. Wake \(item.title) to connect."
             }
@@ -533,11 +533,11 @@ struct HostConnectView: View {
         // If already known reachable, open immediately at 0ms without re-probing.
         if item.isDesktopReachable {
             tileStatusBanner = nil
-            onOpenDesktop?()
             if RemoteClient.normalizeBaseURL(client.hostURLString).lowercased() != item.url.lowercased() {
-                client.setHostURL(item.url)
+                client.setHostURL(item.url, displayName: item.title)
             }
             client.connect()
+            onOpenDesktop?()
             return
         }
 
@@ -549,11 +549,11 @@ struct HostConnectView: View {
             let reachable = await client.probeRemoteDesktopHost(urlString: item.url, timeout: 1.5)
             probingTileID = nil
             if reachable {
-                onOpenDesktop?()
                 if RemoteClient.normalizeBaseURL(client.hostURLString).lowercased() != item.url.lowercased() {
-                    client.setHostURL(item.url)
+                    client.setHostURL(item.url, displayName: item.title)
                 }
                 client.connect()
+                onOpenDesktop?()
             } else {
                 let port = URL(string: item.url)?.port ?? 7890
                 if item.isOnline {

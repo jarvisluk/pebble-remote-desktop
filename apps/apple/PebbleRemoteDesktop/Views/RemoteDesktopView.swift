@@ -40,7 +40,7 @@ struct RemoteDesktopView: View {
             targetName: client.activeDesktopTarget ?? "local",
             isFullscreen: $isFullscreen,
             onToggleAudio: { enabled in client.setRemoteAudioEnabled(enabled) },
-            onReconnect: { client.connect() },
+            onReconnect: { client.reconnect() },
             onOpenAutofill: onOpenAutofill,
             onExitSession: onExitSession,
             diagnosticsSheetBuilder: {

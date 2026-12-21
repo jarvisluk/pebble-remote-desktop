@@ -136,6 +136,7 @@ final class SmoothDesktopSession: ObservableObject {
     private let networkPathMonitor = DesktopNetworkPathMonitor.shared
     private let stillCoalescer = LatestStillJPEGCoalescer()
     private var config: PebbleDesktopConnectionConfig?
+    private var fallbackConfig: PebbleDesktopConnectionConfig?
     private var activeCacheKey: String = ""
     private var generation: Int = 0
 
@@ -195,11 +196,31 @@ final class SmoothDesktopSession: ObservableObject {
 
     // MARK: - Session Lifecycle
 
-    func connect(config: PebbleDesktopConnectionConfig) {
+    func isActiveOrConnecting(
+        matching nextConfig: PebbleDesktopConnectionConfig,
+        fallback nextFallback: PebbleDesktopConnectionConfig? = nil
+    ) -> Bool {
+        guard errorMessage == nil, state.activeTier != nil else { return false }
+        let matchesActive = (config == nextConfig) || (nextFallback != nil && config == nextFallback)
+        guard matchesActive else { return false }
+        return isConnected || videoTask != nil || pollingTask != nil
+    }
+
+    private func tryFallbackConfigIfNeeded(generation gen: Int) -> Bool {
+        guard self.generation == gen, !hasLiveVideoFrame, let fb = fallbackConfig else {
+            return false
+        }
+        fallbackConfig = nil
+        connect(config: fb, fallbackConfig: nil)
+        return true
+    }
+
+    func connect(config: PebbleDesktopConnectionConfig, fallbackConfig: PebbleDesktopConnectionConfig? = nil) {
         disconnectInternal(resetState: false)
         generation &+= 1
         let gen = generation
         self.config = config
+        self.fallbackConfig = (fallbackConfig != config) ? fallbackConfig : nil
         self.preset = config.preset
         self.viewOnly = config.viewOnly
         self.controlTakenOver = false
@@ -273,6 +294,8 @@ final class SmoothDesktopSession: ObservableObject {
         decoderWorker.reset(removeImage: resetState)
 
         if resetState {
+            config = nil
+            fallbackConfig = nil
             state = .idle
             isConnected = false
             hasLiveVideoFrame = false
@@ -559,6 +582,9 @@ final class SmoothDesktopSession: ObservableObject {
             onClose: { [weak self] closeCode, reason in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == gen, self.videoTask === ws else { return }
+                    if self.tryFallbackConfigIfNeeded(generation: gen) {
+                        return
+                    }
                     if let fatal = SmoothDesktopSessionErrorClassifier.classifyClose(
                         closeCode: closeCode,
                         reason: reason,
@@ -683,6 +709,9 @@ final class SmoothDesktopSession: ObservableObject {
                     let closeReason = ws.closeReason
                     await MainActor.run { [weak self] in
                         guard let self, self.generation == gen, self.videoTask === ws else { return }
+                        if self.tryFallbackConfigIfNeeded(generation: gen) {
+                            return
+                        }
                         if let fatal = SmoothDesktopSessionErrorClassifier.classifyClose(
                             closeCode: closeCode,
                             reason: closeReason,
@@ -970,6 +999,7 @@ final class SmoothDesktopSession: ObservableObject {
                 }()
                 if self.codecLabel != label { self.codecLabel = label }
                 if !self.hasLiveVideoFrame { self.hasLiveVideoFrame = true }
+                self.fallbackConfig = nil
                 if !self.isConnected { self.isConnected = true }
                 if self.state != .streaming(tier: self.tier) { self.state = .streaming(tier: self.tier) }
                 if self.errorMessage != nil { self.errorMessage = nil }

@@ -637,7 +637,9 @@ final class RemoteClient: ObservableObject {
 
     /// Immediately opens V2 Video WS (`/ws/desktop/v2`) + Control WS (`/ws/desktop/control`) in parallel
     /// without blocking on `GET /api/info`, while refreshing host info, vault, settings, and mesh peers concurrently.
-    func connect() {
+    /// Repeated non-forced calls with the exact same active/in-flight config coalesce so rapid double-clicks
+    /// never tear down a 139ms-old session.
+    func connect(force: Bool = false) {
         let normalized = Self.normalizeBaseURL(hostURLString)
         guard !normalized.isEmpty, let baseURL = URL(string: normalized) else {
             connectionError = RemoteClientError.noHostConfigured.localizedDescription
@@ -645,11 +647,6 @@ final class RemoteClient: ObservableObject {
             connectionState = .disconnected
             return
         }
-
-        shouldStayConnected = true
-        connectionError = nil
-        connectionState = isConnected ? .connected : .connecting
-        DesktopStreamPrewarmer.prewarm()
 
         let token = resolvedSessionToken(for: normalized)
         let effectiveTarget: String? = {
@@ -659,10 +656,6 @@ final class RemoteClient: ObservableObject {
             }
             return trimmed
         }()
-
-        desktopSession.pointerMode = defaultPointerMode
-        desktopSession.virtualCursor.isVisible = (defaultPointerMode == .trackpad)
-        desktopSession.keyRemapMode = defaultKeyRemapMode
 
         // Fast path: when running on macOS with a linked local Pebble host-daemon and connecting
         // to a remote Mesh peer (e.g. LAN Mac Mini), connect Video/Control/Audio WS directly to
@@ -678,6 +671,8 @@ final class RemoteClient: ObservableObject {
         }
         let usePebbleDaemonPaths = (streamHostURL.port == 3789)
         let resolvedPreset = Self.desktopPreset(from: remoteSettings.defaultPreset)
+        let maxW = resolvedPreset == .crisp ? 3840 : 2560
+        let maxH = resolvedPreset == .crisp ? 2160 : 1600
 
         let config = PebbleDesktopConnectionConfig(
             hostURL: streamHostURL,
@@ -689,9 +684,38 @@ final class RemoteClient: ObservableObject {
             controlPath: usePebbleDaemonPaths ? "/api/desktop/v2/control/ws" : "/ws/desktop/control",
             audioPath: usePebbleDaemonPaths ? "/api/desktop/v2/audio/ws" : "/ws/desktop/audio",
             stillSnapshotPath: usePebbleDaemonPaths ? "/api/desktop/frame.jpg" : "/api/desktop/frame",
-            maxWidth: resolvedPreset == .crisp ? 3840 : 2560,
-            maxHeight: resolvedPreset == .crisp ? 2160 : 1600
+            maxWidth: maxW,
+            maxHeight: maxH
         )
+        let proxyFallbackConfig: PebbleDesktopConnectionConfig? = usePebbleDaemonPaths
+            ? PebbleDesktopConnectionConfig(
+                hostURL: baseURL,
+                token: token,
+                target: effectiveTarget,
+                preset: resolvedPreset,
+                viewOnly: desktopSession.viewOnly,
+                videoPath: "/ws/desktop/v2",
+                controlPath: "/ws/desktop/control",
+                audioPath: "/ws/desktop/audio",
+                stillSnapshotPath: "/api/desktop/frame",
+                maxWidth: maxW,
+                maxHeight: maxH
+            )
+            : nil
+
+        if !force && desktopSession.isActiveOrConnecting(matching: config, fallback: proxyFallbackConfig) {
+            desktopSession.targetFPS = targetFPS
+            return
+        }
+
+        shouldStayConnected = true
+        connectionError = nil
+        connectionState = isConnected ? .connected : .connecting
+        DesktopStreamPrewarmer.prewarm()
+
+        desktopSession.pointerMode = defaultPointerMode
+        desktopSession.virtualCursor.isVisible = (defaultPointerMode == .trackpad)
+        desktopSession.keyRemapMode = defaultKeyRemapMode
         desktopSession.targetFPS = targetFPS
         let now = CFAbsoluteTimeGetCurrent()
         connectStartedAt = now
@@ -705,23 +729,28 @@ final class RemoteClient: ObservableObject {
             fields: [
                 "target": effectiveTarget ?? "local",
                 "preset": remoteSettings.defaultPreset,
-                "host": baseURL.host ?? normalized
+                "host": streamHostURL.host ?? normalized,
+                "port": "\(streamHostURL.port ?? 0)"
             ]
         )
         // Seed instant progressive preview from cached peer thumbnail if available
-        let cacheKey = "\(baseURL.absoluteString)|\(effectiveTarget ?? "local")"
+        let cacheKey = "\(streamHostURL.absoluteString)|\(effectiveTarget ?? "local")"
         if let target = effectiveTarget,
            let thumbData = peerThumbnails[target] ?? peerThumbnails[target.replacingOccurrences(of: "host:", with: "")] {
             desktopSession.seedPreviewImageData(thumbData, forKey: cacheKey)
         }
 
-        desktopSession.connect(config: config)
+        desktopSession.connect(config: config, fallbackConfig: proxyFallbackConfig)
 
         // Run REST metadata syncs concurrently so they never delay the first video frame.
         Task { [weak self] in await self?.refreshInfo() }
         Task { [weak self] in await self?.refreshVault() }
         Task { [weak self] in await self?.refreshMeshPeers() }
         Task { [weak self] in await self?.refreshSettings() }
+    }
+
+    func reconnect() {
+        connect(force: true)
     }
 
     func disconnect() {

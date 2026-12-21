@@ -88,6 +88,41 @@ func TestDiscoverPebbleAPITokenPrecedence(t *testing.T) {
 	}
 }
 
+func TestDiscoverPebbleAPITokenPrefersFresherSiblingConfig(t *testing.T) {
+	t.Setenv("PEBBLE_API_TOKEN", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	home := t.TempDir()
+	pebbleCfg := filepath.Join(home, "Library", "Application Support", "Pebble", "config", "bots.json")
+	botHubCfg := filepath.Join(home, "Library", "Application Support", "bot-hub", "config", "bots.json")
+	if err := os.MkdirAll(filepath.Dir(pebbleCfg), 0o700); err != nil {
+		t.Fatalf("mkdir Pebble: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(botHubCfg), 0o700); err != nil {
+		t.Fatalf("mkdir bot-hub: %v", err)
+	}
+	if err := os.WriteFile(pebbleCfg, []byte(`{"http":{"apiToken":"pebble-tok"}}`), 0o600); err != nil {
+		t.Fatalf("write Pebble config: %v", err)
+	}
+	if err := os.WriteFile(botHubCfg, []byte(`{"http":{"apiToken":"bothub-tok"}}`), 0o600); err != nil {
+		t.Fatalf("write bot-hub config: %v", err)
+	}
+
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	// When bot-hub config is newer (e.g. Mac Mini running bot-hub), pick bothub-tok.
+	_ = os.Chtimes(pebbleCfg, t0, t0)
+	_ = os.Chtimes(botHubCfg, t0.Add(time.Minute), t0.Add(time.Minute))
+	if got := DiscoverPebbleAPIToken(home); got != "bothub-tok" {
+		t.Fatalf("expected fresher bot-hub token, got %q", got)
+	}
+
+	// When Pebble config is newer (e.g. MacBook Pro running Pebble.app with stale bot-hub dir), pick pebble-tok.
+	_ = os.Chtimes(pebbleCfg, t0.Add(2*time.Minute), t0.Add(2*time.Minute))
+	if got := DiscoverPebbleAPIToken(home); got != "pebble-tok" {
+		t.Fatalf("expected fresher Pebble token, got %q", got)
+	}
+}
+
 func TestPebbleDaemonClientFetchMeshPeers(t *testing.T) {
 	const wantToken = "secret-admin-token"
 

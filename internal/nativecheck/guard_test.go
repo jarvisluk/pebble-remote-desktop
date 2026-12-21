@@ -465,3 +465,68 @@ func TestMacOSDisplayNameAndLaunchWindowGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestMacDirectPebbleEndpointAndSessionDedupeGuards(t *testing.T) {
+	root := repoRoot(t)
+
+	macRuntimePath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Core", "MacHostRuntime.swift")
+	macRuntimeRaw, err := os.ReadFile(macRuntimePath)
+	if err != nil {
+		t.Fatalf("read MacHostRuntime.swift: %v", err)
+	}
+	macRuntime := string(macRuntimeRaw)
+	for _, want := range []string{
+		"discoverLocalPebbleAdminAPIToken",
+		"Pebble/config/bots.json",
+		"bot-hub/config/bots.json",
+		"PEBBLE_DATA_DIR",
+	} {
+		if !strings.Contains(macRuntime, want) {
+			t.Errorf("MacHostRuntime.swift missing direct Pebble admin token discovery %q", want)
+		}
+	}
+	// Vault-scoped agent-vault.token (pbl_vag_*) lacks /api/desktop/v2/* permission and must never be returned by discoverLocalPebbleAdminAPIToken.
+	if idx := strings.Index(macRuntime, "func discoverLocalPebbleAdminAPIToken"); idx >= 0 {
+		body := macRuntime[idx:]
+		if end := strings.Index(body, "private func terminateStaleLocalDaemons"); end > 0 {
+			body = body[:end]
+		}
+		if strings.Contains(body, `"agent-vault.token"`) {
+			t.Errorf("discoverLocalPebbleAdminAPIToken must not read vault-only agent-vault.token for desktop WS direct endpoint")
+		}
+	}
+
+	remoteClientPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Core", "RemoteClient.swift")
+	remoteClientRaw, err := os.ReadFile(remoteClientPath)
+	if err != nil {
+		t.Fatalf("read RemoteClient.swift: %v", err)
+	}
+	remoteClient := string(remoteClientRaw)
+	for _, want := range []string{
+		"func connect(force: Bool = false)",
+		"desktopSession.isActiveOrConnecting(matching: config",
+		"func reconnect()",
+	} {
+		if !strings.Contains(remoteClient, want) {
+			t.Errorf("RemoteClient.swift missing duplicate-connect coalescing guard %q", want)
+		}
+	}
+
+	hostConnectPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views", "HostConnectView.swift")
+	hostConnectRaw, err := os.ReadFile(hostConnectPath)
+	if err != nil {
+		t.Fatalf("read HostConnectView.swift: %v", err)
+	}
+	hostConnect := string(hostConnectRaw)
+	if idx := strings.Index(hostConnect, "private func handleTileTap"); idx >= 0 {
+		sub := hostConnect[idx:]
+		if end := strings.Index(sub, "private func cachedThumbnailImage"); end > 0 {
+			sub = sub[:end]
+		}
+		selIdx := strings.Index(sub, "client.selectDesktopTarget(target: target")
+		openIdx := strings.Index(sub[max(0, selIdx-120):], "onOpenDesktop?()")
+		if selIdx < 0 || (selIdx >= 120 && openIdx < 120) {
+			t.Errorf("handleTileTap must update selectDesktopTarget before invoking onOpenDesktop?() so macOS WindowGroup receives the target hostKey")
+		}
+	}
+}

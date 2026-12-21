@@ -22,8 +22,8 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/desktop"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/paths"
 	"github.com/jarvisluk/pebble-kit/sseclient"
 )
@@ -44,19 +44,19 @@ const (
 	maxVaultProxyBodyBytes   = 4 << 20  // 4 MiB
 	maxDesktopFrameBodyBytes = 16 << 20 // 16 MiB
 
-	daemonPermsCacheTTL    = 2 * time.Second
-	daemonPingCacheTTL     = 2 * time.Second
-	daemonPingStaleTTL     = 10 * time.Second
-	meshPeersCacheTTL      = 2 * time.Second
-	meshPeersCacheStaleTTL = 30 * time.Second
-	vaultReadCacheTTL      = 2 * time.Second
-	vaultStatusStaleTTL    = 10 * time.Second
+	daemonPermsCacheTTL       = 2 * time.Second
+	daemonPingCacheTTL        = 2 * time.Second
+	daemonPingStaleTTL        = 10 * time.Second
+	meshPeersCacheTTL         = 2 * time.Second
+	meshPeersCacheStaleTTL    = 30 * time.Second
+	vaultReadCacheTTL         = 2 * time.Second
+	vaultStatusStaleTTL       = 10 * time.Second
 	daemonFrameCacheTTL       = 80 * time.Millisecond
 	daemonFrameStaleTTL       = 1200 * time.Millisecond
 	daemonFrameFallbackMaxAge = 15 * time.Second
 	daemonFrameBGRefreshLimit = 2 * time.Second
 	maxDaemonFrameItems       = 64
-	maxVaultCacheItems     = 64
+	maxVaultCacheItems        = 64
 )
 
 // ErrPebbleDaemonUnreachable indicates that the local Pebble host-daemon could
@@ -1255,11 +1255,34 @@ func (c *PebbleDaemonClient) ProxyAutofillRequest(w http.ResponseWriter, r *http
 //  3. $XDG_CONFIG_HOME/bot-hub/config/bots.json -> http.apiToken (when XDG_CONFIG_HOME is set)
 //  4. ~/.config/bot-hub/config/bots.json -> http.apiToken
 //  5. ~/.pebble/agent-vault.token
-func tryBotHubConfigInBase(base string) string {
-	if tok := readCachedTokenFile(filepath.Join(base, "Pebble", "config", "bots.json"), true); tok != "" {
-		return tok
+func pickFreshestConfigToken(pathsList []string) string {
+	var (
+		bestTok  string
+		bestNano int64
+	)
+	for _, p := range pathsList {
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		tok := readCachedTokenFile(p, true)
+		if tok == "" {
+			continue
+		}
+		mt := st.ModTime().UnixNano()
+		if bestTok == "" || mt > bestNano {
+			bestTok = tok
+			bestNano = mt
+		}
 	}
-	return readCachedTokenFile(filepath.Join(base, "bot-hub", "config", "bots.json"), true)
+	return bestTok
+}
+
+func tryBotHubConfigInBase(base string) string {
+	return pickFreshestConfigToken([]string{
+		filepath.Join(base, "Pebble", "config", "bots.json"),
+		filepath.Join(base, "bot-hub", "config", "bots.json"),
+	})
 }
 
 func DiscoverPebbleAPIToken(homeDir string) string {
@@ -1276,10 +1299,23 @@ func DiscoverPebbleAPIToken(homeDir string) string {
 	}
 
 	if useDefaultPaths {
-		for _, dir := range paths.CandidateSiblingDirs(paths.AppPebbleRemoteDesktop) {
-			if tok := readCachedTokenFile(filepath.Join(dir, "config", "bots.json"), true); tok != "" {
+		if explicitDir := strings.TrimSpace(os.Getenv("PEBBLE_DATA_DIR")); explicitDir != "" {
+			if tok := readCachedTokenFile(filepath.Join(explicitDir, "config", "bots.json"), true); tok != "" {
 				return tok
 			}
+		}
+		if explicitDir := strings.TrimSpace(os.Getenv("BOT_HUB_DATA_DIR")); explicitDir != "" {
+			if tok := readCachedTokenFile(filepath.Join(explicitDir, "config", "bots.json"), true); tok != "" {
+				return tok
+			}
+		}
+		sibDirs := paths.CandidateSiblingDirs(paths.AppPebbleRemoteDesktop)
+		cfgPaths := make([]string, 0, len(sibDirs))
+		for _, dir := range sibDirs {
+			cfgPaths = append(cfgPaths, filepath.Join(dir, "config", "bots.json"))
+		}
+		if tok := pickFreshestConfigToken(cfgPaths); tok != "" {
+			return tok
 		}
 	} else if home != "" {
 		if tok := tryBotHubConfigInBase(filepath.Join(home, "Library", "Application Support")); tok != "" {
