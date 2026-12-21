@@ -452,6 +452,41 @@ def main():
             print(f"Waiting for ASC image processing ({pending} pending)...")
             time.sleep(3)
 
+        # Also sync MAC_OS AppStoreVersion screenshots (APP_DESKTOP) if a MAC_OS version exists
+        mac_vers = client.req("GET", f"/v1/apps/{aid}/appStoreVersions?filter[platform]=MAC_OS&include=appStoreVersionLocalizations")
+        if mac_vers.get("data"):
+            mac_locs = {
+                i["attributes"]["locale"]: i["id"]
+                for i in mac_vers.get("included", [])
+                if i["type"] == "appStoreVersionLocalizations"
+            }
+            for locale, lid in sorted(mac_locs.items()):
+                folder_path = base / locale / "macos"
+                if not folder_path.is_dir():
+                    continue
+                pngs = sorted(folder_path.glob("*.png"))
+                if not pngs:
+                    continue
+                sets_resp = client.req("GET", f"/v1/appStoreVersionLocalizations/{lid}/appScreenshotSets")
+                existing_sets = {s["attributes"]["screenshotDisplayType"]: s["id"] for s in sets_resp.get("data", [])}
+                display_type = "APP_DESKTOP"
+                if display_type in existing_sets:
+                    set_id = existing_sets[display_type]
+                    old_ss = client.req("GET", f"/v1/appScreenshotSets/{set_id}/appScreenshots")
+                    for item in old_ss.get("data", []):
+                        client.req("DELETE", f"/v1/appScreenshots/{item['id']}")
+                else:
+                    set_id = client.req("POST", "/v1/appScreenshotSets", {
+                        "data": {
+                            "type": "appScreenshotSets",
+                            "attributes": {"screenshotDisplayType": display_type},
+                            "relationships": {"appStoreVersionLocalization": {"data": {"type": "appStoreVersionLocalizations", "id": lid}}},
+                        }
+                    })["data"]["id"]
+                for png in pngs:
+                    upload_screenshot_file(client, set_id, png)
+                    print(f"OK: Uploaded MAC_OS {locale}/macos/{png.name} -> {display_type}")
+
     print("ALL DONE!")
 
 
