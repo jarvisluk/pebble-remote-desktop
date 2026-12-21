@@ -530,3 +530,128 @@ func TestMacDirectPebbleEndpointAndSessionDedupeGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestAppleSwipeActionsExplicitSafeTint(t *testing.T) {
+	root := repoRoot(t)
+	reSwipe := regexp.MustCompile(`\.swipeActions\s*(?:\([^)]*\))?\s*\{`)
+	reBtn := regexp.MustCompile(`\bButton\s*(?:\(|\{)`)
+	reDestructive := regexp.MustCompile(`role:\s*\.destructive`)
+	reTint := regexp.MustCompile(`\.tint\s*\(([^)]*)\)`)
+	reUnsafeTint := regexp.MustCompile(`(?:\baccent\b|accentColor|\.white\b|\.clear\b)`)
+	reSafeDestructiveTint := regexp.MustCompile(`(?:\bdanger\b|\.red\b)`)
+
+	var violations []string
+	viewsDir := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views")
+	err := filepath.WalkDir(viewsDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || filepath.Ext(path) != ".swift" {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		lines := strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n")
+		for i, line := range lines {
+			loc := reSwipe.FindStringIndex(line)
+			if loc == nil {
+				continue
+			}
+			braceCol := strings.IndexByte(line[loc[0]:], '{')
+			if braceCol == -1 {
+				continue
+			}
+			depth, seen, end := 0, false, -1
+			for k := i; k < len(lines); k++ {
+				col := 0
+				if k == i {
+					col = loc[0] + braceCol
+				}
+				for ; col < len(lines[k]); col++ {
+					if lines[k][col] == '{' {
+						depth++
+						seen = true
+					} else if lines[k][col] == '}' && seen {
+						depth--
+						if depth == 0 {
+							end = k
+							break
+						}
+					}
+				}
+				if end != -1 {
+					break
+				}
+			}
+			if end == -1 {
+				continue
+			}
+			block := strings.Join(lines[i:end+1], "\n")
+			if !reBtn.MatchString(block) {
+				continue
+			}
+			m := reTint.FindStringSubmatch(block)
+			if len(m) < 2 {
+				violations = append(violations, fmt.Sprintf("%s:%d: .swipeActions Button missing explicit safe .tint(...) (inherits monochrome accent on dark Liquid Glass -> white-on-white)", rel, i+1))
+				continue
+			}
+			tintArg := strings.TrimSpace(m[1])
+			if reUnsafeTint.MatchString(tintArg) {
+				violations = append(violations, fmt.Sprintf("%s:%d: .swipeActions Button uses unsafe .tint(%s)", rel, i+1, tintArg))
+			} else if reDestructive.MatchString(block) && !reSafeDestructiveTint.MatchString(tintArg) {
+				violations = append(violations, fmt.Sprintf("%s:%d: destructive .swipeActions Button must use explicit .tint(PebbleTheme.danger) or .tint(.red), got .tint(%s)", rel, i+1, tintArg))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk views: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Apple .swipeActions explicit safe tint violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestAppleProminentButtonContrast(t *testing.T) {
+	root := repoRoot(t)
+	reProm := regexp.MustCompile(`\.buttonStyle\s*\(\s*\.borderedProminent\b`)
+	reTint := regexp.MustCompile(`\.tint\s*\(`)
+	reFG := regexp.MustCompile(`\.pebbleProminentForeground\s*\(|\.foregroundStyle\s*\(`)
+
+	var violations []string
+	appleDir := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop")
+	err := filepath.WalkDir(appleDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || filepath.Ext(path) != ".swift" {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		lines := strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n")
+		for i, line := range lines {
+			if !reProm.MatchString(line) {
+				continue
+			}
+			start := max(0, i-12)
+			end := min(len(lines)-1, i+8)
+			window := strings.Join(lines[start:end+1], "\n")
+			if !reTint.MatchString(window) {
+				violations = append(violations, fmt.Sprintf("%s:%d: .borderedProminent button missing explicit .tint(...)", rel, i+1))
+			}
+			if !reFG.MatchString(window) {
+				violations = append(violations, fmt.Sprintf("%s:%d: .borderedProminent button missing paired foreground (.pebbleProminentForeground / .foregroundStyle)", rel, i+1))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk appleDir: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Apple .borderedProminent contrast violations:\n%s", strings.Join(violations, "\n"))
+	}
+}

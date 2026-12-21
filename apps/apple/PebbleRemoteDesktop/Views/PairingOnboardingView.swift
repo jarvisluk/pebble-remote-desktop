@@ -883,6 +883,7 @@ struct PairingOnboardingView: View {
                                 } label: {
                                     Label("Remove", systemImage: "trash")
                                 }
+                                .tint(PebbleTheme.danger)
                             }
                         }
                     }
