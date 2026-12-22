@@ -225,6 +225,13 @@ struct HostConnectView: View {
                     hostStatusBanner(banner)
                 }
 
+                if let info = client.hostInfo, info.isLegacyOrProtocolDegraded {
+                    let detail = info.version.isEmpty
+                        ? PebbleI18n.t("compat_banner_legacy_host", fallback: "Connected to an older host. Some newer features may be unavailable until the host is updated.")
+                        : "\(PebbleI18n.t("compat_banner_title", fallback: "Compatibility Mode")) (v\(info.version) · proto \(max(info.protocolVersion, 1))): \(PebbleI18n.t("compat_banner_version_diff", fallback: "Host version or protocol differs from this app. Paired normally; update the older side for full features."))"
+                    hostStatusBanner(detail)
+                }
+
                 if shouldShowLocalPermissionsBanner {
                     localPermissionsBanner
                 }

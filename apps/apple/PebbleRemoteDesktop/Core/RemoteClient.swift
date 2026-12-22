@@ -2454,6 +2454,17 @@ final class RemoteClient: ObservableObject {
         if let token = resolvedSessionToken(for: targetHost), !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        if req.value(forHTTPHeaderField: "X-Pebble-App") == nil {
+            req.setValue("pebble-desktop", forHTTPHeaderField: "X-Pebble-App")
+        }
+        if req.value(forHTTPHeaderField: "X-Pebble-Protocol") == nil {
+            req.setValue("2", forHTTPHeaderField: "X-Pebble-Protocol")
+        }
+        if req.value(forHTTPHeaderField: "X-Pebble-Version") == nil,
+           let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+           !appVer.isEmpty {
+            req.setValue(appVer, forHTTPHeaderField: "X-Pebble-Version")
+        }
         if !cachedOwnerAuthToken.isEmpty,
            let path = req.url?.path,
            path.hasPrefix("/api/vault/"),

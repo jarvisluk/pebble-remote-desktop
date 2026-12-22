@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -373,6 +374,42 @@ fun HostsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Re-pair via QR Code", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
+                }
+            }
+
+            // Cross-version compatibility feedback banner (non-blocking)
+            val compatInfo = state.hostInfo
+            if (compatInfo != null && compatInfo.isLegacyOrProtocolDegraded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(PebbleDimens.cardShape)
+                        .background(p.amberBg)
+                        .border(0.75.dp, p.busy.copy(alpha = 0.55f), PebbleDimens.cardShape)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val titleText = PebbleI18n.t("compat_banner_title", "Compatibility Mode")
+                    Text(
+                        text = if (compatInfo.version.isNotBlank()) {
+                            "$titleText (v${compatInfo.version} · proto ${maxOf(compatInfo.protocolVersion, 1)})"
+                        } else {
+                            titleText
+                        },
+                        color = p.busyInk,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (compatInfo.protocolVersion > 0) {
+                            PebbleI18n.t("compat_banner_version_diff", "Host version or protocol differs from this app. Paired normally; update the older side for full features.")
+                        } else {
+                            PebbleI18n.t("compat_banner_legacy_host", "Connected to an older host. Some newer features may be unavailable until the host is updated.")
+                        },
+                        color = p.busyInk.copy(alpha = 0.9f),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
                 }
             }
 

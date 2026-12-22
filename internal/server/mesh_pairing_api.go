@@ -19,8 +19,41 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jarvisluk/pebble-kit/compat"
 	"github.com/jarvisluk/pebble-kit/mesh"
 )
+
+func (s *Server) evaluateJoinCompat(r *http.Request, bodyApp, bodyVersion string, bodyProto int, bodyCaps []string) (string, string, int, *compat.Report) {
+	hdr := compat.ParseRequestDescriptor(r)
+	remoteApp := compat.NormalizeApp(bodyApp)
+	if remoteApp == "" {
+		remoteApp = hdr.App
+	}
+	remoteVer := strings.TrimSpace(bodyVersion)
+	if remoteVer == "" {
+		remoteVer = hdr.Version
+	}
+	remoteProto := bodyProto
+	if remoteProto <= 0 {
+		remoteProto = hdr.ProtocolVersion
+	}
+	local := compat.EndpointDescriptor{
+		App:             compat.AppPebbleDesktop,
+		Version:         s.version,
+		MinVersion:      s.minPeerVersion,
+		ProtocolVersion: compat.CurrentProtocol,
+		MinProtocol:     1,
+		Capabilities:    s.capabilityNames(),
+	}
+	remote := compat.EndpointDescriptor{
+		App:             remoteApp,
+		Version:         remoteVer,
+		ProtocolVersion: remoteProto,
+		Capabilities:    bodyCaps,
+	}
+	rep := compat.Evaluate(local, remote, nil)
+	return remoteApp, remoteVer, remoteProto, &rep
+}
 
 func generateSASCode() (string, error) {
 	// Uniform 6-digit decimal via rejection sampling over uint32 (max multiple of 1,000,000 <= 2^32).
@@ -413,20 +446,25 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		InviteID        string `json:"inviteId"`
-		Token           string `json:"token"`
-		EnrollToken     string `json:"enrollToken"`
-		DeviceName      string `json:"deviceName"`
-		Name            string `json:"name"`
-		OS              string `json:"os"`
-		Arch            string `json:"arch"`
-		PeerID          string `json:"peerId"`
-		HostURL         string `json:"hostUrl"`
-		Direction       string `json:"direction"`
-		TargetMeshID    string `json:"targetMeshId"`
-		TargetMeshName  string `json:"targetMeshName"`
-		TargetHostURL   string `json:"targetHostUrl"`
-		TargetInviteURI string `json:"targetInviteUri"`
+		InviteID        string   `json:"inviteId"`
+		Token           string   `json:"token"`
+		EnrollToken     string   `json:"enrollToken"`
+		DeviceName      string   `json:"deviceName"`
+		Name            string   `json:"name"`
+		OS              string   `json:"os"`
+		Arch            string   `json:"arch"`
+		App             string   `json:"app"`
+		Version         string   `json:"version"`
+		ClientVersion   string   `json:"clientVersion"`
+		ProtocolVersion int      `json:"protocolVersion"`
+		Capabilities    []string `json:"capabilities"`
+		PeerID          string   `json:"peerId"`
+		HostURL         string   `json:"hostUrl"`
+		Direction       string   `json:"direction"`
+		TargetMeshID    string   `json:"targetMeshId"`
+		TargetMeshName  string   `json:"targetMeshName"`
+		TargetHostURL   string   `json:"targetHostUrl"`
+		TargetInviteURI string   `json:"targetInviteUri"`
 	}
 	if err := decodeJSON(r, &body, false); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
@@ -448,6 +486,14 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	reqPeerID := strings.TrimSpace(body.PeerID)
 	reqOS := strings.TrimSpace(body.OS)
 	reqArch := strings.TrimSpace(body.Arch)
+	reqBodyVer := strings.TrimSpace(body.Version)
+	if reqBodyVer == "" {
+		reqBodyVer = strings.TrimSpace(body.ClientVersion)
+	}
+	reqApp, reqVer, reqProto, joinCompat := s.evaluateJoinCompat(r, body.App, reqBodyVer, body.ProtocolVersion, body.Capabilities)
+	if joinCompat != nil && joinCompat.Status != "" && joinCompat.Status != compat.StatusCompatible {
+		w.Header().Set(compat.HeaderCompatStatus, joinCompat.Status)
+	}
 
 	s.meshPairing.mu.Lock()
 	s.meshPairing.prunePendingJoinsLocked(now)
@@ -593,14 +639,19 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		}
 
 		bootstrap := MeshBootstrap{
-			MeshID:        meshID,
-			InviterPeerID: s.nodeID,
-			InviterName:   s.hostname,
-			HostURL:       hostURL,
-			SessionToken:  sessionToken,
-			Role:          "peer",
-			Direction:     "pull",
-			Peers:         mergedPeers,
+			MeshID:            meshID,
+			InviterPeerID:     s.nodeID,
+			InviterName:       s.hostname,
+			HostURL:           hostURL,
+			SessionToken:      sessionToken,
+			Role:              "peer",
+			Direction:         "pull",
+			ServerApp:         compat.AppPebbleDesktop,
+			ServerVersion:     s.version,
+			ProtocolVersion:   compat.CurrentProtocol,
+			MinClientProtocol: 1,
+			Compat:            joinCompat,
+			Peers:             mergedPeers,
 		}
 		raw := appendMeshJoinApprovedJSON(make([]byte, 0, 512+len(mergedPeers)*256), "", &bootstrap)
 		writePreEncodedJSON(w, http.StatusOK, raw)
@@ -636,6 +687,11 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		DeviceName:      deviceName,
 		OS:              reqOS,
 		Arch:            reqArch,
+		App:             reqApp,
+		Version:         reqVer,
+		ProtocolVersion: reqProto,
+		Capabilities:    body.Capabilities,
+		Compat:          joinCompat,
 		PeerID:          reqPeerID,
 		RemoteAddr:      clientIP,
 		HostURL:         hostURL,
@@ -731,11 +787,16 @@ func (s *Server) handleMeshLANJoin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		DeviceName string `json:"deviceName"`
-		Name       string `json:"name"`
-		OS         string `json:"os"`
-		Arch       string `json:"arch"`
-		PeerID     string `json:"peerId"`
+		DeviceName      string   `json:"deviceName"`
+		Name            string   `json:"name"`
+		OS              string   `json:"os"`
+		Arch            string   `json:"arch"`
+		App             string   `json:"app"`
+		Version         string   `json:"version"`
+		ClientVersion   string   `json:"clientVersion"`
+		ProtocolVersion int      `json:"protocolVersion"`
+		Capabilities    []string `json:"capabilities"`
+		PeerID          string   `json:"peerId"`
 	}
 	if err := decodeJSON(r, &body, false); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
@@ -747,6 +808,14 @@ func (s *Server) handleMeshLANJoin(w http.ResponseWriter, r *http.Request) {
 	reqPeerID := strings.TrimSpace(body.PeerID)
 	reqOS := strings.TrimSpace(body.OS)
 	reqArch := strings.TrimSpace(body.Arch)
+	reqBodyVer := strings.TrimSpace(body.Version)
+	if reqBodyVer == "" {
+		reqBodyVer = strings.TrimSpace(body.ClientVersion)
+	}
+	reqApp, reqVer, reqProto, joinCompat := s.evaluateJoinCompat(r, body.App, reqBodyVer, body.ProtocolVersion, body.Capabilities)
+	if joinCompat != nil && joinCompat.Status != "" && joinCompat.Status != compat.StatusCompatible {
+		w.Header().Set(compat.HeaderCompatStatus, joinCompat.Status)
+	}
 
 	reqIDHex, err := mesh.RandomHexToken(8)
 	if err != nil {
@@ -777,24 +846,29 @@ func (s *Server) handleMeshLANJoin(w http.ResponseWriter, r *http.Request) {
 
 	expiresAt := now.Add(pendingJoinRequestTTL)
 	pending := &PendingJoinRequest{
-		ID:             "req_" + reqIDHex,
-		InviteID:       "lan",
-		DeviceName:     deviceName,
-		OS:             reqOS,
-		Arch:           reqArch,
-		PeerID:         reqPeerID,
-		RemoteAddr:     clientIP,
-		HostURL:        hostURL,
-		Rebind:         isRebind,
-		ExistingPeerID: existingPeerID,
-		SASCode:        sasCode,
-		Status:        "pending",
-		CreatedAt:     now.Format(time.RFC3339),
-		ExpiresAt:     expiresAt.Format(time.RFC3339),
-		pollNonce:     pollNonce,
-		createdAtTime: now,
-		expiresAtTime: expiresAt,
-		notifyCh:      make(chan struct{}),
+		ID:              "req_" + reqIDHex,
+		InviteID:        "lan",
+		DeviceName:      deviceName,
+		OS:              reqOS,
+		Arch:            reqArch,
+		App:             reqApp,
+		Version:         reqVer,
+		ProtocolVersion: reqProto,
+		Capabilities:    body.Capabilities,
+		Compat:          joinCompat,
+		PeerID:          reqPeerID,
+		RemoteAddr:      clientIP,
+		HostURL:         hostURL,
+		Rebind:          isRebind,
+		ExistingPeerID:  existingPeerID,
+		SASCode:         sasCode,
+		Status:          "pending",
+		CreatedAt:       now.Format(time.RFC3339),
+		ExpiresAt:       expiresAt.Format(time.RFC3339),
+		pollNonce:       pollNonce,
+		createdAtTime:   now,
+		expiresAtTime:   expiresAt,
+		notifyCh:        make(chan struct{}),
 	}
 	s.meshPairing.pendingJoins[pending.ID] = pending
 	s.meshPairing.pendingJoinsVersion.Add(1)
@@ -1122,11 +1196,11 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 	}
 
 	var (
-		createdID  string
-		peerID     string
-		newPeer    *MeshPeer
-		revokeID   string
-		wasRebind  bool
+		createdID string
+		peerID    string
+		newPeer   *MeshPeer
+		revokeID  string
+		wasRebind bool
 	)
 	if req.PeerID != "" && s.meshPairing.hasPairedPeerIDLocked(req.PeerID) {
 		// Explicit host approval + OS owner auth succeeded: atomically rotate token for the existing peer.
@@ -1146,6 +1220,15 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 			if req.Arch != "" {
 				curPeer.Arch = req.Arch
 			}
+			if req.App != "" {
+				curPeer.App = req.App
+			}
+			if req.Version != "" {
+				curPeer.Version = req.Version
+			}
+			if req.ProtocolVersion > 0 {
+				curPeer.ProtocolVersion = req.ProtocolVersion
+			}
 			curPeer.LastSeenAt = nowStr
 			curPeer.SessionTokenHash = tokenHash
 			newPeer = curPeer
@@ -1164,6 +1247,9 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 			DeviceName:       req.DeviceName,
 			OS:               req.OS,
 			Arch:             req.Arch,
+			App:              req.App,
+			Version:          req.Version,
+			ProtocolVersion:  req.ProtocolVersion,
 			JoinedAt:         nowStr,
 			LastSeenAt:       nowStr,
 			SessionTokenHash: tokenHash,
@@ -1183,14 +1269,19 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 	peerDTO.SessionTokenHash = ""
 
 	bootstrap := MeshBootstrap{
-		MeshID:        meshID,
-		InviterPeerID: s.nodeID,
-		InviterName:   s.hostname,
-		HostURL:       hostURL,
-		SessionToken:  sessionToken,
-		Role:          "client",
-		Direction:     reqDirection,
-		Peers:         localPeers,
+		MeshID:            meshID,
+		InviterPeerID:     s.nodeID,
+		InviterName:       s.hostname,
+		HostURL:           hostURL,
+		SessionToken:      sessionToken,
+		Role:              "client",
+		Direction:         reqDirection,
+		ServerApp:         compat.AppPebbleDesktop,
+		ServerVersion:     s.version,
+		ProtocolVersion:   compat.CurrentProtocol,
+		MinClientProtocol: 1,
+		Compat:            req.Compat,
+		Peers:             localPeers,
 	}
 	if pulledBootstrap != nil && pulledBootstrap.MeshID != "" {
 		bootstrap.MeshID = pulledBootstrap.MeshID

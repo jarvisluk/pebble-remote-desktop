@@ -282,6 +282,12 @@ class RemoteClient(
         if (!cachedOwnerToken.isNullOrBlank() && path.startsWith("/api/vault/") && !extraHeaders.containsKey("X-Pebble-Owner-Auth-Token")) {
             reqBuilder.header("X-Pebble-Owner-Auth-Token", cachedOwnerToken)
         }
+        if (!extraHeaders.containsKey("X-Pebble-App")) {
+            reqBuilder.header("X-Pebble-App", "pebble-desktop")
+        }
+        if (!extraHeaders.containsKey("X-Pebble-Protocol")) {
+            reqBuilder.header("X-Pebble-Protocol", "2")
+        }
         extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
         when (method) {
             "GET" -> reqBuilder.get()

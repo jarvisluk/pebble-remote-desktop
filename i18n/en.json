@@ -246,7 +246,12 @@
     "autofill_confirm_biometric_reason": "Confirm zero-clipboard autofill injection",
     "autofill_confirm_biometric_subtitle": "Authenticate to inject",
     "autofill_biometric_cancelled": "verification cancelled.",
-    "autofill_execution_failed": "Autofill execution failed"
+    "autofill_execution_failed": "Autofill execution failed",
+    "compat_banner_title": "Compatibility Mode",
+    "compat_banner_legacy_host": "Connected to an older host. Some newer features may be unavailable until the host is updated.",
+    "compat_banner_version_diff": "Host version or protocol differs from this app. Paired normally; update the older side for full features.",
+    "compat_banner_missing_features": "Unavailable features:",
+    "compat_banner_dismiss": "Dismiss"
   },
   "web": {
     "web_open_in_window": "Open Desktop Window",

@@ -1,0 +1,9 @@
+{
+  "id" : "80cdd7c6-f7f6-4b81-861a-7eb2558543b0",
+  "targets" : [
+    {
+      "id" : "add3a7db-0c66-4a92-8242-b5c814dfe729",
+      "name" : "PebbleRemoteDesktop-iOS"
+    }
+  ]
+}

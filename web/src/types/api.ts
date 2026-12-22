@@ -28,6 +28,10 @@ export interface HostInfo {
   os: string;
   arch: string;
   nodeId: string;
+  app?: string;
+  version?: string;
+  protocolVersion?: number;
+  minClientProtocol?: number;
   permissions: PermissionsSummary;
   displays: DisplayInfo[];
   pebbleLinked?: boolean;

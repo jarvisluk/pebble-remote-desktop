@@ -41,6 +41,18 @@ func appendMeshPeerJSONMode(b []byte, p *MeshPeer, includeTokenHash bool) []byte
 		b = append(b, `,"arch":`...)
 		b = appendJSONString(b, p.Arch)
 	}
+	if p.App != "" {
+		b = append(b, `,"app":`...)
+		b = appendJSONString(b, p.App)
+	}
+	if p.Version != "" {
+		b = append(b, `,"version":`...)
+		b = appendJSONString(b, p.Version)
+	}
+	if p.ProtocolVersion > 0 {
+		b = append(b, `,"protocolVersion":`...)
+		b = strconv.AppendInt(b, int64(p.ProtocolVersion), 10)
+	}
 	b = append(b, `,"joinedAt":`...)
 	b = appendJSONString(b, p.JoinedAt)
 	b = append(b, `,"lastSeenAt":`...)
@@ -157,6 +169,24 @@ func appendPendingJoinRequestJSON(b []byte, req *PendingJoinRequest) []byte {
 		b = append(b, `,"arch":`...)
 		b = appendJSONString(b, req.Arch)
 	}
+	if req.App != "" {
+		b = append(b, `,"app":`...)
+		b = appendJSONString(b, req.App)
+	}
+	if req.Version != "" {
+		b = append(b, `,"version":`...)
+		b = appendJSONString(b, req.Version)
+	}
+	if req.ProtocolVersion > 0 {
+		b = append(b, `,"protocolVersion":`...)
+		b = strconv.AppendInt(b, int64(req.ProtocolVersion), 10)
+	}
+	if req.Compat != nil {
+		if raw, err := json.Marshal(req.Compat); err == nil {
+			b = append(b, `,"compat":`...)
+			b = append(b, raw...)
+		}
+	}
 	if req.PeerID != "" {
 		b = append(b, `,"peerId":`...)
 		b = appendJSONString(b, req.PeerID)
@@ -254,6 +284,28 @@ func appendMeshBootstrapJSON(dst []byte, bs *MeshBootstrap) []byte {
 	if bs.Direction != "" {
 		dst = append(dst, `,"direction":`...)
 		dst = appendJSONString(dst, bs.Direction)
+	}
+	if bs.ServerApp != "" {
+		dst = append(dst, `,"serverApp":`...)
+		dst = appendJSONString(dst, bs.ServerApp)
+	}
+	if bs.ServerVersion != "" {
+		dst = append(dst, `,"serverVersion":`...)
+		dst = appendJSONString(dst, bs.ServerVersion)
+	}
+	if bs.ProtocolVersion > 0 {
+		dst = append(dst, `,"protocolVersion":`...)
+		dst = strconv.AppendInt(dst, int64(bs.ProtocolVersion), 10)
+	}
+	if bs.MinClientProtocol > 0 {
+		dst = append(dst, `,"minClientProtocol":`...)
+		dst = strconv.AppendInt(dst, int64(bs.MinClientProtocol), 10)
+	}
+	if bs.Compat != nil {
+		if raw, err := json.Marshal(bs.Compat); err == nil {
+			dst = append(dst, `,"compat":`...)
+			dst = append(dst, raw...)
+		}
 	}
 	dst = append(dst, `,"peers":`...)
 	if bs.Peers == nil {

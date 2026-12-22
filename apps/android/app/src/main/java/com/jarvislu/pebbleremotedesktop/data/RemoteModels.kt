@@ -27,6 +27,10 @@ data class HostInfoResponse(
     val os: String = "",
     val arch: String = "",
     val nodeId: String = "",
+    val app: String = "",
+    val version: String = "",
+    val protocolVersion: Int = 0,
+    val minClientProtocol: Int = 0,
     val permissions: PermissionsSummary = PermissionsSummary(),
     val displays: List<DisplayInfo> = emptyList(),
 ) {
@@ -35,6 +39,9 @@ data class HostInfoResponse(
             val clean = os.trim().lowercase()
             return clean == "darwin" || clean == "macos" || clean == "osx"
         }
+
+    val isLegacyOrProtocolDegraded: Boolean
+        get() = hostname.isNotBlank() && (protocolVersion <= 0 || protocolVersion < 2)
 }
 
 @Serializable

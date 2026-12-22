@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jarvisluk/pebble-kit/compat"
 	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
@@ -70,6 +71,9 @@ type MeshPeer struct {
 	DeviceName       string `json:"deviceName"`
 	OS               string `json:"os,omitempty"`
 	Arch             string `json:"arch,omitempty"`
+	App              string `json:"app,omitempty"`
+	Version          string `json:"version,omitempty"`
+	ProtocolVersion  int    `json:"protocolVersion,omitempty"`
 	JoinedAt         string `json:"joinedAt"`
 	LastSeenAt       string `json:"lastSeenAt"`
 	Online           *bool  `json:"online,omitempty"`
@@ -84,37 +88,47 @@ type MeshPeer struct {
 
 // MeshBootstrap is returned to a joining client after host approval and OS owner authentication.
 type MeshBootstrap struct {
-	MeshID        string     `json:"meshId"`
-	InviterPeerID string     `json:"inviterPeerId"`
-	InviterName   string     `json:"inviterName"`
-	HostURL       string     `json:"hostUrl"`
-	SessionToken  string     `json:"sessionToken"`
-	Role          string     `json:"role"`
-	Direction     string     `json:"direction,omitempty"`
-	Peers         []MeshPeer `json:"peers"`
+	MeshID            string         `json:"meshId"`
+	InviterPeerID     string         `json:"inviterPeerId"`
+	InviterName       string         `json:"inviterName"`
+	HostURL           string         `json:"hostUrl"`
+	SessionToken      string         `json:"sessionToken"`
+	Role              string         `json:"role"`
+	Direction         string         `json:"direction,omitempty"`
+	ServerApp         string         `json:"serverApp,omitempty"`
+	ServerVersion     string         `json:"serverVersion,omitempty"`
+	ProtocolVersion   int            `json:"protocolVersion,omitempty"`
+	MinClientProtocol int            `json:"minClientProtocol,omitempty"`
+	Compat            *compat.Report `json:"compat,omitempty"`
+	Peers             []MeshPeer     `json:"peers"`
 }
 
 // PendingJoinRequest represents a pairing request awaiting explicit host confirmation + OS owner auth.
 type PendingJoinRequest struct {
-	ID              string `json:"requestId"`
-	InviteID        string `json:"inviteId"`
-	DeviceName      string `json:"deviceName"`
-	OS              string `json:"os,omitempty"`
-	Arch            string `json:"arch,omitempty"`
-	PeerID          string `json:"peerId,omitempty"`
-	RemoteAddr      string `json:"remoteAddr,omitempty"`
-	HostURL         string `json:"hostUrl,omitempty"`
-	Direction       string `json:"direction,omitempty"`
-	Rebind          bool   `json:"rebind,omitempty"`
-	ExistingPeerID  string `json:"existingPeerId,omitempty"`
-	TargetMeshID    string `json:"targetMeshId,omitempty"`
-	TargetMeshName  string `json:"targetMeshName,omitempty"`
-	TargetHostURL   string `json:"targetHostUrl,omitempty"`
-	TargetInviteURI string `json:"-"`
-	SASCode         string `json:"sasCode"`
-	Status          string `json:"status"`
-	CreatedAt       string `json:"createdAt"`
-	ExpiresAt       string `json:"expiresAt"`
+	ID              string         `json:"requestId"`
+	InviteID        string         `json:"inviteId"`
+	DeviceName      string         `json:"deviceName"`
+	OS              string         `json:"os,omitempty"`
+	Arch            string         `json:"arch,omitempty"`
+	App             string         `json:"app,omitempty"`
+	Version         string         `json:"version,omitempty"`
+	ProtocolVersion int            `json:"protocolVersion,omitempty"`
+	Capabilities    []string       `json:"capabilities,omitempty"`
+	Compat          *compat.Report `json:"compat,omitempty"`
+	PeerID          string         `json:"peerId,omitempty"`
+	RemoteAddr      string         `json:"remoteAddr,omitempty"`
+	HostURL         string         `json:"hostUrl,omitempty"`
+	Direction       string         `json:"direction,omitempty"`
+	Rebind          bool           `json:"rebind,omitempty"`
+	ExistingPeerID  string         `json:"existingPeerId,omitempty"`
+	TargetMeshID    string         `json:"targetMeshId,omitempty"`
+	TargetMeshName  string         `json:"targetMeshName,omitempty"`
+	TargetHostURL   string         `json:"targetHostUrl,omitempty"`
+	TargetInviteURI string         `json:"-"`
+	SASCode         string         `json:"sasCode"`
+	Status          string         `json:"status"`
+	CreatedAt       string         `json:"createdAt"`
+	ExpiresAt       string         `json:"expiresAt"`
 
 	pollNonce     string
 	createdAtTime time.Time
