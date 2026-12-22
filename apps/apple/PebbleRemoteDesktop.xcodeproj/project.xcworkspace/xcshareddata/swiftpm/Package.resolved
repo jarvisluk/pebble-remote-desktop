@@ -1,0 +1,15 @@
+{
+  "originHash" : "c9d9e03b244962d0df0d628eeb36d8e86da60fe437471602363c6816120d8e22",
+  "pins" : [
+    {
+      "identity" : "pebble-kit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jarvisluk/pebble-kit.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "676b9fb8dff899debe17c786bce1a78e63743308"
+      }
+    }
+  ],
+  "version" : 3
+}

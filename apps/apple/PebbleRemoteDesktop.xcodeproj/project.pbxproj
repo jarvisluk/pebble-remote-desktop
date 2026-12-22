@@ -311,7 +311,7 @@
 			);
 			mainGroup = D10000002C00000100000001;
 			packageReferences = (
-				P00000012C00000100000001 /* XCLocalSwiftPackageReference "../../../pebble-kit/sdk/apple/PebbleDesktopKit" */,
+				P00000012C00000100000001 /* XCRemoteSwiftPackageReference "pebble-kit" */,
 			);
 			productRefGroup = D10000092C00000100000001 /* Products */;
 			projectDirPath = "";
@@ -684,22 +684,26 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCLocalSwiftPackageReference section */
-		P00000012C00000100000001 /* XCLocalSwiftPackageReference "../../../pebble-kit/sdk/apple/PebbleDesktopKit" */ = {
-			isa = XCLocalSwiftPackageReference;
-			relativePath = "../../../pebble-kit/sdk/apple/PebbleDesktopKit";
+/* Begin XCRemoteSwiftPackageReference section */
+		P00000012C00000100000001 /* XCRemoteSwiftPackageReference "pebble-kit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/jarvisluk/pebble-kit.git";
+			requirement = {
+				branch = main;
+				kind = branch;
+			};
 		};
-/* End XCLocalSwiftPackageReference section */
+/* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		P10000012C00000100000001 /* PebbleDesktopKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = P00000012C00000100000001 /* XCLocalSwiftPackageReference "../../../pebble-kit/sdk/apple/PebbleDesktopKit" */;
+			package = P00000012C00000100000001 /* XCRemoteSwiftPackageReference "pebble-kit" */;
 			productName = PebbleDesktopKit;
 		};
 		P10000022C00000100000001 /* PebbleDesktopKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = P00000012C00000100000001 /* XCLocalSwiftPackageReference "../../../pebble-kit/sdk/apple/PebbleDesktopKit" */;
+			package = P00000012C00000100000001 /* XCRemoteSwiftPackageReference "pebble-kit" */;
 			productName = PebbleDesktopKit;
 		};
 /* End XCSwiftPackageProductDependency section */

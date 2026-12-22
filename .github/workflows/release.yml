@@ -473,40 +473,8 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: ./scripts/release/package-ios.sh --version "$RELEASE_VERSION"
-
-      - name: Upload signed iOS build to TestFlight (if ASC Secrets configured)
-        if: ${{ inputs.draft != true }}
-        continue-on-error: true
-        working-directory: pebble-remote-desktop
-        env:
-          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || '9SK9K2BH23' }}
-          APPLE_IOS_BUNDLE_ID: ${{ vars.APPLE_IOS_BUNDLE_ID || 'com.jarvislu.pebble-remote-desktop' }}
-          APPLE_ASC_KEY_BASE64: ${{ secrets.APPLE_ASC_KEY_BASE64 }}
-          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
-          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
-        run: |
-          set -euo pipefail
-          umask 077
-          if [ -z "$APPLE_ASC_KEY_BASE64" ] || [ -z "$APPLE_ASC_KEY_ID" ] || [ -z "$APPLE_ASC_ISSUER_ID" ]; then
-            echo "note: iOS TestFlight upload skipped (configure APPLE_ASC_KEY_* secrets to enable)."
-            exit 0
-          fi
-          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_ASC_KEY_ID}.p8"
-          printf '%s' "$APPLE_ASC_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
-          chmod 600 "$ASC_KEY_PATH"
-          if ! PEBBLE_DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            PEBBLE_IOS_BUNDLE_ID="$APPLE_IOS_BUNDLE_ID" \
-            APPLE_ASC_KEY_PATH="$ASC_KEY_PATH" \
-            APPLE_ASC_KEY_ID="$APPLE_ASC_KEY_ID" \
-            APPLE_ASC_ISSUER_ID="$APPLE_ASC_ISSUER_ID" \
-            ./scripts/release/archive-ios.sh --upload; then
-            echo "::warning::iOS TestFlight upload failed. Continuing so GitHub Release is not blocked."
-            exit 1
-          fi
-
-      - name: Cleanup temporary ASC credentials
-        if: always()
-        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+      # Note: Signed Universal iOS/iPadOS Archive & TestFlight upload runs on
+      # Xcode Cloud ("Pebble Desktop TestFlight Release" workflow, triggered on v* tags).
 
       - uses: actions/upload-artifact@v7
         with:
