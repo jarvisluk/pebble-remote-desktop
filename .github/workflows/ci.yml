@@ -254,6 +254,75 @@ jobs:
         if: always()
         shell: bash
         run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
+
+  verify-windows:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout pebble-remote-desktop
+        uses: actions/checkout@v7
+        with:
+          path: pebble-remote-desktop
+
+      - name: Checkout private pebble-kit
+        uses: actions/checkout@v7
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Setup ephemeral pebble-kit SSH access
+        uses: ./pebble-remote-desktop/.github/actions/setup-pebble-kit-ssh
+        with:
+          deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: pebble-remote-desktop/go.mod
+          cache: true
+          cache-dependency-path: pebble-remote-desktop/go.sum
+
+      - name: Build Windows binaries and verify version output
+        working-directory: pebble-remote-desktop
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/win-build"
+          mkdir -p "$OUT_DIR"
+          go build -o "$OUT_DIR/pebble-remote-desktop.exe" ./cmd/pebble-remote-desktop
+          go build -tags wails -o "$OUT_DIR/pebble-remote-desktop-wails.exe" ./cmd/pebble-remote-desktop-wails
+          VER_OUT="$("$OUT_DIR/pebble-remote-desktop.exe" -version)"
+          echo "version output: $VER_OUT"
+          case "$VER_OUT" in
+            "pebble-remote-desktop "*windows/amd64*) ;;
+            *)
+              echo "Unexpected version output: $VER_OUT" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Run Windows core unit tests
+        working-directory: pebble-remote-desktop
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          # Exclude static guards (run in parallel by verify-guards), cmd/libpebbletunnel (iOS/CGO),
+          # and cmd/pebble-remote-desktop (integration test invokes Unix binary path).
+          go test -short -count=1 ./cmd/pebble-remote-desktop-wails ./internal/bridge ./internal/server ./internal/update ./ui
+          go test -tags wails -short -count=1 ./cmd/pebble-remote-desktop-wails
+
+      - name: Cleanup ephemeral pebble-kit SSH key
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/pebble_kit_deploy_key" "${RUNNER_TEMP}/pebble_kit_known_hosts"
+
   android-test:
     needs: changes
     if: needs.changes.outputs.android == 'true'
