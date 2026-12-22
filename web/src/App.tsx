@@ -509,6 +509,37 @@ export function App() {
           </span>
         </header>
 
+        {info && (!info.protocolVersion || info.protocolVersion < 2) && (
+          <div
+            className="card"
+            role="status"
+            style={{
+              margin: '12px 16px 0',
+              padding: '10px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+              borderLeft: '3px solid var(--warn, #d97706)',
+            }}
+          >
+            <div style={{ fontSize: 13 }}>
+              <strong>{t('compatBannerTitle')}</strong>
+              {info.version ? ` (v${info.version} · proto ${info.protocolVersion || 1})` : ''}
+              {' — '}
+              {info.protocolVersion ? t('compatBannerVersionDiff') : t('compatBannerLegacyHost')}
+              {capabilities && (() => {
+                const missing: string[] = [];
+                if (!capabilities.audio) missing.push('Audio');
+                if (!capabilities.files) missing.push('Files');
+                if (!capabilities.curtain) missing.push('Curtain');
+                if (!capabilities.autofill) missing.push('Autofill');
+                return missing.length > 0 ? ` (${t('compatBannerMissingFeatures')}: ${missing.join(', ')})` : '';
+              })()}
+            </div>
+          </div>
+        )}
+
         {route === 'hosts' && (
           <HostsView
             t={t}

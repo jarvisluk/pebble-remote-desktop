@@ -23,6 +23,7 @@ import (
 	"unsafe"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
+	"github.com/jarvisluk/pebble-kit/compat"
 	"github.com/jarvisluk/pebble-kit/desktop"
 	v2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 	"github.com/jarvisluk/pebble-kit/diaglog"
@@ -35,8 +36,9 @@ import (
 )
 
 const (
-	AppName        = "pebble-remote-desktop"
-	DefaultVersion = "0.1.0"
+	AppName               = "pebble-remote-desktop"
+	DefaultVersion        = "0.1.0"
+	DefaultMinPeerVersion = "1.0.0"
 
 	localPermsCacheTTL              = 3 * time.Second
 	displaysCacheTTL                = 3 * time.Second
@@ -265,13 +267,17 @@ type activeStreamEntry struct {
 }
 
 type infoResponse struct {
-	Hostname     string             `json:"hostname"`
-	OS           string             `json:"os"`
-	Arch         string             `json:"arch"`
-	NodeID       string             `json:"nodeId"`
-	Permissions  PermissionsSummary `json:"permissions"`
-	Displays     []DisplayInfo      `json:"displays"`
-	PebbleLinked bool               `json:"pebbleLinked,omitempty"`
+	Hostname          string             `json:"hostname"`
+	OS                string             `json:"os"`
+	Arch              string             `json:"arch"`
+	NodeID            string             `json:"nodeId"`
+	App               string             `json:"app,omitempty"`
+	Version           string             `json:"version,omitempty"`
+	ProtocolVersion   int                `json:"protocolVersion,omitempty"`
+	MinClientProtocol int                `json:"minClientProtocol,omitempty"`
+	Permissions       PermissionsSummary `json:"permissions"`
+	Displays          []DisplayInfo      `json:"displays"`
+	PebbleLinked      bool               `json:"pebbleLinked,omitempty"`
 }
 
 // PermissionsSummary reports OS privacy permissions needed for capture and input.
@@ -312,6 +318,22 @@ func appendInfoResponseJSON(dst []byte, resp *infoResponse) []byte {
 	dst = appendJSONString(dst, resp.Arch)
 	dst = append(dst, `,"nodeId":`...)
 	dst = appendJSONString(dst, resp.NodeID)
+	if resp.App != "" {
+		dst = append(dst, `,"app":`...)
+		dst = appendJSONString(dst, resp.App)
+	}
+	if resp.Version != "" {
+		dst = append(dst, `,"version":`...)
+		dst = appendJSONString(dst, resp.Version)
+	}
+	if resp.ProtocolVersion > 0 {
+		dst = append(dst, `,"protocolVersion":`...)
+		dst = strconv.AppendInt(dst, int64(resp.ProtocolVersion), 10)
+	}
+	if resp.MinClientProtocol > 0 {
+		dst = append(dst, `,"minClientProtocol":`...)
+		dst = strconv.AppendInt(dst, int64(resp.MinClientProtocol), 10)
+	}
 	dst = append(dst, `,"permissions":`...)
 	dst = appendPermissionsSummaryJSON(dst, resp.Permissions)
 	dst = append(dst, `,"displays":`...)
@@ -342,19 +364,20 @@ type DisplayInfo struct {
 
 // Config configures the pebble-remote-desktop HTTP/WebSocket server.
 type Config struct {
-	Version      string
-	NodeID       string
-	Hostname     string
-	DataDir      string
-	ListenAddr   string
-	Desktop      *desktop.Engine
-	Vault        *vault.Service
-	Autofill     *autofill.Engine
-	Prober       autofill.ContextProber
-	Audit        *bridge.RingAuditSink
-	PebbleClient *bridge.PebbleDaemonClient
-	MeshIdentity *mesh.Identity
-	UI           fs.FS
+	Version        string
+	MinPeerVersion string
+	NodeID         string
+	Hostname       string
+	DataDir        string
+	ListenAddr     string
+	Desktop        *desktop.Engine
+	Vault          *vault.Service
+	Autofill       *autofill.Engine
+	Prober         autofill.ContextProber
+	Audit          *bridge.RingAuditSink
+	PebbleClient   *bridge.PebbleDaemonClient
+	MeshIdentity   *mesh.Identity
+	UI             fs.FS
 
 	// Optional overrides for deterministic testing and host owner authentication.
 	PermissionsFn func(ctx context.Context) PermissionsSummary
@@ -366,6 +389,7 @@ type Config struct {
 // Server serves the pebble-remote-desktop REST API, desktop WebSocket stream, and embedded UI.
 type Server struct {
 	version                string
+	minPeerVersion         string
 	nodeID                 string
 	hostname               string
 	dataDir                string
@@ -491,6 +515,10 @@ func New(cfg Config) *Server {
 	if version == "" {
 		version = DefaultVersion
 	}
+	minPeerVersion := strings.TrimSpace(cfg.MinPeerVersion)
+	if minPeerVersion == "" {
+		minPeerVersion = DefaultMinPeerVersion
+	}
 	hostname := strings.TrimSpace(cfg.Hostname)
 	if hostname == "" {
 		if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
@@ -527,6 +555,7 @@ func New(cfg Config) *Server {
 	localToken := generateLocalSessionToken()
 	s := &Server{
 		version:                version,
+		minPeerVersion:         minPeerVersion,
 		nodeID:                 nodeID,
 		hostname:               hostname,
 		dataDir:                strings.TrimSpace(cfg.DataDir),
@@ -987,13 +1016,17 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		wg.Wait()
 
 		resp := infoResponse{
-			Hostname:     s.hostname,
-			OS:           runtime.GOOS,
-			Arch:         runtime.GOARCH,
-			NodeID:       s.nodeID,
-			Permissions:  perms,
-			Displays:     displays,
-			PebbleLinked: s.pebbleClient != nil,
+			Hostname:          s.hostname,
+			OS:                runtime.GOOS,
+			Arch:              runtime.GOARCH,
+			NodeID:            s.nodeID,
+			App:               compat.AppPebbleDesktop,
+			Version:           s.version,
+			ProtocolVersion:   compat.CurrentProtocol,
+			MinClientProtocol: 1,
+			Permissions:       perms,
+			Displays:          displays,
+			PebbleLinked:      s.pebbleClient != nil,
 		}
 		encoded := appendInfoResponseJSON(make([]byte, 0, 256+len(displays)*96), &resp)
 		encoded = append(encoded, '\n')
@@ -1298,8 +1331,8 @@ var (
 	corsAllowCredentialsHeader = []string{"true"}
 	corsVaryOriginHeader       = []string{"Origin"}
 	corsAllowMethodsHeader     = []string{"GET, POST, PUT, PATCH, DELETE, OPTIONS"}
-	corsAllowHeadersHeader     = []string{"Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN, X-Pebble-Owner-Auth-Token, X-Pebble-Client, X-Pebble-Client-Id, X-Pebble-Protocol, X-Pebble-Trace-ID, X-Pebble-Client-Transport"}
-	corsExposeHeadersHeader    = []string{"X-Pebble-Owner-Auth-Token"}
+	corsAllowHeadersHeader     = []string{"Content-Type, Authorization, X-Pebble-Join-Nonce, X-Pebble-Local-Token, X-Pebble-Host-PIN, X-Pebble-Owner-Auth-Token, X-Pebble-Client, X-Pebble-Client-Id, X-Pebble-Protocol, X-Pebble-Version, X-Pebble-App, X-Pebble-Trace-ID, X-Pebble-Client-Transport"}
+	corsExposeHeadersHeader    = []string{"X-Pebble-Owner-Auth-Token, X-Pebble-Protocol, X-Pebble-Version, X-Pebble-App"}
 )
 
 func lanCORSMiddleware(next http.Handler) http.Handler {

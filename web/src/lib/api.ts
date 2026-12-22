@@ -113,6 +113,12 @@ export async function apiJson<T>(
   if (!headers.has('Content-Type') && rest.body !== undefined) {
     headers.set('Content-Type', 'application/json');
   }
+  if (!headers.has('X-Pebble-App')) {
+    headers.set('X-Pebble-App', 'pebble-desktop');
+  }
+  if (!headers.has('X-Pebble-Protocol')) {
+    headers.set('X-Pebble-Protocol', '2');
+  }
   const token = getSessionToken();
   const hasExplicitAuth = headers.has('Authorization');
   if (token && !hasExplicitAuth) {

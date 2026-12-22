@@ -12,8 +12,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/jarvisluk/pebble-kit/compat"
 )
 
 const (
@@ -610,7 +613,16 @@ func isStrictAuthRequest(r *http.Request) bool {
 var unauthorizedJSON = []byte("{\"code\":\"unauthorized\",\"error\":\"unauthorized\"}\n")
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
+	protoHeaderVal := strconv.Itoa(compat.CurrentProtocol)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h := w.Header()
+			h.Set(compat.HeaderProtocol, protoHeaderVal)
+			h.Set(compat.HeaderApp, compat.AppPebbleDesktop)
+			if s.version != "" {
+				h.Set(compat.HeaderVersion, s.version)
+			}
+		}
 		if isAuthWhitelistedRequest(r) {
 			s.maybeSetLocalSessionCookie(w, r)
 			next.ServeHTTP(w, r)

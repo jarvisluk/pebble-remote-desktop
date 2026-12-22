@@ -268,6 +268,11 @@ const en = {
   meshLeaveLeaving: 'Leaving…',
   meshLeaveSuccess: 'Left network',
   meshLeaveFailed: 'Failed to leave network',
+  compatBannerTitle: 'Compatibility Mode',
+  compatBannerLegacyHost: 'Connected to an older host. Some newer features may be unavailable until the host is updated.',
+  compatBannerVersionDiff: 'Host version or protocol differs from this app. Paired normally; update the older side for full features.',
+  compatBannerMissingFeatures: 'Unavailable features',
+  compatBannerDismiss: 'Dismiss',
 } as const;
 
 const zhCN: Record<keyof typeof en, string> = {
@@ -538,6 +543,11 @@ const zhCN: Record<keyof typeof en, string> = {
   meshLeaveLeaving: '正在退出…',
   meshLeaveSuccess: '已退出网络',
   meshLeaveFailed: '退出网络失败',
+  compatBannerTitle: '跨版本兼容模式',
+  compatBannerLegacyHost: '已连接到旧版主机。部分新功能可能不可用，建议升级旧版主机以获得完整体验。',
+  compatBannerVersionDiff: '主机与当前客户端版本或协议存在差异，已正常配对连接；升级旧版本后可使用全部功能。',
+  compatBannerMissingFeatures: '受限功能',
+  compatBannerDismiss: '关闭提示',
 };
 
 export type MessageKey = keyof typeof en;

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/compat"
 )
 
 // HostCapabilities advertises feature availability to mobile and web clients.
@@ -48,6 +50,33 @@ func (s *Server) buildCapabilities() HostCapabilities {
 		Autofill:     s.autofill != nil,
 		PebbleLinked: pebbleLinked,
 	}
+}
+
+func (s *Server) capabilityNames() []string {
+	c := s.buildCapabilities()
+	out := make([]string, 0, 7)
+	if c.HEVC {
+		out = append(out, "hevc")
+	}
+	if c.H264 {
+		out = append(out, "h264")
+	}
+	if c.Audio {
+		out = append(out, "audio")
+	}
+	if c.Files {
+		out = append(out, "files")
+	}
+	if c.Curtain {
+		out = append(out, "curtain")
+	}
+	if c.Autofill {
+		out = append(out, "autofill")
+	}
+	if c.PebbleLinked {
+		out = append(out, "pebbleLinked")
+	}
+	return out
 }
 
 var defaultVaultStatusJSON = []byte(`{"unlocked":false,"totalItems":0}`)
@@ -228,13 +257,17 @@ func (s *Server) buildBootstrapPayload(baseCtx context.Context, r *http.Request,
 		wg.Wait()
 
 		info := infoResponse{
-			Hostname:     s.hostname,
-			OS:           runtime.GOOS,
-			Arch:         runtime.GOARCH,
-			NodeID:       s.nodeID,
-			Permissions:  perms,
-			Displays:     displays,
-			PebbleLinked: pebbleLinked,
+			Hostname:          s.hostname,
+			OS:                runtime.GOOS,
+			Arch:              runtime.GOARCH,
+			NodeID:            s.nodeID,
+			App:               compat.AppPebbleDesktop,
+			Version:           s.version,
+			ProtocolVersion:   compat.CurrentProtocol,
+			MinClientProtocol: 1,
+			Permissions:       perms,
+			Displays:          displays,
+			PebbleLinked:      pebbleLinked,
 		}
 		settingsRaw := s.settings.JSON()
 		if len(settingsRaw) > 0 && settingsRaw[len(settingsRaw)-1] == '\n' {
