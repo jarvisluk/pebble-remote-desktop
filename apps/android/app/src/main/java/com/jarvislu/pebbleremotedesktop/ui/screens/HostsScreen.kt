@@ -2,6 +2,7 @@ package com.jarvislu.pebbleremotedesktop.ui.screens
 
 import android.content.ClipboardManager
 import android.content.Context
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState

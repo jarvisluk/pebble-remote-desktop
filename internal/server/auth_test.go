@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -167,8 +168,10 @@ func TestLocalSessionTokenFilePersistenceAndSafeCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected %s to exist after publish: %v", tokenPath, err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
-		t.Fatalf("token file mode = %o, want 0600", mode)
+	if runtime.GOOS != "windows" {
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("token file mode = %o, want 0600", mode)
+		}
 	}
 	raw, err := os.ReadFile(tokenPath)
 	if err != nil {
