@@ -308,7 +308,8 @@ private struct RemoteDesktopStageContent: View {
                             .font(PebbleTheme.captionFont(.semibold))
                             .foregroundStyle(Color(hex: "#111110"))
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 6)
+                            .frame(minHeight: platformMinHitTarget)
                             .background(stageAccent, in: Capsule())
                             .buttonStyle(PebblePressButtonStyle())
                         }

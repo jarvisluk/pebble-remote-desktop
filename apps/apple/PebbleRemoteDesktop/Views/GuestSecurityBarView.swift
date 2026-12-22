@@ -117,10 +117,12 @@ struct GuestSecurityBarView: View {
                     Image(systemName: "chevron.up")
                         .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(PebbleTheme.textSecondary)
-                        .padding(4)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(PebbleI18n.t("close", fallback: "Close"))
+                .help(PebbleI18n.t("close", fallback: "Close"))
             }
 
             if session.isPreempted {

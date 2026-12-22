@@ -762,3 +762,44 @@ func TestAppleControlSizeAccessibilityGuard(t *testing.T) {
 		t.Fatalf("Apple small/mini controlSize accessibility violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
+
+func TestAndroidNoTinyClickableBox(t *testing.T) {
+	root := repoRoot(t)
+	androidDir := filepath.Join(root, "apps", "android", "app", "src", "main", "java")
+	reTinySize := regexp.MustCompile(`\.size\s*\(\s*([0-9]+(?:\.[0-9]+)?)\.dp\s*\)`)
+	var violations []string
+	err := filepath.WalkDir(androidDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || filepath.Ext(path) != ".kt" {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		lines := strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n")
+		for i, line := range lines {
+			m := reTinySize.FindStringSubmatch(line)
+			if len(m) < 2 {
+				continue
+			}
+			var dp float64
+			if _, err := fmt.Sscanf(m[1], "%f", &dp); err != nil || dp >= 44 || dp < 16 {
+				continue
+			}
+			end := min(len(lines)-1, i+4)
+			window := strings.Join(lines[i:end+1], "\n")
+			if strings.Contains(window, ".clickable") {
+				violations = append(violations, fmt.Sprintf("%s:%d: clickable Box/modifier with .size(%.0fdp) < 44dp (use Material 3 IconButton or >= 48dp hit target)", rel, i+1, dp))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk androidDir: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Android tiny clickable target violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
