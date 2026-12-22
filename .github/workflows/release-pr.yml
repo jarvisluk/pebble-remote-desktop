@@ -2,8 +2,8 @@ name: Auto Release
 
 on:
   schedule:
-    # Daily batched release check at 04:20 Asia/Shanghai (20 20 * * * UTC), staggered to avoid runner contention.
-    - cron: '20 20 * * *'
+    # Batched release check every 6h at :20 UTC, staggered to avoid runner contention.
+    - cron: '20 */6 * * *'
   workflow_dispatch:
     inputs:
       force_bump:
