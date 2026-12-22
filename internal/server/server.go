@@ -388,6 +388,11 @@ type Server struct {
 	prober                 autofill.ContextProber
 	audit                  *bridge.RingAuditSink
 	pebbleClient           *bridge.PebbleDaemonClient
+	lanAdvMu               sync.Mutex
+	lanAdv                 *LANAdvertiser
+	lanAdvActive           bool
+	lanAdvMeshID           string
+	lanAdvRefreshFn        func(meshID string)
 	terminals              *terminal.Manager
 	uiFS                   fs.FS
 	meshPairing            *meshPairingStore
@@ -648,6 +653,9 @@ func (s *Server) StartDaemonEventSync() {
 	if s == nil || s.pebbleClient == nil {
 		return
 	}
+	s.pebbleClient.SetMeshIDChangeHandler(func(string) {
+		s.RefreshLANAdvertiser()
+	})
 	s.pebbleClient.StartEventSync(s.closeCtx, s.handleDaemonSSEEvent)
 	s.PrewarmBootstrap()
 }
@@ -681,7 +689,16 @@ func (s *Server) Close() {
 		s.closeCancel()
 	}
 	if s.pebbleClient != nil {
+		s.pebbleClient.SetMeshIDChangeHandler(nil)
 		s.pebbleClient.StopEventSync()
+	}
+	s.lanAdvMu.Lock()
+	adv := s.lanAdv
+	s.lanAdv = nil
+	s.lanAdvActive = false
+	s.lanAdvMu.Unlock()
+	if adv != nil {
+		_ = adv.Close()
 	}
 	if s.events != nil {
 		s.events.close()

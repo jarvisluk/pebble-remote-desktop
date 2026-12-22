@@ -215,10 +215,15 @@ func (s *Server) handleDaemonSSEEvent(event, _ string, data []byte) {
 	switch lower {
 	case "peers_updated", "vault_changed", "pairing_request", "pairing_request_resolved",
 		"settings_changed", "resync_required", "desktop", "desktop_target", "takeover":
+		if lower == "peers_updated" || lower == "resync_required" || lower == "pairing_request_resolved" {
+			s.pebbleClient.EnsureMeshPeersWarm(s.closeCtx, time.Second)
+		}
 		s.broadcastRawEvent(lower, payload)
 	case "nodes_changed":
+		s.pebbleClient.EnsureMeshPeersWarm(s.closeCtx, time.Second)
 		s.broadcastRawEvent("peers_updated", payload)
 	case "ready":
+		s.pebbleClient.EnsureMeshPeersWarm(s.closeCtx, time.Second)
 		s.broadcastRawEvent("daemon_ready", payload)
 	default:
 		switch {
@@ -227,6 +232,7 @@ func (s *Server) handleDaemonSSEEvent(event, _ string, data []byte) {
 		case strings.Contains(lower, "node") || strings.Contains(lower, "peer") || strings.Contains(lower, "cluster") ||
 			strings.Contains(lower, "mesh") || strings.Contains(lower, "host") || strings.Contains(lower, "pair") ||
 			strings.Contains(lower, "status") || strings.Contains(lower, "device") || strings.Contains(lower, "permission"):
+			s.pebbleClient.EnsureMeshPeersWarm(s.closeCtx, time.Second)
 			s.broadcastRawEvent("peers_updated", buildDaemonSourceJSON("reason", "daemon_sse", ev))
 		case strings.Contains(lower, "setting"):
 			s.broadcastRawEvent("settings_changed", buildDaemonSourceJSON("reason", "daemon_sse", ev))

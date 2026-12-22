@@ -17,7 +17,9 @@ func TestR15FileVaultStoreAuditRingAndPersistence(t *testing.T) {
 		t.Fatalf("NewFileVaultStore: %v", err)
 	}
 
-	total := maxStoredVaultAudits + 25
+	const auditCap = 24
+	store.maxAudits = auditCap
+	total := auditCap + 25
 	for i := 1; i <= total; i++ {
 		if err := store.AppendVaultAudit(vault.AuditEntry{
 			Action:  fmt.Sprintf("act-%d", i),
@@ -42,8 +44,8 @@ func TestR15FileVaultStoreAuditRingAndPersistence(t *testing.T) {
 	}
 
 	all, err := store.ListVaultAudit(0)
-	if err != nil || len(all) != maxStoredVaultAudits {
-		t.Fatalf("expected %d entries, got %d (err=%v)", maxStoredVaultAudits, len(all), err)
+	if err != nil || len(all) != auditCap {
+		t.Fatalf("expected %d entries, got %d (err=%v)", auditCap, len(all), err)
 	}
 
 	// Verify disk round-trip preserves exact newest-first ordering.
@@ -52,7 +54,7 @@ func TestR15FileVaultStoreAuditRingAndPersistence(t *testing.T) {
 		t.Fatalf("reload NewFileVaultStore: %v", err)
 	}
 	reloadedAll, err := reloaded.ListVaultAudit(0)
-	if err != nil || len(reloadedAll) != maxStoredVaultAudits {
+	if err != nil || len(reloadedAll) != auditCap {
 		t.Fatalf("reloaded len=%d err=%v", len(reloadedAll), err)
 	}
 	if reloadedAll[0].ID != all[0].ID || reloadedAll[len(reloadedAll)-1].ID != all[len(all)-1].ID {

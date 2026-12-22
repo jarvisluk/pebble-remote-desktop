@@ -37,7 +37,15 @@ type FileVaultStore struct {
 	auditRing  []vault.AuditEntry
 	auditHead  int
 	auditCount int
+	maxAudits  int
 	snap       atomic.Pointer[vaultRecordsSnapshot]
+}
+
+func (s *FileVaultStore) auditLimit() int {
+	if s.maxAudits > 0 {
+		return s.maxAudits
+	}
+	return maxStoredVaultAudits
 }
 
 var _ vault.StorageBackend = (*FileVaultStore)(nil)
@@ -75,14 +83,15 @@ func NewFileVaultStore(path string) (*FileVaultStore, error) {
 		s.state.Meta = make(map[string]string)
 	}
 	if n := len(s.state.Audits); n > 0 {
-		if n > maxStoredVaultAudits {
-			n = maxStoredVaultAudits
+		limit := s.auditLimit()
+		if n > limit {
+			n = limit
 		}
-		s.auditRing = make([]vault.AuditEntry, maxStoredVaultAudits)
+		s.auditRing = make([]vault.AuditEntry, limit)
 		for i := 0; i < n; i++ {
 			s.auditRing[i] = s.state.Audits[n-1-i]
 		}
-		s.auditHead = n % maxStoredVaultAudits
+		s.auditHead = n % limit
 		s.auditCount = n
 	}
 	return s, nil
@@ -106,10 +115,11 @@ func (s *FileVaultStore) persistLocked() error {
 		} else {
 			s.state.Audits = s.state.Audits[:s.auditCount]
 		}
+		limit := s.auditLimit()
 		idx := s.auditHead - 1
 		for i := 0; i < s.auditCount; i++ {
 			if idx < 0 {
-				idx = maxStoredVaultAudits - 1
+				idx = limit - 1
 			}
 			s.state.Audits[i] = s.auditRing[idx]
 			idx--
@@ -222,15 +232,16 @@ func (s *FileVaultStore) AppendVaultAudit(entry vault.AuditEntry) error {
 
 	s.state.NextSeq++
 	entry.ID = s.state.NextSeq
+	limit := s.auditLimit()
 	if s.auditRing == nil {
-		s.auditRing = make([]vault.AuditEntry, maxStoredVaultAudits)
+		s.auditRing = make([]vault.AuditEntry, limit)
 	}
 	s.auditRing[s.auditHead] = entry
 	s.auditHead++
-	if s.auditHead >= maxStoredVaultAudits {
+	if s.auditHead >= limit {
 		s.auditHead = 0
 	}
-	if s.auditCount < maxStoredVaultAudits {
+	if s.auditCount < limit {
 		s.auditCount++
 	}
 	return s.persistLocked()
@@ -244,11 +255,12 @@ func (s *FileVaultStore) ListVaultAudit(limit int) ([]vault.AuditEntry, error) {
 	if limit > 0 && limit < n {
 		n = limit
 	}
+	limitAudits := s.auditLimit()
 	out := make([]vault.AuditEntry, n)
 	idx := s.auditHead - 1
 	for i := 0; i < n; i++ {
 		if idx < 0 {
-			idx = maxStoredVaultAudits - 1
+			idx = limitAudits - 1
 		}
 		out[i] = s.auditRing[idx]
 		idx--

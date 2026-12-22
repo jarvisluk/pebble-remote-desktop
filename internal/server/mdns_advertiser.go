@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
 )
@@ -83,6 +84,9 @@ func (s *Server) buildLANServiceInfo() (mesh.LANServiceInfo, bool) {
 		meshPeers = s.pebbleClient.CachedMeshPeerCount()
 		if linkedMeshID := s.pebbleClient.CachedMeshID(); linkedMeshID != "" {
 			meshID = linkedMeshID
+		} else {
+			// Self-heal if initial async warm hadn't completed or failed while the daemon was booting.
+			s.pebbleClient.EnsureMeshPeersWarm(s.closeCtx, 5*time.Second)
 		}
 	}
 
@@ -110,8 +114,69 @@ func (s *Server) StartLANAdvertiser() (*LANAdvertiser, error) {
 	if s == nil || mesh.IsLoopbackListenAddr(s.listenAddr) {
 		return nil, nil
 	}
-	return mesh.StartLANDiscoveryAdvertiserWithConfig(mesh.LANAdvertiserConfig{
+	if s.pebbleClient != nil {
+		s.pebbleClient.SetMeshIDChangeHandler(func(string) {
+			s.RefreshLANAdvertiser()
+		})
+	}
+	adv, err := mesh.StartLANDiscoveryAdvertiserWithConfig(mesh.LANAdvertiserConfig{
 		InfoProvider:            s.buildLANServiceInfo,
 		PreferNativeBonjourOnly: runtime.GOOS == "darwin",
 	})
+	if err != nil || adv == nil {
+		return adv, err
+	}
+	info, _ := s.buildLANServiceInfo()
+	s.lanAdvMu.Lock()
+	s.lanAdv = adv
+	s.lanAdvActive = true
+	s.lanAdvMeshID = info.MeshID
+	s.lanAdvMu.Unlock()
+	return adv, nil
+}
+
+// RefreshLANAdvertiser immediately restarts the active mDNS/Bonjour advertiser
+// when the linked Pebble daemon's cluster meshID changes, avoiding the up to 30s
+// periodic ticker delay inside pebble-kit/mesh's native Bonjour loop.
+func (s *Server) RefreshLANAdvertiser() {
+	if s == nil {
+		return
+	}
+	info, ok := s.buildLANServiceInfo()
+	if !ok || strings.TrimSpace(info.MeshID) == "" {
+		return
+	}
+	s.lanAdvMu.Lock()
+	if !s.lanAdvActive || s.lanAdvMeshID == info.MeshID {
+		s.lanAdvMu.Unlock()
+		return
+	}
+	oldAdv := s.lanAdv
+	refreshFn := s.lanAdvRefreshFn
+	s.lanAdvMeshID = info.MeshID
+	s.lanAdv = nil
+	s.lanAdvMu.Unlock()
+
+	if refreshFn != nil {
+		refreshFn(info.MeshID)
+		return
+	}
+	if oldAdv != nil {
+		_ = oldAdv.Close()
+	}
+	newAdv, err := mesh.StartLANDiscoveryAdvertiserWithConfig(mesh.LANAdvertiserConfig{
+		InfoProvider:            s.buildLANServiceInfo,
+		PreferNativeBonjourOnly: runtime.GOOS == "darwin",
+	})
+	if err != nil || newAdv == nil {
+		return
+	}
+	s.lanAdvMu.Lock()
+	if s.lanAdvActive && s.lanAdvMeshID == info.MeshID && s.lanAdv == nil {
+		s.lanAdv = newAdv
+		s.lanAdvMu.Unlock()
+		return
+	}
+	s.lanAdvMu.Unlock()
+	_ = newAdv.Close()
 }

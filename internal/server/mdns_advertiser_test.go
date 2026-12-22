@@ -1,11 +1,17 @@
 package server
 
 import (
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func TestIsLoopbackListenAddr(t *testing.T) {
@@ -185,5 +191,100 @@ func TestBuildNativeDNSSDArgsIsolation(t *testing.T) {
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "service=pebble-remote-desktop") {
 		t.Fatalf("expected service=pebble-remote-desktop in dns-sd TXT args, got: %s", joined)
+	}
+}
+
+func TestLANAdvertiserDynamicMeshIDRefresh(t *testing.T) {
+	var currentMesh atomic.Value
+	currentMesh.Store("2d71a2042bcd")
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/cluster/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meshId": currentMesh.Load().(string),
+				"peers":  []map[string]any{},
+			})
+		case "/api/bootstrap":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	client := bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL:    ts.URL,
+		Token:      "tok-test",
+		HTTPClient: ts.Client(),
+	})
+	s := New(Config{
+		Version:      "1.2.3",
+		NodeID:       "30c02bfeee01",
+		Hostname:     "Junrongs-Mac-mini",
+		ListenAddr:   "[::]:7890",
+		PebbleClient: client,
+	})
+	defer s.Close()
+
+	refreshed := make(chan string, 4)
+	s.lanAdvMu.Lock()
+	s.lanAdvActive = true
+	s.lanAdvMeshID = mesh.MeshIDFromSeed("30c02bfeee01")
+	s.lanAdvRefreshFn = func(meshID string) {
+		refreshed <- meshID
+	}
+	s.lanAdvMu.Unlock()
+
+	client.SetMeshIDChangeHandler(func(string) {
+		s.RefreshLANAdvertiser()
+	})
+
+	// 1. Cold buildLANServiceInfo falls back to standalone seed AND auto-warms cache.
+	info0, ok := s.buildLANServiceInfo()
+	if !ok {
+		t.Fatal("expected buildLANServiceInfo to succeed")
+	}
+	if info0.MeshID != mesh.MeshIDFromSeed("30c02bfeee01") {
+		t.Fatalf("expected initial fallback meshID, got %q", info0.MeshID)
+	}
+
+	select {
+	case got := <-refreshed:
+		if got != "2d71a2042bcd" {
+			t.Fatalf("expected refresh to meshID 2d71a2042bcd, got %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for dynamic mDNS meshID refresh")
+	}
+
+	// 2. Repeating RefreshLANAdvertiser with unchanged meshID must be a no-op.
+	s.RefreshLANAdvertiser()
+	select {
+	case dup := <-refreshed:
+		t.Fatalf("unexpected duplicate refresh for unchanged meshID: %q", dup)
+	default:
+	}
+
+	// 3. When linked daemon switches mesh and emits nodes_changed, advertiser refreshes again.
+	currentMesh.Store("abcdef123456")
+	client.InvalidateMeshPeersCache()
+	s.handleDaemonSSEEvent("nodes_changed", "", []byte(`{}`))
+	// Trigger explicit warm with 0 cooldown so test stays instant & deterministic.
+	client.EnsureMeshPeersWarm(s.closeCtx, 0)
+
+	select {
+	case got := <-refreshed:
+		if got != "abcdef123456" {
+			t.Fatalf("expected refresh to meshID abcdef123456, got %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for second dynamic mDNS meshID refresh")
+	}
+
+	infoFinal, ok := s.buildLANServiceInfo()
+	if !ok || infoFinal.MeshID != "abcdef123456" {
+		t.Fatalf("expected final buildLANServiceInfo meshID abcdef123456, got %+v (ok=%v)", infoFinal, ok)
 	}
 }
