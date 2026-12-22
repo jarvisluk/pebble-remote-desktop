@@ -1,5 +1,6 @@
 package com.jarvislu.pebbleremotedesktop.data
 
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import kotlinx.serialization.Serializable
 import java.net.URI
 import java.net.URLDecoder
@@ -819,24 +820,24 @@ data class ParsedPairingUri(
         fun parse(raw: String): Result<ParsedPairingUri> {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) {
-                return Result.failure(IllegalArgumentException("请输入或粘贴 pebble://pair 组网链接"))
+                return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_empty", "Enter or paste a pebble://pair invite link")))
             }
             val uri = try {
                 URI(trimmed)
             } catch (_: Exception) {
-                return Result.failure(IllegalArgumentException("链接格式无效，请检查完整 URI"))
+                return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_invalid_uri", "Invalid link format; check the full URI")))
             }
             val scheme = uri.scheme?.lowercase().orEmpty()
             val hostAction = uri.host?.lowercase().orEmpty()
             val isPairAction = (scheme == "pebble" || scheme == "pebble-remote" || scheme == "pebble-mesh") && hostAction == "pair"
             val isJoinAction = (scheme == "pebble" || scheme == "bothub" || scheme == "pebble-mesh") && hostAction == "join"
             if (!isPairAction && !isJoinAction) {
-                return Result.failure(IllegalArgumentException("链接必须以 pebble://pair? 或 pebble://join? 开头"))
+                return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_invalid_scheme", "Link must start with pebble://pair? or pebble://join?")))
             }
 
             val rawQuery = uri.rawQuery.orEmpty()
             if (rawQuery.isBlank()) {
-                return Result.failure(IllegalArgumentException("缺少配对参数"))
+                return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_missing_params", "Missing pairing parameters")))
             }
 
             val params = mutableMapOf<String, String>()
@@ -862,7 +863,7 @@ data class ParsedPairingUri(
                 val rawSize = (params["s"] ?: params["size"]).orEmpty()
                 val meshSize = maxOf(1, rawSize.toIntOrNull() ?: 1)
                 if (peerId.isBlank()) {
-                    return Result.failure(IllegalArgumentException("缺少必需参数: p (peerId)"))
+                    return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_missing_peer_id", "Missing required parameter: p (peerId)")))
                 }
                 val normalizedHost = if (rawHost.isBlank()) {
                     ""
@@ -895,7 +896,7 @@ data class ParsedPairingUri(
             val meshSize = maxOf(1, rawSize.toIntOrNull() ?: 1)
 
             if (rawHost.isBlank()) {
-                return Result.failure(IllegalArgumentException("缺少必需参数: host"))
+                return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_missing_host", "Missing required parameter: host")))
             }
             val normalizedHost = if (rawHost.startsWith("http://", ignoreCase = true) ||
                 rawHost.startsWith("https://", ignoreCase = true)
@@ -906,11 +907,11 @@ data class ParsedPairingUri(
             }
             val hostCheck = runCatching { URI(normalizedHost) }.getOrNull()
             if (hostCheck == null || hostCheck.host.isNullOrBlank()) {
-                return Result.failure(IllegalArgumentException("host 地址无效: $rawHost"))
+                return Result.failure(IllegalArgumentException("${PebbleI18n.t("android_pair_err_invalid_host", "Invalid host address:")} $rawHost"))
             }
 
             if (token.isBlank() && inviteId.isBlank()) {
-                return Result.failure(IllegalArgumentException("缺少必需参数: token 或 invite"))
+                return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_missing_token", "Missing required parameter: token or invite")))
             }
 
             return Result.success(

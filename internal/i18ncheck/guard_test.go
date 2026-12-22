@@ -315,7 +315,11 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 	root := repoRoot(t)
 	candidates := []string{
 		"apps/android/app/src/main/res/values/strings.xml",
+		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/i18n/StringsEn.kt",
 		"apps/apple/PebbleRemoteDesktop/Resources/strings-en.json",
+		"apps/apple/PebbleRemoteDesktop/en.lproj/InfoPlist.strings",
+		"apps/apple/PebbleRemoteDesktop/Info-iOS.plist",
+		"apps/apple/PebbleRemoteDesktop/Info-macOS.plist",
 	}
 	for _, rel := range candidates {
 		abs := filepath.Join(root, rel)
@@ -350,14 +354,8 @@ func TestClientCodeNoHardcodedCJK(t *testing.T) {
 		"web/src/i18n/index.ts":     true,
 		"web/src/i18n/context.tsx":  true,
 	}
-	// Pre-existing hardcoded CJK baselines in unowned client files; ratchet down to 0 as each file migrates to i18n SSOT.
-	// TODO: migrate these remaining client strings to i18n/en.json + i18n/zh-CN.json and remove entries below.
+	// Only the native language picker self-label ("简体中文") is grandfathered.
 	baselineMaxCJK := map[string]int{
-		"apps/apple/PebbleRemoteDesktop/Core/RemoteClient.swift":                                  3,
-		"apps/apple/PebbleRemoteDesktop/Views/DiagnosticsView.swift":                              1,
-		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/data/RemoteAppState.kt":  8,
-		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/data/RemoteModels.kt":    8,
-		"apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/ui/screens/HostsScreen.kt": 17,
 		// Language picker native label ("简体中文") in SettingsView.tsx.
 		"web/src/components/SettingsView.tsx": 1,
 	}
@@ -420,6 +418,179 @@ func TestClientCodeNoHardcodedCJK(t *testing.T) {
 	sort.Strings(violations)
 	if len(violations) > 0 {
 		t.Fatalf("hardcoded CJK found in client source (move to i18n catalog or add // i18n:allow-cjk for language pickers):\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+var (
+	infoPlistEntryRE = regexp.MustCompile(`(?m)^\s*"([^"]+)"\s*=\s*"((?:\\.|[^"])*)"\s*;`)
+	plistUsageKeyRE  = regexp.MustCompile(`<key>([A-Za-z0-9_]+UsageDescription)</key>`)
+	placeholderRE    = regexp.MustCompile(`\{\{?[A-Za-z0-9_]+\}?\}|%[0-9]*\$?[@dfs]`)
+	appleDiagCallRE  = regexp.MustCompile(`diagLocalized\(\s*"([^"]+)"`)
+	androidI18nRE    = regexp.MustCompile(`PebbleI18n\.t\(\s*"([^"]+)"`)
+	ktMapKeyRE       = regexp.MustCompile(`"([^"]+)"\s+to\s+"`)
+)
+
+func parseInfoPlistStrings(t *testing.T, path string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	out := map[string]string{}
+	for _, m := range infoPlistEntryRE.FindAllStringSubmatch(string(raw), -1) {
+		out[m[1]] = m[2]
+	}
+	return out
+}
+
+func TestInfoPlistStringsLocalizationParity(t *testing.T) {
+	root := repoRoot(t)
+	en := parseInfoPlistStrings(t, filepath.Join(root, "apps/apple/PebbleRemoteDesktop/en.lproj/InfoPlist.strings"))
+	zh := parseInfoPlistStrings(t, filepath.Join(root, "apps/apple/PebbleRemoteDesktop/zh-Hans.lproj/InfoPlist.strings"))
+	for _, k := range sortedKeys(en) {
+		if _, ok := zh[k]; !ok {
+			t.Errorf("zh-Hans.lproj/InfoPlist.strings missing key %q", k)
+		}
+		if checkkit.HasCJK(en[k]) {
+			t.Errorf("en.lproj/InfoPlist.strings key %q contains CJK: %q", k, en[k])
+		}
+	}
+	for _, k := range sortedKeys(zh) {
+		if _, ok := en[k]; !ok {
+			t.Errorf("en.lproj/InfoPlist.strings missing key %q", k)
+		}
+	}
+	for _, rel := range []string{
+		"apps/apple/PebbleRemoteDesktop/Info-iOS.plist",
+		"apps/apple/PebbleRemoteDesktop/Info-macOS.plist",
+	} {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		src := string(raw)
+		if !strings.Contains(src, "<key>CFBundleLocalizations</key>") {
+			t.Errorf("%s must declare CFBundleLocalizations (en, zh-Hans)", rel)
+		}
+		for _, m := range plistUsageKeyRE.FindAllStringSubmatch(src, -1) {
+			k := m[1]
+			if _, ok := en[k]; !ok {
+				t.Errorf("%s declares %s which is missing from en.lproj/InfoPlist.strings", rel, k)
+			}
+			if _, ok := zh[k]; !ok {
+				t.Errorf("%s declares %s which is missing from zh-Hans.lproj/InfoPlist.strings", rel, k)
+			}
+		}
+	}
+}
+
+func TestClientReferencedI18nKeysExist(t *testing.T) {
+	root := repoRoot(t)
+	loadJSON := func(rel string) map[string]string {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		var m map[string]string
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", rel, err)
+		}
+		return m
+	}
+	enApple := loadJSON("apps/apple/PebbleRemoteDesktop/Resources/strings-en.json")
+	zhApple := loadJSON("apps/apple/PebbleRemoteDesktop/Resources/strings-zh.json")
+	var missing []string
+	if err := filepath.WalkDir(filepath.Join(root, "apps/apple"), func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".swift") || strings.HasSuffix(d.Name(), "Tests.swift") {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for idx, line := range strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n") {
+			for _, m := range appleDiagCallRE.FindAllStringSubmatch(line, -1) {
+				k := m[1]
+				if strings.Contains(k, `\(`) {
+					continue
+				}
+				if _, ok := enApple[k]; !ok {
+					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Apple en key "+k)
+				} else if _, ok := zhApple[k]; !ok {
+					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Apple zh key "+k)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk apps/apple: %v", err)
+	}
+
+	readKtKeys := func(rel string) map[string]bool {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		out := map[string]bool{}
+		for _, m := range ktMapKeyRE.FindAllStringSubmatch(string(raw), -1) {
+			out[m[1]] = true
+		}
+		return out
+	}
+	enKt := readKtKeys("apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/i18n/StringsEn.kt")
+	zhKt := readKtKeys("apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/i18n/StringsZh.kt")
+	if err := filepath.WalkDir(filepath.Join(root, "apps/android/app/src/main/java"), func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".kt") || strings.Contains(filepath.ToSlash(path), "/i18n/") {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for idx, line := range strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n") {
+			for _, m := range androidI18nRE.FindAllStringSubmatch(line, -1) {
+				k := m[1]
+				if !enKt[k] {
+					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Android en key "+k)
+				} else if !zhKt[k] {
+					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Android zh key "+k)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk apps/android: %v", err)
+	}
+	if len(missing) > 0 {
+		t.Fatalf("missing client i18n references:\n%s", strings.Join(missing, "\n"))
+	}
+}
+
+func TestCanonicalPlaceholderParity(t *testing.T) {
+	root := repoRoot(t)
+	en := loadCatalog(t, filepath.Join(root, "i18n", "en.json"))
+	zh := loadCatalog(t, filepath.Join(root, "i18n", "zh-CN.json"))
+	extractPlaceholders := func(s string) string {
+		m := placeholderRE.FindAllString(s, -1)
+		sort.Strings(m)
+		return strings.Join(m, ",")
+	}
+	for _, scope := range requiredScopes {
+		enMap := en.scopeMap(scope)
+		zhMap := zh.scopeMap(scope)
+		for _, k := range sortedKeys(enMap) {
+			zv, ok := zhMap[k]
+			if !ok {
+				continue
+			}
+			eph := extractPlaceholders(enMap[k])
+			zph := extractPlaceholders(zv)
+			if eph != zph {
+				t.Errorf("placeholder mismatch in %s.%s: en=[%s] zh=[%s]", scope, k, eph, zph)
+			}
+		}
 	}
 }
 

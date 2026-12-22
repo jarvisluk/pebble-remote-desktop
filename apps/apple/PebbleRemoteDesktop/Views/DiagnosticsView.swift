@@ -130,7 +130,7 @@ private struct DiagnosticsContentView: View {
                     LabeledContent("Audit Events", value: "\(diag.auditEventCount)")
                 } else if client.diagnosticsUnsupported {
                     Label {
-                        Text("宿主机版本较旧，暂不支持 /api/diagnostics 详情上报。")
+                        Text(diagLocalized("apple_diagnostics_unsupported", fallback: "Host version is outdated and does not support /api/diagnostics yet."))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } icon: {

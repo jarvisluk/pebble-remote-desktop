@@ -1,2 +1,5 @@
 "CFBundleDisplayName" = "Pebble Desktop";
 "CFBundleName" = "Pebble Desktop";
+"NSCameraUsageDescription" = "Pebble Desktop 需要使用相机扫描 Pebble Mesh 配对二维码。";
+"NSFaceIDUsageDescription" = "Pebble Desktop 使用面容 ID 保护密码库凭据查看与零剪贴板自动填充。";
+"NSLocalNetworkUsageDescription" = "Pebble Desktop 需要访问局域网以发现并连接附近电脑，提供低延迟远程桌面与零剪贴板自动填充。";

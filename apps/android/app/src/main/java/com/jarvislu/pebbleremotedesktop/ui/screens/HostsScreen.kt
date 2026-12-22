@@ -2,6 +2,7 @@ package com.jarvislu.pebbleremotedesktop.ui.screens
 
 import android.content.ClipboardManager
 import android.content.Context
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -1099,16 +1100,16 @@ private fun AddComputerModal(
                     .fillMaxWidth()
                     .height(52.dp),
             ) {
-                PebbleIcon(PebbleIcons.QrCodeScanner, contentDescription = "QR Mesh Pair", tint = p.eye, size = 20.dp)
+                PebbleIcon(PebbleIcons.QrCodeScanner, contentDescription = PebbleI18n.t("android_pair_cta", "QR Mesh Pair"), tint = p.eye, size = 20.dp)
                 Spacer(Modifier.width(8.dp))
-                Text("扫码组网 · QR Mesh Pair", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(PebbleI18n.t("android_pair_cta", "QR Mesh Pair"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
-                    label = { Text("Manual Daemon Endpoint") },
+                    label = { Text(PebbleI18n.t("android_pair_manual_endpoint", "Manual Daemon Endpoint")) },
                     singleLine = true,
                     textStyle = TextStyle(color = p.text, fontSize = 14.sp, fontFamily = MonoFont),
                     modifier = Modifier.fillMaxWidth(),
@@ -1122,7 +1123,7 @@ private fun AddComputerModal(
                     shape = PebbleDimens.pillShape,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Save & Connect", fontWeight = FontWeight.SemiBold)
+                    Text(PebbleI18n.t("android_pair_save_connect", "Save & Connect"), fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1193,13 +1194,13 @@ private fun MeshPairingModal(
                     }
                     Column {
                         Text(
-                            text = "扫码组网",
+                            text = PebbleI18n.t("android_pair_modal_title", "QR Mesh Pair"),
                             style = MaterialTheme.typography.titleMedium,
                             color = p.text,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Pebble QR Mesh Pairing",
+                            text = PebbleI18n.t("android_pair_modal_subtitle", "Pebble QR Mesh Pairing"),
                             color = p.brand,
                             fontSize = 11.sp,
                             fontFamily = MonoFont,
@@ -1213,7 +1214,7 @@ private fun MeshPairingModal(
                 ) {
                     PebbleIcon(
                         iconRes = PebbleIcons.Close,
-                        contentDescription = "关闭",
+                        contentDescription = PebbleI18n.t("action_close", "Close"),
                         tint = p.text2,
                         size = 20.dp,
                     )
@@ -1221,7 +1222,7 @@ private fun MeshPairingModal(
             }
 
             Text(
-                text = "使用系统相机扫描桌面端二维码，或直接粘贴 pebble://pair 邀请链接。校验通过后将自动加入组网并切换主机连接。",
+                text = PebbleI18n.t("android_pair_modal_desc", "Scan the desktop QR code with your camera, or paste a pebble://pair invite link. Once verified, this device joins the mesh and connects automatically."),
                 style = MaterialTheme.typography.bodySmall,
                 color = p.text2,
             )
@@ -1238,7 +1239,7 @@ private fun MeshPairingModal(
                         if (clipText.isNotEmpty()) {
                             uriInput = clipText
                         } else {
-                            state.showToast("剪贴板为空")
+                            state.showToast(PebbleI18n.t("android_pair_clipboard_empty", "Clipboard is empty"))
                         }
                     },
                 ) {
@@ -1249,11 +1250,11 @@ private fun MeshPairingModal(
                         size = 16.dp,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(text = "从剪贴板粘贴")
+                    Text(text = PebbleI18n.t("android_pair_paste_clipboard", "Paste from clipboard"))
                 }
                 if (uriInput.isNotEmpty()) {
                     TextButton(onClick = { uriInput = "" }) {
-                        Text(text = "清空", color = p.mute)
+                        Text(text = PebbleI18n.t("android_pair_clear", "Clear"), color = p.mute)
                     }
                 }
             }
@@ -1300,18 +1301,18 @@ private fun MeshPairingModal(
                             size = 16.dp,
                         )
                         Text(
-                            text = "有效邀请链接 · 准备就绪",
+                            text = PebbleI18n.t("android_pair_valid_invite", "Valid invite link · Ready"),
                             color = p.sageInk,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    PairingDetailRow(label = "主机", value = parsedUri.hostname.ifBlank { "Pebble Host" })
-                    PairingDetailRow(label = "地址", value = parsedUri.hostUrl)
+                    PairingDetailRow(label = PebbleI18n.t("android_pair_label_host", "Host"), value = parsedUri.hostname.ifBlank { "Pebble Host" })
+                    PairingDetailRow(label = PebbleI18n.t("android_pair_label_address", "Address"), value = parsedUri.hostUrl)
                     if (parsedUri.peerId.isNotBlank()) {
-                        PairingDetailRow(label = "节点", value = parsedUri.peerId)
+                        PairingDetailRow(label = PebbleI18n.t("android_pair_label_peer", "Peer"), value = parsedUri.peerId)
                     }
-                    PairingDetailRow(label = "邀请", value = parsedUri.inviteId)
+                    PairingDetailRow(label = PebbleI18n.t("android_pair_label_invite", "Invite"), value = parsedUri.inviteId)
                 }
             } else if (validationError != null) {
                 Row(
@@ -1380,7 +1381,7 @@ private fun MeshPairingModal(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "安全验证码",
+                        text = PebbleI18n.t("android_pair_sas_title", "Security Code"),
                         color = p.mute,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1394,7 +1395,7 @@ private fun MeshPairingModal(
                         letterSpacing = 4.sp,
                     )
                     Text(
-                        text = "请在电脑端核对一致后使用 Touch ID 或系统密码批准",
+                        text = PebbleI18n.t("android_pair_sas_hint", "Confirm the code matches on your computer, then approve with Touch ID or your system password"),
                         color = p.text2,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center,
@@ -1428,11 +1429,11 @@ private fun MeshPairingModal(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (!pendingSas.isNullOrBlank()) "等待电脑端批准…" else "正在加入组网…",
+                        if (!pendingSas.isNullOrBlank()) PebbleI18n.t("android_pair_waiting_approval", "Waiting for computer approval…") else PebbleI18n.t("android_pair_joining", "Joining mesh…"),
                         fontWeight = FontWeight.SemiBold,
                     )
                 } else {
-                    Text("加入组网并自动连接", fontWeight = FontWeight.Bold)
+                    Text(PebbleI18n.t("android_pair_join_connect", "Join Mesh & Connect"), fontWeight = FontWeight.Bold)
                 }
             }
         }

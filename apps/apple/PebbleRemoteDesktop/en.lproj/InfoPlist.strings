@@ -1,2 +1,5 @@
 "CFBundleDisplayName" = "Pebble Desktop";
 "CFBundleName" = "Pebble Desktop";
+"NSCameraUsageDescription" = "Pebble Remote Desktop uses the camera to scan Pebble Mesh pairing QR codes.";
+"NSFaceIDUsageDescription" = "Pebble Remote Desktop uses Face ID to protect Vault secret reveals and zero-clipboard autofill.";
+"NSLocalNetworkUsageDescription" = "Pebble Remote Desktop discovers and connects to local computers over LAN for low-latency screen streaming and zero-clipboard autofill.";

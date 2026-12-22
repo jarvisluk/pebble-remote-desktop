@@ -1371,7 +1371,7 @@ class RemoteAppState(
     ) {
         if (isJoiningMesh) return
         val parsed = ParsedPairingUri.parse(uri).getOrElse { err ->
-            meshJoinError = err.message ?: "组网链接格式无效"
+            meshJoinError = err.message ?: PebbleI18n.t("android_mesh_join_invalid_uri", "Invalid mesh invite link")
             return
         }
         scope.launch {
@@ -1395,15 +1395,15 @@ class RemoteAppState(
                 if (bootstrap.peers.isNotEmpty()) {
                     meshPeers = bootstrap.peers
                 }
-                showToast("已加入组网 · $inviterLabel")
+                showToast("${PebbleI18n.t("android_mesh_joined", "Joined mesh ·")} $inviterLabel")
                 clearAuthError()
                 showPairingModal = false
                 pendingPairingUri = null
                 refreshMetadataOnly()
                 onSuccess(bootstrap)
             } catch (e: Exception) {
-                meshJoinError = e.message ?: "扫码组网失败，请检查网络或邀请有效期"
-                showToast("组网失败: ${meshJoinError}")
+                meshJoinError = e.message ?: PebbleI18n.t("android_mesh_join_failed", "QR mesh pairing failed; check network or invite expiry")
+                showToast("${PebbleI18n.t("android_mesh_join_failed_prefix", "Mesh join failed:")} ${meshJoinError}")
             } finally {
                 pendingPairingSasCode = null
                 isJoiningMesh = false
@@ -1425,7 +1425,7 @@ class RemoteAppState(
                 refreshDesktopPreviews()
             } catch (e: Exception) {
                 handleApiError(e)
-                meshPeersError = if (authRequired) authErrorMessage else (e.message ?: "无法获取已配对设备")
+                meshPeersError = if (authRequired) authErrorMessage else (e.message ?: PebbleI18n.t("android_mesh_peers_load_failed", "Unable to load paired devices"))
             } finally {
                 isLoadingMeshPeers = false
             }
@@ -1566,13 +1566,13 @@ class RemoteAppState(
                 if (ok) {
                     val removed = meshPeers.firstOrNull { it.id == id }
                     meshPeers = meshPeers.filterNot { it.id == id }
-                    showToast("已移除设备 · ${removed?.displayName ?: id}")
+                    showToast("${PebbleI18n.t("android_mesh_peer_removed", "Removed device ·")} ${removed?.displayName ?: id}")
                     refreshMeshPeers()
                 } else {
-                    showToast("移除设备失败")
+                    showToast(PebbleI18n.t("android_mesh_peer_remove_failed", "Failed to remove device"))
                 }
             } catch (e: Exception) {
-                showToast("移除失败: ${e.message}")
+                showToast("${PebbleI18n.t("android_mesh_peer_remove_failed_prefix", "Remove failed:")} ${e.message}")
             } finally {
                 revokingPeerIds = revokingPeerIds - id
             }

@@ -913,7 +913,7 @@ final class RemoteClient: ObservableObject {
             self.desktopSession.trackpadSensitivity = min(max(self.trackpadSensitivity, 0.5), 2.5)
             applyLocalPreferencesToSession()
         } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
-            settingsSyncNotice = "宿主机版本较旧，仅保存本地偏好"
+            settingsSyncNotice = diagLocalized("apple_settings_host_outdated_local_only", fallback: "Host version is outdated; preferences saved locally only")
         } catch {
             // Keep locally cached preferences silently when host is offline.
         }
@@ -936,9 +936,9 @@ final class RemoteClient: ObservableObject {
             settingsSyncNotice = nil
             persistLocalSettings(confirmed)
         } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
-            settingsSyncNotice = "宿主机版本较旧，仅保存本地偏好"
+            settingsSyncNotice = diagLocalized("apple_settings_host_outdated_local_only", fallback: "Host version is outdated; preferences saved locally only")
         } catch {
-            settingsSyncNotice = "宿主机未连接，已保存本地偏好"
+            settingsSyncNotice = diagLocalized("apple_settings_host_offline_local_only", fallback: "Host is not connected; preferences saved locally")
         }
     }
 
