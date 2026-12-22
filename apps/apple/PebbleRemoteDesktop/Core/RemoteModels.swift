@@ -1064,21 +1064,35 @@ struct UpdateConfigPatch: Encodable, Sendable {
 }
 
 struct UpdateDrainInfo: Codable, Hashable, Sendable {
-    var total: Int
-    var pendingInputs: Int
-    var idleSeconds: Int
+    var activeViewers: Int
+    var activeControllers: Int
+    var activeTurns: Int
+    var deferred: Bool
+    var reason: String?
 
-    init(total: Int = 0, pendingInputs: Int = 0, idleSeconds: Int = 0) {
-        self.total = total
-        self.pendingInputs = pendingInputs
-        self.idleSeconds = idleSeconds
+    var total: Int { activeViewers + activeControllers + activeTurns }
+
+    init(
+        activeViewers: Int = 0,
+        activeControllers: Int = 0,
+        activeTurns: Int = 0,
+        deferred: Bool = false,
+        reason: String? = nil
+    ) {
+        self.activeViewers = activeViewers
+        self.activeControllers = activeControllers
+        self.activeTurns = activeTurns
+        self.deferred = deferred
+        self.reason = reason
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
-        pendingInputs = try c.decodeIfPresent(Int.self, forKey: .pendingInputs) ?? 0
-        idleSeconds = try c.decodeIfPresent(Int.self, forKey: .idleSeconds) ?? 0
+        activeViewers = try c.decodeIfPresent(Int.self, forKey: .activeViewers) ?? 0
+        activeControllers = try c.decodeIfPresent(Int.self, forKey: .activeControllers) ?? 0
+        activeTurns = try c.decodeIfPresent(Int.self, forKey: .activeTurns) ?? 0
+        deferred = try c.decodeIfPresent(Bool.self, forKey: .deferred) ?? false
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
     }
 }
 
@@ -1146,7 +1160,7 @@ struct UpdateStatus: Codable, Hashable, Sendable {
 
     var isApplying: Bool {
         switch state {
-        case "downloading", "staging", "applying", "verifying", "waiting_idle", "draining", "restarting":
+        case "downloading", "staging", "ready_to_install", "applying", "verifying", "waiting_idle", "draining", "restarting":
             return true
         default:
             return false

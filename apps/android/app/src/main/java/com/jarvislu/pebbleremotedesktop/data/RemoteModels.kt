@@ -337,10 +337,15 @@ data class UpdateConfigPatch(
 
 @Serializable
 data class UpdateDrainInfo(
-    val total: Int = 0,
-    val pendingInputs: Int = 0,
-    val idleSeconds: Int = 0,
-)
+    val activeViewers: Int = 0,
+    val activeControllers: Int = 0,
+    val activeTurns: Int = 0,
+    val deferred: Boolean = false,
+    val reason: String? = null,
+) {
+    val total: Int
+        get() = activeViewers + activeControllers + activeTurns
+}
 
 @Serializable
 data class UpdateStatus(
@@ -362,6 +367,7 @@ data class UpdateStatus(
         get() = state in setOf(
             "downloading",
             "staging",
+            "ready_to_install",
             "applying",
             "verifying",
             "waiting_idle",
