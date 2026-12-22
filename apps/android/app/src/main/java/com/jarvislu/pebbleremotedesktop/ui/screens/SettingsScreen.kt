@@ -31,12 +31,17 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -60,6 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jarvislu.pebbleremotedesktop.BuildConfig
+import com.jarvislu.pebbleremotedesktop.data.ApkSelfUpdater
+import com.jarvislu.pebbleremotedesktop.data.ApkUpdatePhase
 import com.jarvislu.pebbleremotedesktop.data.BiometricAuthHelper
 import com.jarvislu.pebbleremotedesktop.data.BiometricSessionCache
 import com.jarvislu.pebbleremotedesktop.data.BiometricToggleGuard
@@ -550,6 +557,277 @@ fun SettingsScreen(
                         supportingContent = { Text("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") },
                         colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
                     )
+                }
+            }
+
+            // =================================================================
+            // Group 5b: Software Updates (Host + Client APK Self-Updater)
+            // =================================================================
+            item(key = "group-updates") {
+                val compatWarning = state.clientCompatibilityWarning
+                val st = state.updateStatus
+                val isHostChecking = state.updateChecking || st?.isChecking == true
+                val isHostApplying = st?.isApplying == true
+                val apkState = state.apkUpdateState
+                var releaseNotesExpanded by remember { mutableStateOf(false) }
+
+                SettingsSectionHeader(title = "Software Updates")
+                SettingsCard {
+                    if (compatWarning != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = compatWarning,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.error,
+                            )
+                            Button(
+                                onClick = {
+                                    if (state.clientUpdateInfo?.apkAsset != null) {
+                                        state.downloadAndInstallClientApk(context)
+                                    } else {
+                                        ApkSelfUpdater.openExternalUrl(context, ApkSelfUpdater.RELEASES_PAGE_URL)
+                                    }
+                                },
+                            ) {
+                                Text("Update App")
+                            }
+                        }
+                        HorizontalDivider(color = cs.outlineVariant)
+                    }
+
+                    // Host Software Update
+                    if (state.hostUrl.isNotBlank() && state.updateSupported) {
+                        ListItem(
+                            headlineContent = { Text("Host Software") },
+                            supportingContent = {
+                                val text = when {
+                                    isHostChecking -> "Checking for updates…"
+                                    st == null -> "Not checked yet"
+                                    st.state == "downloading" -> "Downloading update (${st.progress ?: 0}%)…"
+                                    st.state == "staging" || st.state == "verifying" -> "Verifying & staging update…"
+                                    st.state == "ready_to_install" -> "Ready to install ${st.latest?.displayTag.orEmpty()}"
+                                    st.state == "applying" || st.state == "restarting" -> "Installing & restarting…"
+                                    st.state == "waiting_idle" || st.state == "draining" -> "Waiting for active sessions to finish…"
+                                    st.hasUpdate -> "Update available: ${st.latest?.displayTag.orEmpty()}"
+                                    st.state == "error" -> st.error?.ifBlank { st.errorCode } ?: "Update failed"
+                                    else -> {
+                                        val cur = st.currentVersion.takeIf { it.isNotBlank() }?.let { " (v$it)" }.orEmpty()
+                                        "Up to date$cur"
+                                    }
+                                }
+                                Text(
+                                    text = text,
+                                    color = if (st?.state == "error") cs.error else cs.onSurfaceVariant,
+                                )
+                            },
+                            trailingContent = {
+                                when {
+                                    isHostChecking -> CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    isHostApplying -> TextButton(onClick = { state.cancelUpdate() }) {
+                                        Text("Cancel")
+                                    }
+                                    else -> FilledTonalButton(onClick = { state.checkForUpdates() }) {
+                                        Text("Check Now")
+                                    }
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                        )
+
+                        if (isHostApplying && (st?.progress ?: -1) >= 0) {
+                            LinearProgressIndicator(
+                                progress = { ((st?.progress ?: 0).coerceIn(0, 100)) / 100f },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                        }
+
+                        if (!isHostApplying && st?.hasUpdate == true && st.selfUpdateSupported) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = { state.applyUpdate() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Install & Restart")
+                                }
+                            }
+                        }
+
+                        val notes = st?.latest?.notes.orEmpty().trim()
+                        if (st?.hasUpdate == true && notes.isNotEmpty()) {
+                            HorizontalDivider(color = cs.outlineVariant)
+                            ListItem(
+                                modifier = Modifier.clickable { releaseNotesExpanded = !releaseNotesExpanded },
+                                headlineContent = { Text("Release Notes") },
+                                trailingContent = {
+                                    PebbleIcon(
+                                        iconRes = if (releaseNotesExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore,
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                            )
+                            if (releaseNotesExpanded) {
+                                Text(
+                                    text = notes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = MonoFont,
+                                    color = cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+
+                        if (st != null) {
+                            HorizontalDivider(color = cs.outlineVariant)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Update Channel",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                val channels = listOf("stable" to "Stable", "prerelease" to "Prerelease")
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    channels.forEachIndexed { idx, (wire, label) ->
+                                        SegmentedButton(
+                                            selected = st.config.channel == wire,
+                                            onClick = { state.updateUpdateConfig(channel = wire) },
+                                            shape = SegmentedButtonDefaults.itemShape(idx, channels.size),
+                                            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = cs.outlineVariant)
+                            ListItem(
+                                headlineContent = { Text("Auto-Check for Updates") },
+                                trailingContent = {
+                                    Switch(
+                                        checked = st.config.autoCheck,
+                                        onCheckedChange = { state.updateUpdateConfig(autoCheck = it) },
+                                        colors = pebbleSwitchColors(),
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                            )
+                            HorizontalDivider(color = cs.outlineVariant)
+                            ListItem(
+                                headlineContent = { Text("Install Automatically When Idle") },
+                                supportingContent = { Text("Defers restart until active desktop sessions end") },
+                                trailingContent = {
+                                    Switch(
+                                        checked = st.config.autoApply,
+                                        onCheckedChange = { state.updateUpdateConfig(autoApply = it) },
+                                        colors = pebbleSwitchColors(),
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                            )
+                        }
+                        HorizontalDivider(color = cs.outlineVariant)
+                    }
+
+                    // Client Android APK Self-Updater
+                    val clientInfo = state.clientUpdateInfo
+                    ListItem(
+                        headlineContent = { Text("This App (Android APK)") },
+                        supportingContent = {
+                            val summary = when {
+                                state.clientUpdateChecking -> "Checking for app updates…"
+                                apkState.phase == ApkUpdatePhase.DOWNLOADING -> "Downloading & verifying APK (${apkState.progress}%)…"
+                                apkState.phase == ApkUpdatePhase.VERIFYING -> "Verifying SHA-256 & signing certificate…"
+                                apkState.phase == ApkUpdatePhase.READY_TO_INSTALL -> "Verified & ready to install"
+                                apkState.phase == ApkUpdatePhase.ERROR -> apkState.error ?: "Update failed"
+                                clientInfo?.error != null -> clientInfo.error
+                                clientInfo?.hasUpdate == true -> "v${clientInfo.latestVersion} available (current: v${BuildConfig.VERSION_NAME})"
+                                clientInfo != null -> "Up to date (v${BuildConfig.VERSION_NAME})"
+                                else -> "v${BuildConfig.VERSION_NAME}"
+                            }
+                            val isErr = apkState.phase == ApkUpdatePhase.ERROR || clientInfo?.error != null
+                            Text(summary, color = if (isErr) cs.error else cs.onSurfaceVariant)
+                        },
+                        trailingContent = {
+                            if (state.clientUpdateChecking || apkState.phase == ApkUpdatePhase.DOWNLOADING || apkState.phase == ApkUpdatePhase.VERIFYING) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                FilledTonalButton(onClick = { state.checkClientUpdate() }) {
+                                    Text("Check Now")
+                                }
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+
+                    if (apkState.phase == ApkUpdatePhase.DOWNLOADING) {
+                        LinearProgressIndicator(
+                            progress = { (apkState.progress.coerceIn(0, 100)) / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (apkState.phase == ApkUpdatePhase.READY_TO_INSTALL) {
+                            Button(
+                                onClick = { state.installDownloadedApkIfReady(context) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Install Verified APK")
+                            }
+                        } else if (clientInfo?.hasUpdate == true && clientInfo.apkAsset != null) {
+                            Button(
+                                onClick = { state.downloadAndInstallClientApk(context) },
+                                enabled = apkState.phase != ApkUpdatePhase.DOWNLOADING && apkState.phase != ApkUpdatePhase.VERIFYING,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Download & Verify APK")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                ApkSelfUpdater.openExternalUrl(
+                                    context,
+                                    clientInfo?.htmlUrl?.ifBlank { null } ?: ApkSelfUpdater.RELEASES_PAGE_URL,
+                                )
+                            },
+                            modifier = if (apkState.phase == ApkUpdatePhase.READY_TO_INSTALL || (clientInfo?.hasUpdate == true && clientInfo.apkAsset != null)) {
+                                Modifier
+                            } else {
+                                Modifier.fillMaxWidth()
+                            },
+                        ) {
+                            Text("Releases")
+                        }
+                    }
                 }
             }
 

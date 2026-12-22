@@ -51,6 +51,8 @@ struct HostInfo: Codable, Hashable, Sendable {
     var os: String
     var arch: String
     var nodeId: String
+    var version: String
+    var compat: UpdateCompatInfo?
     var permissions: HostPermissions
     var displays: [DisplayInfo]
 
@@ -59,6 +61,8 @@ struct HostInfo: Codable, Hashable, Sendable {
         os: String = "",
         arch: String = "",
         nodeId: String = "",
+        version: String = "",
+        compat: UpdateCompatInfo? = nil,
         permissions: HostPermissions = HostPermissions(),
         displays: [DisplayInfo] = []
     ) {
@@ -66,6 +70,8 @@ struct HostInfo: Codable, Hashable, Sendable {
         self.os = os
         self.arch = arch
         self.nodeId = nodeId
+        self.version = version
+        self.compat = compat
         self.permissions = permissions
         self.displays = displays
     }
@@ -76,6 +82,8 @@ struct HostInfo: Codable, Hashable, Sendable {
         os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
         arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
         nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId) ?? ""
+        version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
+        compat = try c.decodeIfPresent(UpdateCompatInfo.self, forKey: .compat)
         permissions = try c.decodeIfPresent(HostPermissions.self, forKey: .permissions) ?? HostPermissions()
         displays = try c.decodeIfPresent([DisplayInfo].self, forKey: .displays) ?? []
     }
@@ -879,4 +887,293 @@ struct HostDiagnostics: Codable, Equatable, Sendable {
         vaultItemCount = try c.decodeIfPresent(Int.self, forKey: .vaultItemCount) ?? 0
         auditEventCount = try c.decodeIfPresent(Int.self, forKey: .auditEventCount) ?? 0
     }
+}
+
+// MARK: - Auto-Update & Compatibility Models
+
+struct UpdateCompatInfo: Codable, Hashable, Sendable {
+    var minClientVersion: String
+    var minHostVersion: String
+    var schemaVersion: Int
+
+    init(minClientVersion: String = "", minHostVersion: String = "", schemaVersion: Int = 0) {
+        self.minClientVersion = minClientVersion
+        self.minHostVersion = minHostVersion
+        self.schemaVersion = schemaVersion
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        minClientVersion = try c.decodeIfPresent(String.self, forKey: .minClientVersion) ?? ""
+        minHostVersion = try c.decodeIfPresent(String.self, forKey: .minHostVersion) ?? ""
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 0
+    }
+}
+
+struct UpdateAsset: Codable, Hashable, Sendable {
+    var name: String
+    var url: String
+    var sha256: String
+    var size: Int64
+    var platform: String
+    var arch: String
+    var kind: String
+
+    init(
+        name: String = "",
+        url: String = "",
+        sha256: String = "",
+        size: Int64 = 0,
+        platform: String = "",
+        arch: String = "",
+        kind: String = ""
+    ) {
+        self.name = name
+        self.url = url
+        self.sha256 = sha256
+        self.size = size
+        self.platform = platform
+        self.arch = arch
+        self.kind = kind
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256) ?? ""
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        platform = try c.decodeIfPresent(String.self, forKey: .platform) ?? ""
+        arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+    }
+}
+
+struct UpdateReleaseInfo: Codable, Hashable, Sendable {
+    var version: String
+    var build: Int
+    var tag: String
+    var notes: String
+    var publishedAt: String
+    var htmlUrl: String
+    var assets: [UpdateAsset]
+    var compat: UpdateCompatInfo?
+
+    enum CodingKeys: String, CodingKey {
+        case version, build, tag, notes, publishedAt, htmlUrl, url, assets, compat
+    }
+
+    init(
+        version: String = "",
+        build: Int = 0,
+        tag: String = "",
+        notes: String = "",
+        publishedAt: String = "",
+        htmlUrl: String = "",
+        assets: [UpdateAsset] = [],
+        compat: UpdateCompatInfo? = nil
+    ) {
+        self.version = version
+        self.build = build
+        self.tag = tag
+        self.notes = notes
+        self.publishedAt = publishedAt
+        self.htmlUrl = htmlUrl
+        self.assets = assets
+        self.compat = compat
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
+        build = try c.decodeIfPresent(Int.self, forKey: .build) ?? 0
+        tag = try c.decodeIfPresent(String.self, forKey: .tag) ?? ""
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        publishedAt = try c.decodeIfPresent(String.self, forKey: .publishedAt) ?? ""
+        let rawHtmlUrl = try c.decodeIfPresent(String.self, forKey: .htmlUrl) ?? ""
+        let rawUrl = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        htmlUrl = rawHtmlUrl.isEmpty ? rawUrl : rawHtmlUrl
+        if let list = try? c.decodeIfPresent([UpdateAsset].self, forKey: .assets) {
+            assets = list
+        } else {
+            assets = []
+        }
+        compat = try c.decodeIfPresent(UpdateCompatInfo.self, forKey: .compat)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        try c.encode(build, forKey: .build)
+        try c.encode(tag, forKey: .tag)
+        try c.encode(notes, forKey: .notes)
+        try c.encode(publishedAt, forKey: .publishedAt)
+        try c.encode(htmlUrl, forKey: .htmlUrl)
+        try c.encode(assets, forKey: .assets)
+        try c.encodeIfPresent(compat, forKey: .compat)
+    }
+
+    var displayTag: String {
+        if !tag.isEmpty { return tag }
+        if !version.isEmpty { return version.hasPrefix("v") ? version : "v\(version)" }
+        return ""
+    }
+}
+
+struct UpdateConfig: Codable, Hashable, Sendable {
+    var autoCheck: Bool
+    var autoApply: Bool
+    var autoFollowPeers: Bool
+    var channel: String
+    var interval: String
+
+    init(
+        autoCheck: Bool = true,
+        autoApply: Bool = false,
+        autoFollowPeers: Bool = true,
+        channel: String = "stable",
+        interval: String = "6h"
+    ) {
+        self.autoCheck = autoCheck
+        self.autoApply = autoApply
+        self.autoFollowPeers = autoFollowPeers
+        self.channel = channel
+        self.interval = interval
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        autoCheck = try c.decodeIfPresent(Bool.self, forKey: .autoCheck) ?? true
+        autoApply = try c.decodeIfPresent(Bool.self, forKey: .autoApply) ?? false
+        autoFollowPeers = try c.decodeIfPresent(Bool.self, forKey: .autoFollowPeers) ?? true
+        channel = try c.decodeIfPresent(String.self, forKey: .channel) ?? "stable"
+        interval = try c.decodeIfPresent(String.self, forKey: .interval) ?? "6h"
+    }
+}
+
+struct UpdateConfigPatch: Encodable, Sendable {
+    var autoCheck: Bool?
+    var autoApply: Bool?
+    var autoFollowPeers: Bool?
+    var channel: String?
+    var interval: String?
+
+    var isEmpty: Bool {
+        autoCheck == nil && autoApply == nil && autoFollowPeers == nil && channel == nil && interval == nil
+    }
+}
+
+struct UpdateDrainInfo: Codable, Hashable, Sendable {
+    var total: Int
+    var pendingInputs: Int
+    var idleSeconds: Int
+
+    init(total: Int = 0, pendingInputs: Int = 0, idleSeconds: Int = 0) {
+        self.total = total
+        self.pendingInputs = pendingInputs
+        self.idleSeconds = idleSeconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+        pendingInputs = try c.decodeIfPresent(Int.self, forKey: .pendingInputs) ?? 0
+        idleSeconds = try c.decodeIfPresent(Int.self, forKey: .idleSeconds) ?? 0
+    }
+}
+
+struct UpdateStatus: Codable, Hashable, Sendable {
+    var currentVersion: String
+    var state: String
+    var hasUpdate: Bool
+    var latest: UpdateReleaseInfo?
+    var checkedAt: String?
+    var error: String?
+    var errorCode: String?
+    var config: UpdateConfig
+    var selfUpdateSupported: Bool
+    var selfUpdateReason: String?
+    var installKind: String?
+    var progress: Int?
+    var drain: UpdateDrainInfo?
+
+    init(
+        currentVersion: String = "",
+        state: String = "idle",
+        hasUpdate: Bool = false,
+        latest: UpdateReleaseInfo? = nil,
+        checkedAt: String? = nil,
+        error: String? = nil,
+        errorCode: String? = nil,
+        config: UpdateConfig = UpdateConfig(),
+        selfUpdateSupported: Bool = false,
+        selfUpdateReason: String? = nil,
+        installKind: String? = nil,
+        progress: Int? = nil,
+        drain: UpdateDrainInfo? = nil
+    ) {
+        self.currentVersion = currentVersion
+        self.state = state
+        self.hasUpdate = hasUpdate
+        self.latest = latest
+        self.checkedAt = checkedAt
+        self.error = error
+        self.errorCode = errorCode
+        self.config = config
+        self.selfUpdateSupported = selfUpdateSupported
+        self.selfUpdateReason = selfUpdateReason
+        self.installKind = installKind
+        self.progress = progress
+        self.drain = drain
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        currentVersion = try c.decodeIfPresent(String.self, forKey: .currentVersion) ?? ""
+        state = try c.decodeIfPresent(String.self, forKey: .state) ?? "idle"
+        hasUpdate = try c.decodeIfPresent(Bool.self, forKey: .hasUpdate) ?? false
+        latest = try c.decodeIfPresent(UpdateReleaseInfo.self, forKey: .latest)
+        checkedAt = try c.decodeIfPresent(String.self, forKey: .checkedAt)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
+        config = try c.decodeIfPresent(UpdateConfig.self, forKey: .config) ?? UpdateConfig()
+        selfUpdateSupported = try c.decodeIfPresent(Bool.self, forKey: .selfUpdateSupported) ?? false
+        selfUpdateReason = try c.decodeIfPresent(String.self, forKey: .selfUpdateReason)
+        installKind = try c.decodeIfPresent(String.self, forKey: .installKind)
+        progress = try c.decodeIfPresent(Int.self, forKey: .progress)
+        drain = try c.decodeIfPresent(UpdateDrainInfo.self, forKey: .drain)
+    }
+
+    var isApplying: Bool {
+        switch state {
+        case "downloading", "staging", "applying", "verifying", "waiting_idle", "draining", "restarting":
+            return true
+        default:
+            return false
+        }
+    }
+
+    var isChecking: Bool {
+        state == "checking"
+    }
+}
+
+struct ClientUpdateInfo: Equatable, Sendable {
+    var latestVersion: String
+    var minClientVersion: String
+    var hasUpdate: Bool
+    var requiresUpgrade: Bool
+    var notes: String
+    var htmlUrl: String
+    var checkedAt: Date
+    var error: String?
+}
+
+struct UpdateManifestPayload: Codable, Sendable {
+    var version: String?
+    var tag: String?
+    var notes: String?
+    var htmlUrl: String?
+    var latest: UpdateReleaseInfo?
+    var compat: UpdateCompatInfo?
 }

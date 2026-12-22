@@ -27,6 +27,8 @@ data class HostInfoResponse(
     val os: String = "",
     val arch: String = "",
     val nodeId: String = "",
+    val version: String = "",
+    val compat: UpdateCompatInfo? = null,
     val permissions: PermissionsSummary = PermissionsSummary(),
     val displays: List<DisplayInfo> = emptyList(),
 ) {
@@ -266,6 +268,194 @@ data class HostDiagnostics(
     val vaultItemCount: Int = 0,
     val auditEventCount: Int = 0,
 )
+
+// =====================================================================
+// Auto-Update & Compatibility Models
+// =====================================================================
+
+@Serializable
+data class UpdateCompatInfo(
+    val minClientVersion: String = "",
+    val minHostVersion: String = "",
+    val schemaVersion: Int = 0,
+)
+
+@Serializable
+data class UpdateAsset(
+    val name: String = "",
+    val url: String = "",
+    val sha256: String = "",
+    val size: Long = 0L,
+    val platform: String = "",
+    val arch: String = "",
+    val kind: String = "",
+)
+
+@Serializable
+data class UpdateReleaseInfo(
+    val version: String = "",
+    val build: Int = 0,
+    val tag: String = "",
+    val notes: String = "",
+    val publishedAt: String = "",
+    val htmlUrl: String = "",
+    val url: String = "",
+    val assets: List<UpdateAsset> = emptyList(),
+    val compat: UpdateCompatInfo? = null,
+) {
+    val resolvedHtmlUrl: String
+        get() = htmlUrl.ifBlank { url }
+
+    val displayTag: String
+        get() = when {
+            tag.isNotBlank() -> tag
+            version.isNotBlank() -> if (version.startsWith("v", ignoreCase = true)) version else "v$version"
+            else -> ""
+        }
+}
+
+@Serializable
+data class UpdateConfig(
+    val autoCheck: Boolean = true,
+    val autoApply: Boolean = false,
+    val autoFollowPeers: Boolean = true,
+    val channel: String = "stable",
+    val interval: String = "6h",
+)
+
+@Serializable
+data class UpdateConfigPatch(
+    val autoCheck: Boolean? = null,
+    val autoApply: Boolean? = null,
+    val autoFollowPeers: Boolean? = null,
+    val channel: String? = null,
+    val interval: String? = null,
+) {
+    val isEmpty: Boolean
+        get() = autoCheck == null && autoApply == null && autoFollowPeers == null && channel == null && interval == null
+}
+
+@Serializable
+data class UpdateDrainInfo(
+    val total: Int = 0,
+    val pendingInputs: Int = 0,
+    val idleSeconds: Int = 0,
+)
+
+@Serializable
+data class UpdateStatus(
+    val currentVersion: String = "",
+    val state: String = "idle",
+    val hasUpdate: Boolean = false,
+    val latest: UpdateReleaseInfo? = null,
+    val checkedAt: String? = null,
+    val error: String? = null,
+    val errorCode: String? = null,
+    val config: UpdateConfig = UpdateConfig(),
+    val selfUpdateSupported: Boolean = false,
+    val selfUpdateReason: String? = null,
+    val installKind: String? = null,
+    val progress: Int? = null,
+    val drain: UpdateDrainInfo? = null,
+) {
+    val isApplying: Boolean
+        get() = state in setOf(
+            "downloading",
+            "staging",
+            "applying",
+            "verifying",
+            "waiting_idle",
+            "draining",
+            "restarting",
+        )
+
+    val isChecking: Boolean
+        get() = state == "checking"
+}
+
+@Serializable
+data class UpdateManifestPayload(
+    val version: String = "",
+    val tag: String = "",
+    val notes: String = "",
+    val htmlUrl: String = "",
+    val assets: List<UpdateAsset> = emptyList(),
+    val latest: UpdateReleaseInfo? = null,
+    val compat: UpdateCompatInfo? = null,
+)
+
+data class ClientUpdateInfo(
+    val latestVersion: String = "",
+    val minClientVersion: String = "",
+    val hasUpdate: Boolean = false,
+    val requiresUpgrade: Boolean = false,
+    val notes: String = "",
+    val htmlUrl: String = "",
+    val apkAsset: UpdateAsset? = null,
+    val checkedAtMs: Long = 0L,
+    val error: String? = null,
+)
+
+fun isSemVerNewer(candidate: String, current: String): Boolean {
+    data class Parsed(val maj: Int, val min: Int, val pat: Int, val pre: List<String>)
+    fun parse(raw: String): Parsed? {
+        var s = raw.trim()
+        if (s.startsWith("v") || s.startsWith("V")) s = s.substring(1)
+        if (s.isEmpty()) return null
+        val plusIdx = s.indexOf('+')
+        if (plusIdx >= 0) s = s.substring(0, plusIdx)
+        val dashIdx = s.indexOf('-')
+        val core: String
+        val pre: List<String>
+        if (dashIdx >= 0) {
+            core = s.substring(0, dashIdx)
+            val preRaw = s.substring(dashIdx + 1)
+            if (preRaw.isEmpty()) return null
+            pre = preRaw.split('.')
+            if (pre.any { it.isEmpty() }) return null
+        } else {
+            core = s
+            pre = emptyList()
+        }
+        val nums = core.split('.')
+        if (nums.size != 3) return null
+        val maj = nums[0].toIntOrNull() ?: return null
+        val min = nums[1].toIntOrNull() ?: return null
+        val pat = nums[2].toIntOrNull() ?: return null
+        if (maj < 0 || min < 0 || pat < 0) return null
+        return Parsed(maj, min, pat, pre)
+    }
+
+    val a = parse(candidate) ?: return false
+    val b = parse(current) ?: return false
+    if (a.maj != b.maj) return a.maj > b.maj
+    if (a.min != b.min) return a.min > b.min
+    if (a.pat != b.pat) return a.pat > b.pat
+    if (a.pre.isEmpty() && b.pre.isEmpty()) return false
+    if (a.pre.isEmpty() != b.pre.isEmpty()) return a.pre.isEmpty()
+    val limit = minOf(a.pre.size, b.pre.size)
+    for (i in 0 until limit) {
+        val ai = a.pre[i]
+        val bi = b.pre[i]
+        if (ai == bi) continue
+        val an = ai.toIntOrNull()
+        val bn = bi.toIntOrNull()
+        return when {
+            an != null && bn != null -> an > bn
+            an != null -> false
+            bn != null -> true
+            else -> ai > bi
+        }
+    }
+    return a.pre.size > b.pre.size
+}
+
+fun isClientBelowMinimumVersion(current: String, minimum: String): Boolean {
+    val cur = current.trim()
+    val min = minimum.trim()
+    if (cur.isEmpty() || min.isEmpty()) return false
+    return isSemVerNewer(min, cur)
+}
 
 @Serializable
 data class TotpResponse(

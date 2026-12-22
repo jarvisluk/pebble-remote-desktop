@@ -1,0 +1,298 @@
+package com.jarvislu.pebbleremotedesktop.data
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+enum class ApkUpdatePhase {
+    IDLE,
+    DOWNLOADING,
+    VERIFYING,
+    READY_TO_INSTALL,
+    INSTALLING,
+    ERROR,
+}
+
+data class ApkUpdateState(
+    val phase: ApkUpdatePhase = ApkUpdatePhase.IDLE,
+    val progress: Int = 0,
+    val downloadedFilePath: String? = null,
+    val error: String? = null,
+)
+
+/**
+ * Native Android in-app APK self-updater with strict SHA-256 and signing-certificate pinning.
+ *
+ * Security invariants:
+ * 1. Only downloads from HTTPS URLs.
+ * 2. Verifies SHA-256 digest when provided by update.json.
+ * 3. Verifies downloaded APK signing certificate SHA-256 matches the currently installed app's
+ *    signing certificate before launching the system package installer.
+ */
+object ApkSelfUpdater {
+    const val UPDATE_MANIFEST_URL =
+        "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest/download/update.json"
+    const val RELEASES_PAGE_URL =
+        "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest"
+
+    private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+    private const val UPDATES_DIR_NAME = "updates"
+
+    fun pickAndroidApkAsset(
+        assets: List<UpdateAsset>,
+        preferredAbis: List<String> = Build.SUPPORTED_ABIS?.toList().orEmpty(),
+    ): UpdateAsset? {
+        val apkAssets = assets.filter { asset ->
+            val lowerName = asset.name.lowercase()
+            val lowerUrl = asset.url.lowercase()
+            val lowerPlat = asset.platform.lowercase()
+            val isApk = lowerName.endsWith(".apk") || lowerUrl.endsWith(".apk")
+            isApk && (lowerPlat.isEmpty() || lowerPlat == "android")
+        }
+        if (apkAssets.isEmpty()) return null
+
+        for (abi in preferredAbis) {
+            val cleanAbi = abi.trim().lowercase()
+            if (cleanAbi.isEmpty()) continue
+            val match = apkAssets.firstOrNull { asset ->
+                asset.arch.equals(cleanAbi, ignoreCase = true) ||
+                    asset.name.lowercase().contains(cleanAbi)
+            }
+            if (match != null) return match
+        }
+
+        // Prefer universal APK if ABI-specific asset isn't found.
+        return apkAssets.firstOrNull {
+            it.arch.equals("universal", ignoreCase = true) ||
+                it.name.lowercase().contains("universal")
+        } ?: apkAssets.first()
+    }
+
+    fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifySha256(file: File, expectedHex: String): Boolean {
+        val cleanExpected = expectedHex
+            .trim()
+            .removePrefix("sha256:")
+            .removePrefix("SHA256:")
+            .lowercase()
+        if (cleanExpected.length != 64) return false
+        val actual = sha256Hex(file).lowercase()
+        return MessageDigest.isEqual(actual.toByteArray(), cleanExpected.toByteArray())
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    fun openInstallPermissionSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(intent) }
+        }
+    }
+
+    fun openExternalUrl(context: Context, rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return
+        val scheme = parsed.scheme?.lowercase().orEmpty()
+        if (scheme != "https" && scheme != "http") return
+        val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    private fun extractCertSha256Set(info: PackageInfo?): Set<String> {
+        if (info == null) return emptySet()
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = info.signingInfo ?: return emptySet()
+            if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+
+        val result = mutableSetOf<String>()
+        for (sig in sigs) {
+            val digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+            result.add(digest.joinToString("") { "%02x".format(it) })
+        }
+        return result
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signingFlags(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        PackageManager.GET_SIGNING_CERTIFICATES
+    } else {
+        PackageManager.GET_SIGNATURES
+    }
+
+    fun installedSigningCertSha256(context: Context): Set<String> {
+        val pm = context.packageManager
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(signingFlags().toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, signingFlags())
+            }
+        }.getOrNull()
+        return extractCertSha256Set(info)
+    }
+
+    fun apkSigningCertSha256(context: Context, apkFile: File): Set<String> {
+        val pm = context.packageManager
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(signingFlags().toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, signingFlags())
+            }
+        }.getOrNull()
+        return extractCertSha256Set(info)
+    }
+
+    fun verifyMatchingSigningCert(context: Context, apkFile: File): Boolean {
+        val installed = installedSigningCertSha256(context)
+        val candidate = apkSigningCertSha256(context, apkFile)
+        if (installed.isEmpty() || candidate.isEmpty()) return false
+        return installed.any { it in candidate }
+    }
+
+    suspend fun downloadAndVerifyApk(
+        context: Context,
+        httpClient: OkHttpClient,
+        asset: UpdateAsset,
+        onProgress: (Int) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val url = asset.url.trim()
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            return@withContext Result.failure(IllegalArgumentException("Refusing to download APK over non-HTTPS URL"))
+        }
+
+        val updatesDir = File(context.cacheDir, UPDATES_DIR_NAME).apply {
+            if (!exists()) mkdirs()
+            listFiles()?.forEach { old -> runCatching { old.delete() } }
+        }
+        val safeName = asset.name
+            .substringAfterLast('/')
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "pebble-update.apk" }
+        val targetFile = File(updatesDir, safeName)
+
+        try {
+            val req = Request.Builder().url(url).get().build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("APK download failed with HTTP ${resp.code}"),
+                    )
+                }
+                val body = resp.body ?: return@withContext Result.failure(
+                    IllegalStateException("APK download returned empty body"),
+                )
+                val totalBytes = if (body.contentLength() > 0L) body.contentLength() else asset.size
+                var readBytes = 0L
+                var lastPct = -1
+
+                body.byteStream().use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            readBytes += n
+                            if (totalBytes > 0L) {
+                                val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+            }
+
+            if (asset.sha256.isNotBlank() && !verifySha256(targetFile, asset.sha256)) {
+                runCatching { targetFile.delete() }
+                return@withContext Result.failure(
+                    SecurityException("APK SHA-256 checksum mismatch"),
+                )
+            }
+
+            if (!verifyMatchingSigningCert(context, targetFile)) {
+                runCatching { targetFile.delete() }
+                return@withContext Result.failure(
+                    SecurityException("APK signing certificate does not match the installed app"),
+                )
+            }
+
+            Result.success(targetFile)
+        } catch (err: Throwable) {
+            runCatching { targetFile.delete() }
+            Result.failure(err)
+        }
+    }
+
+    fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (!apkFile.isFile) return false
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, APK_MIME_TYPE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+}
