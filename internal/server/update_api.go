@@ -1,0 +1,185 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jarvisluk/pebble-remote-desktop/internal/update"
+)
+
+const DefaultMinClientVersion = "1.0.0"
+
+// UpdateManager returns the lazily initialized update.Manager wired to active remote desktop sessions.
+func (s *Server) UpdateManager() *update.Manager {
+	s.updaterMu.Lock()
+	defer s.updaterMu.Unlock()
+	if s.updater != nil {
+		return s.updater
+	}
+	opts := update.Options{
+		StateDir:       s.dataDir,
+		CurrentVersion: s.version,
+		CurrentBuild:   s.currentBuild,
+		DeviceID:       s.nodeID,
+		ManifestURL:    s.updateManifestURL,
+		OnRestart:      s.onRestart,
+		Drain: &update.DrainHooks{
+			Snapshot: s.activeSessionDrainStatus,
+			BeginDrain: func(_ string) update.DrainStatus {
+				return s.activeSessionDrainStatus()
+			},
+			EndDrain: func() {},
+			WaitDrained: func(ctx context.Context, onChange func(update.DrainStatus)) error {
+				ticker := time.NewTicker(250 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					st := s.activeSessionDrainStatus()
+					if onChange != nil {
+						onChange(st)
+					}
+					if st.ActiveViewers == 0 && st.ActiveControllers == 0 && st.ActiveTurns == 0 {
+						return nil
+					}
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-ticker.C:
+					}
+				}
+			},
+		},
+	}
+	if strings.TrimSpace(s.updatePublicKey) != "" {
+		if pub, err := update.DecodeEd25519PublicKey(s.updatePublicKey); err == nil {
+			opts.PublicKey = pub
+			opts.RequireSignature = true
+		}
+	}
+	s.updater = update.NewManager(opts)
+	return s.updater
+}
+
+func (s *Server) activeSessionDrainStatus() update.DrainStatus {
+	s.activeStreamsMu.Lock()
+	defer s.activeStreamsMu.Unlock()
+	var viewers, controllers int
+	for _, entry := range s.activeStreams {
+		switch entry.mode {
+		case "control":
+			controllers++
+		case "video":
+			viewers++
+		}
+	}
+	return update.DrainStatus{
+		ActiveViewers:     viewers,
+		ActiveControllers: controllers,
+		ActiveTurns:       viewers + controllers,
+	}
+}
+
+func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.UpdateManager().Status())
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Channel string `json:"channel"`
+		Proxy   string `json:"proxy"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+	}
+	if ch := strings.ToLower(strings.TrimSpace(body.Channel)); ch != "" && ch != update.ChannelStable && ch != update.ChannelPrerelease {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid update channel (expected stable or prerelease)"})
+		return
+	}
+	if _, err := update.ValidateProxyURL(body.Proxy); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": update.ErrorCodeOf(err)})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	st := s.UpdateManager().CheckNow(ctx, body.Channel, body.Proxy)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	var body update.ApplyOptions
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+	}
+	if body.DrainTimeoutSec < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "drainTimeoutSec must be >= 0"})
+		return
+	}
+	st, err := s.UpdateManager().StartApply(r.Context(), body)
+	if err != nil {
+		code := update.ErrorCodeOf(err)
+		httpStatus := http.StatusBadRequest
+		switch code {
+		case update.ErrCodeUnsupported:
+			httpStatus = http.StatusNotImplemented
+		case update.ErrCodeNotWritable:
+			httpStatus = http.StatusForbidden
+		case update.ErrCodeBusy:
+			httpStatus = http.StatusConflict
+		case update.ErrCodeNetwork, update.ErrCodeRateLimited:
+			httpStatus = http.StatusBadGateway
+		}
+		payload := map[string]any{"error": err.Error()}
+		if code != "" {
+			payload["code"] = code
+		}
+		writeJSON(w, httpStatus, payload)
+		return
+	}
+	if update.IsApplyingState(st.State) {
+		writeJSON(w, http.StatusAccepted, st)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleUpdateCancel(w http.ResponseWriter, _ *http.Request) {
+	st, err := s.UpdateManager().CancelApply()
+	if err != nil {
+		code := update.ErrorCodeOf(err)
+		httpStatus := http.StatusBadRequest
+		if code == update.ErrCodeBusy {
+			httpStatus = http.StatusConflict
+		}
+		payload := map[string]any{"error": err.Error()}
+		if code != "" {
+			payload["code"] = code
+		}
+		writeJSON(w, httpStatus, payload)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	var patch update.ConfigPatch
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&patch); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	st, err := s.UpdateManager().UpdateConfig(patch)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}

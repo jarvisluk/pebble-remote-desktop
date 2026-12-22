@@ -92,6 +92,11 @@ final class RemoteClient: ObservableObject {
     @Published var settingsSyncNotice: String? = nil
     @Published var hostDiagnostics: HostDiagnostics? = nil
     @Published var diagnosticsUnsupported: Bool = false
+    @Published var updateStatus: UpdateStatus? = nil
+    @Published var updateChecking: Bool = false
+    @Published var updateSupported: Bool = true
+    @Published var clientUpdateInfo: ClientUpdateInfo? = nil
+    @Published var clientUpdateChecking: Bool = false
     @Published var appAppearance: AppAppearance {
         didSet {
             UserDefaults.standard.set(appAppearance.rawValue, forKey: Self.appearanceDefaultsKey)
@@ -956,6 +961,172 @@ final class RemoteClient: ObservableObject {
             diagnosticsUnsupported = true
         } catch {
             // Retain last known diagnostics when temporarily unreachable.
+        }
+    }
+
+    // MARK: - Auto-Update & Client Compatibility
+
+    var effectiveMinClientVersion: String? {
+        let candidates = [
+            hostInfo?.compat?.minClientVersion,
+            updateStatus?.latest?.compat?.minClientVersion,
+            clientUpdateInfo?.minClientVersion
+        ]
+        for raw in candidates {
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
+    var clientCompatibilityWarning: String? {
+        guard let minVer = effectiveMinClientVersion else { return nil }
+        let current = platformClientShortVersion
+        guard isClientBelowMinimumVersion(current: current, minimum: minVer) else { return nil }
+        return PebbleI18n.t(
+            "updateCompatWarning",
+            fallback: "Your app (v\(current)) is older than the minimum compatible version (v\(minVer)). Please update to avoid connection issues."
+        )
+    }
+
+    func refreshUpdateStatus() async {
+        guard hasConfiguredHost else {
+            updateStatus = nil
+            return
+        }
+        do {
+            let st: UpdateStatus = try await requestJSON(method: "GET", path: "/api/update/status")
+            updateStatus = st
+            updateSupported = true
+        } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
+            updateStatus = nil
+            updateSupported = false
+        } catch {
+            // Retain last known update status when temporarily unreachable.
+        }
+    }
+
+    func checkForUpdates() async {
+        guard hasConfiguredHost else { return }
+        updateChecking = true
+        defer { updateChecking = false }
+        do {
+            let st: UpdateStatus = try await requestJSON(method: "POST", path: "/api/update/check", body: [String: String]())
+            updateStatus = st
+            updateSupported = true
+        } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
+            updateSupported = false
+        } catch let err as RemoteClientError {
+            if var cur = updateStatus {
+                cur.state = "error"
+                cur.error = err.localizedDescription
+                cur.errorCode = "network_error"
+                updateStatus = cur
+            }
+        } catch {}
+    }
+
+    func applyUpdate() async {
+        guard hasConfiguredHost else { return }
+        do {
+            let st: UpdateStatus = try await requestJSON(method: "POST", path: "/api/update/apply", body: [String: String]())
+            updateStatus = st
+        } catch let err as RemoteClientError {
+            if var cur = updateStatus {
+                cur.state = "error"
+                cur.error = err.localizedDescription
+                cur.errorCode = "apply_failed"
+                updateStatus = cur
+            }
+        } catch {}
+    }
+
+    func cancelUpdate() async {
+        guard hasConfiguredHost else { return }
+        do {
+            let st: UpdateStatus = try await requestJSON(method: "POST", path: "/api/update/cancel", body: [String: String]())
+            updateStatus = st
+        } catch {}
+    }
+
+    func updateUpdateConfig(
+        autoCheck: Bool? = nil,
+        autoApply: Bool? = nil,
+        autoFollowPeers: Bool? = nil,
+        channel: String? = nil,
+        interval: String? = nil
+    ) async {
+        guard hasConfiguredHost else { return }
+        let patch = UpdateConfigPatch(
+            autoCheck: autoCheck,
+            autoApply: autoApply,
+            autoFollowPeers: autoFollowPeers,
+            channel: channel,
+            interval: interval
+        )
+        guard !patch.isEmpty else { return }
+        do {
+            let st: UpdateStatus = try await requestJSON(method: "PATCH", path: "/api/update/config", body: patch)
+            updateStatus = st
+            updateSupported = true
+        } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
+            updateSupported = false
+        } catch {}
+    }
+
+    func checkClientUpdate() async {
+        clientUpdateChecking = true
+        defer { clientUpdateChecking = false }
+        var req = URLRequest(url: platformUpdateManifestURL)
+        req.timeoutInterval = 10
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                clientUpdateInfo = ClientUpdateInfo(
+                    latestVersion: "",
+                    minClientVersion: effectiveMinClientVersion ?? "",
+                    hasUpdate: false,
+                    requiresUpgrade: false,
+                    notes: "",
+                    htmlUrl: platformReleasesURL.absoluteString,
+                    checkedAt: Date(),
+                    error: PebbleI18n.t("updateErrNetwork", fallback: "Unable to reach update server.")
+                )
+                return
+            }
+            let manifest = try Self.sharedJSONDecoder.decode(UpdateManifestPayload.self, from: data)
+            let latestVer = (manifest.latest?.version ?? manifest.version ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let minVer = (manifest.latest?.compat?.minClientVersion ?? manifest.compat?.minClientVersion ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let current = platformClientShortVersion
+            let hasNewer = !latestVer.isEmpty && isSemVerNewer(latestVer, than: current)
+            let mustUpgrade = !minVer.isEmpty && isClientBelowMinimumVersion(current: current, minimum: minVer)
+            let notes = (manifest.latest?.notes ?? manifest.notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let htmlUrl = (manifest.latest?.htmlUrl ?? manifest.htmlUrl ?? platformReleasesURL.absoluteString)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            clientUpdateInfo = ClientUpdateInfo(
+                latestVersion: latestVer,
+                minClientVersion: minVer,
+                hasUpdate: hasNewer,
+                requiresUpgrade: mustUpgrade,
+                notes: notes,
+                htmlUrl: htmlUrl.isEmpty ? platformReleasesURL.absoluteString : htmlUrl,
+                checkedAt: Date(),
+                error: nil
+            )
+        } catch {
+            clientUpdateInfo = ClientUpdateInfo(
+                latestVersion: "",
+                minClientVersion: effectiveMinClientVersion ?? "",
+                hasUpdate: false,
+                requiresUpgrade: false,
+                notes: "",
+                htmlUrl: platformReleasesURL.absoluteString,
+                checkedAt: Date(),
+                error: PebbleI18n.t("updateErrNetwork", fallback: "Unable to check for client updates.")
+            )
         }
     }
 

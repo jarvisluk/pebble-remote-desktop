@@ -119,6 +119,14 @@ class RemoteClient(
             .build()
     }
 
+    internal val downloadHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val videoWebSocket = AtomicReference<WebSocket?>(null)
     private val controlWebSocket = AtomicReference<WebSocket?>(null)
     private val audioWebSocket = AtomicReference<WebSocket?>(null)
@@ -529,6 +537,60 @@ class RemoteClient(
             requestJson<HostDiagnostics>(baseUrl, "GET", "/api/diagnostics")
         } catch (e: RemoteApiException) {
             if (e.statusCode == 404) null else throw e
+        }
+    }
+
+    // =========================================================================
+    // Auto-Update API (shared contract with desktop-backend-web / bot-hub)
+    // =========================================================================
+
+    suspend fun getUpdateStatus(baseUrl: String): UpdateStatus? {
+        return try {
+            requestJson<UpdateStatus>(baseUrl, "GET", "/api/update/status")
+        } catch (e: RemoteApiException) {
+            if (e.statusCode == 404 || e.statusCode == 405 || e.statusCode == 501) null else throw e
+        }
+    }
+
+    suspend fun checkForUpdates(baseUrl: String): UpdateStatus? {
+        return try {
+            requestJson<UpdateStatus>(baseUrl, "POST", "/api/update/check", "{}")
+        } catch (e: RemoteApiException) {
+            if (e.statusCode == 404 || e.statusCode == 405 || e.statusCode == 501) null else throw e
+        }
+    }
+
+    suspend fun applyUpdate(baseUrl: String): UpdateStatus {
+        return requestJson<UpdateStatus>(baseUrl, "POST", "/api/update/apply", "{}")
+    }
+
+    suspend fun cancelUpdate(baseUrl: String): UpdateStatus {
+        return requestJson<UpdateStatus>(baseUrl, "POST", "/api/update/cancel", "{}")
+    }
+
+    suspend fun patchUpdateConfig(baseUrl: String, patch: UpdateConfigPatch): UpdateStatus? {
+        val body = json.encodeToString(patch)
+        return try {
+            requestJson<UpdateStatus>(baseUrl, "PATCH", "/api/update/config", body)
+        } catch (e: RemoteApiException) {
+            if (e.statusCode == 404 || e.statusCode == 405 || e.statusCode == 501) null else throw e
+        }
+    }
+
+    suspend fun fetchUpdateManifest(
+        manifestUrl: String = ApkSelfUpdater.UPDATE_MANIFEST_URL,
+    ): UpdateManifestPayload = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(manifestUrl)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw RemoteApiException("Update manifest request failed: HTTP ${resp.code}", resp.code)
+            }
+            val raw = resp.body?.string().orEmpty()
+            json.decodeFromString<UpdateManifestPayload>(raw)
         }
     }
 

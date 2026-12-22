@@ -21,6 +21,7 @@ type HostCapabilities struct {
 	Curtain      bool `json:"curtain"`
 	Autofill     bool `json:"autofill"`
 	PebbleLinked bool `json:"pebbleLinked"`
+	AutoUpdate   bool `json:"autoUpdate"`
 }
 
 // DiagnosticsResponse provides host health and telemetry counters.
@@ -49,6 +50,7 @@ func (s *Server) buildCapabilities() HostCapabilities {
 		Curtain:      runtime.GOOS == "darwin" || pebbleLinked,
 		Autofill:     s.autofill != nil,
 		PebbleLinked: pebbleLinked,
+		AutoUpdate:   true,
 	}
 }
 
@@ -96,6 +98,8 @@ func appendHostCapabilitiesJSON(dst []byte, c HostCapabilities) []byte {
 	dst = strconv.AppendBool(dst, c.Autofill)
 	dst = append(dst, `,"pebbleLinked":`...)
 	dst = strconv.AppendBool(dst, c.PebbleLinked)
+	dst = append(dst, `,"autoUpdate":`...)
+	dst = strconv.AppendBool(dst, c.AutoUpdate)
 	dst = append(dst, '}')
 	return dst
 }
@@ -268,6 +272,7 @@ func (s *Server) buildBootstrapPayload(baseCtx context.Context, r *http.Request,
 			Permissions:       perms,
 			Displays:          displays,
 			PebbleLinked:      pebbleLinked,
+			Compat:       &CompatInfo{MinClientVersion: DefaultMinClientVersion},
 		}
 		settingsRaw := s.settings.JSON()
 		if len(settingsRaw) > 0 && settingsRaw[len(settingsRaw)-1] == '\n' {

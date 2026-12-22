@@ -23,6 +23,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/server"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/update"
 	"github.com/jarvisluk/pebble-remote-desktop/ui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -154,6 +155,7 @@ func main() {
 	}
 	defer ln.Close()
 
+	var app *application.App
 	srv := server.New(server.Config{
 		Version:      version,
 		NodeID:       nodeID,
@@ -168,6 +170,12 @@ func main() {
 		PebbleClient: pebbleClient,
 		MeshIdentity: meshID,
 		UI:           ui.Assets,
+		OnRestart: func(req update.RestartRequest) {
+			log.Printf("auto-update ready (%s -> %s); quitting desktop shell for restart", version, req.Version)
+			if app != nil {
+				app.Quit()
+			}
+		},
 	})
 	if boundPrimary {
 		if err := srv.PublishLocalSessionToken(); err != nil {
@@ -202,7 +210,7 @@ func main() {
 		defer func() { _ = lanAdv.Close() }()
 	}
 
-	app := application.New(application.Options{
+	app = application.New(application.Options{
 		Name:        desktopAppName,
 		Description: "Pebble Remote Desktop",
 		Icon:        appIcon,

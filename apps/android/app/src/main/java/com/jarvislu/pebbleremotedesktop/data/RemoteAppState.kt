@@ -108,6 +108,35 @@ class RemoteAppState(
     var isLoadingLogs by mutableStateOf(false)
         private set
 
+    // Auto-Update & Compatibility
+    var updateStatus by mutableStateOf<UpdateStatus?>(null)
+        private set
+    var updateChecking by mutableStateOf(false)
+        private set
+    var updateSupported by mutableStateOf(true)
+        private set
+    var clientUpdateInfo by mutableStateOf<ClientUpdateInfo?>(null)
+        private set
+    var clientUpdateChecking by mutableStateOf(false)
+        private set
+    var apkUpdateState by mutableStateOf(ApkUpdateState())
+        private set
+
+    val effectiveMinClientVersion: String?
+        get() = listOf(
+            hostInfo?.compat?.minClientVersion,
+            updateStatus?.latest?.compat?.minClientVersion,
+            clientUpdateInfo?.minClientVersion,
+        ).firstOrNull { !it.isNullOrBlank() }?.trim()
+
+    val clientCompatibilityWarning: String?
+        get() {
+            val minVer = effectiveMinClientVersion ?: return null
+            val current = com.jarvislu.pebbleremotedesktop.BuildConfig.VERSION_NAME
+            if (!isClientBelowMinimumVersion(current, minVer)) return null
+            return "Your app (v$current) is older than the minimum compatible version (v$minVer). Please update to avoid connection issues."
+        }
+
     // Host Info & Displays
     var hostInfo by mutableStateOf<HostInfoResponse?>(null)
         private set
@@ -571,6 +600,219 @@ class RemoteAppState(
             launch { loadAuditEvents() }
             launch { refreshMeshPeers() }
             launch { loadRemoteSettings() }
+            launch { refreshUpdateStatus() }
+        }
+    }
+
+    suspend fun refreshUpdateStatus() {
+        if (hostUrl.isBlank()) {
+            updateStatus = null
+            return
+        }
+        runCatching { client.getUpdateStatus(hostUrl) }
+            .onSuccess { res ->
+                if (res == null) {
+                    updateSupported = false
+                    updateStatus = null
+                } else {
+                    updateSupported = true
+                    updateStatus = res
+                }
+            }
+    }
+
+    fun checkForUpdates() {
+        if (hostUrl.isBlank() || updateChecking) return
+        scope.launch {
+            updateChecking = true
+            try {
+                val res = client.checkForUpdates(hostUrl)
+                if (res == null) {
+                    updateSupported = false
+                } else {
+                    updateSupported = true
+                    updateStatus = res
+                }
+            } catch (err: Throwable) {
+                val cur = updateStatus
+                if (cur != null) {
+                    updateStatus = cur.copy(
+                        state = "error",
+                        error = err.message ?: "Update check failed",
+                        errorCode = "network_error",
+                    )
+                }
+            } finally {
+                updateChecking = false
+            }
+        }
+    }
+
+    fun applyUpdate() {
+        if (hostUrl.isBlank()) return
+        scope.launch {
+            try {
+                updateStatus = client.applyUpdate(hostUrl)
+            } catch (err: Throwable) {
+                val cur = updateStatus
+                if (cur != null) {
+                    updateStatus = cur.copy(
+                        state = "error",
+                        error = err.message ?: "Failed to apply update",
+                        errorCode = "apply_failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelUpdate() {
+        if (hostUrl.isBlank()) return
+        scope.launch {
+            runCatching { client.cancelUpdate(hostUrl) }
+                .onSuccess { updateStatus = it }
+        }
+    }
+
+    fun updateUpdateConfig(
+        autoCheck: Boolean? = null,
+        autoApply: Boolean? = null,
+        autoFollowPeers: Boolean? = null,
+        channel: String? = null,
+        interval: String? = null,
+    ) {
+        if (hostUrl.isBlank()) return
+        val patch = UpdateConfigPatch(
+            autoCheck = autoCheck,
+            autoApply = autoApply,
+            autoFollowPeers = autoFollowPeers,
+            channel = channel,
+            interval = interval,
+        )
+        if (patch.isEmpty) return
+        scope.launch {
+            runCatching { client.patchUpdateConfig(hostUrl, patch) }
+                .onSuccess { res ->
+                    if (res == null) {
+                        updateSupported = false
+                    } else {
+                        updateSupported = true
+                        updateStatus = res
+                    }
+                }
+        }
+    }
+
+    fun checkClientUpdate() {
+        if (clientUpdateChecking) return
+        scope.launch {
+            clientUpdateChecking = true
+            try {
+                val manifest = client.fetchUpdateManifest()
+                val latestVer = (manifest.latest?.version?.ifBlank { null } ?: manifest.version).trim()
+                val minVer = (manifest.latest?.compat?.minClientVersion?.ifBlank { null }
+                    ?: manifest.compat?.minClientVersion.orEmpty()).trim()
+                val allAssets = manifest.latest?.assets?.ifEmpty { null } ?: manifest.assets
+                val apk = ApkSelfUpdater.pickAndroidApkAsset(allAssets)
+                val current = com.jarvislu.pebbleremotedesktop.BuildConfig.VERSION_NAME
+                val hasNewer = latestVer.isNotEmpty() && isSemVerNewer(latestVer, current)
+                val mustUpgrade = minVer.isNotEmpty() && isClientBelowMinimumVersion(current, minVer)
+                val notes = (manifest.latest?.notes?.ifBlank { null } ?: manifest.notes).trim()
+                val htmlUrl = (manifest.latest?.resolvedHtmlUrl?.ifBlank { null }
+                    ?: manifest.htmlUrl.ifBlank { ApkSelfUpdater.RELEASES_PAGE_URL }).trim()
+
+                clientUpdateInfo = ClientUpdateInfo(
+                    latestVersion = latestVer,
+                    minClientVersion = minVer,
+                    hasUpdate = hasNewer,
+                    requiresUpgrade = mustUpgrade,
+                    notes = notes,
+                    htmlUrl = htmlUrl,
+                    apkAsset = apk,
+                    checkedAtMs = System.currentTimeMillis(),
+                    error = null,
+                )
+            } catch (err: Throwable) {
+                clientUpdateInfo = ClientUpdateInfo(
+                    minClientVersion = effectiveMinClientVersion.orEmpty(),
+                    htmlUrl = ApkSelfUpdater.RELEASES_PAGE_URL,
+                    checkedAtMs = System.currentTimeMillis(),
+                    error = err.message ?: "Unable to check for client updates.",
+                )
+            } finally {
+                clientUpdateChecking = false
+            }
+        }
+    }
+
+    fun downloadAndInstallClientApk(context: android.content.Context) {
+        val asset = clientUpdateInfo?.apkAsset
+        if (asset == null) {
+            ApkSelfUpdater.openExternalUrl(
+                context,
+                clientUpdateInfo?.htmlUrl?.ifBlank { null } ?: ApkSelfUpdater.RELEASES_PAGE_URL,
+            )
+            return
+        }
+        val appContext = context.applicationContext
+        if (apkUpdateState.phase == ApkUpdatePhase.DOWNLOADING || apkUpdateState.phase == ApkUpdatePhase.VERIFYING) {
+            return
+        }
+        scope.launch {
+            apkUpdateState = ApkUpdateState(phase = ApkUpdatePhase.DOWNLOADING, progress = 0)
+            val result = ApkSelfUpdater.downloadAndVerifyApk(
+                context = appContext,
+                httpClient = client.downloadHttpClient,
+                asset = asset,
+                onProgress = { pct ->
+                    apkUpdateState = ApkUpdateState(phase = ApkUpdatePhase.DOWNLOADING, progress = pct)
+                },
+            )
+            result.onSuccess { file ->
+                apkUpdateState = ApkUpdateState(
+                    phase = ApkUpdatePhase.READY_TO_INSTALL,
+                    progress = 100,
+                    downloadedFilePath = file.absolutePath,
+                )
+                if (!ApkSelfUpdater.canRequestPackageInstalls(appContext)) {
+                    ApkSelfUpdater.openInstallPermissionSettings(appContext)
+                    showToast("Allow installing unknown apps, then tap Install APK.")
+                    return@onSuccess
+                }
+                val launched = ApkSelfUpdater.launchApkInstaller(appContext, file)
+                if (launched) {
+                    apkUpdateState = apkUpdateState.copy(phase = ApkUpdatePhase.INSTALLING)
+                } else {
+                    apkUpdateState = apkUpdateState.copy(
+                        phase = ApkUpdatePhase.ERROR,
+                        error = "Unable to launch package installer.",
+                    )
+                }
+            }.onFailure { err ->
+                apkUpdateState = ApkUpdateState(
+                    phase = ApkUpdatePhase.ERROR,
+                    error = err.message ?: "APK verification or download failed.",
+                )
+            }
+        }
+    }
+
+    fun installDownloadedApkIfReady(context: android.content.Context) {
+        val path = apkUpdateState.downloadedFilePath ?: return
+        val file = java.io.File(path)
+        if (!file.isFile) return
+        if (!ApkSelfUpdater.canRequestPackageInstalls(context)) {
+            ApkSelfUpdater.openInstallPermissionSettings(context)
+            showToast("Allow installing unknown apps to continue.")
+            return
+        }
+        if (ApkSelfUpdater.launchApkInstaller(context, file)) {
+            apkUpdateState = apkUpdateState.copy(phase = ApkUpdatePhase.INSTALLING)
+        } else {
+            apkUpdateState = apkUpdateState.copy(
+                phase = ApkUpdatePhase.ERROR,
+                error = "Unable to launch package installer.",
+            )
         }
     }
 
