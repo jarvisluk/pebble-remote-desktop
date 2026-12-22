@@ -277,7 +277,14 @@ private struct RemoteDesktopStageContent: View {
                 onRefreshStream: {
                     session.refreshStream()
                 },
-                compactTopPill: stageCompactTopPill,
+                compactTopPill: nil,
+                isKeyboardOpen: showKeyboardBar,
+                onEdgeSideChange: { next in
+                    edgeSideRaw = next.rawValue
+                },
+                onLongPressPill: {
+                    showKeyboardBar = true
+                },
                 topBanner: {
                     if isViewOnly && isConnected {
                         HStack(spacing: 10) {
@@ -306,8 +313,12 @@ private struct RemoteDesktopStageContent: View {
                 keyboardOverlay: {
                     Group {
                         if showKeyboardBar {
-                            SmoothMobileKeyBar(session: session, showTextInput: true)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                            SmoothMobileKeyBar(
+                                session: session,
+                                showTextInput: true,
+                                onDismiss: { showKeyboardBar = false }
+                            )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
                     .animation(
@@ -809,6 +820,9 @@ private struct StageControlCenterDrawer: View {
     @State private var keyRemapMode: DesktopKeyRemapMode
     @State private var displays: [StageDisplayItem]
     @State private var activeDisplayId: Int
+    @State private var showInlineDiagnostics: Bool = false
+    @State private var exitConfirmArmed: Bool = false
+    @State private var exitArmResetTask: Task<Void, Never>? = nil
 
     init(
         session: SmoothDesktopSession,
@@ -851,58 +865,91 @@ private struct StageControlCenterDrawer: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Header: isolated telemetry pill + explicit exit & close controls
-            HStack(spacing: 8) {
-                StageTelemetryPillButton(
-                    session: session,
-                    hostName: hostName,
-                    isCompact: false,
-                    stageAccent: stageAccent,
-                    hudInk: hudInk,
-                    onTap: onOpenDiagnostics
-                )
-                Spacer(minLength: 4)
-                if let onExit {
-                    Button(role: .destructive, action: onExit) {
-                        Label("Exit", systemImage: "rectangle.portrait.and.arrow.right")
-                            .font(PebbleTheme.captionFont(.semibold))
-                            .lineLimit(1)
+        VStack(alignment: .leading, spacing: 10) {
+            // L1 Header: Status + Host + clickable telemetry pill (toggles inline diagnostics) + Refresh + Close
+            HStack(spacing: 6) {
+                Button {
+                    pebbleTriggerDesktopHaptic(.selection)
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        showInlineDiagnostics.toggle()
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .tint(Color(red: 0.95, green: 0.42, blue: 0.40))
-                    .frame(minHeight: 44)
-                    .accessibilityLabel("Exit Session")
+                } label: {
+                    HStack(spacing: 6) {
+                        StageTelemetryPillButton(
+                            session: session,
+                            hostName: hostName,
+                            isCompact: true,
+                            stageAccent: stageAccent,
+                            hudInk: hudInk,
+                            onTap: {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    showInlineDiagnostics.toggle()
+                                }
+                            }
+                        )
+                        Image(systemName: showInlineDiagnostics ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(hudInk.opacity(0.65))
+                    }
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Toggle Stream Diagnostics")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    pebbleTriggerDesktopHaptic(.selection)
+                    session.refreshStream()
+                    onCloseDrawer()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(hudInk.opacity(0.85))
+                        .frame(width: 30, height: 30)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .frame(width: 36, height: 36)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PebblePressButtonStyle())
+                .accessibilityLabel("Refresh Keyframe")
+
                 Button(action: onCloseDrawer) {
                     Image(systemName: "xmark")
                         .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(hudInk.opacity(0.85))
                         .frame(width: 30, height: 30)
                         .background(Color.white.opacity(0.08), in: Circle())
-                        .frame(width: 44, height: 44)
+                        .frame(width: 36, height: 36)
                         .contentShape(Circle())
                 }
                 .buttonStyle(PebblePressButtonStyle())
                 .accessibilityLabel("Close Controls")
             }
 
-            // 2x2 Quick Action Tiles
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                PebbleStageDrawerTile(
-                    systemName: pointerMode.icon,
-                    title: pointerMode == .trackpad ? "Trackpad" : "Direct Touch",
-                    active: pointerMode == .trackpad,
-                    accentColor: stageAccent,
-                    inkColor: hudInk
-                ) {
-                    let next: DesktopPointerMode = (pointerMode == .directTouch) ? .trackpad : .directTouch
-                    pointerMode = next
-                    session.pointerMode = next
-                    session.virtualCursor.isVisible = (next == .trackpad)
+            // Inline collapsible read-only stream diagnostics (0 separate modal sheets)
+            if showInlineDiagnostics {
+                HStack(spacing: 10) {
+                    inlineDiagMetric("Codec", session.codecLabel)
+                    inlineDiagMetric("FPS", "\(Int(session.fps.rounded()))")
+                    inlineDiagMetric("RTT", session.rttMs.map { "\($0)ms" } ?? "--")
+                    inlineDiagMetric("Bitrate", session.liveBitrateKbps >= 1000
+                        ? String(format: "%.1fM", Double(session.liveBitrateKbps) / 1000.0)
+                        : "\(session.liveBitrateKbps)k")
+                    inlineDiagMetric("Drops", "\(session.frameDropCount)")
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 0.75)
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
 
+            // L2 Core 4 Action Tiles (2x2)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 PebbleStageDrawerTile(
                     systemName: showKeyboardBar ? "keyboard.chevron.compact.down" : "keyboard",
                     title: "Keyboard",
@@ -914,6 +961,19 @@ private struct StageControlCenterDrawer: View {
                     if showKeyboardBar {
                         onCloseDrawer()
                     }
+                }
+
+                PebbleStageDrawerTile(
+                    systemName: pointerMode.icon,
+                    title: pointerMode == .trackpad ? "Trackpad" : "Direct Touch",
+                    active: pointerMode == .trackpad,
+                    accentColor: stageAccent,
+                    inkColor: hudInk
+                ) {
+                    let next: DesktopPointerMode = (pointerMode == .directTouch) ? .trackpad : .directTouch
+                    pointerMode = next
+                    session.pointerMode = next
+                    session.virtualCursor.isVisible = (next == .trackpad)
                 }
 
                 PebbleStageDrawerTile(
@@ -939,11 +999,8 @@ private struct StageControlCenterDrawer: View {
                 )
             }
 
-            // Stream Quality Preset Picker
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Stream Quality")
-                    .font(PebbleTheme.captionFont(.semibold))
-                    .foregroundStyle(hudInk.opacity(0.62))
+            // L3 Inline Segmented Controls (0 submenus)
+            VStack(alignment: .leading, spacing: 8) {
                 Picker("Stream Quality", selection: Binding(
                     get: { preset },
                     set: { next in
@@ -957,90 +1014,30 @@ private struct StageControlCenterDrawer: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(minHeight: 44)
-            }
 
-            // Display Switcher (only when >1 display)
-            if displays.count > 1 {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Display")
-                        .font(PebbleTheme.captionFont(.semibold))
-                        .foregroundStyle(hudInk.opacity(0.62))
-                    ForEach(displays) { display in
-                        PebbleStageDrawerRow(
-                            systemName: activeDisplayId == display.id ? "checkmark.circle.fill" : "display",
-                            title: display.name,
-                            value: "\(display.width)×\(display.height)",
-                            active: activeDisplayId == display.id,
-                            accentColor: stageAccent,
-                            inkColor: hudInk
-                        ) {
-                            activeDisplayId = display.id
-                            session.switchDisplay(display.id)
+                HStack(spacing: 8) {
+                    if displays.count > 1 {
+                        HStack(spacing: 4) {
+                            ForEach(Array(displays.enumerated()), id: \.element.id) { idx, display in
+                                let active = activeDisplayId == display.id
+                                Button("\(idx + 1)") {
+                                    pebbleTriggerDesktopHaptic(.selection)
+                                    activeDisplayId = display.id
+                                    session.switchDisplay(display.id)
+                                }
+                                .font(PebbleTheme.captionFont(.semibold))
+                                .foregroundStyle(active ? Color(hex: "#111110") : hudInk.opacity(0.85))
+                                .frame(minWidth: 32, minHeight: 30)
+                                .background(
+                                    active ? stageAccent : Color.white.opacity(0.08),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(display.name)
+                            }
                         }
-                        .frame(minHeight: 44)
                     }
-                }
-            }
 
-            // Session Toggles & Actions
-            VStack(spacing: 6) {
-                Toggle(isOn: Binding(
-                    get: { curtainEnabled },
-                    set: { next in
-                        curtainEnabled = next
-                        session.setCurtainEnabled(next)
-                    }
-                )) {
-                    Label("Privacy Curtain", systemImage: curtainEnabled ? "eye.slash.fill" : "eye.slash")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(hudInk)
-                        .lineLimit(1)
-                }
-                .toggleStyle(.switch)
-                .tint(stageAccent)
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.05))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 0.75)
-                )
-
-                Toggle(isOn: Binding(
-                    get: { viewOnly },
-                    set: { next in
-                        viewOnly = next
-                        session.setViewOnly(next)
-                    }
-                )) {
-                    Label("View-Only Mode", systemImage: viewOnly ? "lock.fill" : "hand.draw")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(hudInk)
-                        .lineLimit(1)
-                }
-                .toggleStyle(.switch)
-                .tint(stageAccent)
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.05))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 0.75)
-                )
-
-                HStack(spacing: 10) {
-                    Label("Key Remap", systemImage: "command")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(hudInk)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
                     Picker("Key Remap", selection: Binding(
                         get: { keyRemapMode },
                         set: { next in
@@ -1052,51 +1049,97 @@ private struct StageControlCenterDrawer: View {
                             Text(mode.label).tag(mode)
                         }
                     }
-                    .pickerStyle(.menu)
+                    .pickerStyle(.segmented)
                     .labelsHidden()
-                    .tint(hudInk.opacity(0.85))
                 }
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.05))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 0.75)
-                )
-
-                PebbleStageDrawerRow(
-                    systemName: "arrow.clockwise",
-                    title: "Refresh Keyframe",
-                    accentColor: stageAccent,
-                    inkColor: hudInk
-                ) {
-                    session.refreshStream()
-                    onCloseDrawer()
-                }
-                .frame(minHeight: 44)
-
-                PebbleStageDrawerRow(
-                    systemName: "waveform.path.ecg",
-                    title: "Stream Diagnostics",
-                    accentColor: stageAccent,
-                    inkColor: hudInk,
-                    action: onOpenDiagnostics
-                )
-                .frame(minHeight: 44)
-
-                PebbleStageDrawerRow(
-                    systemName: "sidebar.right",
-                    title: "Edge Handle",
-                    value: edgeSide == .trailing ? "Right" : "Left",
-                    accentColor: stageAccent,
-                    inkColor: hudInk,
-                    action: onToggleEdgeSide
-                )
-                .frame(minHeight: 44)
             }
+
+            // L4 Footer: Compact inline toggles (Privacy Curtain, View-Only) + 2-tap safe Exit at bottom-right
+            HStack(spacing: 6) {
+                Button {
+                    pebbleTriggerDesktopHaptic(.selection)
+                    let next = !curtainEnabled
+                    curtainEnabled = next
+                    session.setCurtainEnabled(next)
+                } label: {
+                    Label("Curtain", systemImage: curtainEnabled ? "eye.slash.fill" : "eye.slash")
+                        .font(PebbleTheme.captionFont(.semibold))
+                        .foregroundStyle(curtainEnabled ? Color(hex: "#111110") : hudInk.opacity(0.85))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 34)
+                        .background(
+                            curtainEnabled ? stageAccent : Color.white.opacity(0.08),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Privacy Curtain")
+
+                Button {
+                    pebbleTriggerDesktopHaptic(.selection)
+                    let next = !viewOnly
+                    viewOnly = next
+                    session.setViewOnly(next)
+                } label: {
+                    Label("View-Only", systemImage: viewOnly ? "lock.fill" : "hand.draw")
+                        .font(PebbleTheme.captionFont(.semibold))
+                        .foregroundStyle(viewOnly ? Color(hex: "#111110") : hudInk.opacity(0.85))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 34)
+                        .background(
+                            viewOnly ? Color(red: 0.96, green: 0.62, blue: 0.04) : Color.white.opacity(0.08),
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View-Only Mode")
+
+                Spacer(minLength: 4)
+
+                if let onExit {
+                    Button(role: .destructive) {
+                        if exitConfirmArmed {
+                            exitArmResetTask?.cancel()
+                            exitConfirmArmed = false
+                            onExit()
+                        } else {
+                            pebbleTriggerDesktopHaptic(.selection)
+                            exitConfirmArmed = true
+                            exitArmResetTask?.cancel()
+                            exitArmResetTask = Task {
+                                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                                if !Task.isCancelled {
+                                    await MainActor.run { exitConfirmArmed = false }
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(
+                            exitConfirmArmed ? "Tap to exit" : "Exit",
+                            systemImage: "rectangle.portrait.and.arrow.right"
+                        )
+                        .font(PebbleTheme.captionFont(.semibold))
+                        .foregroundStyle(exitConfirmArmed ? .white : Color(red: 0.95, green: 0.42, blue: 0.40))
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(
+                            exitConfirmArmed
+                                ? Color(red: 0.85, green: 0.24, blue: 0.24)
+                                : Color(red: 0.95, green: 0.42, blue: 0.40).opacity(0.14),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(exitConfirmArmed ? "Confirm Exit Session" : "Exit Session")
+                }
+            }
+        }
+        .onDisappear {
+            exitArmResetTask?.cancel()
+            exitConfirmArmed = false
         }
         .onReceive(session.$pointerMode.removeDuplicates()) { pointerMode = $0 }
         .onReceive(session.$audioEnabled.removeDuplicates()) { audioEnabled = $0 }
@@ -1108,6 +1151,19 @@ private struct StageControlCenterDrawer: View {
             list.map { StageDisplayItem(id: $0.id, name: $0.name, width: $0.width, height: $0.height) }
         }.removeDuplicates()) { displays = $0 }
         .onReceive(session.$activeDisplayId.removeDuplicates()) { activeDisplayId = $0 }
+    }
+
+    private func inlineDiagMetric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(hudInk.opacity(0.55))
+            Text(value)
+                .font(.caption.monospaced().weight(.semibold))
+                .foregroundStyle(hudInk)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

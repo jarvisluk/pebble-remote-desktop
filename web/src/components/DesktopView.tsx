@@ -58,6 +58,7 @@ import type {
 } from '../types/api';
 import {
   IconClose,
+  IconEye,
   IconFullscreen,
   IconKey,
   IconKeyboard,
@@ -229,17 +230,26 @@ export function DesktopView({
   const [showKeysPopover, setShowKeysPopover] = useState(false);
   const [clipboardText, setClipboardText] = useState('');
   const [showAutofill, setShowAutofill] = useState(false);
+  const [showInlineDiag, setShowInlineDiag] = useState(false);
+  const [disconnectArmed, setDisconnectArmed] = useState(false);
 
-  const toggleEdgeSide = useCallback(() => {
-    setEdgeSide((prev) => {
-      const next = prev === 'right' ? 'left' : 'right';
-      try {
-        window.localStorage.setItem('pebble.desktop.edgeSide', next);
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
+  useEffect(() => {
+    if (!disconnectArmed) return;
+    const timer = window.setTimeout(() => setDisconnectArmed(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [disconnectArmed]);
+
+  useEffect(() => {
+    if (!drawerOpen) setDisconnectArmed(false);
+  }, [drawerOpen]);
+
+  const setEdgeSidePersisted = useCallback((next: 'left' | 'right') => {
+    setEdgeSide(next);
+    try {
+      window.localStorage.setItem('pebble.desktop.edgeSide', next);
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   // Autofill state
@@ -1899,12 +1909,15 @@ export function DesktopView({
         viewOnly={viewOnly}
         hasAlert={status === 'error' || status === 'disconnected'}
         drawerOpen={drawerOpen}
+        keyboardOpen={showKeysPopover}
         samples={healthSamples}
         lowQualityActive={preset === 'low' || fps <= 30}
         anchorClassName={`stage-edge-zone stage-edge-${edgeSide}`}
         ariaLabel={t('deskOpenControls')}
         title={t('deskControlCenter')}
         onOpenDrawer={() => setDrawerOpen(true)}
+        onEdgeSideChange={setEdgeSidePersisted}
+        onLongPressPill={() => setShowKeysPopover(true)}
         onLowerQuality={() => {
           userOverrodePresetRef.current = true;
           userOverrodeFpsRef.current = true;
@@ -1933,7 +1946,13 @@ export function DesktopView({
       >
         <div className="stage-drawer-grabber" aria-hidden="true" />
         <div className="stage-drawer-head">
-          <div className="stage-drawer-title-wrap">
+          <button
+            type="button"
+            className="stage-drawer-title-wrap"
+            style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
+            aria-expanded={showInlineDiag}
+            onClick={() => setShowInlineDiag((v) => !v)}
+          >
             <span
               className={`stage-drawer-dot${status === 'live' || status === 'http' ? (viewOnly ? ' is-warn' : ' is-ok') : status === 'connecting' ? ' is-warn' : ' is-err'}`}
               aria-hidden="true"
@@ -1944,20 +1963,52 @@ export function DesktopView({
                 {codecLabel}
                 <span ref={fpsStatRef} />
                 <span ref={resStatRef} />
+                <span>{showInlineDiag ? ' ▴' : ' ▾'}</span>
               </span>
             </div>
-          </div>
-          <button
-            type="button"
-            className="stage-drawer-close"
-            aria-label={t('close')}
-            onClick={() => setDrawerOpen(false)}
-          >
-            <IconClose size={15} />
           </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              className="stage-drawer-close"
+              aria-label={t('deskRefreshKeyframe')}
+              title={t('deskRefreshKeyframe')}
+              onClick={() => {
+                sendControl({ type: 'refresh_keyframe' });
+                setDrawerOpen(false);
+              }}
+            >
+              <IconRefresh size={14} />
+            </button>
+            <button
+              type="button"
+              className="stage-drawer-close"
+              aria-label={t('close')}
+              onClick={() => setDrawerOpen(false)}
+            >
+              <IconClose size={15} />
+            </button>
+          </div>
         </div>
 
         <div className="stage-drawer-body">
+          {showInlineDiag && (
+            <div className="stage-drawer-section" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, padding: '8px 10px', borderRadius: 10, background: 'rgba(255,255,255,0.05)' }}>
+              <div>
+                <div className="stage-drawer-label">FPS</div>
+                <div className="mono">{Math.round(healthSnap.fps)}</div>
+              </div>
+              <div>
+                <div className="stage-drawer-label">RTT</div>
+                <div className="mono">{healthSnap.rttMs > 0 ? `${Math.round(healthSnap.rttMs)}ms` : '—'}</div>
+              </div>
+              <div>
+                <div className="stage-drawer-label">Codec</div>
+                <div className="mono">{codecLabel || 'Auto'}</div>
+              </div>
+            </div>
+          )}
+
           <div className="stage-drawer-tiles">
             <button
               type="button"
@@ -2008,45 +2059,41 @@ export function DesktopView({
 
             <button
               type="button"
-              className="stage-tile"
-              onClick={() => {
-                sendControl({ type: 'refresh_keyframe' });
-                setDrawerOpen(false);
-              }}
+              className={`stage-tile${viewOnly ? ' is-active' : ''}`}
+              aria-pressed={viewOnly}
+              onClick={() => setViewOnly((v) => !v)}
             >
-              <IconRefresh size={16} />
-              <span className="stage-tile-label">{t('deskRefreshKeyframe')}</span>
+              <IconEye size={16} />
+              <span className="stage-tile-label">{viewOnly ? 'View-Only' : 'Control'}</span>
             </button>
           </div>
 
-          {displays.length > 0 && (
+          {displays.length > 1 && (
             <div className="stage-drawer-section">
-              <label className="stage-drawer-label" htmlFor="prdDisplaySelect">
-                {t('deskDisplay')}
-              </label>
-              <select
-                id="prdDisplaySelect"
-                className="stage-select stage-drawer-select"
-                aria-label={t('deskDisplay')}
-                value={selectedDisplay}
-                onChange={(e) => {
-                  setSelectedDisplay(e.target.value);
-                  sendControl({ type: 'switch_display', displayId: e.target.value });
-                }}
-              >
+              <span className="stage-drawer-label">{t('deskDisplay')}</span>
+              <div className="stage-chip-group" role="group" aria-label={t('deskDisplay')}>
                 {displays.map((d, idx) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name || `Display ${idx + 1}`}
-                  </option>
+                  <button
+                    key={d.id}
+                    type="button"
+                    className={`stage-chip${selectedDisplay === d.id ? ' is-active' : ''}`}
+                    aria-pressed={selectedDisplay === d.id}
+                    onClick={() => {
+                      setSelectedDisplay(d.id);
+                      sendControl({ type: 'switch_display', displayId: d.id });
+                    }}
+                  >
+                    {idx + 1}
+                  </button>
                 ))}
-              </select>
+              </div>
             </div>
           )}
 
           <div className="stage-drawer-section">
             <span className="stage-drawer-label">{t('deskQuality')}</span>
             <div className="stage-chip-group" role="group" aria-label={t('deskQuality')}>
-              {(['auto', 'low', 'medium', 'high', 'ultra'] as const).map((q) => (
+              {(['auto', 'low', 'medium', 'high'] as const).map((q) => (
                 <button
                   key={q}
                   type="button"
@@ -2082,19 +2129,6 @@ export function DesktopView({
               ))}
             </div>
           </div>
-
-          <div className="stage-drawer-rows">
-            <button
-              type="button"
-              className="stage-drawer-row"
-              onClick={toggleEdgeSide}
-            >
-              <span>{t('deskEdgeDockSide')}</span>
-              <span className="stage-drawer-row-val">
-                {edgeSide === 'right' ? t('deskEdgeRight') : t('deskEdgeLeft')}
-              </span>
-            </button>
-          </div>
         </div>
 
         <div className="stage-drawer-foot">
@@ -2102,11 +2136,16 @@ export function DesktopView({
             type="button"
             className="stage-drawer-danger"
             onClick={() => {
-              setDrawerOpen(false);
-              handleDisconnect();
+              if (disconnectArmed) {
+                setDisconnectArmed(false);
+                setDrawerOpen(false);
+                handleDisconnect();
+              } else {
+                setDisconnectArmed(true);
+              }
             }}
           >
-            {t('disconnect')}
+            {disconnectArmed ? `${t('disconnect')}?` : t('disconnect')}
           </button>
         </div>
       </aside>

@@ -1714,36 +1714,75 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 }
 #endif
 
-// MARK: - Smooth Mobile Key Bar (Decoupled Keyboard & Modifier Strip)
+// MARK: - Smooth Mobile Key Bar (Dual-Mode IME | PC Keyboard Drawer)
 
 struct SmoothMobileKeyBar: View {
     let session: SmoothDesktopSession
     var showTextInput: Bool = true
+    var onDismiss: (() -> Void)? = nil
 
     @State private var stickyModifiers = DesktopStickyModifiers()
-    @State private var showFnRow: Bool = false
+    @State private var mode: PebbleKeyboardDrawerMode = .ime
+    @State private var pcPage: Int = 0
+    @State private var keyRemapMode: DesktopKeyRemapMode = .auto
 
-    private let quickKeys: [(label: String, key: String)] = [
-        ("Esc", "Escape"),
-        ("Tab", "Tab"),
-        ("←", "ArrowLeft"),
-        ("↑", "ArrowUp"),
-        ("↓", "ArrowDown"),
-        ("→", "ArrowRight"),
-        ("Home", "Home"),
-        ("End", "End"),
-        ("PgUp", "PageUp"),
-        ("PgDn", "PageDown"),
-        ("Del", "Delete"),
-        ("⌫", "Backspace"),
-        ("↵", "Enter"),
-    ]
+    private let sageAccent = Color(hex: "#7AAA98")
+    private let surfaceKey = Color.white.opacity(0.10)
+    private let borderSubtle = Color.white.opacity(0.12)
+
+    private var useWindowsLabels: Bool {
+        keyRemapMode == .swapCmdCtrl
+    }
+
+    private var controlLabel: String { useWindowsLabels ? "Ctrl" : "Control" }
+    private var optionLabel: String { useWindowsLabels ? "Alt" : "Option" }
+    private var commandLabel: String { useWindowsLabels ? "Win" : "⌘" }
 
     var body: some View {
-        VStack(spacing: 8) {
-            if showTextInput {
+        VStack(spacing: 6) {
+            // Mode header: [IME | PC Keyboard] + Release (when active) + Dismiss
+            HStack(spacing: 8) {
+                HStack(spacing: 2) {
+                    modeTabButton(title: "IME", target: .ime)
+                    modeTabButton(title: "PC Keyboard", target: .pcKeyboard)
+                }
+                .padding(2)
+                .background(Color.white.opacity(0.08), in: Capsule())
+
+                Spacer(minLength: 4)
+
+                if !stickyModifiers.isEmpty {
+                    Button("Release") {
+                        pebbleTriggerDesktopHaptic(.tap)
+                        session.sendReleaseAll()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(sageAccent)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 28)
+                    .background(sageAccent.opacity(0.16), in: Capsule())
+                    .buttonStyle(.plain)
+                }
+
+                if let onDismiss {
+                    Button {
+                        pebbleTriggerDesktopHaptic(.selection)
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .frame(width: 28, height: 28)
+                            .background(Color.white.opacity(0.10), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss Keyboard")
+                }
+            }
+
+            if showTextInput && mode == .ime {
                 PebbleDirectKeyboardBridge(
-                    isActive: showTextInput,
+                    isActive: showTextInput && mode == .ime,
                     onCommitText: { text in
                         sendDirectText(text)
                     },
@@ -1755,101 +1794,271 @@ struct SmoothMobileKeyBar: View {
                 .allowsHitTesting(false)
             }
 
-            if showFnRow {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        Button("⌃⌥⌫") {
-                            session.stickyModifiers.clear()
-                            session.sendKey(key: "Delete", modifiers: ["Control", "Alt"])
-                        }
-                        .font(.caption.monospaced().weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.12), in: Capsule())
-                        .buttonStyle(.plain)
+            // Always-visible compact quick-nav bar
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    quickKeyChip("Esc", key: "Escape")
+                    quickKeyChip("Tab", key: "Tab")
+                    quickKeyChip("↑", key: "ArrowUp")
+                    quickKeyChip("↓", key: "ArrowDown")
+                    quickKeyChip("←", key: "ArrowLeft")
+                    quickKeyChip("→", key: "ArrowRight")
+                    quickKeyChip("Del", key: "Delete")
 
-                        ForEach(1...12, id: \.self) { num in
-                            Button("F\(num)") {
-                                session.sendKey(key: "F\(num)")
-                            }
-                            .font(.caption.monospaced().weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.12), in: Capsule())
-                            .buttonStyle(.plain)
+                    Rectangle()
+                        .fill(borderSubtle)
+                        .frame(width: 1, height: 16)
+                        .padding(.horizontal, 2)
+
+                    macroChip(useWindowsLabels ? "Alt+Tab" : "⌘+Tab") {
+                        session.sendKey(key: "Tab", modifiers: [useWindowsLabels ? "Alt" : "Meta"])
+                    }
+                    macroChip(useWindowsLabels ? "Win+D" : "Desktop") {
+                        if useWindowsLabels {
+                            session.sendKey(key: "d", modifiers: ["Meta"])
+                        } else {
+                            session.sendKey(key: "F11", modifiers: [])
                         }
                     }
                 }
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    modifierChip("Ctrl", active: stickyModifiers.control) {
-                        session.stickyModifiers.control.toggle()
-                    }
-                    modifierChip("Alt", active: stickyModifiers.option) {
-                        session.stickyModifiers.option.toggle()
-                    }
-                    modifierChip("Cmd", active: stickyModifiers.command) {
-                        session.stickyModifiers.command.toggle()
-                    }
-                    modifierChip("Shift", active: stickyModifiers.shift) {
-                        session.stickyModifiers.shift.toggle()
-                    }
-
-                    modifierChip("Fn", active: showFnRow) {
-                        showFnRow.toggle()
-                    }
-
-                    Button("Release") {
-                        session.sendReleaseAll()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.white.opacity(0.12), in: Capsule())
-                    .buttonStyle(.plain)
-
-                    Divider()
-                        .frame(height: 18)
-                        .background(Color.white.opacity(0.2))
-
-                    ForEach(quickKeys, id: \.key) { item in
-                        Button(item.label) {
-                            session.sendKey(key: item.key)
-                        }
-                        .font(.caption.monospaced().weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.12), in: Capsule())
-                        .buttonStyle(.plain)
-                    }
+            // Unified 4 modifiers: single tap = sticky once, double tap = locked
+            HStack(spacing: 6) {
+                modifierChip(controlLabel, state: stickyModifiers.controlState) {
+                    session.stickyModifiers.controlState.toggleTap()
+                } onDoubleTap: {
+                    session.stickyModifiers.controlState.toggleDoubleTapLock()
                 }
+                modifierChip("Shift", state: stickyModifiers.shiftState) {
+                    session.stickyModifiers.shiftState.toggleTap()
+                } onDoubleTap: {
+                    session.stickyModifiers.shiftState.toggleDoubleTapLock()
+                }
+                modifierChip(optionLabel, state: stickyModifiers.optionState) {
+                    session.stickyModifiers.optionState.toggleTap()
+                } onDoubleTap: {
+                    session.stickyModifiers.optionState.toggleDoubleTapLock()
+                }
+                modifierChip(commandLabel, state: stickyModifiers.commandState) {
+                    session.stickyModifiers.commandState.toggleTap()
+                } onDoubleTap: {
+                    session.stickyModifiers.commandState.toggleDoubleTapLock()
+                }
+            }
+
+            if mode == .pcKeyboard {
+                pcKeyboardGrid
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Color.white.opacity(0.14), lineWidth: 1)
         )
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .onReceive(session.$stickyModifiers) { stickyModifiers = $0 }
+        .onReceive(session.$keyRemapMode.removeDuplicates()) { keyRemapMode = $0 }
     }
 
-    private func modifierChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(active ? Color.black : Color.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(active ? Color(hex: "#7CB0E4") : Color.white.opacity(0.12), in: Capsule())
-            .buttonStyle(.plain)
+    private func modeTabButton(title: String, target: PebbleKeyboardDrawerMode) -> some View {
+        let active = mode == target
+        return Button {
+            pebbleTriggerDesktopHaptic(.selection)
+            mode = target
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(active ? Color.black : Color.white.opacity(0.75))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 28)
+                .background(active ? sageAccent : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var pcKeyboardGrid: some View {
+        VStack(spacing: 5) {
+            if pcPage == 0 {
+                pcKeyRow([
+                    ("-", "-"), ("=", "="), ("[", "["), ("]", "]"), ("\\", "\\"),
+                    (";", ";"), ("'", "'"), (",", ","), (".", "."), ("/", "/"),
+                ])
+                pcKeyRow(["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map { ($0, $0) })
+                pcKeyRow(["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"].map { ($0, $0.lowercased()) })
+                pcKeyRow(["A", "S", "D", "F", "G", "H", "J", "K", "L"].map { ($0, $0.lowercased()) } + [("⌫", "Backspace")])
+                HStack(spacing: 4) {
+                    ForEach(["Z", "X", "C", "V", "B", "N", "M"], id: \.self) { label in
+                        pcKeyButton(label, key: label.lowercased())
+                    }
+                    pcKeyButton("Space", key: "Space", weight: 2.0)
+                    pcKeyButton("Enter", key: "Enter", weight: 1.5, accent: true)
+                }
+            } else {
+                pcKeyRow((1...6).map { ("F\($0)", "F\($0)") })
+                pcKeyRow((7...12).map { ("F\($0)", "F\($0)") })
+                pcKeyRow([
+                    ("Home", "Home"), ("End", "End"), ("PgUp", "PageUp"), ("PgDn", "PageDown"), ("Ins", "Insert"),
+                ])
+                HStack(spacing: 5) {
+                    let primaryMod = useWindowsLabels ? "Control" : "Meta"
+                    let prefix = useWindowsLabels ? "Ctrl+" : "⌘"
+                    macroGridButton("\(prefix)C") { session.sendKey(key: "c", modifiers: [primaryMod]) }
+                    macroGridButton("\(prefix)V") { session.sendKey(key: "v", modifiers: [primaryMod]) }
+                    macroGridButton("\(prefix)X") { session.sendKey(key: "x", modifiers: [primaryMod]) }
+                    macroGridButton("\(prefix)Z") { session.sendKey(key: "z", modifiers: [primaryMod]) }
+                    macroGridButton("\(prefix)A") { session.sendKey(key: "a", modifiers: [primaryMod]) }
+                    macroGridButton("⌃⌥⌫") {
+                        session.stickyModifiers.clear()
+                        session.sendKey(key: "Delete", modifiers: ["Control", "Alt"])
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button("ABC") {
+                    pebbleTriggerDesktopHaptic(.selection)
+                    pcPage = 0
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(pcPage == 0 ? Color.black : Color.white.opacity(0.70))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(pcPage == 0 ? sageAccent : Color.white.opacity(0.08), in: Capsule())
+                .buttonStyle(.plain)
+
+                Button("Fn · Nav") {
+                    pebbleTriggerDesktopHaptic(.selection)
+                    pcPage = 1
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(pcPage == 1 ? Color.black : Color.white.opacity(0.70))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(pcPage == 1 ? sageAccent : Color.white.opacity(0.08), in: Capsule())
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func pcKeyRow(_ items: [(String, String)]) -> some View {
+        HStack(spacing: 4) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                pcKeyButton(item.0, key: item.1)
+            }
+        }
+    }
+
+    private func pcKeyButton(_ title: String, key: String, weight: CGFloat = 1.0, accent: Bool = false) -> some View {
+        Button {
+            pebbleTriggerDesktopHaptic(.tap)
+            session.sendKey(key: key)
+        } label: {
+            Text(title)
+                .font((title.count > 2 ? Font.caption2 : Font.callout).monospaced().weight(.medium))
+                .foregroundStyle(accent ? Color.black : Color.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(accent ? sageAccent : surfaceKey, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(borderSubtle, lineWidth: 0.75)
+                )
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(Double(weight))
+    }
+
+    private func macroGridButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            pebbleTriggerDesktopHaptic(.tap)
+            action()
+        } label: {
+            Text(title)
+                .font(.caption2.monospaced().weight(.semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(surfaceKey, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(borderSubtle, lineWidth: 0.75)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func quickKeyChip(_ title: String, key: String) -> some View {
+        Button(title) {
+            pebbleTriggerDesktopHaptic(.tap)
+            session.sendKey(key: key)
+        }
+        .font(.caption.monospaced().weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(surfaceKey, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .buttonStyle(.plain)
+    }
+
+    private func macroChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title) {
+            pebbleTriggerDesktopHaptic(.tap)
+            action()
+        }
+        .font(.caption2.monospaced().weight(.semibold))
+        .foregroundStyle(.white.opacity(0.9))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(surfaceKey, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .buttonStyle(.plain)
+    }
+
+    private func modifierChip(
+        _ title: String,
+        state: DesktopModifierLockState,
+        onTap: @escaping () -> Void,
+        onDoubleTap: @escaping () -> Void
+    ) -> some View {
+        let isLocked = state == .locked
+        let isSticky = state == .stickyOnce
+        return HStack(spacing: 4) {
+            Text(title)
+                .font(.caption.monospaced().weight(.semibold))
+                .lineLimit(1)
+            if isLocked {
+                Image(systemName: "lock.fill")
+                    .font(.caption2.weight(.bold))
+            } else if isSticky {
+                Circle()
+                    .fill(sageAccent)
+                    .frame(width: 5, height: 5)
+            }
+        }
+        .foregroundStyle(isLocked ? Color.black : (isSticky ? sageAccent : Color.white))
+        .frame(maxWidth: .infinity, minHeight: 32)
+        .background(
+            isLocked ? sageAccent : (isSticky ? sageAccent.opacity(0.22) : surfaceKey),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(state.isActive ? sageAccent.opacity(0.75) : borderSubtle, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            pebbleTriggerDesktopHaptic(.tap)
+            onDoubleTap()
+        }
+        .onTapGesture(count: 1) {
+            pebbleTriggerDesktopHaptic(.selection)
+            onTap()
+        }
     }
 
     private func sendDirectText(_ text: String) {
@@ -1865,7 +2074,7 @@ struct SmoothMobileKeyBar: View {
             }
         } else {
             if !session.stickyModifiers.isEmpty {
-                session.stickyModifiers.clear()
+                session.stickyModifiers.consumeSticky()
             }
             session.sendTypeText(text)
         }

@@ -445,7 +445,7 @@ final class SmoothDesktopSession: ObservableObject {
         let translated = DesktopShortcutMapper.translate(payload, clientIsMac: isMacClient, remotePlatform: remotePlatform, mode: keyRemapMode)
         controlClient.sendInput(translated)
         if !stickyModifiers.isEmpty {
-            stickyModifiers.clear()
+            stickyModifiers.consumeSticky()
         }
     }
 

@@ -12,6 +12,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -712,6 +715,20 @@ fun RemoteDesktopScreen(
             }
         }
 
+        var showInlineDiagnostics by remember { mutableStateOf(false) }
+        var exitConfirmArmed by remember { mutableStateOf(false) }
+        LaunchedEffect(exitConfirmArmed) {
+            if (exitConfirmArmed) {
+                kotlinx.coroutines.delay(3_000L)
+                exitConfirmArmed = false
+            }
+        }
+        LaunchedEffect(isDrawerOpen) {
+            if (!isDrawerOpen) {
+                exitConfirmArmed = false
+            }
+        }
+
         PebbleStageChromeLayout(
             isZoomed = isZoomed,
             zoomScale = if (isZoomed) zoomScale else 1f,
@@ -724,7 +741,10 @@ fun RemoteDesktopScreen(
             colors = chromeColors,
             edgeSide = edgeSide,
             statusTone = statusTone,
-            compactTopPill = compactTopPill,
+            compactTopPill = null,
+            isKeyboardOpen = showKeyboardBar,
+            onEdgeSideChange = { edgeSide = it },
+            onLongPressPill = { showKeyboardBar = true },
             healthProvider = {
                 val connState = when (state.streamStatus) {
                     StreamStatus.Connected -> "streaming"
@@ -743,28 +763,36 @@ fun RemoteDesktopScreen(
             },
             onRefreshStream = { state.connectStream() },
             drawerContent = { _ ->
-                // Header: status pill + close-drawer IconButton (48dp touch target)
+                // L1 Header: clickable telemetry pill (toggles inline diagnostics) + Refresh + Close
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Box(modifier = Modifier.weight(1f)) {
                         DesktopStatusPill(
                             state = state,
                             chromeColors = chromeColors,
-                            onOpenDiagnostics = onOpenDiagnostics?.let { open ->
-                                {
-                                    isDrawerOpen = false
-                                    open()
-                                }
-                            },
+                            onOpenDiagnostics = { showInlineDiagnostics = !showInlineDiagnostics },
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
+                    IconButton(
+                        onClick = {
+                            state.requestStreamRefresh()
+                            isDrawerOpen = false
+                        },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.Refresh,
+                            contentDescription = "Refresh Keyframe",
+                            tint = p.text,
+                            size = 18.dp,
+                        )
+                    }
                     IconButton(
                         onClick = { isDrawerOpen = false },
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         PebbleIcon(
                             iconRes = PebbleIcons.Close,
@@ -775,49 +803,52 @@ fun RemoteDesktopScreen(
                     }
                 }
 
-                // Pinned top session exit action (outside the lower scrolled options area)
-                if (handleExit != null) {
-                    PebbleStageDrawerRow(
-                        title = "Exit Session",
-                        destructive = true,
-                        colors = chromeColors,
-                        onClick = {
-                            isDrawerOpen = false
-                            handleExit()
-                        },
+                // Inline collapsible read-only stream diagnostics (0 separate modal sheets)
+                if (showInlineDiagnostics) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(p.s1)
+                            .border(0.75.dp, p.s2, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.ArrowBack,
-                            contentDescription = "Exit Session",
-                            tint = p.danger,
-                            size = 18.dp,
-                        )
+                        val bitrateLabel = if (state.bitrateKbps >= 1000) {
+                            String.format(Locale.US, "%.1fM", state.bitrateKbps / 1000f)
+                        } else {
+                            "${state.bitrateKbps}k"
+                        }
+                        val rttLabel = if (state.rttMs >= 0) "${state.rttMs}ms" else "--"
+                        listOf(
+                            "Codec" to state.activeCodec.ifBlank { "Auto" },
+                            "FPS" to "${state.measuredFps}",
+                            "RTT" to rttLabel,
+                            "Bitrate" to bitrateLabel,
+                        ).forEach { (k, v) ->
+                            Column {
+                                Text(
+                                    text = k,
+                                    color = p.mute,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                                Text(
+                                    text = v,
+                                    color = p.text,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = MonoFont,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     }
-                    HorizontalDivider(color = p.s2)
                 }
 
-                // 2x2 Quick Action Tiles
+                // L2 Core 4 Action Tiles (2x2)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PebbleStageDrawerTile(
-                        title = state.touchMode.label,
-                        active = state.touchMode == TouchInputMode.Trackpad,
-                        colors = chromeColors,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            state.toggleTouchMode()
-                            state.showToast("${state.touchMode.label} mode")
-                        },
-                    ) {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.PanTool,
-                            contentDescription = "Mode: ${state.touchMode.label}",
-                            tint = if (state.touchMode == TouchInputMode.Trackpad) p.brand else p.text,
-                            size = 18.dp,
-                        )
-                    }
                     PebbleStageDrawerTile(
                         title = "Keyboard",
                         active = showKeyboardBar,
@@ -832,6 +863,23 @@ fun RemoteDesktopScreen(
                             iconRes = PebbleIcons.Keyboard,
                             contentDescription = "Toggle Keyboard",
                             tint = if (showKeyboardBar) p.brand else p.text,
+                            size = 18.dp,
+                        )
+                    }
+                    PebbleStageDrawerTile(
+                        title = state.touchMode.label,
+                        active = state.touchMode == TouchInputMode.Trackpad,
+                        colors = chromeColors,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            state.toggleTouchMode()
+                            state.showToast("${state.touchMode.label} mode")
+                        },
+                    ) {
+                        PebbleIcon(
+                            iconRes = PebbleIcons.PanTool,
+                            contentDescription = "Mode: ${state.touchMode.label}",
+                            tint = if (state.touchMode == TouchInputMode.Trackpad) p.brand else p.text,
                             size = 18.dp,
                         )
                     }
@@ -875,7 +923,7 @@ fun RemoteDesktopScreen(
                     }
                 }
 
-                // Native Material 3 Codec selector
+                // L3 Inline Segmented Controls (0 submenus)
                 val codecOptions = remember {
                     listOf("auto" to "Auto", "hevc" to "HEVC", "h264" to "H.264", "jpeg" to "JPEG")
                 }
@@ -910,110 +958,106 @@ fun RemoteDesktopScreen(
                     }
                 }
 
-                // Display switcher (only when >1 display)
+                // Inline Display segmented chips (only when >1 display)
                 if (state.displays.size > 1) {
-                    state.displays.forEach { d ->
-                        val active = d.id == state.selectedDisplayId
-                        PebbleStageDrawerRow(
-                            title = d.name,
-                            value = "${d.width}×${d.height}",
-                            active = active,
-                            colors = chromeColors,
-                            onClick = { state.selectDisplay(d.id) },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        state.displays.forEachIndexed { idx, d ->
+                            val active = d.id == state.selectedDisplayId
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) p.brand else p.s1)
+                                    .border(0.75.dp, if (active) p.brand else p.s2, RoundedCornerShape(8.dp))
+                                    .clickable { state.selectDisplay(d.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    color = if (active) p.eye else p.text,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // L4 Footer: Compact inline toggles (Curtain, View-Only) + 2-tap safe Exit at bottom-right
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(CircleShape)
+                            .background(if (state.sessionCurtainEnabled) p.brand else p.s1)
+                            .clickable { state.toggleSessionCurtain() }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Curtain",
+                            color = if (state.sessionCurtainEnabled) p.eye else p.text,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(CircleShape)
+                            .background(if (state.isReadOnly) p.busy else p.s1)
+                            .clickable { state.toggleReadOnly() }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "View-Only",
+                            color = if (state.isReadOnly) p.eye else p.text,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (handleExit != null) {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (exitConfirmArmed) p.danger else p.danger.copy(alpha = 0.16f),
+                                )
+                                .clickable {
+                                    if (exitConfirmArmed) {
+                                        exitConfirmArmed = false
+                                        isDrawerOpen = false
+                                        handleExit()
+                                    } else {
+                                        exitConfirmArmed = true
+                                    }
+                                }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            PebbleIcon(
-                                iconRes = PebbleIcons.DesktopWindows,
-                                contentDescription = d.name,
-                                tint = if (active) p.brand else p.text,
-                                size = 18.dp,
+                            Text(
+                                text = if (exitConfirmArmed) "Tap to exit" else "Exit",
+                                color = if (exitConfirmArmed) Color.White else p.danger,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
                             )
                         }
                     }
-                }
-
-                // Session rows
-                PebbleStageDrawerRow(
-                    title = "Privacy Curtain",
-                    value = if (state.sessionCurtainEnabled) "On" else "Off",
-                    active = state.sessionCurtainEnabled,
-                    colors = chromeColors,
-                    onClick = { state.toggleSessionCurtain() },
-                ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.VisibilityOff,
-                        contentDescription = "Privacy Curtain",
-                        tint = if (state.sessionCurtainEnabled) p.brand else p.text,
-                        size = 18.dp,
-                    )
-                }
-
-                PebbleStageDrawerRow(
-                    title = "Read-Only Mode",
-                    value = if (state.isReadOnly) "On" else "Off",
-                    active = state.isReadOnly,
-                    colors = chromeColors,
-                    onClick = { state.toggleReadOnly() },
-                ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.Visibility,
-                        contentDescription = "Read-Only Mode",
-                        tint = if (state.isReadOnly) p.busy else p.text,
-                        size = 18.dp,
-                    )
-                }
-
-                PebbleStageDrawerRow(
-                    title = "Refresh Keyframe",
-                    colors = chromeColors,
-                    onClick = {
-                        state.requestStreamRefresh()
-                        isDrawerOpen = false
-                    },
-                ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.Refresh,
-                        contentDescription = "Refresh Keyframe",
-                        tint = p.text,
-                        size = 18.dp,
-                    )
-                }
-
-                if (onOpenDiagnostics != null) {
-                    PebbleStageDrawerRow(
-                        title = "Diagnostics",
-                        colors = chromeColors,
-                        onClick = {
-                            isDrawerOpen = false
-                            onOpenDiagnostics()
-                        },
-                    ) {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.MoreVert,
-                            contentDescription = "Diagnostics",
-                            tint = p.text,
-                            size = 18.dp,
-                        )
-                    }
-                }
-
-                PebbleStageDrawerRow(
-                    title = "Edge Handle",
-                    value = if (edgeSide == PebbleStageEdgeSide.END) "Right" else "Left",
-                    colors = chromeColors,
-                    onClick = {
-                        edgeSide = if (edgeSide == PebbleStageEdgeSide.END) {
-                            PebbleStageEdgeSide.START
-                        } else {
-                            PebbleStageEdgeSide.END
-                        }
-                    },
-                ) {
-                    PebbleIcon(
-                        iconRes = PebbleIcons.MoreVert,
-                        contentDescription = "Edge Handle",
-                        tint = p.text,
-                        size = 18.dp,
-                    )
                 }
             },
         )
@@ -1094,7 +1138,7 @@ private fun DesktopStatusPill(
             Text(
                 text = displayTitle,
                 color = p.text,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1120,7 +1164,7 @@ private fun DesktopStatusPill(
             Text(
                 text = telemetryText,
                 color = statusColor,
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.labelSmall,
                 fontFamily = MonoFont,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -1138,32 +1182,42 @@ private fun SoftKeyboardBar(
     val p = LocalPalette.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
-    var modCmd by remember { mutableStateOf(false) }
-    var modCtrl by remember { mutableStateOf(false) }
-    var modAlt by remember { mutableStateOf(false) }
-    var modShift by remember { mutableStateOf(false) }
+    // 0 = off, 1 = sticky once (single tap), 2 = locked (double tap)
+    var modCmd by remember { mutableIntStateOf(0) }
+    var modCtrl by remember { mutableIntStateOf(0) }
+    var modAlt by remember { mutableIntStateOf(0) }
+    var modShift by remember { mutableIntStateOf(0) }
+    var pcMode by remember { mutableStateOf(false) }
+    var pcPage by remember { mutableIntStateOf(0) }
 
     val sentinel = "\u200B"
     var hiddenField by remember {
         mutableStateOf(TextFieldValue(text = sentinel, selection = TextRange(sentinel.length)))
     }
 
-    fun resetMods() {
-        modCmd = false
-        modCtrl = false
-        modAlt = false
-        modShift = false
+    fun resetAllMods() {
+        modCmd = 0
+        modCtrl = 0
+        modAlt = 0
+        modShift = 0
+    }
+
+    fun consumeStickyMods() {
+        if (modCmd == 1) modCmd = 0
+        if (modCtrl == 1) modCtrl = 0
+        if (modAlt == 1) modAlt = 0
+        if (modShift == 1) modShift = 0
     }
 
     fun sendKeyDirect(key: String) {
         if (state.isReadOnly) return
-        state.client.sendKey(key, modShift, modCtrl, modAlt, modCmd)
-        resetMods()
+        state.client.sendKey(key, modShift > 0, modCtrl > 0, modAlt > 0, modCmd > 0)
+        consumeStickyMods()
     }
 
     fun forwardCommittedText(committed: String) {
         if (state.isReadOnly || committed.isEmpty()) return
-        val hasSticky = modCmd || modCtrl || modAlt || modShift
+        val hasSticky = modCmd > 0 || modCtrl > 0 || modAlt > 0 || modShift > 0
         if (hasSticky) {
             if (committed.length == 1 && committed[0].code in 0x20..0x7E) {
                 val ch = committed[0]
@@ -1173,11 +1227,11 @@ private fun SoftKeyboardBar(
                     ' ' -> " "
                     else -> ch.toString()
                 }
-                state.client.sendKey(keyName, modShift, modCtrl, modAlt, modCmd)
-                resetMods()
+                state.client.sendKey(keyName, modShift > 0, modCtrl > 0, modAlt > 0, modCmd > 0)
+                consumeStickyMods()
                 return
             }
-            resetMods()
+            consumeStickyMods()
         }
         var chunk = StringBuilder()
         fun flushChunk() {
@@ -1202,10 +1256,14 @@ private fun SoftKeyboardBar(
         flushChunk()
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(pcMode) {
         if (!state.isReadOnly) {
-            runCatching { focusRequester.requestFocus() }
-            keyboardController?.show()
+            if (pcMode) {
+                keyboardController?.hide()
+            } else {
+                runCatching { focusRequester.requestFocus() }
+                keyboardController?.show()
+            }
         }
     }
 
@@ -1216,116 +1274,358 @@ private fun SoftKeyboardBar(
     }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = p.card.copy(alpha = 0.94f),
+        shape = RoundedCornerShape(18.dp),
+        color = p.card.copy(alpha = 0.96f),
         tonalElevation = 6.dp,
         border = BorderStroke(0.75.dp, p.s2),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-        // Zero-footprint direct-input IME bridge (no visible draft box or Submit button)
-        if (!state.isReadOnly) {
-            BasicTextField(
-                value = hiddenField,
-                onValueChange = { next ->
-                    val raw = next.text
-                    // Backspace pressed when buffer only contains sentinel
-                    if (!raw.startsWith(sentinel)) {
-                        sendKeyDirect("Backspace")
-                        hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
-                        return@BasicTextField
-                    }
-                    // Keep composing IME text (e.g. Pinyin) in hidden buffer until committed
-                    if (next.composition != null) {
-                        hiddenField = next
-                        return@BasicTextField
-                    }
-                    val committed = raw.removePrefix(sentinel)
-                    if (committed.isNotEmpty()) {
-                        forwardCommittedText(committed)
-                    }
-                    hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
-                },
-                singleLine = false,
-                textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
-                cursorBrush = SolidColor(Color.Transparent),
-                keyboardOptions = KeyboardOptions(
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Default,
-                ),
-                keyboardActions = KeyboardActions(
-                    onDone = { sendKeyDirect("Enter") },
-                    onSend = { sendKeyDirect("Enter") },
-                    onGo = { sendKeyDirect("Enter") },
-                    onSearch = { sendKeyDirect("Enter") },
-                ),
-                modifier = Modifier
-                    .size(1.dp)
-                    .alpha(0f)
-                    .focusRequester(focusRequester)
-                    .onPreviewKeyEvent { ev ->
-                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        val mapped = resolveDirectImePreviewKey(
-                            key = ev.key,
-                            hasComposition = hiddenField.composition != null,
-                            textEqualsSentinel = hiddenField.text == sentinel,
+            // Mode header: [IME | PC Keyboard] + Release (when active) + Dismiss
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(p.s1)
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (!pcMode) p.brand else Color.Transparent)
+                            .clickable { pcMode = false }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "IME",
+                            color = if (!pcMode) p.eye else p.text2,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
                         )
-                        if (mapped != null) {
-                            sendKeyDirect(mapped)
-                            true
-                        } else {
-                            false
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (pcMode) p.brand else Color.Transparent)
+                            .clickable { pcMode = true }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "PC Keyboard",
+                            color = if (pcMode) p.eye else p.text2,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                if (modCmd > 0 || modCtrl > 0 || modAlt > 0 || modShift > 0) {
+                    SpecialKeyChip("Rel") {
+                        if (!state.isReadOnly) {
+                            resetAllMods()
+                            state.client.sendReleaseAll()
                         }
+                    }
+                }
+                SpecialKeyChip("✕") {
+                    keyboardController?.hide()
+                    onDismiss()
+                }
+            }
+
+            // Zero-footprint direct-input IME bridge (Tab 1 only)
+            if (!state.isReadOnly && !pcMode) {
+                BasicTextField(
+                    value = hiddenField,
+                    onValueChange = { next ->
+                        val raw = next.text
+                        if (!raw.startsWith(sentinel)) {
+                            sendKeyDirect("Backspace")
+                            hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
+                            return@BasicTextField
+                        }
+                        if (next.composition != null) {
+                            hiddenField = next
+                            return@BasicTextField
+                        }
+                        val committed = raw.removePrefix(sentinel)
+                        if (committed.isNotEmpty()) {
+                            forwardCommittedText(committed)
+                        }
+                        hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
                     },
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            SpecialKeyChip("✕") {
-                keyboardController?.hide()
-                onDismiss()
+                    singleLine = false,
+                    textStyle = MaterialTheme.typography.labelSmall.copy(color = Color.Transparent),
+                    cursorBrush = SolidColor(Color.Transparent),
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Default,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { sendKeyDirect("Enter") },
+                        onSend = { sendKeyDirect("Enter") },
+                        onGo = { sendKeyDirect("Enter") },
+                        onSearch = { sendKeyDirect("Enter") },
+                    ),
+                    modifier = Modifier
+                        .size(1.dp)
+                        .alpha(0f)
+                        .focusRequester(focusRequester)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            val mapped = resolveDirectImePreviewKey(
+                                key = ev.key,
+                                hasComposition = hiddenField.composition != null,
+                                textEqualsSentinel = hiddenField.text == sentinel,
+                            )
+                            if (mapped != null) {
+                                sendKeyDirect(mapped)
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                )
             }
-            ModifierKeyChip("⌘", modCmd) { modCmd = !modCmd }
-            ModifierKeyChip("⌃", modCtrl) { modCtrl = !modCtrl }
-            ModifierKeyChip("⌥", modAlt) { modAlt = !modAlt }
-            ModifierKeyChip("⇧", modShift) { modShift = !modShift }
 
-            SpecialKeyChip("Esc") { sendKeyDirect("Escape") }
-            SpecialKeyChip("Tab") { sendKeyDirect("Tab") }
-            SpecialKeyChip("↵") { sendKeyDirect("Enter") }
-            SpecialKeyChip("⌫") { sendKeyDirect("Backspace") }
-            SpecialKeyChip("Del") { sendKeyDirect("Delete") }
-            SpecialKeyChip("↑") { sendKeyDirect("ArrowUp") }
-            SpecialKeyChip("↓") { sendKeyDirect("ArrowDown") }
-            SpecialKeyChip("←") { sendKeyDirect("ArrowLeft") }
-            SpecialKeyChip("→") { sendKeyDirect("ArrowRight") }
-            SpecialKeyChip("Home") { sendKeyDirect("Home") }
-            SpecialKeyChip("End") { sendKeyDirect("End") }
-            SpecialKeyChip("PgUp") { sendKeyDirect("PageUp") }
-            SpecialKeyChip("PgDn") { sendKeyDirect("PageDown") }
-            SpecialKeyChip("⌃⌥⌫") {
-                if (!state.isReadOnly) {
-                    state.client.sendKey("Delete", shift = false, ctrl = true, alt = true, meta = false)
-                    resetMods()
+            // Always-visible compact quick-nav bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SpecialKeyChip("Esc") { sendKeyDirect("Escape") }
+                SpecialKeyChip("Tab") { sendKeyDirect("Tab") }
+                SpecialKeyChip("↑") { sendKeyDirect("ArrowUp") }
+                SpecialKeyChip("↓") { sendKeyDirect("ArrowDown") }
+                SpecialKeyChip("←") { sendKeyDirect("ArrowLeft") }
+                SpecialKeyChip("→") { sendKeyDirect("ArrowRight") }
+                SpecialKeyChip("Del") { sendKeyDirect("Delete") }
+                SpecialKeyChip("⌘+Tab") {
+                    if (!state.isReadOnly) {
+                        state.client.sendKey("Tab", shift = false, ctrl = false, alt = false, meta = true)
+                    }
+                }
+                SpecialKeyChip("Desktop") {
+                    if (!state.isReadOnly) {
+                        state.client.sendKey("F11", shift = false, ctrl = false, alt = false, meta = false)
+                    }
                 }
             }
-            SpecialKeyChip("Rel") {
-                if (!state.isReadOnly) {
-                    resetMods()
-                    state.client.sendReleaseAll()
+
+            // Unified 4 modifiers: single tap = sticky once, double tap = locked
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                ModifierKeyChip(
+                    label = "Ctrl",
+                    lockState = modCtrl,
+                    modifier = Modifier.weight(1f),
+                    onTap = { modCtrl = if (modCtrl == 0) 1 else 0 },
+                    onDoubleTap = { modCtrl = if (modCtrl == 2) 0 else 2 },
+                )
+                ModifierKeyChip(
+                    label = "Shift",
+                    lockState = modShift,
+                    modifier = Modifier.weight(1f),
+                    onTap = { modShift = if (modShift == 0) 1 else 0 },
+                    onDoubleTap = { modShift = if (modShift == 2) 0 else 2 },
+                )
+                ModifierKeyChip(
+                    label = "Alt",
+                    lockState = modAlt,
+                    modifier = Modifier.weight(1f),
+                    onTap = { modAlt = if (modAlt == 0) 1 else 0 },
+                    onDoubleTap = { modAlt = if (modAlt == 2) 0 else 2 },
+                )
+                ModifierKeyChip(
+                    label = "⌘",
+                    lockState = modCmd,
+                    modifier = Modifier.weight(1f),
+                    onTap = { modCmd = if (modCmd == 0) 1 else 0 },
+                    onDoubleTap = { modCmd = if (modCmd == 2) 0 else 2 },
+                )
+            }
+
+            // Tab 2: Full 2-page virtual PC/Mac keyboard
+            if (pcMode) {
+                if (pcPage == 0) {
+                    val rows = listOf(
+                        listOf("-" to "-", "=" to "=", "[" to "[", "]" to "]", "\\" to "\\", ";" to ";", "'" to "'", "," to ",", "." to ".", "/" to "/"),
+                        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").map { it to it },
+                        listOf("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P").map { it to it.lowercase(Locale.US) },
+                        listOf("A", "S", "D", "F", "G", "H", "J", "K", "L").map { it to it.lowercase(Locale.US) } + ("⌫" to "Backspace"),
+                    )
+                    rows.forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            row.forEach { (label, keyName) ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(p.s1)
+                                        .clickable { sendKeyDirect(keyName) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = p.text,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = MonoFont,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        listOf("Z", "X", "C", "V", "B", "N", "M").forEach { label ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(p.s1)
+                                    .clickable { sendKeyDirect(label.lowercase(Locale.US)) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(text = label, color = p.text, style = MaterialTheme.typography.labelMedium, fontFamily = MonoFont, maxLines = 1)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(2f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(p.s1)
+                                .clickable { sendKeyDirect(" ") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text = "Space", color = p.text, style = MaterialTheme.typography.labelSmall, fontFamily = MonoFont, maxLines = 1)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1.5f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(p.brand)
+                                .clickable { sendKeyDirect("Enter") },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text = "Enter", color = p.eye, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+                } else {
+                    val fnRows = listOf(
+                        (1..6).map { "F$it" to "F$it" },
+                        (7..12).map { "F$it" to "F$it" },
+                        listOf("Home" to "Home", "End" to "End", "PgUp" to "PageUp", "PgDn" to "PageDown", "Ins" to "Insert"),
+                    )
+                    fnRows.forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            row.forEach { (label, keyName) ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(p.s1)
+                                        .clickable { sendKeyDirect(keyName) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(text = label, color = p.text, style = MaterialTheme.typography.labelSmall, fontFamily = MonoFont, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf("⌘C" to "c", "⌘V" to "v", "⌘X" to "x", "⌘Z" to "z", "⌘A" to "a").forEach { (lbl, k) ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(p.s1)
+                                    .clickable {
+                                        if (!state.isReadOnly) {
+                                            state.client.sendKey(k, shift = false, ctrl = false, alt = false, meta = true)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(text = lbl, color = p.text, style = MaterialTheme.typography.labelSmall, fontFamily = MonoFont, maxLines = 1)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(p.s1)
+                                .clickable {
+                                    if (!state.isReadOnly) {
+                                        state.client.sendKey("Delete", shift = false, ctrl = true, alt = true, meta = false)
+                                        resetAllMods()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text = "⌃⌥⌫", color = p.text, style = MaterialTheme.typography.labelSmall, fontFamily = MonoFont, maxLines = 1)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (pcPage == 0) p.brand else p.s1)
+                            .clickable { pcPage = 0 }
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                    ) {
+                        Text("ABC", color = if (pcPage == 0) p.eye else p.text2, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (pcPage == 1) p.brand else p.s1)
+                            .clickable { pcPage = 1 }
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                    ) {
+                        Text("Fn · Nav", color = if (pcPage == 1) p.eye else p.text2, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
-        }
         }
     }
 }
@@ -1417,14 +1717,14 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
                 else -> "Ready to Stream"
             },
             color = p.text,
-            fontSize = 17.sp,
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
         Text(
             text = state.streamError
                 ?: "V2 HEVC/H.264 stream from ${state.hostUrl.ifBlank { "unconfigured host" }}",
             color = p.text2,
-            fontSize = 13.sp,
+            style = MaterialTheme.typography.bodySmall,
         )
         Button(
             onClick = { state.refreshAllAndConnect() },
@@ -1470,29 +1770,52 @@ private fun ToolbarIconButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ModifierKeyChip(label: String, active: Boolean, onClick: () -> Unit) {
+private fun ModifierKeyChip(
+    label: String,
+    lockState: Int,
+    modifier: Modifier = Modifier,
+    onTap: () -> Unit,
+    onDoubleTap: () -> Unit,
+) {
     val p = LocalPalette.current
+    val isLocked = lockState == 2
+    val isSticky = lockState == 1
     Box(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                when {
+                    isLocked -> p.brand
+                    isSticky -> p.brand.copy(alpha = 0.22f)
+                    else -> p.s1
+                },
+            )
+            .border(
+                0.75.dp,
+                if (lockState > 0) p.brand.copy(alpha = 0.7f) else p.s2,
+                RoundedCornerShape(8.dp),
+            )
+            .combinedClickable(
+                onClick = onTap,
+                onDoubleClick = onDoubleTap,
+            )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (active) p.brand else p.s1)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-        ) {
-            Text(
-                text = label,
-                color = if (active) p.eye else p.text2,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+        Text(
+            text = if (isLocked) "$label 🔒" else if (isSticky) "$label •" else label,
+            color = when {
+                isLocked -> p.eye
+                isSticky -> p.brand
+                else -> p.text2
+            },
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1515,7 +1838,7 @@ private fun SpecialKeyChip(label: String, onClick: () -> Unit) {
             Text(
                 text = label,
                 color = p.text,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
             )
         }
