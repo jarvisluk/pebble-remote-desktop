@@ -692,29 +692,6 @@ fun RemoteDesktopScreen(
             else -> PebbleStageStatusTone.CONNECTED
         }
 
-        val compactTopPill = remember(
-            handleExit,
-            state.streamStatus,
-            state.measuredFps,
-            showKeyboardBar,
-        ) {
-            handleExit?.let { exit ->
-                PebbleStageCompactTopPillConfig(
-                    fpsText = resolveCompactTopPillFpsText(
-                        isConnected = state.streamStatus == StreamStatus.Connected,
-                        measuredFps = state.measuredFps,
-                    ),
-                    isKeyboardActive = showKeyboardBar,
-                    backLabel = "Exit Session",
-                    keyboardLabel = "Keyboard",
-                    menuLabel = "Open Controls",
-                    onBack = exit,
-                    onToggleKeyboard = { showKeyboardBar = !showKeyboardBar },
-                    onOpenMenu = { isDrawerOpen = true },
-                )
-            }
-        }
-
         var showInlineDiagnostics by remember { mutableStateOf(false) }
         var exitConfirmArmed by remember { mutableStateOf(false) }
         LaunchedEffect(exitConfirmArmed) {
