@@ -38,6 +38,8 @@
 		A100002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */; };
 		A100002B2C00000100000001 /* TerminalWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002B2C00000100000001 /* TerminalWorkspaceView.swift */; };
 		A10000302C00000100000001 /* AppShowcaseFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000302C00000100000001 /* AppShowcaseFixtures.swift */; };
+		A10000312C00000100000001 /* MobileTunnelBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000312C00000100000001 /* MobileTunnelBridge.swift */; };
+		A10000322C00000100000001 /* PebbleTunnel.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000322C00000100000001 /* PebbleTunnel.xcframework */; };
 		A100000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A100002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
@@ -74,6 +76,7 @@
 		A200002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */; };
 		A200002B2C00000100000001 /* TerminalWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002B2C00000100000001 /* TerminalWorkspaceView.swift */; };
 		A20000302C00000100000001 /* AppShowcaseFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000302C00000100000001 /* AppShowcaseFixtures.swift */; };
+		A20000312C00000100000001 /* MobileTunnelBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000312C00000100000001 /* MobileTunnelBridge.swift */; };
 		A200000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A200002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
@@ -113,6 +116,8 @@
 		B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWorkspaceStore.swift; sourceTree = "<group>"; };
 		B100002B2C00000100000001 /* TerminalWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWorkspaceView.swift; sourceTree = "<group>"; };
 		B10000302C00000100000001 /* AppShowcaseFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppShowcaseFixtures.swift; sourceTree = "<group>"; };
+		B10000312C00000100000001 /* MobileTunnelBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileTunnelBridge.swift; sourceTree = "<group>"; };
+		B10000322C00000100000001 /* PebbleTunnel.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = PebbleTunnel.xcframework; path = "../../build/mobile/ios/PebbleTunnel.xcframework"; sourceTree = "<group>"; };
 		B100002C2C00000100000001 /* terminal-embed.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = "terminal-embed.html"; path = "Resources/terminal-embed.html"; sourceTree = "<group>"; };
 		B100002E2C00000100000001 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		B100002F2C00000100000001 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
@@ -131,6 +136,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */,
+				A10000322C00000100000001 /* PebbleTunnel.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -207,6 +213,7 @@
 				B10000292C00000100000001 /* TerminalSurface.swift */,
 				B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */,
 				B10000302C00000100000001 /* AppShowcaseFixtures.swift */,
+				B10000312C00000100000001 /* MobileTunnelBridge.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -384,6 +391,7 @@
 				A100002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */,
 				A100002B2C00000100000001 /* TerminalWorkspaceView.swift in Sources */,
 				A10000302C00000100000001 /* AppShowcaseFixtures.swift in Sources */,
+				A10000312C00000100000001 /* MobileTunnelBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -422,6 +430,7 @@
 				A200002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */,
 				A200002B2C00000100000001 /* TerminalWorkspaceView.swift in Sources */,
 				A20000302C00000100000001 /* AppShowcaseFixtures.swift in Sources */,
+				A20000312C00000100000001 /* MobileTunnelBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

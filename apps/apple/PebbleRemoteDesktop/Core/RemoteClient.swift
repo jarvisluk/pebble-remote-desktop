@@ -152,6 +152,41 @@ final class RemoteClient: ObservableObject {
     private var lastInputRttLogAt: CFAbsoluteTime = 0
     private var lastInputRttWasHigh: Bool = false
     private var audioEnableStartedAt: CFAbsoluteTime? = nil
+    private var activeTunnelLoopbackURL: String? = nil
+    private var activeTunnelSourceURL: String? = nil
+    private var tunnelStartTask: Task<Void, Never>? = nil
+
+    private var effectiveBaseURLString: String {
+        let normalized = Self.normalizeBaseURL(hostURLString)
+        if MobileTunnelBridge.isTunnelURL(normalized),
+           let source = activeTunnelSourceURL,
+           source.caseInsensitiveCompare(normalized) == .orderedSame,
+           let loopback = activeTunnelLoopbackURL,
+           !loopback.isEmpty {
+            return loopback
+        }
+        return normalized
+    }
+
+    private func resolveEffectiveBaseURL(for rawURL: String, token: String = "") async throws -> String {
+        let normalized = Self.normalizeBaseURL(rawURL)
+        guard !normalized.isEmpty else {
+            throw RemoteClientError.invalidURL(rawURL)
+        }
+        guard MobileTunnelBridge.isTunnelURL(normalized) else {
+            return normalized
+        }
+        if let source = activeTunnelSourceURL,
+           source.caseInsensitiveCompare(normalized) == .orderedSame,
+           let loopback = activeTunnelLoopbackURL,
+           !loopback.isEmpty {
+            return loopback
+        }
+        let endpoint = try await MobileTunnelBridge.start(link: normalized, token: token)
+        activeTunnelSourceURL = normalized
+        activeTunnelLoopbackURL = Self.normalizeBaseURL(endpoint.localURL.absoluteString)
+        return activeTunnelLoopbackURL ?? endpoint.localURL.absoluteString
+    }
 
     var hasConfiguredHost: Bool {
         !hostURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -641,7 +676,7 @@ final class RemoteClient: ObservableObject {
     /// never tear down a 139ms-old session.
     func connect(force: Bool = false) {
         let normalized = Self.normalizeBaseURL(hostURLString)
-        guard !normalized.isEmpty, let baseURL = URL(string: normalized) else {
+        guard !normalized.isEmpty else {
             connectionError = RemoteClientError.noHostConfigured.localizedDescription
             isConnected = false
             connectionState = .disconnected
@@ -649,6 +684,44 @@ final class RemoteClient: ObservableObject {
         }
 
         let token = resolvedSessionToken(for: normalized)
+
+        if MobileTunnelBridge.isTunnelURL(normalized) {
+            let tunnelReady = (activeTunnelSourceURL?.caseInsensitiveCompare(normalized) == .orderedSame)
+                && (activeTunnelLoopbackURL?.isEmpty == false)
+            if !tunnelReady {
+                shouldStayConnected = true
+                connectionError = nil
+                connectionState = .connecting
+                tunnelStartTask?.cancel()
+                tunnelStartTask = Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        _ = try await self.resolveEffectiveBaseURL(for: normalized, token: token ?? "")
+                        guard !Task.isCancelled,
+                              Self.normalizeBaseURL(self.hostURLString).caseInsensitiveCompare(normalized) == .orderedSame else {
+                            return
+                        }
+                        self.tunnelStartTask = nil
+                        self.connect(force: true)
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        self.tunnelStartTask = nil
+                        self.connectionError = error.localizedDescription
+                        self.isConnected = false
+                        self.connectionState = .disconnected
+                    }
+                }
+                return
+            }
+        }
+
+        let effectiveBase = effectiveBaseURLString
+        guard let baseURL = URL(string: effectiveBase) else {
+            connectionError = RemoteClientError.noHostConfigured.localizedDescription
+            isConnected = false
+            connectionState = .disconnected
+            return
+        }
         let effectiveTarget: String? = {
             let trimmed = activeDesktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if trimmed.isEmpty || trimmed.lowercased() == "local" {
@@ -773,6 +846,13 @@ final class RemoteClient: ObservableObject {
         lastInputRttLogAt = 0
         lastInputRttWasHigh = false
         shouldStayConnected = false
+        tunnelStartTask?.cancel()
+        tunnelStartTask = nil
+        if activeTunnelLoopbackURL != nil {
+            activeTunnelLoopbackURL = nil
+            activeTunnelSourceURL = nil
+            Task { await MobileTunnelBridge.stop() }
+        }
         if isConnected {
             isConnected = false
         }
@@ -1172,7 +1252,8 @@ final class RemoteClient: ObservableObject {
     /// pull-enroll invite on the current Mesh and requesting approval on the scanned computer.
     func pullHostIntoCurrentMesh(_ parsed: ParsedPairingURI) async throws -> MeshJoinBootstrap {
         let targetBase = Self.normalizeBaseURL(parsed.hostUrl)
-        guard !targetBase.isEmpty, let joinURL = URL(string: targetBase + "/api/mesh/join") else {
+        let effectiveTargetBase = try await resolveEffectiveBaseURL(for: targetBase, token: parsed.token)
+        guard !effectiveTargetBase.isEmpty, let joinURL = URL(string: effectiveTargetBase + "/api/mesh/join") else {
             throw RemoteClientError.invalidURL(parsed.hostUrl)
         }
 
@@ -1239,7 +1320,7 @@ final class RemoteClient: ObservableObject {
                 pairingStatusMessage = "Waiting for approval..."
             }
             bootstrap = try await pollJoinRequestApproval(
-                hostBaseURL: targetBase,
+                hostBaseURL: effectiveTargetBase,
                 requestId: requestId,
                 pollNonce: pollNonce
             )
@@ -1275,12 +1356,52 @@ final class RemoteClient: ObservableObject {
     }
 
     func joinViaPairingURI(_ uri: String) async throws -> MeshJoinBootstrap {
-        guard let parsed = ParsedPairingURI.parse(uri) else {
+        let parsed: ParsedPairingURI
+        var candidateLinks: [String] = []
+        if let v1 = ParsedPairingURI.parse(uri) {
+            parsed = v1
+        } else if let invite = ParsedMeshInviteURI.parse(uri) {
+            candidateLinks = MobileTunnelBridge.buildCandidateLinks(from: invite)
+            guard let preferred = MobileTunnelBridge.preferredHostURL(from: invite) ?? candidateLinks.first else {
+                throw RemoteClientError.invalidURL(uri)
+            }
+            parsed = ParsedPairingURI(
+                rawURI: uri,
+                hostUrl: preferred,
+                token: invite.enrollToken,
+                peerId: invite.peerId,
+                hostname: invite.name,
+                inviteId: "",
+                meshId: invite.meshId,
+                meshSize: invite.meshSize
+            )
+        } else {
             throw RemoteClientError.invalidURL(uri)
         }
 
         let targetBase = Self.normalizeBaseURL(parsed.hostUrl)
-        guard !targetBase.isEmpty, let joinURL = URL(string: targetBase + "/api/mesh/join") else {
+        let effectiveTargetBase: String
+        let persistedTargetBase: String
+        if MobileTunnelBridge.isTunnelURL(targetBase) {
+            let tunnelCandidates = candidateLinks.filter { MobileTunnelBridge.isTunnelURL($0) }
+            if tunnelCandidates.count > 1 {
+                let endpoint = try await MobileTunnelBridge.startRace(
+                    candidates: tunnelCandidates.map { (link: $0, token: parsed.token) },
+                    defaultToken: parsed.token
+                )
+                activeTunnelSourceURL = Self.normalizeBaseURL(endpoint.matchedLink)
+                activeTunnelLoopbackURL = Self.normalizeBaseURL(endpoint.localURL.absoluteString)
+                effectiveTargetBase = activeTunnelLoopbackURL ?? endpoint.localURL.absoluteString
+                persistedTargetBase = activeTunnelSourceURL ?? targetBase
+            } else {
+                effectiveTargetBase = try await resolveEffectiveBaseURL(for: targetBase, token: parsed.token)
+                persistedTargetBase = targetBase
+            }
+        } else {
+            effectiveTargetBase = targetBase
+            persistedTargetBase = targetBase
+        }
+        guard !effectiveTargetBase.isEmpty, let joinURL = URL(string: effectiveTargetBase + "/api/mesh/join") else {
             throw RemoteClientError.invalidURL(parsed.hostUrl)
         }
 
@@ -1333,7 +1454,7 @@ final class RemoteClient: ObservableObject {
                 pairingStatusMessage = "Waiting for approval..."
             }
             bootstrap = try await pollJoinRequestApproval(
-                hostBaseURL: targetBase,
+                hostBaseURL: effectiveTargetBase,
                 requestId: requestId,
                 pollNonce: pollNonce
             )
@@ -1343,15 +1464,16 @@ final class RemoteClient: ObservableObject {
             throw RemoteClientError.invalidResponse
         }
 
-        // Validate bootstrap.hostUrl matches the scanned QR hostUrl.
-        if !bootstrap.hostUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // Validate bootstrap.hostUrl matches the scanned QR hostUrl when direct HTTP was used.
+        if !MobileTunnelBridge.isTunnelURL(persistedTargetBase),
+           !bootstrap.hostUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let returnedHost = Self.normalizeBaseURL(bootstrap.hostUrl)
             if returnedHost.lowercased() != targetBase.lowercased() {
                 throw RemoteClientError.serverError(statusCode: 400, message: "Host URL mismatch in pairing bootstrap")
             }
         }
 
-        let resolvedHost = targetBase
+        let resolvedHost = persistedTargetBase
         let inviterLabel = !bootstrap.inviterName.isEmpty
             ? bootstrap.inviterName
             : (!parsed.hostname.isEmpty ? parsed.hostname : resolvedHost)
@@ -2519,7 +2641,7 @@ final class RemoteClient: ObservableObject {
     }
 
     private func makeHTTPURL(path: String, queryItems: [URLQueryItem] = []) -> URL? {
-        let base = Self.normalizeBaseURL(hostURLString)
+        let base = effectiveBaseURLString
         guard !base.isEmpty, var components = URLComponents(string: base + path) else {
             return nil
         }

@@ -951,7 +951,7 @@ struct PairingOnboardingView: View {
         errorMessage = ""
         infoHint = ""
 
-        if ParsedPairingURI.isValid(trimmed) {
+        if ParsedPairingURI.isValid(trimmed) || ParsedMeshInviteURI.isValid(trimmed) {
             joinPairingURI(trimmed, fromScan: false)
             return
         }
@@ -1027,16 +1027,13 @@ struct PairingOnboardingView: View {
         if let v1 = ParsedPairingURI.parse(uri) {
             parsed = v1
         } else if let invite = ParsedMeshInviteURI.parse(uri) {
-            guard let firstAddr = invite.addrs.first, !firstAddr.isEmpty else {
-                errorMessage = "This Pebble invite only has relay/tailcat addresses; open it in Pebble or paste a direct host URL."
+            guard let preferredHost = MobileTunnelBridge.preferredHostURL(from: invite), !preferredHost.isEmpty else {
+                errorMessage = "No reachable Pebble Mesh address was found in this invite."
                 return
             }
-            let normalizedHost = (firstAddr.lowercased().hasPrefix("http://") || firstAddr.lowercased().hasPrefix("https://"))
-                ? firstAddr
-                : "http://\(firstAddr)"
             parsed = ParsedPairingURI(
                 rawURI: uri,
-                hostUrl: normalizedHost,
+                hostUrl: preferredHost,
                 token: invite.enrollToken,
                 peerId: invite.peerId,
                 hostname: invite.name,

@@ -608,17 +608,14 @@ struct PebbleQRScannerSheet: View {
         if let v1 = ParsedPairingURI.parse(trimmed) {
             parsed = v1
         } else if let invite = ParsedMeshInviteURI.parse(trimmed) {
-            guard let firstAddr = invite.addrs.first, !firstAddr.isEmpty else {
-                scannerError = "This Pebble invite only has relay/tailcat addresses; open it in Pebble or paste a direct host URL."
+            guard let preferredHost = MobileTunnelBridge.preferredHostURL(from: invite), !preferredHost.isEmpty else {
+                scannerError = "No reachable Pebble Mesh address was found in this invite."
                 handledCode = false
                 return
             }
-            let normalizedHost = (firstAddr.lowercased().hasPrefix("http://") || firstAddr.lowercased().hasPrefix("https://"))
-                ? firstAddr
-                : "http://\(firstAddr)"
             parsed = ParsedPairingURI(
                 rawURI: trimmed,
-                hostUrl: normalizedHost,
+                hostUrl: preferredHost,
                 token: invite.enrollToken,
                 peerId: invite.peerId,
                 hostname: invite.name,
