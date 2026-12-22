@@ -283,7 +283,7 @@ type infoResponse struct {
 	Permissions       PermissionsSummary `json:"permissions"`
 	Displays          []DisplayInfo      `json:"displays"`
 	PebbleLinked      bool               `json:"pebbleLinked,omitempty"`
-	Compat       *CompatInfo        `json:"compat,omitempty"`
+	Compat            *CompatInfo        `json:"compat,omitempty"`
 }
 
 // PermissionsSummary reports OS privacy permissions needed for capture and input.
@@ -436,6 +436,7 @@ type Server struct {
 	terminals              *terminal.Manager
 	uiFS                   fs.FS
 	meshPairing            *meshPairingStore
+	guestState             *guestHostState
 	meshProfileMu          sync.RWMutex
 	defaultMeshIDVal       string
 	activeMeshID           string
@@ -603,6 +604,7 @@ func New(cfg Config) *Server {
 		meshIdentity:           cfg.MeshIdentity,
 		uiFS:                   cfg.UI,
 		meshPairing:            newMeshPairingStore(cfg.DataDir),
+		guestState:             newGuestHostState(),
 		defaultMeshIDVal:       computeDefaultMeshID(nodeID, hostname),
 		settings:               newSettingsStore(cfg.DataDir),
 		events:                 newEventBroker(),
@@ -862,6 +864,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/mesh/transport-status", s.handleMeshTransportStatus)
 	s.registerMeshFallbackRoutes()
 
+	// Temporary Host/Guest Remote Assist API
+	s.mux.HandleFunc("POST /api/guest/session", s.handleGuestSessionCreate)
+	s.mux.HandleFunc("GET /api/guest/session", s.handleGuestSessionGet)
+	s.mux.HandleFunc("DELETE /api/guest/session", s.handleGuestSessionKill)
+	s.mux.HandleFunc("POST /api/guest/session/join", s.handleGuestSessionJoin)
+	s.mux.HandleFunc("POST /api/guest/session/approve", s.handleGuestSessionApprove)
+	s.mux.HandleFunc("POST /api/guest/session/reject", s.handleGuestSessionReject)
+	s.mux.HandleFunc("POST /api/guest/session/pause", s.handleGuestSessionPause)
+	s.mux.HandleFunc("POST /api/guest/session/blackout", s.handleGuestSessionBlackout)
+	s.mux.HandleFunc("POST /api/guest/session/kill", s.handleGuestSessionKill)
+
 	// Embedded Web UI
 	if s.uiFS != nil {
 		if sub, err := fs.Sub(s.uiFS, "static"); err == nil {
@@ -1066,7 +1079,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			Permissions:       perms,
 			Displays:          displays,
 			PebbleLinked:      s.pebbleClient != nil,
-			Compat:       &CompatInfo{MinClientVersion: DefaultMinClientVersion},
+			Compat:            &CompatInfo{MinClientVersion: DefaultMinClientVersion},
 		}
 		encoded := appendInfoResponseJSON(make([]byte, 0, 256+len(displays)*96), &resp)
 		encoded = append(encoded, '\n')

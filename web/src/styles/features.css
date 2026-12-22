@@ -1766,3 +1766,258 @@ html.win-app .autofill-drawer {
   color: var(--accent-text);
   border-color: transparent;
 }
+
+/* ---- Temporary Guest Assistance (Scheme 1 monochrome) ---- */
+.guest-modal-panel {
+  max-width: 440px;
+}
+
+.guest-modal-tabs {
+  display: flex;
+  justify-content: center;
+}
+
+.guest-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.guest-preset-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.guest-code-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--card);
+  border: 1px solid var(--s2);
+  text-align: center;
+}
+
+.guest-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.guest-code-value {
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text);
+  user-select: all;
+}
+
+.guest-share-url {
+  word-break: break-all;
+}
+
+.guest-copy-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.guest-perm-row {
+  display: flex;
+  justify-content: center;
+}
+
+.guest-join-input {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+
+.guest-hint-line {
+  font-size: var(--fs-xs);
+  color: var(--mute);
+  line-height: 1.45;
+  margin: 0;
+}
+
+.guest-error-code {
+  display: inline-block;
+  margin-right: var(--sp-2);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+/* Host floating top-right security bar */
+.guest-sec-anchor {
+  position: fixed;
+  top: var(--sp-3);
+  right: var(--sp-3);
+  z-index: var(--z-bar);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  max-width: min(560px, calc(100vw - 24px));
+}
+
+.guest-sec-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-pill);
+  background: var(--float);
+  color: var(--text);
+  border: 1px solid var(--s2);
+  box-shadow: var(--pop-shadow);
+}
+
+.guest-sec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 32px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-pill);
+  background: var(--float);
+  color: var(--text);
+  border: 1px solid var(--s2);
+  box-shadow: var(--pop-shadow);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.guest-sec-pill:focus-visible,
+.guest-sec-btn:focus-visible,
+.guest-sec-collapse:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.guest-sec-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--text);
+}
+
+.guest-sec-title {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.guest-sec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mute);
+  flex-shrink: 0;
+}
+
+.guest-sec-dot.is-ok {
+  background: var(--ok-ink);
+}
+
+.guest-sec-dot.is-warn {
+  background: var(--warn-ink);
+}
+
+.guest-sec-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.guest-sec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: 28px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--s2);
+  border-radius: var(--r-pill);
+  background: var(--s1);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.guest-sec-btn:hover:not(:disabled) {
+  background: var(--s2);
+}
+
+.guest-sec-btn.is-active {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
+.guest-sec-btn-danger {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border-color: transparent;
+}
+
+.guest-sec-btn-danger:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.guest-sec-collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.guest-sec-collapse:hover {
+  background: var(--s1);
+  color: var(--text);
+}
+
+.guest-sec-note {
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+
+/* Optional Guest restriction strip inside DesktopView drawer */
+.guest-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.guest-status-strip-text {
+  line-height: 1.4;
+}
+
+.guest-status-strip-sub {
+  color: var(--text-2);
+  font-weight: 500;
+}

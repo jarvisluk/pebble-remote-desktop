@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson, buildWsUrl, getSessionToken, isMacOSPlatform } from '../lib/api';
 import { diagLogger } from '../lib/diagnosticsLogger';
+import { guestText, type GuestRestrictionReason } from '../lib/guestApi';
 import { DesktopHealthDock } from './DesktopHealthDock';
 import { appendHealthSample, type DesktopHealthSample } from '../lib/desktopHealthCore';
 import {
@@ -75,6 +76,8 @@ interface DesktopViewProps {
   settings: HostSettings | null;
   onDisconnect: () => void;
   onToast: (title: string, body?: string, variant?: 'ok' | 'error' | 'info') => void;
+  guestRestriction?: GuestRestrictionReason | null;
+  guestPrivacyApps?: string[];
 }
 
 type StreamStatus = 'connecting' | 'live' | 'http' | 'disconnected' | 'error';
@@ -114,6 +117,8 @@ export function DesktopView({
   settings,
   onDisconnect,
   onToast,
+  guestRestriction = null,
+  guestPrivacyApps,
 }: DesktopViewProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1992,6 +1997,24 @@ export function DesktopView({
         </div>
 
         <div className="stage-drawer-body">
+          {guestRestriction && (
+            <div className="guest-status-strip" role="status" aria-live="polite" data-testid="guest-status-strip">
+              <span className="guest-sec-dot is-warn" aria-hidden="true" />
+              <span className="guest-status-strip-text">
+                {guestRestriction === 'paused'
+                  ? guestText('GUEST_HOST_PAUSED')
+                  : guestRestriction === 'preempted'
+                  ? guestText('GUEST_CONTROL_PREEMPTED')
+                  : t('deskViewOnlyMode')}
+              </span>
+              {Array.isArray(guestPrivacyApps) && guestPrivacyApps.length > 0 && (
+                <span className="guest-status-strip-sub">
+                  {guestText('guest_privacy_shutter_active', undefined, { apps: guestPrivacyApps.join(', ') })}
+                </span>
+              )}
+            </div>
+          )}
+
           {showInlineDiag && (
             <div className="stage-drawer-section" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, padding: '8px 10px', borderRadius: 10, background: 'rgba(255,255,255,0.05)' }}>
               <div>

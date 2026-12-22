@@ -11,10 +11,14 @@ import {
   IconMore,
   IconQr,
   IconRefresh,
+  IconShieldCheck,
   IconTerminal,
   IconTrash,
 } from './Icons';
 import { QrCodeSvg } from './QrCodeSvg';
+import { GuestAssistModal } from './GuestAssistModal';
+import { GuestSecurityBar } from './GuestSecurityBar';
+import { getGuestSession, guestText, type GuestSession } from '../lib/guestApi';
 
 interface HostsViewProps {
   t: (k: MessageKey) => string;
@@ -96,6 +100,8 @@ export function HostsView({
 }: HostsViewProps) {
   const [invites, setInvites] = useState<MeshInvite[]>([]);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [showGuestModal, setShowGuestModal] = useState(false);
+  const [guestSession, setGuestSession] = useState<GuestSession | null>(null);
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<MeshPeer | null>(null);
@@ -120,6 +126,26 @@ export function HostsView({
     window.addEventListener('click', closeMenu);
     return () => window.removeEventListener('click', closeMenu);
   }, [openMenuId]);
+
+  useEffect(() => {
+    if (!showGuestModal && (!guestSession || guestSession.state === 'ended' || guestSession.state === 'idle')) {
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await getGuestSession();
+        if (!cancelled) setGuestSession(next);
+      } catch {
+        // Errors are surfaced explicitly inside GuestAssistModal on user actions.
+      }
+    };
+    const timer = window.setInterval(poll, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [showGuestModal, guestSession?.state]);
 
   const handleCreateInvite = async () => {
     setCreatingInvite(true);
@@ -190,6 +216,10 @@ export function HostsView({
             <p className="page-subtitle">{t('hostsSubtitle')}</p>
           </div>
           <div className="page-actions">
+            <button type="button" className="btn" onClick={() => setShowGuestModal(true)}>
+              <IconShieldCheck size={15} />
+              <span>{guestText('guest_title')}</span>
+            </button>
             <button type="button" className="btn" onClick={() => { onRefresh(); loadInvites(); }}>
               <IconRefresh size={15} />
               <span>{t('refresh')}</span>
@@ -448,6 +478,21 @@ export function HostsView({
           </div>
         </div>
       )}
+      <GuestSecurityBar
+        session={guestSession}
+        onSessionChange={setGuestSession}
+        onToast={onToast}
+      />
+
+      <GuestAssistModal
+        open={showGuestModal}
+        session={guestSession}
+        t={t}
+        onClose={() => setShowGuestModal(false)}
+        onSessionChange={setGuestSession}
+        onJoined={(res) => onConnectPeer(res.target, res.label, res.os)}
+        onToast={onToast}
+      />
     </div>
   );
 }
