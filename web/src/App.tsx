@@ -520,7 +520,7 @@ export function App() {
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: '12px',
-              borderLeft: '3px solid var(--warn, #d97706)',
+              borderLeft: '3px solid var(--busy)',
             }}
           >
             <div style={{ fontSize: 13 }}>
