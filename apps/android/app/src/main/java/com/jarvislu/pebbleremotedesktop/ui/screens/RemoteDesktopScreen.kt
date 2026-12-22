@@ -336,6 +336,25 @@ fun RemoteDesktopScreen(
                             }
                         }
 
+                        var pendingScrollDx = 0.0
+                        var pendingScrollDy = 0.0
+                        var pendingScrollTarget: Pair<Double, Double> = 0.5 to 0.5
+                        var lastScrollSentMs = 0L
+                        fun flushPendingScroll(force: Boolean = false) {
+                            if (pendingScrollDx == 0.0 && pendingScrollDy == 0.0) return
+                            val nowMs = System.currentTimeMillis()
+                            if (!force && nowMs - lastScrollSentMs < 8L) return
+                            state.client.sendScroll(
+                                nx = pendingScrollTarget.first,
+                                ny = pendingScrollTarget.second,
+                                deltaX = pendingScrollDx,
+                                deltaY = pendingScrollDy,
+                            )
+                            pendingScrollDx = 0.0
+                            pendingScrollDy = 0.0
+                            lastScrollSentMs = nowMs
+                        }
+
                         try {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -385,22 +404,22 @@ fun RemoteDesktopScreen(
                                     zoomScale = nextScale
                                     panOffset = if (nextScale <= 1.03f) Offset.Zero else clampPan(anchoredPan, nextScale)
                                 } else if (panChange != Offset.Zero && !state.isReadOnly) {
-                                    // Two-finger scroll works at ANY zoom level (parity with Pebble)
+                                    // Two-finger scroll works at ANY zoom level (coalesced on an 8ms window)
                                     val scrollTarget = if (state.touchMode == TouchInputMode.Trackpad) {
                                         cursorNormX.toDouble() to cursorNormY.toDouble()
                                     } else {
                                         mapScreenOffsetToNormalized(centroid) ?: (0.5 to 0.5)
                                     }
-                                    state.client.sendScroll(
-                                        nx = scrollTarget.first,
-                                        ny = scrollTarget.second,
-                                        deltaX = panChange.x * 0.35,
-                                        deltaY = panChange.y * 0.35,
-                                    )
+                                    pendingScrollTarget = scrollTarget
+                                    pendingScrollDx += panChange.x * 0.35
+                                    pendingScrollDy += panChange.y * 0.35
+                                    flushPendingScroll(force = false)
                                 }
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 continue
                             }
+
+                            flushPendingScroll(force = true)
 
                             if (pressedCount == 0) {
                                 // Snap back near 1.0x
@@ -706,9 +725,13 @@ fun RemoteDesktopScreen(
             }
         }
 
+        val displayZoomScale by remember {
+            derivedStateOf { if (isZoomed) ((zoomScale * 10f).toInt() / 10f) else 1f }
+        }
+
         PebbleStageChromeLayout(
             isZoomed = isZoomed,
-            zoomScale = if (isZoomed) zoomScale else 1f,
+            zoomScale = displayZoomScale,
             onResetZoom = {
                 zoomScale = 1f
                 panOffset = Offset.Zero

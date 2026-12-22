@@ -28,8 +28,6 @@ struct SmoothHardwareDesktopView: View {
     @State private var viewport: DesktopViewportState
     #if canImport(UIKit)
     @State private var pointerMode: DesktopPointerMode
-    @State private var virtualCursor: DesktopVirtualCursorState
-    @State private var tapRipples: [DesktopTapRipple]
     #endif
 
     init(session: SmoothDesktopSession) {
@@ -43,8 +41,6 @@ struct SmoothHardwareDesktopView: View {
         self._viewport = State(initialValue: session.viewport)
         #if canImport(UIKit)
         self._pointerMode = State(initialValue: session.pointerMode)
-        self._virtualCursor = State(initialValue: session.virtualCursor)
-        self._tapRipples = State(initialValue: session.tapRipples)
         #endif
     }
 
@@ -88,8 +84,14 @@ struct SmoothHardwareDesktopView: View {
             .opacity(hasLiveVideoFrame || stillImage != nil ? 1 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hasLiveVideoFrame)
 
-            // Virtual cursor + tap ripples overlay on touch devices
-            touchOverlayView
+            // Virtual cursor + tap ripples overlay on touch devices (isolated so 60-120Hz cursor ticks do not re-evaluate SmoothHardwareDesktopView)
+            SmoothTouchOverlayView(
+                session: session,
+                remoteAspect: remoteAspect,
+                viewport: viewport,
+                pointerMode: pointerMode,
+                hasLiveVideoFrame: hasLiveVideoFrame
+            )
             #endif
         }
         .onReceive(session.$stillImage) { img in
@@ -137,17 +139,55 @@ struct SmoothHardwareDesktopView: View {
         .onReceive(session.$pointerMode.removeDuplicates()) { mode in
             pointerMode = mode
         }
-        .onReceive(session.$virtualCursor.removeDuplicates()) { cur in
-            virtualCursor = cur
-        }
-        .onReceive(session.$tapRipples) { ripples in
-            tapRipples = ripples
-        }
         #endif
     }
 
-    #if canImport(UIKit)
-    private var touchOverlayView: some View {
+    @ViewBuilder
+    private func platformImageView(_ img: PebblePlatformImage) -> some View {
+        #if canImport(AppKit)
+        Image(nsImage: img)
+            .resizable()
+        #elseif canImport(UIKit)
+        Image(uiImage: img)
+            .resizable()
+        #endif
+    }
+
+    static func fittedVideoRect(in containerSize: CGSize, aspect: CGFloat) -> CGRect {
+        DesktopLetterboxCoordinateMapper.fittedVideoRect(in: containerSize, aspect: aspect)
+    }
+}
+
+#if canImport(UIKit)
+/// Isolated SwiftUI overlay for trackpad virtual cursor + tap ripples so 60–120Hz cursor updates
+/// never re-evaluate `SmoothHardwareDesktopView.body` or trigger `updateUIView`.
+private struct SmoothTouchOverlayView: View {
+    let session: SmoothDesktopSession
+    let remoteAspect: CGFloat
+    let viewport: DesktopViewportState
+    let pointerMode: DesktopPointerMode
+    let hasLiveVideoFrame: Bool
+
+    @State private var virtualCursor: DesktopVirtualCursorState
+    @State private var tapRipples: [DesktopTapRipple]
+
+    init(
+        session: SmoothDesktopSession,
+        remoteAspect: CGFloat,
+        viewport: DesktopViewportState,
+        pointerMode: DesktopPointerMode,
+        hasLiveVideoFrame: Bool
+    ) {
+        self.session = session
+        self.remoteAspect = remoteAspect
+        self.viewport = viewport
+        self.pointerMode = pointerMode
+        self.hasLiveVideoFrame = hasLiveVideoFrame
+        self._virtualCursor = State(initialValue: session.virtualCursor)
+        self._tapRipples = State(initialValue: session.tapRipples)
+    }
+
+    var body: some View {
         GeometryReader { geo in
             let cursorPos = DesktopLetterboxCoordinateMapper.normalizedToViewport(
                 normalizedPoint: virtualCursor.normalizedPosition,
@@ -180,24 +220,15 @@ struct SmoothHardwareDesktopView: View {
             }
             .allowsHitTesting(false)
         }
-    }
-    #endif
-
-    @ViewBuilder
-    private func platformImageView(_ img: PebblePlatformImage) -> some View {
-        #if canImport(AppKit)
-        Image(nsImage: img)
-            .resizable()
-        #elseif canImport(UIKit)
-        Image(uiImage: img)
-            .resizable()
-        #endif
-    }
-
-    static func fittedVideoRect(in containerSize: CGSize, aspect: CGFloat) -> CGRect {
-        DesktopLetterboxCoordinateMapper.fittedVideoRect(in: containerSize, aspect: aspect)
+        .onReceive(session.$virtualCursor.removeDuplicates()) { cur in
+            virtualCursor = cur
+        }
+        .onReceive(session.$tapRipples) { ripples in
+            tapRipples = ripples
+        }
     }
 }
+#endif
 
 // MARK: - macOS Native Canvas (Zero-Churn NSView + Shortcuts + IME + Cursor Restore)
 
@@ -1154,8 +1185,12 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             dt: dt,
             sensitivity: session.trackpadSensitivity
         )
-        session.virtualCursor.normalizedPosition = CGPoint(x: next.nx, y: next.ny)
-        session.virtualCursor.isDragging = isDrag
+        var nextCursor = session.virtualCursor
+        nextCursor.normalizedPosition = CGPoint(x: next.nx, y: next.ny)
+        nextCursor.isDragging = isDrag
+        if nextCursor != session.virtualCursor {
+            session.virtualCursor = nextCursor
+        }
         if currentViewport.isZoomed {
             let screenPt = DesktopLetterboxCoordinateMapper.normalizedToViewport(
                 normalizedPoint: CGPoint(x: next.nx, y: next.ny),

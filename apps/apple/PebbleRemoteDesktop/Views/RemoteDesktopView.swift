@@ -101,7 +101,6 @@ private struct RemoteDesktopStageContent: View {
     @State private var isDrawerOpen = false
     @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw: String = PebbleStageEdgeSide.trailing.rawValue
     @State private var showDiagnosticsSheet = false
-    @State private var pillFpsText: String? = nil
 
     private let hudInk = Color(hex: "#f3f1ee")
     private let hudBorder = Color.white.opacity(0.14)
@@ -190,31 +189,6 @@ private struct RemoteDesktopStageContent: View {
         if !isConnected { return .connecting }
         if isViewOnly { return .alert }
         return .connected
-    }
-
-    private var stageCompactTopPill: PebbleStageCompactTopPillConfig {
-        PebbleStageCompactTopPillConfig(
-            fpsText: isConnected ? pillFpsText : nil,
-            isKeyboardActive: showKeyboardBar,
-            backLabel: onExitSession != nil ? "Exit Session" : "Back",
-            keyboardLabel: "Keyboard",
-            menuLabel: "Open Controls",
-            onBack: {
-                Task { @MainActor in
-                    handleExit()
-                }
-            },
-            onToggleKeyboard: {
-                Task { @MainActor in
-                    showKeyboardBar.toggle()
-                }
-            },
-            onOpenMenu: {
-                Task { @MainActor in
-                    isDrawerOpen = true
-                }
-            }
-        )
     }
 
     var body: some View {
@@ -374,16 +348,6 @@ private struct RemoteDesktopStageContent: View {
         }
         .onReceive(session.$viewport.map(StageZoomSnapshot.init(viewport:)).removeDuplicates()) { snap in
             zoomSnapshot = snap
-        }
-        .onReceive(
-            session.$fps
-                .map { fps -> String? in
-                    let rounded = Int(fps.rounded())
-                    return rounded > 0 ? "\(rounded) FPS" : nil
-                }
-                .removeDuplicates()
-        ) { text in
-            pillFpsText = text
         }
         .onReceive(
             Publishers.CombineLatest(session.$videoWidth, session.$videoHeight)
