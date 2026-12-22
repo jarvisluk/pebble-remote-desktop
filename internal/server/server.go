@@ -731,6 +731,9 @@ func (s *Server) trackBG() bool {
 // Close cancels active hijacked streams and background refresh tasks, then waits
 // for their cleanup (including diagnostic log flushes) to complete.
 func (s *Server) Close() {
+	if s.diagLogs != nil {
+		_ = s.diagLogs.Close()
+	}
 	if s == nil {
 		return
 	}
