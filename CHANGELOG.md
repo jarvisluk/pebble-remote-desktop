@@ -7,6 +7,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.3] - 2026-12-22
+
+### Features
+- **native**: add Apple (SwiftUI) and Android (Compose) guest assist UI and unit tests (`607d804`)
+- **guest**: wire /api/guest/session host API and Web guest assist modal & security bar (`5fa4b4e`)
+- **guest**: add host UI self-protection guardrails and bilingual guest i18n keys (`f3b9c1f`)
+- **compat**: cross-version pairing metadata, concrete client banners & matrix tests (`16cbee4`)
+- **update**: add signed Go auto-updater, HTTP API, CLI, manifest, and web UI (`a88f9c1`)
+- **native**: add Apple and Android auto-update UI, API client, and APK self-updater (`8f13931`)
+- **mobile**: integrate embedded Go Mesh tunnel kernel (PebbleTunnel.xcframework) for iOS (`e3f7268`)
+- **parity**: add /healthz, align Android manifest, wire checkkit dual-app gates (`a3f80d9`)
+- **desktop**: single-layer floating Pebble pill, 4-row panel, and dual-mode keyboard (`4b20e6f`)
+- **stage-chrome**: sync pebble-kit 4cb5d8a and bump go.mod (`74897a0`)
+- **stage-chrome**: sync pebble-kit 305d744 and wire mobile compactTopPill (`25a2951`)
+- **site**: add light/dark showcase gallery, privacy pages, and 4K Apple bezel composer (`90270b1`)
+
+### Bug Fixes
+- **a11y**: raise Guest Assist Android/Apple hit targets and add Android tiny-clickable guard (`2aff4c8`)
+- **server**: check s == nil before closing s.diagLogs in Server.Close (`45aed22`)
+- **server**: close diagLogs store in Server.Close to release debug-logs.jsonl on Windows (`4eb58e3`)
+- **mesh**: dynamically refresh mDNS mesh= TXT and speed up bridge -race tests (`921f061`)
+- **ci**: restore PebbleI18n import in HostsScreen and skip POSIX 0600 check on Windows (`4f73cab`)
+- **web**: guard status.config fields in UpdateSection to prevent hydration crash (`b6f4c85`)
+- **ci**: remove duplicate PebbleI18n import and guard status.config in UpdateSection (`bb38c01`)
+- **a11y**: raise macOS platformControlSize to .regular, remove raw small button sizes, and add nativecheck guard (`3891a4f`)
+- **update**: align native drain/isApplying schema and sync update-manifest.py from pebble-kit (`c88bf5a`)
+- **web**: use --busy CSS token in compatibility banner (`4e33457`)
+- **i18n**: localize pairing/discovery leaks and InfoPlist permissions, tighten i18ncheck (`3701f2c`)
+- **windows**: bump pebble-kit to 31194d8 and hide cmd window on browser open (`cac93fc`)
+- **macos**: avoid NSWindow.m:1086 fullscreen exit freeze and safely exit fullscreen on dismiss (`c47cafb`)
+- **desktop**: sync pebble-kit 5c701ad and omit hover buttonsSet clobber in SmoothHardwareDesktopView (`fb48a74`)
+- **vault**: ignore resign-active during biometric auth prompt (`f48da3b`)
+- **apple**: add explicit danger tint on swipeActions delete and nativecheck contrast guards (`a358f09`)
+- **android**: fix back-handler hierarchy, pin exit session, and adopt native M3 controls (`8399c6a`)
+- **apple**: native controls, pinned exit action, and sheet pairing overlay (`49e6922`)
+- **ui**: fix dark-mode button contrast in Terminal and Vault delete dialog (`18e3dc3`)
+- **desktop**: fix macOS press-and-hold & repeat, iOS stationary long-press right-click, and Android/Web drag buttons (`3199a13`)
+- **apple**: guard AppShowcaseFixtures in FastLANDiscovery under DEBUG for Release archives (`ea6f957`)
+- **desktop**: resolve local Pebble :3789 direct token, coalesce double-click connect, and bump pebble-kit (`a9adb8c`)
+- **pairing**: atomically enforce maxUses under lock and assert P1 rebind pending (`58f9e48`)
+- **pairing**: normalize SAS spacing and handle pebble://join in Apple clients (`6839346`)
+- **pairing**: support rebind, idempotent pending replay, cross-app URIs, and Web SAS polling (`9eb6f1f`)
+- **desktop**: display localized not_required permissions across all clients (`91f7cde`)
+
+### Performance
+- **desktop**: isolate Apple touch overlay, offload Android StillJPEG, sync web SDK (`f7644ab`)
+- **native/desktop**: sync optimized PebbleStageChromeLayout and remove dead 1Hz measuredFps recomposition (`b774b88`)
+- **web/desktop**: sync throttled DesktopHealthDock with rAF gaze and timer cleanup (`0e5095a`)
+
+### Documentation
+- **agents**: require non-Tailscale control path alongside Tailscale runs (`45b6757`)
+- **rules**: require full-segment end-to-end speedtest and perf patrol coverage (`cc9d121`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 31e5821 for pebble-guest/1 protocol and ALPN hard-demux (`25447e5`)
+- **windows**: add verify-windows job and HideWindow AST archcheck guard (`13df9b0`)
+- **update**: sync native i18n keys and fix Apple prominent button contrast (`13dc780`)
+- **license**: adopt MIT-NC + No Claude license and block Claude crawlers (`5ecb453`)
+- **deps**: bump pebble-kit to 21207f8 for desktop telemetry V2 (`b538df0`)
+- **apple**: build PebbleTunnel.xcframework before iOS xcodebuild (`d3e5705`)
+- use remote pebble-kit SPM reference for Xcode Cloud and remove duplicate GHA TestFlight upload (`66bd0c2`)
+- **appstore**: update copyright metadata to 2026 Pebble (`0bc50cf`)
+- **web**: replace flaky wall-clock assertion in R16 offscreen probe cache test with deterministic probe count (`41cff47`)
+- **deps**: bump pebble-kit to v0.6.1-0.20261222055443-9bffab8f0cb0 (`e98f955`)
+- **release**: trigger Auto Release immediately on version.json push to main (`941a6e9`)
+- **release**: run Auto Release check every 6h (20 */6 * * * UTC) (`7f5ddc3`)
+- **release**: switch Auto Release from per-push to daily schedule (20 20 * * * UTC) (`145aa99`)
+- **web/desktop**: sync desktopVideoWorkerCore.ts from pebble-kit 312f5d2 (`03750f1`)
+- **apple**: import AppKit on macOS in DesktopWindowSizingSlice test harness (`b3334e6`)
+- **deps**: bump pebble-kit to 9e7ee1d for telemetry v1 fixes (`0b207b2`)
+- **deps**: sync pebble-kit 6e99961 (wan_p2p circuit breaker) (`9f79e71`)
+- **ci**: close cross-platform test blind spots across CI, Android, and --link-pebble (`01f38df`)
+- **release**: sync MAC_OS APP_DESKTOP screenshots in upload_asc (`1ec205d`)
+- **release**: add MAC_OS APP_DESKTOP screenshot sync and version audit to upload_asc (`c151bd9`)
+- **release**: add pricing, availability, content rights, and build binding to upload_asc (`9319098`)
+- **pairing**: add L3 cross-platform QR tests and fast adaptive polling (`5db438e`)
+- **ci**: disable cancel-in-progress on push to main (`ba8ee24`)
+- **deps**: bump pebble-kit to 43264d5 (`7dd8412`)
+- **ci**: slim local pre-push to diff-aware fast gate and add apple ci (`307b636`)
+
 ## [v1.2.0] - 2026-12-21
 
 ### Features
