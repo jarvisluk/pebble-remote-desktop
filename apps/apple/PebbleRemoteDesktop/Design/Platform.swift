@@ -379,11 +379,7 @@ var platformStageControlSize: CGFloat {
 }
 
 var platformControlSize: ControlSize {
-    #if os(macOS)
-    return .small
-    #else
     return .regular
-    #endif
 }
 
 var platformInlineProgressControlSize: ControlSize {

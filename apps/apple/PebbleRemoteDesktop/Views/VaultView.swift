@@ -830,7 +830,7 @@ struct VaultView: View {
                     .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
                 .tint(PebbleTheme.accent)
 
                 Spacer()
@@ -1345,7 +1345,7 @@ struct VaultItemDetailView: View {
                             Task { await loadReveal() }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                     }
                 } else if let rev = revealed {
                     revealedSecretsRows(rev)

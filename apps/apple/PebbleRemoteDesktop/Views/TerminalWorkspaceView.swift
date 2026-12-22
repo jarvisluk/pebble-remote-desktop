@@ -125,7 +125,7 @@ struct TerminalWorkspaceView: View {
             .buttonStyle(.borderedProminent)
             .tint(PebbleTheme.accent)
             .pebbleProminentForeground(disabled: store.isCreating)
-            .controlSize(.small)
+            .controlSize(platformControlSize)
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("New Terminal")
             .disabled(store.isCreating)
@@ -141,7 +141,7 @@ struct TerminalWorkspaceView: View {
                             .font(AppFont.font(.secondary))
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .accessibilityLabel("Copy selection")
 
                     Button {
@@ -153,7 +153,7 @@ struct TerminalWorkspaceView: View {
                             .font(AppFont.font(.secondary))
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .accessibilityLabel("Paste")
 
                     Button {
@@ -163,7 +163,7 @@ struct TerminalWorkspaceView: View {
                             .font(AppFont.font(.secondary))
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .accessibilityLabel("Clear terminal")
 
                     Button {
@@ -173,7 +173,7 @@ struct TerminalWorkspaceView: View {
                             .font(AppFont.font(.secondary))
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .accessibilityLabel("Reconnect terminal")
                 }
             }

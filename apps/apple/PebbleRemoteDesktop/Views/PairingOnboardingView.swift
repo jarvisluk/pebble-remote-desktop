@@ -616,7 +616,7 @@ struct PairingOnboardingView: View {
                         joinDiscoveredPeer(peer)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .tint(PebbleTheme.accent)
                     .foregroundStyle(PebbleTheme.onAccent)
                     .disabled(isSubmitting)
@@ -740,7 +740,7 @@ struct PairingOnboardingView: View {
                                         .foregroundStyle(PebbleTheme.onAccent)
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                .controlSize(platformControlSize)
                                 .tint(PebbleTheme.accent)
                             }
                         }
@@ -769,7 +769,7 @@ struct PairingOnboardingView: View {
                                     joinDiscoveredPeer(peer)
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
+                                .controlSize(platformControlSize)
                                 .tint(PebbleTheme.accent)
                                 .foregroundStyle(PebbleTheme.onAccent)
                                 .disabled(isSubmitting)

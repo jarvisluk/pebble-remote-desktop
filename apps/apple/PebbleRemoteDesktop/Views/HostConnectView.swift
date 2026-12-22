@@ -474,7 +474,7 @@ struct HostConnectView: View {
                         .foregroundStyle(PebbleTheme.onAccent)
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
                 .tint(PebbleTheme.accent)
             } else if platformSupportsQRScanner {
                 Text("Your saved host list is intact, but this device needs a fresh pairing token. Scan your computer's QR code to reconnect.")
@@ -491,7 +491,7 @@ struct HostConnectView: View {
                         .foregroundStyle(PebbleTheme.onAccent)
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
                 .tint(PebbleTheme.accent)
             } else {
                 Text("Your saved host list is intact, but this device needs a fresh pairing token. Re-pair with your computer on your local network to reconnect.")
@@ -504,7 +504,7 @@ struct HostConnectView: View {
                         .foregroundStyle(PebbleTheme.onAccent)
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
                 .tint(PebbleTheme.accent)
             }
         }
@@ -651,7 +651,7 @@ struct HostConnectView: View {
                             }
                             .buttonStyle(.bordered)
                             .buttonBorderShape(.capsule)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                             .accessibilityLabel("Open Terminal on \(item.title)")
                         }
                         Spacer()

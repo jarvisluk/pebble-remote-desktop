@@ -777,7 +777,7 @@ struct PebbleInlineQRScannerBox: View {
                                 .foregroundStyle(PebbleTheme.onAccent)
                         }
                         .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                         .tint(PebbleTheme.accent)
                     }
                 }

@@ -698,3 +698,67 @@ func TestAppleNoZeroContentAspectRatioGuard(t *testing.T) {
 		t.Fatalf("Apple NSWindow contentAspectRatio=.zero violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
+
+func TestAppleControlSizeAccessibilityGuard(t *testing.T) {
+	root := repoRoot(t)
+	platformPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Design", "Platform.swift")
+	platformRaw, err := os.ReadFile(platformPath)
+	if err != nil {
+		t.Fatalf("read Platform.swift: %v", err)
+	}
+	pLines := strings.Split(checkkit.StripCommentsLineByLine(string(platformRaw)), "\n")
+	inBlock := false
+	depth := 0
+	for i, line := range pLines {
+		if !inBlock && strings.Contains(line, "var platformControlSize: ControlSize") {
+			inBlock = true
+			depth = 0
+		}
+		if !inBlock {
+			continue
+		}
+		depth += strings.Count(line, "{") - strings.Count(line, "}")
+		if strings.Contains(line, "return .small") || strings.Contains(line, "return .mini") {
+			t.Fatalf("Platform.swift:%d: platformControlSize must not return .small or .mini (violates WCAG 2.2 AA 24pt / macOS 28pt target)", i+1)
+		}
+		if depth <= 0 && strings.Contains(line, "}") {
+			break
+		}
+	}
+
+	viewsDir := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views")
+	reSmallMini := regexp.MustCompile(`\.controlSize\s*\(\s*\.(?:small|mini)\b`)
+	var violations []string
+	err = filepath.WalkDir(viewsDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || filepath.Ext(path) != ".swift" {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		lines := strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n")
+		for i, line := range lines {
+			if !reSmallMini.MatchString(line) {
+				continue
+			}
+			prev := ""
+			if i > 0 {
+				prev = lines[i-1]
+			}
+			if strings.Contains(line, "ProgressView") || strings.Contains(prev, "ProgressView") {
+				continue
+			}
+			violations = append(violations, fmt.Sprintf("%s:%d: raw .controlSize(.small/.mini) on interactive control (use .controlSize(platformControlSize)): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk viewsDir: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Apple small/mini controlSize accessibility violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
