@@ -464,6 +464,8 @@ struct SettingsView: View {
                         )
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(PebbleTheme.accent)
+                    .pebbleProminentForeground()
                     .controlSize(platformControlSize)
                 }
                 .padding(.vertical, 2)
@@ -520,6 +522,7 @@ struct SettingsView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(PebbleTheme.accent)
+                    .pebbleProminentForeground()
                     .controlSize(platformControlSize)
                 }
 
