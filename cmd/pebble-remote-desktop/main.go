@@ -21,6 +21,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/desktop"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/paths"
+	"github.com/jarvisluk/pebble-kit/procutil"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/server"
@@ -48,6 +49,7 @@ func openBrowser(rawURL string) {
 		cmd = exec.Command("xdg-open", rawURL)
 	case "windows":
 		cmd = exec.Command("cmd", "/c", "start", rawURL)
+		procutil.HideWindowNoConsole(cmd)
 	default:
 		return
 	}
