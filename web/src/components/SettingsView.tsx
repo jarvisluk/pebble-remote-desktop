@@ -28,6 +28,7 @@ import type {
   ThemeMode,
 } from '../types/api';
 import { IconRefresh } from './Icons';
+import { UpdateSection } from './UpdateSection';
 
 interface SettingsViewProps {
   t: (k: MessageKey) => string;
@@ -675,6 +676,9 @@ export function SettingsView({
             </div>
           )}
         </section>
+
+        {/* Software Updates */}
+        <UpdateSection t={t} onToast={onToast} />
 
         {/* Network & Membership */}
         <section className="card">

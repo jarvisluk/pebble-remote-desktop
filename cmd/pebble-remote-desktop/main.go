@@ -76,6 +76,9 @@ func (l tcpNoDelayListener) Accept() (net.Conn, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "update" {
+		os.Exit(runUpdateCLI(os.Args[2:]))
+	}
 	addr := flag.String("addr", strings.TrimPrefix(paths.DefaultLocalRemoteDesktopURL, "http://"), "HTTP listen address")
 	dataDir := flag.String("data-dir", paths.PebbleRemoteDesktopDataDir(), "Directory for encrypted vault and mesh identity")
 	pebbleDir := flag.String("pebble-dir", "", "Optional path to local Pebble-Bot state directory for shared Mesh identity and Vault sync")

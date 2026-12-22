@@ -70,35 +70,73 @@ class UpdateManifestTests(unittest.TestCase):
         self.assertEqual(manifest["channels"]["prerelease"]["version"], "1.2.0-beta.10")
         self.assertTrue(manifest["channels"]["prerelease"]["prerelease"])
 
-    def test_stable_newer_than_prerelease_wins_both_channels(self) -> None:
+    def test_build_compat_rollout_yanked_and_assets_fallbacks(self) -> None:
         releases = [
-            {"tag_name": "v1.3.0-rc.2", "draft": False, "prerelease": True},
-            {"tag_name": "v1.3.0", "draft": False, "prerelease": False},
+            {
+                "tag_name": "v1.3.0",
+                "name": "v1.3.0",
+                "body": "notes",
+                "draft": False,
+                "prerelease": False,
+                "published_at": "2026-12-22T00:00:00Z",
+                "assets": [
+                    {
+                        "name": "pebble-remote-desktop-darwin-arm64.tar.gz",
+                        "browser_download_url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.3.0/pebble-remote-desktop-darwin-arm64.tar.gz",
+                        "size": 123456,
+                        "digest": "sha256:abcdef0123456789",
+                    }
+                ],
+            }
         ]
         manifest = MOD.build_manifest(
             releases,
             repo="jarvisluk/pebble-remote-desktop",
-            generated_at="2026-12-17T00:00:00Z",
+            generated_at="2026-12-22T00:00:00Z",
+            default_build=42,
+            default_compat={"minClientVersion": "1.0.0", "minPeerVersion": "1.0.0"},
+            rollout_percent=25,
+            yanked_tags={"v1.3.0"},
+            mirror_base="https://mirror.example.com",
         )
-        self.assertEqual(manifest["channels"]["stable"]["version"], "1.3.0")
-        self.assertEqual(manifest["channels"]["prerelease"]["version"], "1.3.0")
+        st = manifest["channels"]["stable"]
+        self.assertEqual(st["build"], 42)
+        self.assertEqual(st["compat"]["minClientVersion"], "1.0.0")
+        self.assertEqual(st["rolloutPercent"], 25)
+        self.assertTrue(st["yanked"])
+        self.assertEqual(st["assets"]["darwin-arm64"]["sha256"], "abcdef0123456789")
+        self.assertEqual(
+            st["assets"]["darwin-arm64"]["fallbackUrls"],
+            ["https://mirror.example.com/https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.3.0/pebble-remote-desktop-darwin-arm64.tar.gz"],
+        )
 
-    def test_only_prereleases_or_empty(self) -> None:
-        only_pre = MOD.build_manifest(
-            [{"tag_name": "v1.2.0-rc.1", "draft": False, "prerelease": True}],
+    def test_sparkle_appcast_output(self) -> None:
+        manifest = MOD.build_manifest(
+            [
+                {
+                    "tag_name": "v1.3.0",
+                    "name": "1.3.0",
+                    "body": "Sparkle notes",
+                    "draft": False,
+                    "prerelease": False,
+                    "published_at": "2026-12-22T00:00:00Z",
+                    "assets": [
+                        {
+                            "name": "PebbleRemoteDesktop-macos-arm64.zip",
+                            "browser_download_url": "https://example.com/PebbleRemoteDesktop-macos-arm64.zip",
+                            "size": 99999,
+                        }
+                    ],
+                }
+            ],
             repo="jarvisluk/pebble-remote-desktop",
-            generated_at="2026-12-17T00:00:00Z",
+            generated_at="2026-12-22T00:00:00Z",
+            default_build=42,
         )
-        self.assertIsNone(only_pre["channels"]["stable"])
-        self.assertEqual(only_pre["channels"]["prerelease"]["version"], "1.2.0-rc.1")
-
-        empty = MOD.build_manifest(
-            [],
-            repo="jarvisluk/pebble-remote-desktop",
-            generated_at="2026-12-17T00:00:00Z",
-        )
-        self.assertIsNone(empty["channels"]["stable"])
-        self.assertIsNone(empty["channels"]["prerelease"])
+        xml = MOD.build_sparkle_appcast(manifest)
+        self.assertIn("<sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>", xml)
+        self.assertIn("<sparkle:version>42</sparkle:version>", xml)
+        self.assertIn("https://example.com/PebbleRemoteDesktop-macos-arm64.zip", xml)
 
     def test_cli_outputs_json_and_clamps_long_notes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -21,8 +21,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             scripts/release
+            version.json
 
-      - name: Publish static update manifest
+      - name: Publish static update manifest (with optional Ed25519 signature & Sparkle appcast)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PEBBLE_UPDATE_SIGNING_KEY: ${{ secrets.PEBBLE_UPDATE_SIGNING_KEY }}
         run: ./scripts/release/publish-manifest.sh --repo "${{ github.repository }}"

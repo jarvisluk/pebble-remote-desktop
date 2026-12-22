@@ -32,6 +32,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/terminal"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/update"
 )
 
 const (
@@ -264,6 +265,10 @@ type activeStreamEntry struct {
 	mode   string
 }
 
+type CompatInfo struct {
+	MinClientVersion string `json:"minClientVersion"`
+}
+
 type infoResponse struct {
 	Hostname     string             `json:"hostname"`
 	OS           string             `json:"os"`
@@ -272,6 +277,7 @@ type infoResponse struct {
 	Permissions  PermissionsSummary `json:"permissions"`
 	Displays     []DisplayInfo      `json:"displays"`
 	PebbleLinked bool               `json:"pebbleLinked,omitempty"`
+	Compat       *CompatInfo        `json:"compat,omitempty"`
 }
 
 // PermissionsSummary reports OS privacy permissions needed for capture and input.
@@ -323,6 +329,11 @@ func appendInfoResponseJSON(dst []byte, resp *infoResponse) []byte {
 	if resp.PebbleLinked {
 		dst = append(dst, `,"pebbleLinked":true`...)
 	}
+	if resp.Compat != nil && resp.Compat.MinClientVersion != "" {
+		dst = append(dst, `,"compat":{"minClientVersion":`...)
+		dst = appendJSONString(dst, resp.Compat.MinClientVersion)
+		dst = append(dst, '}')
+	}
 	dst = append(dst, '}')
 	return dst
 }
@@ -357,15 +368,25 @@ type Config struct {
 	UI           fs.FS
 
 	// Optional overrides for deterministic testing and host owner authentication.
-	PermissionsFn func(ctx context.Context) PermissionsSummary
-	DisplaysFn    func(ctx context.Context) []DisplayInfo
-	OwnerAuthFn   OwnerAuthFunc
-	HostPIN       string
+	PermissionsFn     func(ctx context.Context) PermissionsSummary
+	DisplaysFn        func(ctx context.Context) []DisplayInfo
+	OwnerAuthFn       OwnerAuthFunc
+	HostPIN           string
+	Build             int
+	UpdateManifestURL string
+	UpdatePublicKey   string
+	OnRestart         func(update.RestartRequest)
 }
 
 // Server serves the pebble-remote-desktop REST API, desktop WebSocket stream, and embedded UI.
 type Server struct {
 	version                string
+	currentBuild           int
+	updateManifestURL      string
+	updatePublicKey        string
+	onRestart              func(update.RestartRequest)
+	updaterMu              sync.Mutex
+	updater                *update.Manager
 	nodeID                 string
 	hostname               string
 	dataDir                string
@@ -527,6 +548,10 @@ func New(cfg Config) *Server {
 	localToken := generateLocalSessionToken()
 	s := &Server{
 		version:                version,
+		currentBuild:           cfg.Build,
+		updateManifestURL:      strings.TrimSpace(cfg.UpdateManifestURL),
+		updatePublicKey:        strings.TrimSpace(cfg.UpdatePublicKey),
+		onRestart:              cfg.OnRestart,
 		nodeID:                 nodeID,
 		hostname:               hostname,
 		dataDir:                strings.TrimSpace(cfg.DataDir),
@@ -689,6 +714,12 @@ func (s *Server) Close() {
 	if s.terminals != nil {
 		s.terminals.Close()
 	}
+	s.updaterMu.Lock()
+	u := s.updater
+	s.updaterMu.Unlock()
+	if u != nil {
+		u.Close()
+	}
 	s.disconnectActiveStreams()
 	s.closeMeshFallbacks()
 	s.bgWG.Wait()
@@ -723,6 +754,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/settings", s.handleSettingsPatch)
 	s.mux.HandleFunc("GET /api/sync/settings", s.handleSyncSettingsGet)
 	s.mux.HandleFunc("POST /api/sync/settings", s.handleSyncSettingsPost)
+
+	// Self-Update Management
+	s.mux.HandleFunc("GET /api/update/status", s.handleUpdateStatus)
+	s.mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
+	s.mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
+	s.mux.HandleFunc("POST /api/update/cancel", s.handleUpdateCancel)
+	s.mux.HandleFunc("PATCH /api/update/config", s.handleUpdateConfig)
+	s.mux.HandleFunc("PUT /api/update/config", s.handleUpdateConfig)
 
 	// Desktop Capture & V2 Hardware Streaming (Video, Control, Audio, File Transfer)
 	s.mux.HandleFunc("GET /api/desktop/displays", s.handleDesktopDisplays)
@@ -993,6 +1032,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			NodeID:       s.nodeID,
 			Permissions:  perms,
 			Displays:     displays,
+			Compat:       &CompatInfo{MinClientVersion: DefaultMinClientVersion},
 			PebbleLinked: s.pebbleClient != nil,
 		}
 		encoded := appendInfoResponseJSON(make([]byte, 0, 256+len(displays)*96), &resp)

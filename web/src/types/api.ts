@@ -31,6 +31,9 @@ export interface HostInfo {
   permissions: PermissionsSummary;
   displays: DisplayInfo[];
   pebbleLinked?: boolean;
+  compat?: {
+    minClientVersion: string;
+  };
 }
 
 export interface HostCapabilities {
@@ -41,6 +44,71 @@ export interface HostCapabilities {
   curtain: boolean;
   autofill: boolean;
   pebbleLinked: boolean;
+  autoUpdate?: boolean;
+}
+
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'staging'
+  | 'ready_to_install'
+  | 'applying'
+  | 'error';
+
+export interface UpdateReleaseInfo {
+  version: string;
+  build?: number;
+  tag: string;
+  name?: string;
+  url?: string;
+  htmlUrl?: string;
+  notes?: string;
+  publishedAt?: string;
+  prerelease?: boolean;
+  yanked?: boolean;
+  compat?: {
+    minPeerVersion?: string;
+    minNodeVersion?: string;
+    minClientVersion?: string;
+  };
+}
+
+export interface UpdateConfig {
+  autoCheck: boolean;
+  autoApply: boolean;
+  autoFollowPeers: boolean;
+  interval: string;
+  channel: 'stable' | 'prerelease';
+  proxy?: string;
+}
+
+export interface UpdateDrainStatus {
+  activeViewers: number;
+  activeControllers: number;
+  activeTurns: number;
+  deferred: boolean;
+  reason?: string;
+}
+
+export interface UpdateStatus {
+  currentVersion: string;
+  currentBuild?: number;
+  state: UpdateState;
+  hasUpdate: boolean;
+  latest?: UpdateReleaseInfo;
+  checkedAt?: string;
+  error?: string;
+  errorCode?: string;
+  config: UpdateConfig;
+  selfUpdateSupported: boolean;
+  selfUpdateReason?: string;
+  installKind?: string;
+  targetVersion?: string;
+  progress?: number;
+  drain?: UpdateDrainStatus;
 }
 
 export interface HostSettings {
