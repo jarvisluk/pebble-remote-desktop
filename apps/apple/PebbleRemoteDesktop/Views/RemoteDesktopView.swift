@@ -38,6 +38,8 @@ struct RemoteDesktopView: View {
             hostKey: resolvedWindowHostKey,
             hostName: resolvedHostName,
             targetName: client.activeDesktopTarget ?? "local",
+            isGuestViewer: client.isGuestViewerSession,
+            guestViewerSession: client.guestViewerSessionInfo,
             isFullscreen: $isFullscreen,
             onToggleAudio: { enabled in client.setRemoteAudioEnabled(enabled) },
             onReconnect: { client.reconnect() },
@@ -84,6 +86,8 @@ private struct RemoteDesktopStageContent: View {
     let hostKey: String
     let hostName: String
     let targetName: String
+    let isGuestViewer: Bool
+    let guestViewerSession: GuestSessionResponse?
     @Binding var isFullscreen: Bool
     var onToggleAudio: (Bool) -> Void
     var onReconnect: () -> Void
@@ -111,6 +115,8 @@ private struct RemoteDesktopStageContent: View {
         hostKey: String,
         hostName: String,
         targetName: String,
+        isGuestViewer: Bool = false,
+        guestViewerSession: GuestSessionResponse? = nil,
         isFullscreen: Binding<Bool>,
         onToggleAudio: @escaping (Bool) -> Void,
         onReconnect: @escaping () -> Void,
@@ -122,6 +128,8 @@ private struct RemoteDesktopStageContent: View {
         self.hostKey = hostKey
         self.hostName = hostName
         self.targetName = targetName
+        self.isGuestViewer = isGuestViewer
+        self.guestViewerSession = guestViewerSession
         self._isFullscreen = isFullscreen
         self.onToggleAudio = onToggleAudio
         self.onReconnect = onReconnect
@@ -260,7 +268,32 @@ private struct RemoteDesktopStageContent: View {
                     showKeyboardBar = true
                 },
                 topBanner: {
-                    if isViewOnly && isConnected {
+                    if isGuestViewer, let guest = guestViewerSession {
+                        let statusText: String = {
+                            if guest.isPreempted {
+                                return PebbleI18n.t(GuestErrorCode.controlPreempted.rawValue)
+                            }
+                            if guest.isPaused {
+                                return PebbleI18n.t(GuestErrorCode.hostPaused.rawValue)
+                            }
+                            if !guest.capabilities.allowInput || isViewOnly {
+                                return PebbleI18n.t("guest_clipboard_guest_to_host")
+                            }
+                            return PebbleI18n.t("guest_control_bar_title")
+                        }()
+                        HStack(spacing: 8) {
+                            Image(systemName: guest.isPreempted || guest.isPaused ? "pause.circle.fill" : "shield.checkmark.fill")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(guest.isPreempted || guest.isPaused ? Color(hex: "#F59E0B") : stageAccent)
+                            Text(statusText)
+                                .font(PebbleTheme.captionFont(.semibold))
+                                .foregroundStyle(hudInk)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .pebbleStageGlassCapsule()
+                    } else if isViewOnly && isConnected {
                         HStack(spacing: 10) {
                             Image(systemName: "eye.fill")
                                 .font(AppFont.font(.caption, weight: .semibold))

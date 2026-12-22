@@ -32,6 +32,7 @@ struct HostConnectView: View {
     @State private var decodedThumbnails: [String: Image] = [:]
     @State private var decodedThumbnailData: [String: Data] = [:]
     @State private var startedPermissionsMonitor: Bool = false
+    @State private var showGuestAssistSheet: Bool = false
 
     private var isLocalHostSelf: Bool {
         platformHasLocalHostDaemon && client.isLocalHostLoopback
@@ -213,6 +214,19 @@ struct HostConnectView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 10) {
+                    Spacer()
+                    Button {
+                        showGuestAssistSheet = true
+                    } label: {
+                        Label(PebbleI18n.t("guest_title"), systemImage: "shield.checkmark")
+                            .font(PebbleTheme.captionFont(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .accessibilityIdentifier("guest-assist-entry-button")
+                }
+
                 if client.isUnauthorized {
                     unauthorizedBanner
                 }
@@ -258,6 +272,20 @@ struct HostConnectView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(PebbleTheme.bgPrimary.ignoresSafeArea())
+        .overlay(alignment: .bottom) {
+            GuestSecurityBarView()
+                .environmentObject(client)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+        }
+        .sheet(isPresented: $showGuestAssistSheet) {
+            GuestAssistSheetView { _ in
+                if let onOpenDesktop {
+                    onOpenDesktop()
+                }
+            }
+            .environmentObject(client)
+        }
         .refreshable {
             await client.refreshInfo()
             await client.refreshMeshPeers()

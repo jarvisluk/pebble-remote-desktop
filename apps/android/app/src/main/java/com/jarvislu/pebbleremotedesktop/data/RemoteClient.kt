@@ -38,7 +38,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-class RemoteApiException(message: String, val statusCode: Int = 0) : IOException(message)
+class RemoteApiException(
+    message: String,
+    val statusCode: Int = 0,
+    val errorCode: String? = null,
+) : IOException(message)
 
 data class V2StreamCallbacks(
     val onVideoOpen: () -> Unit = {},
@@ -281,6 +285,7 @@ class RemoteClient(
         val url = "$normalized$path"
         val isUnauthenticatedPath = path == "/api/mesh/join" ||
             path == "/api/health" ||
+            path == "/api/guest/session/join" ||
             path.startsWith("/api/mesh/join-requests/")
         val reqBuilder = Request.Builder().url(url)
         if (includeAuth && !isUnauthenticatedPath) {
@@ -314,13 +319,17 @@ class RemoteClient(
             }
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                val errMsg = runCatching {
+                val parsedErr = runCatching {
                     val obj = json.parseToJsonElement(raw).jsonObject
-                    obj["error"]?.jsonPrimitive?.content
+                    val code = obj["code"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+                    val msg = obj["error"]?.jsonPrimitive?.content
                         ?: obj["errorMessage"]?.jsonPrimitive?.content
                         ?: obj["message"]?.jsonPrimitive?.content
-                }.getOrNull() ?: "HTTP ${resp.code}"
-                throw RemoteApiException(errMsg, resp.code)
+                    code to msg
+                }.getOrNull()
+                val errCode = parsedErr?.first
+                val errMsg = parsedErr?.second ?: "HTTP ${resp.code}"
+                throw RemoteApiException(errMsg, resp.code, errorCode = errCode)
             }
             if (raw.isBlank()) {
                 json.decodeFromString<T>("{}")
@@ -1513,6 +1522,84 @@ class RemoteClient(
     }
 
     fun sendReleaseAll(): Boolean = controlWebSocket.get()?.send("""{"type":"release_all"}""") == true
+
+    // --- Guest Assist API (/api/guest/session*) ---
+
+    suspend fun createGuestSession(
+        baseUrl: String = getSavedHostUrl(),
+        ttlSec: Int = 1800,
+        allowInput: Boolean = false,
+        allowClipboard: Boolean = false,
+        allowAudio: Boolean = false,
+        relayOnly: Boolean = false,
+        mode: String = "app",
+    ): GuestSessionResponse {
+        val body = GuestWireJson.encodeToString(
+            GuestSessionCreateRequest(
+                ttlSec = ttlSec,
+                allowInput = allowInput,
+                allowClipboard = allowClipboard,
+                allowAudio = allowAudio,
+                relayOnly = relayOnly,
+                mode = mode,
+            ),
+        )
+        return requestJson(baseUrl, "POST", "/api/guest/session", body)
+    }
+
+    suspend fun getGuestSession(baseUrl: String = getSavedHostUrl()): GuestSessionResponse =
+        requestJson(baseUrl, "GET", "/api/guest/session")
+
+    suspend fun deleteGuestSession(baseUrl: String = getSavedHostUrl()): GuestSessionResponse =
+        requestJson(baseUrl, "DELETE", "/api/guest/session")
+
+    suspend fun joinGuestSession(
+        baseUrl: String = getSavedHostUrl(),
+        assistCode: String,
+    ): GuestSessionResponse {
+        val body = GuestWireJson.encodeToString(
+            GuestSessionJoinRequest(assistCode = normalizeGuestCode9(assistCode)),
+        )
+        return requestJson(
+            baseUrl = baseUrl,
+            method = "POST",
+            path = "/api/guest/session/join",
+            bodyJson = body,
+            includeAuth = false,
+        )
+    }
+
+    suspend fun approveGuestSession(
+        baseUrl: String = getSavedHostUrl(),
+        allowInput: Boolean = false,
+    ): GuestSessionResponse {
+        val body = GuestWireJson.encodeToString(
+            GuestSessionApproveRequest(allowInput = allowInput),
+        )
+        return requestJson(baseUrl, "POST", "/api/guest/session/approve", body)
+    }
+
+    suspend fun rejectGuestSession(baseUrl: String = getSavedHostUrl()): GuestSessionResponse =
+        requestJson(baseUrl, "POST", "/api/guest/session/reject", "{}")
+
+    suspend fun pauseGuestSession(
+        baseUrl: String = getSavedHostUrl(),
+        paused: Boolean,
+    ): GuestSessionResponse {
+        val body = GuestWireJson.encodeToString(GuestSessionPauseRequest(paused = paused))
+        return requestJson(baseUrl, "POST", "/api/guest/session/pause", body)
+    }
+
+    suspend fun blackoutGuestSession(
+        baseUrl: String = getSavedHostUrl(),
+        blackout: Boolean,
+    ): GuestSessionResponse {
+        val body = GuestWireJson.encodeToString(GuestSessionBlackoutRequest(blackout = blackout))
+        return requestJson(baseUrl, "POST", "/api/guest/session/blackout", body)
+    }
+
+    suspend fun killGuestSession(baseUrl: String = getSavedHostUrl()): GuestSessionResponse =
+        requestJson(baseUrl, "POST", "/api/guest/session/kill", "{}")
 
     // --- Direct Interactive Terminal API (Zero Video Stream Overhead) ---
 

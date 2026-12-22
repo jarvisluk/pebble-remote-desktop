@@ -200,6 +200,13 @@ class RemoteAppState(
     private var streamConnectStartedMs: Long = 0L
     private var firstFrameRecordedForSession = false
 
+    // Guest Assist (Temporary Assistance)
+    var guestSession by mutableStateOf<GuestSession?>(null)
+        private set
+    var showGuestAssistSheet by mutableStateOf(false)
+    var isGuestViewerSession by mutableStateOf(false)
+        private set
+
     // Smart Autofill Sheet
     var showAutofillSheet by mutableStateOf(false)
     var isProbingAutofill by mutableStateOf(false)
@@ -1948,6 +1955,23 @@ class RemoteAppState(
             scope.launch {
                 runCatching { client.deleteTerminal(termId, activeUrl) }
             }
+        }
+    }
+
+    fun updateGuestSession(next: GuestSession?) {
+        guestSession = next
+    }
+
+    fun setGuestViewerActive(active: Boolean) {
+        isGuestViewerSession = active
+    }
+
+    fun refreshGuestSession() {
+        val activeUrl = hostUrl.trim()
+        if (activeUrl.isBlank()) return
+        scope.launch {
+            runCatching { client.getGuestSession(activeUrl) }
+                .onSuccess { resp -> guestSession = resp.toDomainSession() }
         }
     }
 }

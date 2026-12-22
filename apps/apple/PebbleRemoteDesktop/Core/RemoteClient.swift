@@ -86,6 +86,9 @@ final class RemoteClient: ObservableObject {
     @Published var pendingPairingSASCode: String?
     @Published var pendingPairingHostName: String?
     @Published var pendingHostJoinRequests: [PendingHostJoinRequest] = []
+    @Published var guestSession: GuestSessionResponse? = nil
+    @Published var isGuestViewerSession: Bool = false
+    @Published var guestViewerSessionInfo: GuestSessionResponse? = nil
 
     // Settings, Diagnostics & Local iOS Preferences
     @Published var remoteSettings: RemoteSettings
@@ -2804,6 +2807,147 @@ final class RemoteClient: ObservableObject {
             return ""
         }
         return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    // MARK: - Guest Assist API (mirrors internal/server/guest_api.go)
+
+    private struct GuestEmptyBody: Encodable {}
+
+    func createGuestSession(
+        ttlSec: Int = 1800,
+        allowInput: Bool = false,
+        allowClipboard: Bool = false,
+        allowAudio: Bool = false,
+        relayOnly: Bool = false,
+        mode: String = "app"
+    ) async throws -> GuestSessionResponse {
+        let body = GuestCreateRequestBody(
+            ttlSec: ttlSec,
+            allowInput: allowInput,
+            allowClipboard: allowClipboard,
+            allowAudio: allowAudio,
+            relayOnly: relayOnly,
+            mode: mode
+        )
+        let resp = try await performGuestRequest(method: "POST", path: "/api/guest/session", body: body)
+        guestSession = resp.isActiveSession ? resp : nil
+        return resp
+    }
+
+    @discardableResult
+    func fetchGuestSession() async throws -> GuestSessionResponse? {
+        let resp = try await performGuestRequest(method: "GET", path: "/api/guest/session", body: Optional<GuestEmptyBody>.none)
+        if resp.isActiveSession {
+            guestSession = resp
+            return resp
+        }
+        guestSession = nil
+        return nil
+    }
+
+    @discardableResult
+    func deleteGuestSession() async throws -> GuestSessionResponse {
+        let resp = try await performGuestRequest(method: "DELETE", path: "/api/guest/session", body: Optional<GuestEmptyBody>.none)
+        guestSession = nil
+        return resp
+    }
+
+    func joinGuestSession(assistCode: String) async throws -> GuestSessionResponse {
+        let normalized = GuestCodeFormatter.normalizeAssistCode(assistCode)
+        let body = GuestJoinRequestBody(assistCode: normalized)
+        let resp = try await performGuestRequest(method: "POST", path: "/api/guest/session/join", body: body)
+        isGuestViewerSession = true
+        guestViewerSessionInfo = resp
+        return resp
+    }
+
+    func approveGuestSession(allowInput: Bool = false) async throws -> GuestSessionResponse {
+        let body = GuestApproveRequestBody(allowInput: allowInput)
+        let resp = try await performGuestRequest(method: "POST", path: "/api/guest/session/approve", body: body)
+        guestSession = resp.isActiveSession ? resp : nil
+        return resp
+    }
+
+    func rejectGuestSession() async throws -> GuestSessionResponse {
+        let resp = try await performGuestRequest(method: "POST", path: "/api/guest/session/reject", body: GuestEmptyBody())
+        guestSession = nil
+        return resp
+    }
+
+    func pauseGuestSession(paused: Bool? = nil) async throws -> GuestSessionResponse {
+        let body = GuestPauseRequestBody(paused: paused)
+        let resp = try await performGuestRequest(method: "POST", path: "/api/guest/session/pause", body: body)
+        if resp.isActiveSession {
+            guestSession = resp
+        }
+        return resp
+    }
+
+    func blackoutGuestSession(blackout: Bool? = nil) async throws -> GuestSessionResponse {
+        let body = GuestBlackoutRequestBody(blackout: blackout)
+        let resp = try await performGuestRequest(method: "POST", path: "/api/guest/session/blackout", body: body)
+        if resp.isActiveSession {
+            guestSession = resp
+        }
+        return resp
+    }
+
+    @discardableResult
+    func killGuestSession() async throws -> GuestSessionResponse {
+        let resp = try await performGuestRequest(method: "POST", path: "/api/guest/session/kill", body: GuestEmptyBody())
+        guestSession = nil
+        return resp
+    }
+
+    private func performGuestRequest<Body: Encodable>(
+        method: String,
+        path: String,
+        body: Body?
+    ) async throws -> GuestSessionResponse {
+        guard let url = makeHTTPURL(path: path) else {
+            throw hasConfiguredHost ? RemoteClientError.invalidURL(hostURLString) : RemoteClientError.noHostConfigured
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 12
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        applyAuthHeader(to: &req)
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try Self.sharedJSONEncoder.encode(body)
+        }
+
+        var (data, response) = try await session.data(for: req)
+        guard var http = response as? HTTPURLResponse else {
+            throw RemoteClientError.invalidResponse
+        }
+        if http.statusCode == 401, await recoverLoopbackRequestToken(&req) {
+            (data, response) = try await session.data(for: req)
+            guard let retryHTTP = response as? HTTPURLResponse else {
+                throw RemoteClientError.invalidResponse
+            }
+            http = retryHTTP
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            if let payload = try? Self.sharedJSONDecoder.decode(GuestErrorPayload.self, from: data) {
+                throw GuestAPIError(
+                    statusCode: http.statusCode,
+                    code: payload.code,
+                    serverMessage: payload.error ?? "",
+                    failedAttempts: payload.failedAttempts,
+                    remainingAttempts: payload.remainingAttempts,
+                    isUnavailable: [404, 501, 502, 503].contains(http.statusCode)
+                )
+            }
+            let fallbackMsg = Self.extractErrorMessage(from: data)
+            throw GuestAPIError(
+                statusCode: http.statusCode,
+                code: nil,
+                serverMessage: fallbackMsg,
+                isUnavailable: [404, 501, 502, 503].contains(http.statusCode)
+            )
+        }
+        return try Self.sharedJSONDecoder.decode(GuestSessionResponse.self, from: data)
     }
 
     // MARK: - URL Construction

@@ -43,7 +43,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -84,6 +83,8 @@ import com.jarvislu.pebbleremotedesktop.data.StreamStatus
 import com.jarvislu.pebbleremotedesktop.data.cleanDeviceLabel
 import com.jarvislu.pebbleremotedesktop.data.formatOsBadge
 import com.jarvislu.pebbleremotedesktop.data.normalizeMeshHostUrl
+import com.jarvislu.pebbleremotedesktop.ui.components.GuestAssistSheet
+import com.jarvislu.pebbleremotedesktop.ui.components.GuestSecurityBar
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
@@ -296,6 +297,30 @@ fun HostsScreen(
                 ) {
                     Box(
                         modifier = Modifier
+                            .clip(PebbleDimens.pillShape)
+                            .background(if (state.guestSession?.state?.isLiveSession == true) p.sage else p.s1)
+                            .border(
+                                0.75.dp,
+                                if (state.guestSession?.state?.isLiveSession == true) p.brand.copy(alpha = 0.5f) else p.s2,
+                                PebbleDimens.pillShape,
+                            )
+                            .clickable {
+                                state.refreshGuestSession()
+                                state.showGuestAssistSheet = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = PebbleI18n.t("guest_title", "Temporary Assistance"),
+                            color = if (state.guestSession?.state?.isLiveSession == true) p.sageInk else p.text,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
                             .clickable { showAddSheet = true },
@@ -319,6 +344,13 @@ fun HostsScreen(
                     }
                 }
             }
+
+            GuestSecurityBar(
+                session = state.guestSession,
+                client = state.client,
+                hostUrl = state.hostUrl,
+                onSessionChange = { state.updateGuestSession(it) },
+            )
 
             // Clear 401 Re-pair Banner (preserves saved hosts list while guiding user to re-pair)
             if (state.authRequired) {
@@ -599,6 +631,20 @@ fun HostsScreen(
             state = state,
             onDismiss = { state.closePairingModal() },
             onPaired = { onOpenDesktop() },
+        )
+    }
+
+    if (state.showGuestAssistSheet) {
+        GuestAssistSheet(
+            client = state.client,
+            hostUrl = state.hostUrl,
+            session = state.guestSession,
+            onDismiss = { state.showGuestAssistSheet = false },
+            onSessionChange = { state.updateGuestSession(it) },
+            onJoined = {
+                state.setGuestViewerActive(true)
+                onOpenDesktop()
+            },
         )
     }
 }

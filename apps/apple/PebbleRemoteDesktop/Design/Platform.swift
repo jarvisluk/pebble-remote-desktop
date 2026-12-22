@@ -573,6 +573,26 @@ extension View {
     }
 
     @ViewBuilder
+    func pebbleUppercaseCodeTextInput() -> some View {
+        #if os(iOS)
+        self
+            .textInputAutocapitalization(.characters)
+            .autocorrectionDisabled(true)
+        #else
+        self.autocorrectionDisabled(true)
+        #endif
+    }
+
+    @ViewBuilder
+    func pebbleModalSheetFrame(minWidth: CGFloat = 440, idealWidth: CGFloat = 460, minHeight: CGFloat = 420) -> some View {
+        #if os(macOS)
+        self.frame(minWidth: minWidth, idealWidth: idealWidth, minHeight: minHeight)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
     func pebbleMacSeamlessWindowToolbar() -> some View {
         #if os(macOS)
         modifier(PebbleMacSeamlessWindowToolbarModifier())

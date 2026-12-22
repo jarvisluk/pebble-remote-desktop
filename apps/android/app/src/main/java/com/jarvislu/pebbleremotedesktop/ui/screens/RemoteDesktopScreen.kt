@@ -691,6 +691,56 @@ fun RemoteDesktopScreen(
                     }
                 }
             }
+
+            // Compact Guest-only status pill (shown only during temporary assistance sessions)
+            val activeGuestSession = state.guestSession
+            AnimatedVisibility(
+                visible = state.isGuestViewerSession && state.hasRenderedFrame,
+                enter = fadeIn(PebbleMotion.fastTween(reducedMotion)),
+                exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = if (state.isReadOnly) 112.dp else 14.dp, start = 16.dp, end = 16.dp),
+            ) {
+                val isPreempted = activeGuestSession?.ownerPriorityPreempted == true
+                val isPaused = activeGuestSession?.pausedInput == true
+                val statusText = when {
+                    isPreempted -> PebbleI18n.t("GUEST_CONTROL_PREEMPTED", "Remote control suspended while owner uses this computer.")
+                    isPaused -> PebbleI18n.t("GUEST_HOST_PAUSED", "Remote control is paused by the owner.")
+                    state.isReadOnly -> PebbleI18n.t("desktop_view_only_mode", "View-only mode")
+                    else -> PebbleI18n.t("guest_control_bar_title", "Assistance Active")
+                }
+                val dotColor = if (isPreempted || isPaused) p.busy else p.brand
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = p.card.copy(alpha = 0.92f),
+                    shadowElevation = 4.dp,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .border(0.75.dp, p.s2, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                        Text(
+                            text = statusText,
+                            color = p.text,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
 
         val chromeColors = remember(p) {
