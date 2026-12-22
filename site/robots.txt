@@ -10,12 +10,6 @@ Allow: /
 User-agent: ChatGPT-User
 Allow: /
 
-User-agent: ClaudeBot
-Allow: /
-
-User-agent: anthropic-ai
-Allow: /
-
 User-agent: PerplexityBot
 Allow: /
 
@@ -24,5 +18,38 @@ Allow: /
 
 User-agent: Applebot-Extended
 Allow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-SearchBot
+Disallow: /
+
+User-agent: Claude-User
+Disallow: /
+
+User-agent: Claude-Agent
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: anthropicbot
+Disallow: /
+
+User-agent: claude-code
+Disallow: /
+
+User-agent: claude-cli
+Disallow: /
+
+User-agent: claude-desktop
+Disallow: /
+
+User-agent: claude-mcp
+Disallow: /
 
 Sitemap: https://jarvisluk.github.io/pebble-remote-desktop/sitemap.xml
