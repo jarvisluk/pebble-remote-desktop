@@ -22,6 +22,7 @@
 - **优先原生写法**：遵循 `DESIGN.md` 原生控件边界，禁止手绘假表单、假顶栏、假按钮；不削弱鉴权、来源校验与密钥保护，不打印明文密钥。
 - **并发与测试纪律**：所有并发开发在隔离 `git worktree` 进行；异步/并发测试禁止用短 `time.Sleep` 后直接断言，改用 channel 或带超时条件轮询，并用 `go test -race` 验证。
 - **测速与性能巡检全端全段硬规则**：所有测速与性能巡检必须覆盖全端全段（端到端采集→编码→传输→解码→渲染→输入回传；Mesh 发现→握手→直连→中继→回退；消息发送→流式输出→工具/卡片→同步→客户端重连/水合），禁止只测单段、只用 loopback 或默认 `skipSpeedtest: true` 冒充全链路达标；缺少哪段必须在报告中显式标红缺测。
+- **禁止仅测 Tailscale（必补非 Tailscale 对照路径）**：凡跨端测试、压测、连通性/eval 脚本走了 Tailscale（`100.64.0.0/10`、`*.ts.net`、Tailscale IP/Serve/Funnel），**必须同步补跑一次非 Tailscale 对照路径**（真实局域网直连 `lan_direct` 或 Pebble 原生 Mesh 路径 `pebble_mesh`），报告中分开标注两类结果；若两机确实无非 Tailscale 直连路由，必须显式输出 `non_tailscale: unavailable (reason)`，严禁静默拿 Tailscale 数据充当真实直连性能。
 
 ## 改动范围与验证矩阵
 
