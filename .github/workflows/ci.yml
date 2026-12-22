@@ -303,6 +303,17 @@ jobs:
         with:
           deploy-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
+      - name: Setup Go for PebbleTunnel.xcframework
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: pebble-remote-desktop/go.mod
+          cache: true
+          cache-dependency-path: pebble-remote-desktop/go.sum
+
+      - name: Build PebbleTunnel.xcframework (iOS)
+        working-directory: pebble-remote-desktop
+        run: bash scripts/build-tunnel-ios.sh
+
       - name: Build macOS and iOS schemes (unsigned)
         working-directory: pebble-remote-desktop
         run: |
