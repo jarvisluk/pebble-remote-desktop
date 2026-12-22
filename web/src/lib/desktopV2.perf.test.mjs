@@ -894,7 +894,7 @@ test('R16: supportsOffscreenVideoWorker caching and V2WebCodecsDecoder zero-allo
     console.log(
       `[WEB BENCH R16] supportsOffscreenVideoWorker (${N}): before=${legacyProbeMs.toFixed(2)}ms after=${cachedProbeMs.toFixed(2)}ms speedup=${(legacyProbeMs / Math.max(cachedProbeMs, 0.001)).toFixed(2)}x`
     );
-    assert.ok(cachedProbeMs < legacyProbeMs);
+    assert.equal(probeConstructs, 1 + N, 'cached calls must not construct additional OffscreenCanvas probes');
   } finally {
     globalThis.window = origWindow;
     globalThis.Worker = origWorker;
