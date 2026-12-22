@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var biometricToggleGate = PebbleBiometricToggleGate()
     @State private var isAuthenticatingBiometricLock: Bool = false
     @State private var biometricToggleError: String? = nil
+    @State private var updateNotesExpanded: Bool = false
 
     private let presetOptions: [(id: String, label: String)] = [
         ("auto", "Auto"),
@@ -77,6 +78,9 @@ struct SettingsView: View {
 
             // MARK: - Section 5: Appearance, Diagnostics & About
             appearanceDiagnosticsAboutSection
+
+            // MARK: - Section 5b: Software Updates (Host & Client)
+            updatesSection
 
             // MARK: - Section 6: Network & Membership
             networkMembershipSection
@@ -436,6 +440,241 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Section 5b: Software Updates (Zero #if os(...) in Business View)
+
+    @ViewBuilder
+    private var updatesSection: some View {
+        Section {
+            if let compatWarning = client.clientCompatibilityWarning {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label {
+                        Text(compatWarning)
+                            .font(.footnote)
+                            .foregroundStyle(PebbleTheme.warning)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(PebbleTheme.warning)
+                    }
+                    Button {
+                        openPlatformExternalURL(platformClientUpdateURL)
+                    } label: {
+                        Label(
+                            PebbleI18n.t(platformClientUpdateButtonKey, fallback: "Update App"),
+                            systemImage: "arrow.up.right.square"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(platformControlSize)
+                }
+                .padding(.vertical, 2)
+            }
+
+            // Host Update Sub-block
+            if client.hasConfiguredHost && client.updateSupported {
+                let st = client.updateStatus
+                let isApplying = st?.isApplying ?? false
+                let isChecking = client.updateChecking || (st?.isChecking ?? false)
+                let hasUpdate = st?.hasUpdate ?? false
+                let canSelfUpdate = st?.selfUpdateSupported ?? false
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(PebbleI18n.t("updateHostTitle", fallback: "Host Software"))
+                            .font(.body.weight(.medium))
+                        Text(hostUpdateStatusSummary(st: st, isChecking: isChecking))
+                            .font(.caption)
+                            .foregroundStyle(st?.state == "error" ? PebbleTheme.danger : .secondary)
+                    }
+                    Spacer()
+                    if isChecking {
+                        ProgressView()
+                            .controlSize(platformInlineProgressControlSize)
+                    } else if isApplying {
+                        Button(PebbleI18n.t("updateCancelBtn", fallback: "Cancel")) {
+                            Task { await client.cancelUpdate() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    } else {
+                        Button(PebbleI18n.t("updateCheckBtn", fallback: "Check Now")) {
+                            Task { await client.checkForUpdates() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    }
+                }
+
+                if isApplying, let pct = st?.progress, pct >= 0 {
+                    ProgressView(value: Double(min(pct, 100)), total: 100)
+                        .tint(PebbleTheme.accent)
+                }
+
+                if !isApplying && hasUpdate && canSelfUpdate {
+                    Button {
+                        Task { await client.applyUpdate() }
+                    } label: {
+                        Label(
+                            PebbleI18n.t("updateApplyBtn", fallback: "Install & Restart"),
+                            systemImage: "arrow.down.circle.fill"
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(PebbleTheme.accent)
+                    .controlSize(platformControlSize)
+                }
+
+                if hasUpdate, let notes = st?.latest?.notes, !notes.isEmpty {
+                    DisclosureGroup(
+                        PebbleI18n.t("updateReleaseNotes", fallback: "Release Notes"),
+                        isExpanded: $updateNotesExpanded
+                    ) {
+                        Text(notes)
+                            .font(AppFont.mono(.caption))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .padding(.top, 4)
+                    }
+                }
+
+                if hasUpdate, let rawURL = st?.latest?.htmlUrl,
+                   let url = URL(string: rawURL), isAllowedPlatformExternalURL(url) {
+                    Link(destination: url) {
+                        HStack {
+                            Text(PebbleI18n.t("updateViewRelease", fallback: "View Release Page"))
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if let st {
+                    Picker(
+                        PebbleI18n.t("updateChannel", fallback: "Update Channel"),
+                        selection: Binding(
+                            get: { st.config.channel },
+                            set: { next in Task { await client.updateUpdateConfig(channel: next) } }
+                        )
+                    ) {
+                        Text(PebbleI18n.t("updateChannel_stable", fallback: "Stable")).tag("stable")
+                        Text(PebbleI18n.t("updateChannel_prerelease", fallback: "Prerelease")).tag("prerelease")
+                    }
+
+                    Toggle(
+                        PebbleI18n.t("updateAutoCheck", fallback: "Check for Updates Automatically"),
+                        isOn: Binding(
+                            get: { st.config.autoCheck },
+                            set: { next in Task { await client.updateUpdateConfig(autoCheck: next) } }
+                        )
+                    )
+                    .tint(PebbleTheme.success)
+
+                    Toggle(
+                        PebbleI18n.t("updateAutoApply", fallback: "Install Automatically When Idle"),
+                        isOn: Binding(
+                            get: { st.config.autoApply },
+                            set: { next in Task { await client.updateUpdateConfig(autoApply: next) } }
+                        )
+                    )
+                    .tint(PebbleTheme.success)
+                }
+            }
+
+            // Client Update Sub-block (App Store 2.5.2 compliant on iOS/iPadOS)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(PebbleI18n.t("updateClientTitle", fallback: "This App"))
+                        .font(.body.weight(.medium))
+                    Text(clientUpdateSummaryText)
+                        .font(.caption)
+                        .foregroundStyle(client.clientUpdateInfo?.error != nil ? PebbleTheme.danger : .secondary)
+                }
+                Spacer()
+                if client.clientUpdateChecking {
+                    ProgressView()
+                        .controlSize(platformInlineProgressControlSize)
+                } else {
+                    Button(PebbleI18n.t("updateCheckBtn", fallback: "Check Now")) {
+                        Task { await client.checkClientUpdate() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                }
+            }
+
+            Link(destination: platformClientUpdateURL) {
+                HStack {
+                    Text(PebbleI18n.t(platformClientUpdateButtonKey, fallback: "Get Latest App"))
+                        .foregroundStyle(PebbleTheme.accent)
+                    Spacer()
+                    Text(PebbleI18n.t(platformClientDistributionLabelKey, fallback: platformClientDistribution.rawValue))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text(PebbleI18n.t("updateSection", fallback: "Software Updates"))
+        }
+    }
+
+    private func hostUpdateStatusSummary(st: UpdateStatus?, isChecking: Bool) -> String {
+        if isChecking {
+            return PebbleI18n.t("updateStateChecking", fallback: "Checking for updates…")
+        }
+        guard let st else {
+            return PebbleI18n.t("updateNeverChecked", fallback: "Not checked yet")
+        }
+        switch st.state {
+        case "downloading":
+            let pct = st.progress ?? 0
+            return PebbleI18n.t("updateStateDownloading", fallback: "Downloading update (\(pct)%)…")
+        case "staging", "verifying":
+            return PebbleI18n.t("updateStateStaging", fallback: "Verifying & staging update…")
+        case "ready_to_install":
+            let ver = st.latest?.displayTag ?? ""
+            return PebbleI18n.t("updateStateReady", fallback: "Ready to install \(ver)")
+        case "applying", "restarting":
+            return PebbleI18n.t("updateStateApplying", fallback: "Installing update & restarting…")
+        case "waiting_idle", "draining":
+            return PebbleI18n.t("updateStateWaitingIdle", fallback: "Waiting for active sessions to finish…")
+        case "available":
+            let ver = st.latest?.displayTag ?? ""
+            return PebbleI18n.t("updateAvailableTag", fallback: "Update available: \(ver)")
+        case "error":
+            if let code = st.errorCode, !code.isEmpty {
+                return st.error?.isEmpty == false ? st.error! : code
+            }
+            return st.error ?? PebbleI18n.t("updateErrGeneric", fallback: "Update check failed")
+        default:
+            if st.hasUpdate, let ver = st.latest?.displayTag, !ver.isEmpty {
+                return PebbleI18n.t("updateAvailableTag", fallback: "Update available: \(ver)")
+            }
+            let cur = st.currentVersion.isEmpty ? "" : " (v\(st.currentVersion))"
+            return PebbleI18n.t("updateUpToDate", fallback: "Up to date\(cur)")
+        }
+    }
+
+    private var clientUpdateSummaryText: String {
+        let cur = platformClientShortVersion
+        if let info = client.clientUpdateInfo {
+            if let err = info.error, !err.isEmpty {
+                return err
+            }
+            if info.hasUpdate && !info.latestVersion.isEmpty {
+                return PebbleI18n.t(
+                    "updateClientAvailable",
+                    fallback: "v\(info.latestVersion) available (current: v\(cur))"
+                )
+            }
+            return PebbleI18n.t("updateUpToDate", fallback: "Up to date (v\(cur))")
+        }
+        return "v\(cur)"
+    }
+
     // MARK: - Section 6: Network & Membership
 
     private var networkMembershipSection: some View {
@@ -533,7 +772,8 @@ struct SettingsView: View {
         async let info: Void = client.refreshInfo()
         async let peers: Void = client.refreshMeshPeers()
         async let settings: Void = client.refreshSettings()
-        _ = await (info, peers, settings)
+        async let update: Void = client.refreshUpdateStatus()
+        _ = await (info, peers, settings, update)
     }
 
     private func performRevoke(_ peer: MeshPeer) async {

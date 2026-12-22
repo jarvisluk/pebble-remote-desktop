@@ -1738,3 +1738,159 @@ private struct PebbleMacDesktopWindowFitBridge: NSViewRepresentable {
     }
 }
 #endif
+
+// MARK: - Cross-Platform Client Distribution & Update Helpers
+
+enum PlatformClientDistribution: String, Sendable {
+    case appStore
+    case testFlight
+    case sideload
+    case macOSDirect
+}
+
+let platformTestFlightURL = URL(string: "https://testflight.apple.com/join/j6FUgSM9")!
+let platformReleasesURL = URL(string: "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest")!
+let platformAppCastURL = URL(string: "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest/download/appcast.xml")!
+let platformUpdateManifestURL = URL(string: "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest/download/update.json")!
+
+var platformClientDistribution: PlatformClientDistribution {
+    #if os(iOS)
+    if let receiptName = Bundle.main.appStoreReceiptURL?.lastPathComponent,
+       receiptName == "sandboxReceipt" {
+        if Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil {
+            return .sideload
+        }
+        return .testFlight
+    }
+    return .appStore
+    #else
+    return .macOSDirect
+    #endif
+}
+
+var platformClientUpdateURL: URL {
+    #if os(iOS)
+    switch platformClientDistribution {
+    case .testFlight:
+        return platformTestFlightURL
+    case .appStore:
+        return platformTestFlightURL
+    case .sideload, .macOSDirect:
+        return platformReleasesURL
+    }
+    #else
+    return platformReleasesURL
+    #endif
+}
+
+var platformClientUpdateButtonKey: String {
+    #if os(iOS)
+    switch platformClientDistribution {
+    case .testFlight:
+        return "clientUpdateTestFlightBtn"
+    case .appStore:
+        return "clientUpdateAppStoreBtn"
+    case .sideload, .macOSDirect:
+        return "clientUpdateDownloadBtn"
+    }
+    #else
+    return "clientUpdateDownloadBtn"
+    #endif
+}
+
+var platformClientDistributionLabelKey: String {
+    switch platformClientDistribution {
+    case .testFlight:
+        return "updateDistTestFlight"
+    case .appStore:
+        return "updateDistAppStore"
+    case .sideload:
+        return "updateDistSideload"
+    case .macOSDirect:
+        return "updateDistDirect"
+    }
+}
+
+/// Strictly false on iOS/iPadOS per App Store Review Guideline 2.5.2 (no in-app executable download).
+var platformSupportsInAppClientBinaryUpdate: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+var platformClientShortVersion: String {
+    let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return raw.isEmpty ? "0.1.0" : raw
+}
+
+func isAllowedPlatformExternalURL(_ url: URL) -> Bool {
+    guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+        return false
+    }
+    return url.host?.isEmpty == false
+}
+
+@MainActor
+func openPlatformExternalURL(_ url: URL) {
+    guard isAllowedPlatformExternalURL(url) else { return }
+    #if canImport(UIKit)
+    UIApplication.shared.open(url)
+    #elseif canImport(AppKit)
+    NSWorkspace.shared.open(url)
+    #endif
+}
+
+func isSemVerNewer(_ candidate: String, than current: String) -> Bool {
+    func parse(_ raw: String) -> (Int, Int, Int, [String])? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
+        if s.isEmpty { return nil }
+        if let plus = s.firstIndex(of: "+") { s = String(s[..<plus]) }
+        let core: String
+        let pre: [String]
+        if let dash = s.firstIndex(of: "-") {
+            core = String(s[..<dash])
+            let p = String(s[s.index(after: dash)...])
+            if p.isEmpty { return nil }
+            pre = p.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            if pre.contains(where: { $0.isEmpty }) { return nil }
+        } else {
+            core = s
+            pre = []
+        }
+        let nums = core.split(separator: ".", omittingEmptySubsequences: false)
+        guard nums.count == 3,
+              let maj = Int(nums[0]), let min = Int(nums[1]), let pat = Int(nums[2]),
+              maj >= 0, min >= 0, pat >= 0 else { return nil }
+        return (maj, min, pat, pre)
+    }
+    guard let a = parse(candidate), let b = parse(current) else { return false }
+    if a.0 != b.0 { return a.0 > b.0 }
+    if a.1 != b.1 { return a.1 > b.1 }
+    if a.2 != b.2 { return a.2 > b.2 }
+    if a.3.isEmpty && b.3.isEmpty { return false }
+    if a.3.isEmpty != b.3.isEmpty { return a.3.isEmpty }
+    let limit = min(a.3.count, b.3.count)
+    for i in 0..<limit {
+        let ai = a.3[i], bi = b.3[i]
+        if ai == bi { continue }
+        let an = Int(ai), bn = Int(bi)
+        switch (an, bn) {
+        case let (x?, y?): return x > y
+        case (_?, nil): return false
+        case (nil, _?): return true
+        default: return ai > bi
+        }
+    }
+    return a.3.count > b.3.count
+}
+
+func isClientBelowMinimumVersion(current: String, minimum: String) -> Bool {
+    let minTrim = minimum.trimmingCharacters(in: .whitespacesAndNewlines)
+    let curTrim = current.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !minTrim.isEmpty, !curTrim.isEmpty else { return false }
+    return isSemVerNewer(minTrim, than: curTrim)
+}
