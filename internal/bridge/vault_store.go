@@ -37,7 +37,15 @@ type FileVaultStore struct {
 	auditRing  []vault.AuditEntry
 	auditHead  int
 	auditCount int
+	auditCap   int
 	snap       atomic.Pointer[vaultRecordsSnapshot]
+}
+
+func (s *FileVaultStore) maxAudits() int {
+	if s.auditCap > 0 {
+		return s.auditCap
+	}
+	return maxStoredVaultAudits
 }
 
 var _ vault.StorageBackend = (*FileVaultStore)(nil)
@@ -106,10 +114,11 @@ func (s *FileVaultStore) persistLocked() error {
 		} else {
 			s.state.Audits = s.state.Audits[:s.auditCount]
 		}
+		capN := s.maxAudits()
 		idx := s.auditHead - 1
 		for i := 0; i < s.auditCount; i++ {
 			if idx < 0 {
-				idx = maxStoredVaultAudits - 1
+				idx = capN - 1
 			}
 			s.state.Audits[i] = s.auditRing[idx]
 			idx--
@@ -222,15 +231,16 @@ func (s *FileVaultStore) AppendVaultAudit(entry vault.AuditEntry) error {
 
 	s.state.NextSeq++
 	entry.ID = s.state.NextSeq
+	capN := s.maxAudits()
 	if s.auditRing == nil {
-		s.auditRing = make([]vault.AuditEntry, maxStoredVaultAudits)
+		s.auditRing = make([]vault.AuditEntry, capN)
 	}
 	s.auditRing[s.auditHead] = entry
 	s.auditHead++
-	if s.auditHead >= maxStoredVaultAudits {
+	if s.auditHead >= capN {
 		s.auditHead = 0
 	}
-	if s.auditCount < maxStoredVaultAudits {
+	if s.auditCount < capN {
 		s.auditCount++
 	}
 	return s.persistLocked()
@@ -240,6 +250,7 @@ func (s *FileVaultStore) ListVaultAudit(limit int) ([]vault.AuditEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	capN := s.maxAudits()
 	n := s.auditCount
 	if limit > 0 && limit < n {
 		n = limit
@@ -248,7 +259,7 @@ func (s *FileVaultStore) ListVaultAudit(limit int) ([]vault.AuditEntry, error) {
 	idx := s.auditHead - 1
 	for i := 0; i < n; i++ {
 		if idx < 0 {
-			idx = maxStoredVaultAudits - 1
+			idx = capN - 1
 		}
 		out[i] = s.auditRing[idx]
 		idx--

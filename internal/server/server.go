@@ -443,6 +443,10 @@ type Server struct {
 	activeMeshName         string
 	meshProfileStoreOnce   sync.Once
 	meshProfileStore       *mesh.ProfileStore
+	lanAdvMu               sync.Mutex
+	lanAdv                 *LANAdvertiser
+	lanAdvMeshID           string
+	lanAdvRefreshFn        func(meshID string)
 	meshUpgradeOnce        sync.Once
 	meshMigrator           *upgrade.Migrator
 	peerCardStore          *upgrade.PeerCardStore
@@ -753,6 +757,13 @@ func (s *Server) Close() {
 	}
 	s.disconnectActiveStreams()
 	s.closeMeshFallbacks()
+	s.lanAdvMu.Lock()
+	lanAdv := s.lanAdv
+	s.lanAdv = nil
+	s.lanAdvMu.Unlock()
+	if lanAdv != nil {
+		_ = lanAdv.Close()
+	}
 	s.bgWG.Wait()
 	if s.localTokenPublished.Swap(false) {
 		removeLocalSessionTokenFile(s.dataDir, s.localSessionToken)

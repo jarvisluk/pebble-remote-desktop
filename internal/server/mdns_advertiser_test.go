@@ -187,3 +187,133 @@ func TestBuildNativeDNSSDArgsIsolation(t *testing.T) {
 		t.Fatalf("expected service=pebble-remote-desktop in dns-sd TXT args, got: %s", joined)
 	}
 }
+
+func TestBuildLANServiceInfoTracksActiveMeshIDAndPacketTXT(t *testing.T) {
+	s := New(Config{
+		Version:    "0.2.0",
+		NodeID:     "30c02bfeee01",
+		Hostname:   "Junrongs-Mac-mini.local",
+		ListenAddr: "[::]:7890",
+	})
+	defaultInfo, ok := s.buildLANServiceInfo()
+	if !ok {
+		t.Fatal("expected default buildLANServiceInfo to succeed")
+	}
+	if defaultInfo.MeshID != s.currentMeshID() {
+		t.Fatalf("default mDNS MeshID = %q, want currentMeshID() = %q", defaultInfo.MeshID, s.currentMeshID())
+	}
+
+	// Simulate joining/switching to a different meshId (matching real 8e580a645df3 -> 2d71a2042bcd drift).
+	const switchedMeshID = "2d71a2042bcd"
+	s.meshProfileMu.Lock()
+	s.activeMeshID = switchedMeshID
+	s.meshProfileMu.Unlock()
+
+	updatedInfo, ok := s.buildLANServiceInfo()
+	if !ok {
+		t.Fatal("expected updated buildLANServiceInfo to succeed")
+	}
+	if updatedInfo.MeshID != switchedMeshID {
+		t.Fatalf("updated mDNS MeshID = %q, want %q", updatedInfo.MeshID, switchedMeshID)
+	}
+	if updatedInfo.MeshID != s.currentMeshID() {
+		t.Fatalf("mDNS MeshID %q drifted from currentMeshID() %q", updatedInfo.MeshID, s.currentMeshID())
+	}
+
+	// Verify native dns-sd TXT args reflect the new meshId immediately.
+	args, _, ok := mesh.BuildNativeDNSSDArgs(updatedInfo, mesh.MDNSRemoteDesktopServiceType)
+	if !ok {
+		t.Fatal("expected valid dns-sd args after mesh switch")
+	}
+	if joined := strings.Join(args, " "); !strings.Contains(joined, "mesh="+switchedMeshID) {
+		t.Fatalf("expected mesh=%s in dns-sd TXT args, got: %s", switchedMeshID, joined)
+	}
+
+	// Verify UDP mDNS packet round-trip carries the refreshed mesh= TXT record.
+	updatedInfo.IPs = []net.IP{net.ParseIP("192.168.31.86")}
+	pkt, err := mesh.BuildMDNSResponsePacketForService(updatedInfo, mesh.MDNSRemoteDesktopServiceType, 120)
+	if err != nil {
+		t.Fatalf("BuildMDNSResponsePacketForService failed: %v", err)
+	}
+	peers, ok := mesh.ParseMDNSResponsePacketForServices(pkt, nil, []string{mesh.MDNSRemoteDesktopServiceType})
+	if !ok || len(peers) != 1 {
+		t.Fatalf("ParseMDNSResponsePacketForServices failed: ok=%v len=%d", ok, len(peers))
+	}
+	if peers[0].MeshID != switchedMeshID {
+		t.Fatalf("parsed mDNS peer MeshID = %q, want %q", peers[0].MeshID, switchedMeshID)
+	}
+
+	// Verify a second server sharing the same static identity does NOT inherit activeMeshID
+	// through the package-level lanServiceBaseCache.
+	s2 := New(Config{
+		Version:    "0.2.0",
+		NodeID:     "30c02bfeee01",
+		Hostname:   "Junrongs-Mac-mini.local",
+		ListenAddr: "[::]:7890",
+	})
+	info2, ok := s2.buildLANServiceInfo()
+	if !ok {
+		t.Fatal("expected s2 buildLANServiceInfo to succeed")
+	}
+	if info2.MeshID != defaultInfo.MeshID {
+		t.Fatalf("s2 leaked activeMeshID via cache: got %q, want %q", info2.MeshID, defaultInfo.MeshID)
+	}
+}
+
+func TestSwitchMeshProfileRefreshesLANAdvertiser(t *testing.T) {
+	s := New(Config{
+		Version:    "0.2.0",
+		NodeID:     "30c02bfeee01",
+		Hostname:   "Junrongs-Mac-mini.local",
+		ListenAddr: "[::]:7890",
+		DataDir:    t.TempDir(),
+	})
+	initialMeshID := s.currentMeshID()
+	refreshed := make(chan string, 4)
+	s.lanAdvMu.Lock()
+	s.lanAdvMeshID = initialMeshID
+	s.lanAdvRefreshFn = func(meshID string) {
+		refreshed <- meshID
+	}
+	s.lanAdvMu.Unlock()
+
+	const targetMeshID = "2d71a2042bcd"
+	if _, err := s.switchMeshProfile(targetMeshID, "Home Mesh"); err != nil {
+		t.Fatalf("switchMeshProfile(target): %v", err)
+	}
+	select {
+	case got := <-refreshed:
+		if got != targetMeshID {
+			t.Fatalf("refreshed meshID = %q, want %q", got, targetMeshID)
+		}
+	default:
+		t.Fatal("expected switchMeshProfile to immediately refresh LAN advertiser")
+	}
+
+	if info, ok := s.buildLANServiceInfo(); !ok || info.MeshID != targetMeshID {
+		t.Fatalf("buildLANServiceInfo after switch: ok=%v meshID=%q want %q", ok, info.MeshID, targetMeshID)
+	}
+
+	// Switching to the same meshId must not trigger a redundant refresh.
+	if _, err := s.switchMeshProfile(targetMeshID, "Home Mesh"); err != nil {
+		t.Fatalf("switchMeshProfile(same): %v", err)
+	}
+	select {
+	case extra := <-refreshed:
+		t.Fatalf("unexpected redundant refresh for unchanged meshID %q", extra)
+	default:
+	}
+
+	// Switching back must refresh immediately back to initialMeshID.
+	if _, err := s.switchMeshProfile(initialMeshID, "Default Mesh"); err != nil {
+		t.Fatalf("switchMeshProfile(initial): %v", err)
+	}
+	select {
+	case got := <-refreshed:
+		if got != initialMeshID {
+			t.Fatalf("refreshed back meshID = %q, want %q", got, initialMeshID)
+		}
+	default:
+		t.Fatal("expected switchMeshProfile back to initial mesh to refresh LAN advertiser")
+	}
+}

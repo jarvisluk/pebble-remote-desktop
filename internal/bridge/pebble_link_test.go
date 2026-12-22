@@ -351,7 +351,7 @@ func TestSyncVaultsEndToEnd(t *testing.T) {
 }
 
 func TestSyncWithPebbleArchiveAndPeriodicSync(t *testing.T) {
-	t.Parallel()
+	// Run sequentially so concurrent Argon2id (64MiB x 4 threads) tests do not contend under -race.
 	ctx := context.Background()
 	archivePath := filepath.Join(t.TempDir(), DefaultSharedArchiveName)
 	const passphrase = "test-shared-archive-passphrase"
@@ -402,6 +402,7 @@ func TestSyncWithPebbleArchiveAndPeriodicSync(t *testing.T) {
 	// Start periodic background sync on botVault to pull Remote Desktop's item automatically.
 	syncCtx, cancel := context.WithCancel(ctx)
 	var syncCallbacks atomic.Int32
+	syncedCh := make(chan struct{}, 1)
 	done, err := StartPeriodicArchiveSync(syncCtx, ArchiveSyncOptions{
 		Vault:       botVault,
 		ArchivePath: archivePath,
@@ -410,6 +411,10 @@ func TestSyncWithPebbleArchiveAndPeriodicSync(t *testing.T) {
 		OnSync: func(_ VaultSyncStats, sErr error) {
 			if sErr == nil {
 				syncCallbacks.Add(1)
+				select {
+				case syncedCh <- struct{}{}:
+				default:
+				}
 			}
 		},
 	})
@@ -417,15 +422,19 @@ func TestSyncWithPebbleArchiveAndPeriodicSync(t *testing.T) {
 		t.Fatalf("StartPeriodicArchiveSync: %v", err)
 	}
 
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		if syncCallbacks.Load() > 0 {
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-syncedCh:
 			if _, rErr := botVault.RevealItem(osItem.ID); rErr == nil {
-				break
+				goto synced
 			}
+		case <-deadline.C:
+			t.Fatal("timed out waiting for periodic archive sync to pull osItem")
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
+synced:
 	cancel()
 	select {
 	case <-done:

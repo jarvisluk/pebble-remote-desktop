@@ -186,19 +186,21 @@ func TestFileVaultStoreConcurrentReadsAndAuditCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFileVaultStore: %v", err)
 	}
-	for i := 0; i < maxStoredVaultAudits+15; i++ {
+	const testAuditCap = 32
+	store.auditCap = testAuditCap
+	for i := 0; i < testAuditCap+15; i++ {
 		if err := store.AppendVaultAudit(vault.AuditEntry{
 			Action: "read",
 		}); err != nil {
 			t.Fatalf("AppendVaultAudit: %v", err)
 		}
 	}
-	audits, err := store.ListVaultAudit(maxStoredVaultAudits + 50)
+	audits, err := store.ListVaultAudit(testAuditCap + 50)
 	if err != nil {
 		t.Fatalf("ListVaultAudit: %v", err)
 	}
-	if got := len(audits); got != maxStoredVaultAudits {
-		t.Fatalf("audit len = %d, want %d", got, maxStoredVaultAudits)
+	if got := len(audits); got != testAuditCap {
+		t.Fatalf("audit len = %d, want %d", got, testAuditCap)
 	}
 
 	var wg sync.WaitGroup

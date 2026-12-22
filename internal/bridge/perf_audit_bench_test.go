@@ -163,7 +163,7 @@ func BenchmarkAuditDiscoverLocalPebble(b *testing.B) {
 }
 
 func TestAuditSyncWithPebbleArchiveCacheInvalidation(t *testing.T) {
-	t.Parallel()
+	// Run sequentially so concurrent Argon2id (64MiB x 4 threads) tests do not contend under -race.
 	ctx := context.Background()
 	archivePath := filepath.Join(t.TempDir(), DefaultSharedArchiveName)
 	const passphrase = "audit-invalidation-passphrase"

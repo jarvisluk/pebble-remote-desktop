@@ -81,10 +81,8 @@ func (s *Server) buildLANServiceInfo() (mesh.LANServiceInfo, bool) {
 	meshPeers := 0
 	if s.pebbleClient != nil {
 		meshPeers = s.pebbleClient.CachedMeshPeerCount()
-		if linkedMeshID := s.pebbleClient.CachedMeshID(); linkedMeshID != "" {
-			meshID = linkedMeshID
-		}
 	}
+	meshID = s.activeMDNSMeshID(meshID)
 
 	// Advertise ONLY the canonical _pebble-remote._tcp.local. service with explicit
 	// service=pebble-remote-desktop isolation (no legacy _pebble-desktop._tcp double-advertising).
@@ -104,14 +102,100 @@ func (s *Server) buildLANServiceInfo() (mesh.LANServiceInfo, bool) {
 	}, true
 }
 
+// activeMDNSMeshID resolves the live meshId to advertise via mDNS TXT records.
+// Precedence matches runtime truth:
+//  1. Explicit activeMeshID (set by mesh join / profile switch)
+//  2. Linked Pebble daemon cluster meshId (CachedMeshID)
+//  3. Server defaultMeshIDVal override
+//  4. Derived default meshId (MeshIDFromSeed(peerID / displayName))
+func (s *Server) activeMDNSMeshID(defaultMeshID string) string {
+	s.meshProfileMu.RLock()
+	activeID := strings.TrimSpace(s.activeMeshID)
+	s.meshProfileMu.RUnlock()
+	if activeID != "" {
+		return activeID
+	}
+	if s.pebbleClient != nil {
+		if linkedMeshID := strings.TrimSpace(s.pebbleClient.CachedMeshID()); linkedMeshID != "" {
+			return linkedMeshID
+		}
+	}
+	if defOverride := strings.TrimSpace(s.defaultMeshIDVal); defOverride != "" {
+		return defOverride
+	}
+	return defaultMeshID
+}
+
 // StartLANAdvertiser starts mDNS/Bonjour LAN discovery advertisement for this server
 // when listening on a non-loopback address. Returns nil, nil if bound to loopback only.
 func (s *Server) StartLANAdvertiser() (*LANAdvertiser, error) {
 	if s == nil || mesh.IsLoopbackListenAddr(s.listenAddr) {
 		return nil, nil
 	}
-	return mesh.StartLANDiscoveryAdvertiserWithConfig(mesh.LANAdvertiserConfig{
+	adv, err := mesh.StartLANDiscoveryAdvertiserWithConfig(mesh.LANAdvertiserConfig{
 		InfoProvider:            s.buildLANServiceInfo,
 		PreferNativeBonjourOnly: runtime.GOOS == "darwin",
 	})
+	if err != nil {
+		return nil, err
+	}
+	meshID := ""
+	if info, ok := s.buildLANServiceInfo(); ok {
+		meshID = info.MeshID
+	}
+	s.lanAdvMu.Lock()
+	s.lanAdv = adv
+	s.lanAdvMeshID = meshID
+	s.lanAdvMu.Unlock()
+	return adv, nil
+}
+
+// refreshLANAdvertiser immediately updates the live mDNS/Bonjour advertisement
+// when the server's active meshId changes (e.g., after mesh join or profile switch),
+// avoiding the 30s polling delay in native Bonjour mode.
+func (s *Server) refreshLANAdvertiser() {
+	if s == nil {
+		return
+	}
+	info, ok := s.buildLANServiceInfo()
+	if !ok {
+		return
+	}
+
+	s.lanAdvMu.Lock()
+	if s.lanAdvMeshID == info.MeshID {
+		s.lanAdvMu.Unlock()
+		return
+	}
+	s.lanAdvMeshID = info.MeshID
+	oldAdv := s.lanAdv
+	refreshFn := s.lanAdvRefreshFn
+	s.lanAdvMu.Unlock()
+
+	if refreshFn != nil {
+		refreshFn(info.MeshID)
+	}
+	if oldAdv == nil || mesh.IsLoopbackListenAddr(s.listenAddr) {
+		return
+	}
+
+	// Close the previous advertiser so macOS dns-sd immediately stops broadcasting
+	// the stale mesh= TXT record, then re-register with the refreshed info.
+	_ = oldAdv.Close()
+	newAdv, err := mesh.StartLANDiscoveryAdvertiserWithConfig(mesh.LANAdvertiserConfig{
+		InfoProvider:            s.buildLANServiceInfo,
+		PreferNativeBonjourOnly: runtime.GOOS == "darwin",
+	})
+	if err != nil {
+		return
+	}
+	s.lanAdvMu.Lock()
+	if s.lanAdv == oldAdv {
+		s.lanAdv = newAdv
+	} else {
+		s.lanAdvMu.Unlock()
+		_ = newAdv.Close()
+		return
+	}
+	s.lanAdvMu.Unlock()
 }
