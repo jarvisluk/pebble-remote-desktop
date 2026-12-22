@@ -1,9 +1,9 @@
 name: Auto Release
 
 on:
-  push:
-    branches:
-      - main
+  schedule:
+    # Daily batched release check at 04:20 Asia/Shanghai (20 20 * * * UTC), staggered to avoid runner contention.
+    - cron: '20 20 * * *'
   workflow_dispatch:
     inputs:
       force_bump:
