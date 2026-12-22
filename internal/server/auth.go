@@ -465,7 +465,7 @@ func isJoinRequestPollPath(method, path string) bool {
 func isAuthWhitelistedRequest(r *http.Request) bool {
 	path := r.URL.Path
 	// Health probe is always public.
-	if r.Method == http.MethodGet && path == "/api/health" {
+	if r.Method == http.MethodGet && (path == "/api/health" || path == "/healthz") {
 		return true
 	}
 	// Mesh pairing join endpoints authenticate via invite enrollToken or private LAN SAS approval.

@@ -32,6 +32,7 @@ func loadGoldenVectorsForMatrix(t *testing.T) []crossRepoGoldenVector {
 	t.Helper()
 	candidates := []string{
 		filepath.Join("..", "..", "..", "pebble-kit", "pairing", "testdata", "golden_qr_vectors.json"),
+		filepath.Join("..", "..", "..", "..", "pebble-kit", "pairing", "testdata", "golden_qr_vectors.json"),
 		filepath.Join("..", "..", "..", "pebble-kit-worktrees", "qr-pair-l3-speed", "pairing", "testdata", "golden_qr_vectors.json"),
 	}
 	for _, p := range candidates {

@@ -704,6 +704,11 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	// Health, Host Info, Bootstrap, Diagnostics, Realtime Events & Settings
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
