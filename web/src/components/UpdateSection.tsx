@@ -176,7 +176,7 @@ export function UpdateSection({ t, onToast }: UpdateSectionProps) {
         <select
           className="input"
           style={{ maxWidth: 160 }}
-          value={status.config.channel}
+          value={status.config?.channel ?? 'stable'}
           disabled={busy || isApplying}
           onChange={(e) => patchConfig({ channel: e.target.value as 'stable' | 'prerelease' })}
         >
@@ -192,7 +192,7 @@ export function UpdateSection({ t, onToast }: UpdateSectionProps) {
         </div>
         <input
           type="checkbox"
-          checked={status.config.autoCheck}
+          checked={status.config?.autoCheck ?? true}
           disabled={busy}
           onChange={(e) => patchConfig({ autoCheck: e.target.checked })}
         />
@@ -205,7 +205,7 @@ export function UpdateSection({ t, onToast }: UpdateSectionProps) {
         </div>
         <input
           type="checkbox"
-          checked={status.config.autoApply}
+          checked={status.config?.autoApply ?? false}
           disabled={busy}
           onChange={(e) => patchConfig({ autoApply: e.target.checked })}
         />
