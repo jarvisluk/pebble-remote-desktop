@@ -46,7 +46,7 @@
       "@id": "https://jarvisluk.github.io/pebble-remote-desktop/zh/#software",
       "name": "Pebble Desktop",
       "applicationCategory": "UtilitiesApplication",
-      "softwareVersion": "1.1.26",
+      "softwareVersion": "1.2.3",
       "operatingSystem": "macOS, iOS, iPadOS, Android, Windows, Linux, Web",
       "programmingLanguage": ["Go", "Swift", "Kotlin", "TypeScript"],
       "inLanguage": ["zh-Hans", "en"],
@@ -68,8 +68,10 @@
         "120Hz 4K HEVC 硬件加速串流（ScreenCaptureKit、NVENC、VideoToolbox、MediaCodec、WebCodecs）",
         "内置纯 Go QUIC P2P 多协议网格与 5 阶段 Happy Eyeballs 竞速，无需外部 VPN 或系统 TUN 驱动",
         "短时二维码 + 6 位 SAS 校验与 Touch ID / Face ID 零信任生物识别配对（Ed25519 + 后量子 mTLS 1.3）",
+        "基于独立 pebble-guest/1 协议与 ALPN 硬分流的访客临时远程协助，内置宿主机 UI 自保护护栏、机主物理输入抢占与敏感窗口编码前隐私遮蔽",
         "ML-KEM-1024 + XChaCha20-Poly1305 后量子加密密码库与 RFC 6238 动态口令",
         "前台辅助功能焦点校验、一次性挑战绑定的零剪贴板原生 HID 自动填充",
+        "支持 Ed25519 签名校验的跨端自动更新（Go 主机/CLI、Web、Apple 与支持证书固定校验的 Android APK 自更新）及跨版本配对兼容提示横幅",
         "覆盖 macOS、iOS、iPadOS、Android、Windows、Linux 与 Web 的全平台原生客户端"
       ],
       "author": {
@@ -109,6 +111,22 @@
           "acceptedAnswer": {
             "@type": "Answer",
             "text": "凭据与 RFC 6238 动态口令采用 ML-KEM-1024 + XChaCha20-Poly1305 加密；触发填充时会校验前台辅助功能焦点哈希、签发一次性挑战令牌并通过原生 HID 直接键入，绝不经过系统剪贴板。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "访客临时远程协助（Guest Assist）如何保护宿主机安全？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "访客远程协助运行在独立的 pebble-guest/1 协议与 ALPN 硬分流通道上，采用限时一次性协助码，与长期网格配对完全隔离。宿主机内置多层自保护护栏：机主操作本地键鼠时立即抢占并暂挂远端控制，拦截对 Pebble 界面与系统权限弹窗的远端点击，在视频编码前自动遮蔽 Pebble Vault、钥匙串与常见密码管理器等敏感窗口，限制剪贴板传输方向与纯文本内容，并在 Web、Apple 与 Android 端提供一键暂停控制、黑屏保护与结束协助安全栏。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "签名自动更新与跨版本设备兼容如何工作？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "自动更新通过 Ed25519 签名的更新清单与 SHA-256 摘要校验，并内置防降级保护。Go 主机在存在活跃远程会话时会等待会话结束后再重启安装，Android 端支持校验应用签名证书固定的内嵌 APK 自更新；不同版本的主机与客户端之间仍可正常配对连接，并在界面展示明确的跨版本兼容提示横幅与受限功能说明。"
           }
         },
         {
@@ -989,6 +1007,14 @@
         <div class="faq-a"><p>凭据与 RFC 6238 动态口令采用 ML-KEM-1024 + XChaCha20-Poly1305 加密；触发填充时会校验前台辅助功能焦点哈希、签发一次性挑战令牌并通过原生 HID 直接键入，绝不经过系统剪贴板。</p></div>
       </details>
       <details class="faq-item">
+        <summary class="faq-q">访客临时远程协助（Guest Assist）如何保护宿主机安全？</summary>
+        <div class="faq-a"><p>访客远程协助基于独立的 <code>pebble-guest/1</code> 协议与 ALPN 硬分流，使用限时一次性协助码，不会让临时协助方加入你的长期私有网格。宿主机内置多层自保护护栏：检测到本地键鼠操作立即优先抢占并暂挂远端控制，拦截对 Pebble 控制界面与系统权限弹窗的点击，在编码前自动遮蔽 Pebble Vault、钥匙串及密码管理器等敏感窗口，限制剪贴板传输，并在 Web、Apple 与 Android 端提供一键暂停控制、黑屏保护与结束协助安全栏。</p></div>
+      </details>
+      <details class="faq-item">
+        <summary class="faq-q">签名自动更新与跨版本设备兼容如何工作？</summary>
+        <div class="faq-a"><p>自动更新会验证 Ed25519 签名清单与资产 SHA-256 校验和，并启用防降级校验。Go 主机会等待当前活跃远程会话结束后再重启安装，Android 端支持校验签名证书固定的应用内 APK 自更新；版本存在差异的主机与客户端仍可正常配对连接，界面会显示跨版本兼容模式提示横幅并列出待升级后可用的新功能。</p></div>
+      </details>
+      <details class="faq-item">
         <summary class="faq-q">Pebble Desktop 与 Pebble（Pebble-Bot）是什么关系？</summary>
         <div class="faq-a"><p>两者均基于共享的 <code>pebble-kit</code> 核心协议、动效体系与后量子密码库打造。你可以独立运行 Pebble Desktop，也可通过 <code>--link-pebble</code> 与本机 Pebble 多智能体宿主无缝联动。</p></div>
       </details>
@@ -1006,6 +1032,7 @@
     <a href="https://testflight.apple.com/join/j6FUgSM9" target="_blank" rel="noopener noreferrer">iOS TestFlight ↗</a>
     <a href="https://github.com/jarvisluk/pebble-remote-desktop" target="_blank" rel="noopener noreferrer">GitHub</a>
     <a href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+    <a href="https://github.com/jarvisluk/pebble-remote-desktop/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">许可协议（MIT-NC · No Claude）</a>
     <a href="privacy.html">隐私政策</a>
     <a href="../" hreflang="en">English</a>
     <a href="../llms.txt">llms.txt</a>

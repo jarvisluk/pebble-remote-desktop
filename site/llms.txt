@@ -5,6 +5,8 @@
 - **Official Site (EN)**: https://jarvisluk.github.io/pebble-remote-desktop/
 - **Official Site (简体中文)**: https://jarvisluk.github.io/pebble-remote-desktop/zh/
 - **Source Code**: https://github.com/jarvisluk/pebble-remote-desktop
+- **Current Version**: v1.2.3 (Build 36)
+- **License**: MIT + NO CLAUDE + NON-COMMERCIAL LICENSE (`LicenseRef-MIT-NC-No-Claude`) — https://github.com/jarvisluk/pebble-remote-desktop/blob/main/LICENSE
 - **iOS & iPadOS (TestFlight)**: https://testflight.apple.com/join/j6FUgSM9
 - **Releases**: https://github.com/jarvisluk/pebble-remote-desktop/releases
 - **Sibling Project — Pebble (Multi-Agent AI Orchestrator)**: https://jarvisluk.github.io/Pebble-Bot/
@@ -14,6 +16,8 @@
 - **120Hz Hardware-Accelerated Remote Desktop**: ScreenCaptureKit and NVENC hardware encoding over QUIC RFC 9221 Datagrams, decoded natively via VideoToolbox, MediaCodec, or WebCodecs.
 - **LAN Direct & Pure-Go Multi-Protocol Mesh**: 5-stage Happy Eyeballs racing across LAN/USB direct, WAN QUIC/UDP, Tailcat, TCP/TLS 443 + Yamux, WSS + Yamux, and HTTP/2 & L7 streaming fallback—with dual-lane bulk/media diagnostics and no external VPN daemons or OS TUN drivers.
 - **Zero-Trust Biometric Pairing**: Short-lived QR + 6-digit SAS verification attested by Touch ID / Face ID and pinned with Ed25519 + post-quantum mTLS 1.3.
+- **Guest Assist (Temporary Remote Assistance)**: Isolated `pebble-guest/1` protocol with ALPN hard-demux and `/api/guest/session` host control, one-time expiring assistance codes, Web/Apple/Android security control bar, physical owner input preemption, pause/blackout/kill switches, sensitive-window pre-encode privacy shutter, protected-UI hit guard, and restricted plain-text clipboard guard.
 - **Post-Quantum Vault & Zero-Clipboard Autofill**: Per-item HKDF-SHA512 + XChaCha20-Poly1305 encryption, X25519 + ML-KEM-1024 hybrid KEM sync, RFC 6238 TOTP, and focus-verified challenge-bound direct HID injection.
+- **Signed Auto-Update & Cross-Version Compatibility**: Ed25519-signed `update.json` manifests with SHA-256 verification, anti-downgrade checks, and session-aware idle restart across Go CLI/host, Web, Apple, and Android (with certificate-pinned in-app APK self-update), plus cross-version pairing metadata and concrete compatibility banners.
 - **Native Multi-Platform Clients**: Single-source SwiftUI for macOS, iOS, and iPadOS; Jetpack Compose Material 3 for Android; Wails v3 + React 19 + WebCodecs for Linux, Windows, and Web.
 - **Pebble Ecosystem Bridge**: Run standalone or pass `--link-pebble` to bridge directly with a local Pebble (`Pebble-Bot`) host daemon.

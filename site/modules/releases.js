@@ -1,6 +1,6 @@
 export function createReleaseManager({ lang }) {
   const REPO_SLUG = 'jarvisluk/pebble-remote-desktop';
-  const FALLBACK_VERSION = '1.1.10';
+  const FALLBACK_VERSION = '1.2.3';
   const TESTFLIGHT_URL = 'https://testflight.apple.com/join/j6FUgSM9';
   const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases`;
   const LATEST_RELEASE_URL = `https://github.com/${REPO_SLUG}/releases/latest`;
