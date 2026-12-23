@@ -1744,8 +1744,10 @@ html.win-app .autofill-drawer {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
   border: none;
   border-radius: var(--r-xs);
   background: transparent;

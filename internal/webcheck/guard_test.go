@@ -381,3 +381,25 @@ func TestContrastRatioHelper(t *testing.T) {
 		t.Fatalf("expected low contrast for #777 on #888, got %.2f", crLow)
 	}
 }
+
+func TestWebInteractiveCloseButtonMinTargetSize(t *testing.T) {
+	root := repoRoot(t)
+	featuresPath := filepath.Join(root, "web", "src", "styles", "features.css")
+	raw, err := os.ReadFile(featuresPath)
+	if err != nil {
+		t.Fatalf("read features.css: %v", err)
+	}
+	clean := checkkit.StripCSSComments(string(raw))
+	blockRE := regexp.MustCompile(`(?s)\.terminal-tab-close\s*\{([^}]*)\}`)
+	m := blockRE.FindStringSubmatch(clean)
+	if len(m) < 2 {
+		return
+	}
+	dimRE := regexp.MustCompile(`(?m)^\s*(?:min-)?(width|height)\s*:\s*([0-9]+(?:\.[0-9]+)?)px\b`)
+	for _, dm := range dimRE.FindAllStringSubmatch(m[1], -1) {
+		var px float64
+		if _, err := fmt.Sscanf(dm[2], "%f", &px); err == nil && px < 24 {
+			t.Errorf("web/src/styles/features.css .terminal-tab-close has %s: %.0fpx (< 24px WCAG 2.2 AA minimum target size)", dm[1], px)
+		}
+	}
+}

@@ -1955,26 +1955,34 @@ struct SmoothMobileKeyBar: View {
             }
 
             HStack(spacing: 8) {
-                Button("ABC") {
+                Button {
                     pebbleTriggerDesktopHaptic(.selection)
                     pcPage = 0
+                } label: {
+                    Text("ABC")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(pcPage == 0 ? Color.black : Color.white.opacity(0.76))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(pcPage == 0 ? sageAccent : Color.white.opacity(0.10), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
                 }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(pcPage == 0 ? Color.black : Color.white.opacity(0.70))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
-                .background(pcPage == 0 ? sageAccent : Color.white.opacity(0.08), in: Capsule())
                 .buttonStyle(.plain)
 
-                Button("Fn · Nav") {
+                Button {
                     pebbleTriggerDesktopHaptic(.selection)
                     pcPage = 1
+                } label: {
+                    Text("Fn · Nav")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(pcPage == 1 ? Color.black : Color.white.opacity(0.76))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(pcPage == 1 ? sageAccent : Color.white.opacity(0.10), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
                 }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(pcPage == 1 ? Color.black : Color.white.opacity(0.70))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
-                .background(pcPage == 1 ? sageAccent : Color.white.opacity(0.08), in: Capsule())
                 .buttonStyle(.plain)
             }
             .padding(.top, 2)
