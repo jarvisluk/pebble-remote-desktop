@@ -715,18 +715,20 @@ class RemoteAppState(
         scope.launch {
             clientUpdateChecking = true
             try {
-                val manifest = client.fetchUpdateManifest()
-                val latestVer = (manifest.latest?.version?.ifBlank { null } ?: manifest.version).trim()
-                val minVer = (manifest.latest?.compat?.minClientVersion?.ifBlank { null }
-                    ?: manifest.compat?.minClientVersion.orEmpty()).trim()
-                val allAssets = manifest.latest?.assets?.ifEmpty { null } ?: manifest.assets
-                val apk = ApkSelfUpdater.pickAndroidApkAsset(allAssets)
+                val preferredChannel = updateStatus?.config?.channel?.ifBlank { "stable" } ?: "stable"
+                val release = runCatching {
+                    client.fetchUpdateManifest().resolvedRelease(preferredChannel)
+                }.getOrNull() ?: client.fetchLatestGitHubRelease()
+                    ?: throw IllegalStateException("No release metadata available.")
+
+                val latestVer = release.version.trim()
+                val minVer = release.compat?.minClientVersion?.trim().orEmpty()
+                val apk = ApkSelfUpdater.pickAndroidApkAsset(release.assets)
                 val current = com.jarvislu.pebbleremotedesktop.BuildConfig.VERSION_NAME
                 val hasNewer = latestVer.isNotEmpty() && isSemVerNewer(latestVer, current)
                 val mustUpgrade = minVer.isNotEmpty() && isClientBelowMinimumVersion(current, minVer)
-                val notes = (manifest.latest?.notes?.ifBlank { null } ?: manifest.notes).trim()
-                val htmlUrl = (manifest.latest?.resolvedHtmlUrl?.ifBlank { null }
-                    ?: manifest.htmlUrl.ifBlank { ApkSelfUpdater.RELEASES_PAGE_URL }).trim()
+                val notes = release.notes.trim()
+                val htmlUrl = release.resolvedHtmlUrl.ifBlank { ApkSelfUpdater.RELEASES_PAGE_URL }.trim()
 
                 clientUpdateInfo = ClientUpdateInfo(
                     latestVersion = latestVer,

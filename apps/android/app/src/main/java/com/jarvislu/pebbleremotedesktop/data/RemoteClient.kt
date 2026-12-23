@@ -603,6 +603,23 @@ class RemoteClient(
         }
     }
 
+    suspend fun fetchLatestGitHubRelease(
+        apiUrl: String = ApkSelfUpdater.GITHUB_LATEST_RELEASE_URL,
+    ): UpdateReleaseInfo? = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(apiUrl)
+            .header("Accept", "application/vnd.github+json")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw RemoteApiException("GitHub release check failed: HTTP ${resp.code}", resp.code)
+            }
+            val raw = resp.body?.string().orEmpty()
+            json.decodeFromString<GitHubLatestReleasePayload>(raw).toReleaseInfo()
+        }
+    }
+
     fun buildDesktopFrameUrl(
         baseUrl: String,
         target: String = "local",

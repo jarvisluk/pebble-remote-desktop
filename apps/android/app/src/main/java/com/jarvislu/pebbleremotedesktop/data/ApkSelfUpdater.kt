@@ -44,7 +44,9 @@ data class ApkUpdateState(
  */
 object ApkSelfUpdater {
     const val UPDATE_MANIFEST_URL =
-        "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest/download/update.json"
+        "https://raw.githubusercontent.com/jarvisluk/pebble-remote-desktop/update-manifest/update.json"
+    const val GITHUB_LATEST_RELEASE_URL =
+        "https://api.github.com/repos/jarvisluk/pebble-remote-desktop/releases/latest"
     const val RELEASES_PAGE_URL =
         "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest"
 

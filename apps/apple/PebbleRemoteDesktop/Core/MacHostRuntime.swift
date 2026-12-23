@@ -831,14 +831,13 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Native macOS Settings section for Menu Bar icon, Launch at Login, and Local Go Daemon lifecycle.
-struct MacHostSettingsSectionView: View {
-    @ObservedObject private var daemon = MacDaemonManager.shared
+/// Native macOS Settings section for Menu Bar icon and Launch at Login (App -> General).
+struct MacHostMenuBarLoginSectionView: View {
     private var launchManager = PebbleRemoteDesktopLaunchAtLogin.shared
     @State private var showMenuBarIcon: Bool = MacStatusBarController.shared.showMenuBarIcon
 
     var body: some View {
-        Section("macOS Host & Menu Bar") {
+        Section {
             Toggle("Show Menu Bar Icon", isOn: $showMenuBarIcon)
                 .tint(PebbleTheme.success)
                 .onChange(of: showMenuBarIcon) { _, next in
@@ -900,52 +899,71 @@ struct MacHostSettingsSectionView: View {
                     .font(AppFont.font(.caption))
                     .foregroundStyle(PebbleTheme.warning)
             }
+        } header: {
+            Text(PebbleI18n.t("settings_menu_bar_login", fallback: "Menu Bar & Login"))
+        }
+    }
+}
 
-            LabeledContent("Local Daemon") {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(daemon.isRunning ? PebbleTheme.success : PebbleTheme.textMuted)
-                        .frame(width: 7, height: 7)
-                    Text(daemon.statusText)
-                        .foregroundStyle(.secondary)
+/// Native macOS Settings controls for Local Go Daemon lifecycle (Devices & Network -> Advanced).
+struct MacHostDaemonControlsView: View {
+    @ObservedObject private var daemon = MacDaemonManager.shared
+
+    var body: some View {
+        LabeledContent(PebbleI18n.t("settings_host_daemon", fallback: "Local Daemon")) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(daemon.isRunning ? PebbleTheme.success : PebbleTheme.textMuted)
+                    .frame(width: 7, height: 7)
+                Text(daemon.statusText)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        if let bin = daemon.binaryPath, !bin.isEmpty {
+            LabeledContent("Binary") {
+                Text(bin)
+                    .font(AppFont.mono(.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+
+        if let err = daemon.lastError, !err.isEmpty {
+            Label(err, systemImage: "exclamationmark.triangle.fill")
+                .font(AppFont.font(.caption))
+                .foregroundStyle(PebbleTheme.warning)
+        }
+
+        HStack(spacing: 8) {
+            Button(daemon.isRunning ? "Restart Daemon" : "Start Daemon") {
+                if daemon.isRunning {
+                    daemon.restart()
+                } else {
+                    daemon.startIfNeeded()
                 }
             }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
 
-            if let bin = daemon.binaryPath, !bin.isEmpty {
-                LabeledContent("Binary") {
-                    Text(bin)
-                        .font(AppFont.mono(.caption))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-
-            if let err = daemon.lastError, !err.isEmpty {
-                Label(err, systemImage: "exclamationmark.triangle.fill")
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(PebbleTheme.warning)
-            }
-
-            HStack(spacing: 8) {
-                Button(daemon.isRunning ? "Restart Daemon" : "Start Daemon") {
-                    if daemon.isRunning {
-                        daemon.restart()
-                    } else {
-                        daemon.startIfNeeded()
-                    }
+            if daemon.isManagedProcess && daemon.isRunning {
+                Button("Stop", role: .destructive) {
+                    daemon.stop()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)
-
-                if daemon.isManagedProcess && daemon.isRunning {
-                    Button("Stop", role: .destructive) {
-                        daemon.stop()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(platformControlSize)
-                }
             }
+        }
+    }
+}
+
+/// Native macOS Settings section combining Menu Bar icon, Launch at Login, and Local Go Daemon lifecycle.
+struct MacHostSettingsSectionView: View {
+    var body: some View {
+        MacHostMenuBarLoginSectionView()
+        Section(PebbleI18n.t("settings_host_daemon", fallback: "Local Daemon")) {
+            MacHostDaemonControlsView()
         }
     }
 }

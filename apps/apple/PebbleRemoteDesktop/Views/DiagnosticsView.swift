@@ -271,13 +271,6 @@ private struct DiagnosticsContentView: View {
                 }
             }
 
-            // MARK: - Host Permissions
-            if let info = client.hostInfo, info.isMacOSHost {
-                Section("Host Permissions") {
-                    permissionRow("Screen Recording", granted: info.permissions.screenRecording)
-                    permissionRow("Accessibility", granted: info.permissions.accessibility)
-                }
-            }
         }
         .pebbleGroupedListStyle()
         .navigationTitle("Diagnostics")
@@ -303,16 +296,6 @@ private struct DiagnosticsContentView: View {
         }
         .task {
             await refreshAll()
-        }
-    }
-
-    private func permissionRow(_ title: String, granted: Bool) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Label(granted ? "Granted" : "Required", systemImage: granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(granted ? PebbleTheme.success : PebbleTheme.warning)
         }
     }
 

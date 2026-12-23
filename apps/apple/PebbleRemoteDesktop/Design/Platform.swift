@@ -810,6 +810,26 @@ extension View {
 
 // MARK: - Platform Settings Section Bridge (macOS Local Host Daemon & Menu Bar)
 
+struct PlatformMacMenuBarLoginSettingsSection: View {
+    var body: some View {
+        #if os(macOS)
+        MacHostMenuBarLoginSectionView()
+        #else
+        EmptyView()
+        #endif
+    }
+}
+
+struct PlatformMacDaemonControls: View {
+    var body: some View {
+        #if os(macOS)
+        MacHostDaemonControlsView()
+        #else
+        EmptyView()
+        #endif
+    }
+}
+
 struct PlatformMacHostSettingsSection: View {
     var body: some View {
         #if os(macOS)

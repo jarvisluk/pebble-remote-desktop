@@ -81,4 +81,72 @@ class UpdateModelsTest {
         assertTrue(status.config.autoApply)
         assertFalse(status.config.autoFollowPeers)
     }
+
+    @Test
+    fun updateManifest_decodesSchemaV1ChannelsAndLegacyFallback() {
+        val v1Raw = """
+            {
+              "schemaVersion": 1,
+              "channels": {
+                "stable": {
+                  "version": "1.2.3",
+                  "tag": "v1.2.3",
+                  "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/tag/v1.2.3",
+                  "assets": [
+                    { "name": "pebble-desktop-arm64-v8a.apk", "url": "https://example.com/app.apk", "platform": "android", "arch": "arm64-v8a" }
+                  ]
+                },
+                "prerelease": {
+                  "version": "1.3.0-beta.1",
+                  "tag": "v1.3.0-beta.1",
+                  "htmlUrl": "https://github.com/jarvisluk/pebble-remote-desktop/releases/tag/v1.3.0-beta.1"
+                }
+              }
+            }
+        """.trimIndent()
+        val v1 = json.decodeFromString<UpdateManifestPayload>(v1Raw)
+        assertEquals("1.2.3", v1.resolvedRelease("stable")?.version)
+        assertEquals("1.3.0-beta.1", v1.resolvedRelease("prerelease")?.version)
+        assertEquals(1, v1.resolvedRelease("stable")?.assets?.size)
+        assertEquals("https://github.com/jarvisluk/pebble-remote-desktop/releases/tag/v1.2.3", v1.resolvedRelease("stable")?.resolvedHtmlUrl)
+
+        val legacyRaw = """
+            {
+              "version": "1.1.0",
+              "tag": "v1.1.0",
+              "notes": "Legacy notes",
+              "htmlUrl": "https://example.com/legacy"
+            }
+        """.trimIndent()
+        val legacy = json.decodeFromString<UpdateManifestPayload>(legacyRaw)
+        assertEquals("1.1.0", legacy.resolvedRelease("stable")?.version)
+        assertEquals("Legacy notes", legacy.resolvedRelease("stable")?.notes)
+    }
+
+    @Test
+    fun gitHubLatestRelease_convertsToReleaseInfoWithApkAsset() {
+        val raw = """
+            {
+              "tag_name": "v1.2.4",
+              "html_url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/tag/v1.2.4",
+              "body": "Release notes",
+              "assets": [
+                {
+                  "name": "pebble-desktop-universal.apk",
+                  "browser_download_url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.4/pebble-desktop-universal.apk",
+                  "size": 123456,
+                  "digest": "sha256:abcdef0123456789"
+                }
+              ]
+            }
+        """.trimIndent()
+        val info = json.decodeFromString<GitHubLatestReleasePayload>(raw).toReleaseInfo()
+        assertNotNull(info)
+        assertEquals("1.2.4", info?.version)
+        assertEquals("v1.2.4", info?.tag)
+        assertEquals("Release notes", info?.notes)
+        assertEquals(1, info?.assets?.size)
+        assertEquals("android", info?.assets?.first()?.platform)
+        assertEquals("abcdef0123456789", info?.assets?.first()?.sha256)
+    }
 }

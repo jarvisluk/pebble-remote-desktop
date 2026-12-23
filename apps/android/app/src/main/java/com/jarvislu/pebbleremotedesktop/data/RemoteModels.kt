@@ -387,14 +387,84 @@ data class UpdateStatus(
 
 @Serializable
 data class UpdateManifestPayload(
+    val schemaVersion: Int = 0,
     val version: String = "",
     val tag: String = "",
     val notes: String = "",
     val htmlUrl: String = "",
+    val url: String = "",
     val assets: List<UpdateAsset> = emptyList(),
     val latest: UpdateReleaseInfo? = null,
+    val channels: Map<String, UpdateReleaseInfo> = emptyMap(),
     val compat: UpdateCompatInfo? = null,
+) {
+    /**
+     * Resolves the best release entry matching [preferredChannel], supporting both
+     * schemaVersion 1 (`channels.stable` / `channels.prerelease`) and legacy flat/`latest` manifests.
+     */
+    fun resolvedRelease(preferredChannel: String = "stable"): UpdateReleaseInfo? {
+        if (channels.isNotEmpty()) {
+            channels[preferredChannel]?.let { return it }
+            channels["stable"]?.let { return it }
+            channels.values.firstOrNull()?.let { return it }
+        }
+        latest?.let { return it }
+        val ver = version.trim()
+        if (ver.isNotEmpty()) {
+            return UpdateReleaseInfo(
+                version = ver,
+                tag = tag,
+                notes = notes,
+                htmlUrl = htmlUrl.ifBlank { url },
+                assets = assets,
+                compat = compat,
+            )
+        }
+        return null
+    }
+}
+
+@Serializable
+data class GitHubReleaseAsset(
+    val name: String = "",
+    val browser_download_url: String = "",
+    val size: Long = 0L,
+    val digest: String? = null,
 )
+
+@Serializable
+data class GitHubLatestReleasePayload(
+    val tag_name: String = "",
+    val html_url: String = "",
+    val body: String = "",
+    val assets: List<GitHubReleaseAsset> = emptyList(),
+) {
+    fun toReleaseInfo(): UpdateReleaseInfo? {
+        val rawTag = tag_name.trim()
+        if (rawTag.isEmpty()) return null
+        val ver = if (rawTag.startsWith("v") || rawTag.startsWith("V")) rawTag.substring(1) else rawTag
+        val mappedAssets = assets.mapNotNull { asset ->
+            val dlUrl = asset.browser_download_url.trim()
+            if (dlUrl.isEmpty()) return@mapNotNull null
+            val sha = asset.digest.orEmpty().trim().removePrefix("sha256:").removePrefix("SHA256:")
+            val isApk = asset.name.endsWith(".apk", ignoreCase = true) || dlUrl.endsWith(".apk", ignoreCase = true)
+            UpdateAsset(
+                name = asset.name,
+                url = dlUrl,
+                sha256 = sha,
+                size = asset.size,
+                platform = if (isApk) "android" else "",
+            )
+        }
+        return UpdateReleaseInfo(
+            version = ver,
+            tag = rawTag,
+            notes = body.trim(),
+            htmlUrl = html_url.trim(),
+            assets = mappedAssets,
+        )
+    }
+}
 
 data class ClientUpdateInfo(
     val latestVersion: String = "",

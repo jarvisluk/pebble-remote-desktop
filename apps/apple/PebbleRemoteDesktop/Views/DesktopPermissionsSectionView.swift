@@ -3,15 +3,13 @@ import SwiftUI
 
 /// Reusable macOS System Permissions section powered by PebbleDesktopKit's
 /// shared PebbleDesktopPermissionsCoordinator & floating PebblePermissionDragGuidePanel.
+/// Decoupled from global RemoteClient @EnvironmentObject to avoid 2s polling churn.
 struct DesktopPermissionsSectionView: View {
-    @EnvironmentObject var client: RemoteClient
+    var coordinator: PebbleDesktopPermissionsCoordinator
+    var isLocalHostLoopback: Bool
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var advancedExpanded: Bool = false
-
-    private var coordinator: PebbleDesktopPermissionsCoordinator {
-        client.permissionsCoordinator
-    }
 
     var body: some View {
         Section {
@@ -195,7 +193,7 @@ struct DesktopPermissionsSectionView: View {
                 .controlSize(platformControlSize)
                 .disabled(coordinator.requesting || !coordinator.busyItemId.isEmpty)
 
-                if coordinator.hasAnyNeedsRestart && platformHasLocalHostDaemon && client.isLocalHostLoopback {
+                if coordinator.hasAnyNeedsRestart && platformHasLocalHostDaemon && isLocalHostLoopback {
                     Button("Reload Service to Apply") {
                         Task { await coordinator.reloadServiceNow() }
                     }
@@ -205,7 +203,7 @@ struct DesktopPermissionsSectionView: View {
                 }
             }
             .padding(.vertical, 2)
-        } else if coordinator.hasAnyNeedsRestart && platformHasLocalHostDaemon && client.isLocalHostLoopback {
+        } else if coordinator.hasAnyNeedsRestart && platformHasLocalHostDaemon && isLocalHostLoopback {
             Button("Reload Service to Apply") {
                 Task { await coordinator.reloadServiceNow() }
             }
@@ -304,7 +302,7 @@ struct DesktopPermissionsSectionView: View {
                     }
                     .padding(.top, 2)
                 }
-            } else if item.needsRestart == true && platformHasLocalHostDaemon && client.isLocalHostLoopback {
+            } else if item.needsRestart == true && platformHasLocalHostDaemon && isLocalHostLoopback {
                 Button("Reload Service to Apply") {
                     Task { await coordinator.reloadServiceNow() }
                 }
