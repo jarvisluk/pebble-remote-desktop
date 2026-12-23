@@ -493,7 +493,7 @@ async function launchSingleBrowser(browserBin, timeoutMs = 45000) {
       });
     });
     try {
-      fs.rmSync(userDataDir, { recursive: true, force: true });
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     } catch {
       // ignore
     }

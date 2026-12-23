@@ -367,7 +367,11 @@ async function main() {
     if (cdp) cdp.close();
     chrome.kill('SIGKILL');
     await server.close();
-    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // Best-effort cleanup: Chromium may briefly hold profile files during teardown.
+    }
   }
 }
 

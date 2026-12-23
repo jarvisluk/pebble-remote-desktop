@@ -346,7 +346,7 @@ async function main() {
     chrome.kill('SIGKILL');
     await server.close();
     try {
-      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     } catch {
       // Ignore macOS Chrome helper process releasing temp files slightly after SIGKILL.
     }
