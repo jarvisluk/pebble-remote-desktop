@@ -558,14 +558,15 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     }
 
     private func sendCoalescedMove(x: Double, y: Double, buttons: Int) {
-        let now = ProcessInfo.processInfo.systemUptime
-        let payload: [String: Any] = ["type": "mouse_move", "x": x, "y": y, "buttons": buttons]
-        if let immediate = moveCoalescer.enqueue(payload, now: now) {
-            cancelPendingMoveFlush()
-            emitMovePayload(immediate)
-        } else {
-            scheduleMoveFlush(now: now)
-        }
+        // Forward immediately to the off-MainActor .userInteractive DesktopHIDPriorityDispatcher
+        // (120Hz strict timer coalescing) to avoid double coalescing and main-thread asyncAfter stalls.
+        cancelPendingMoveFlush()
+        moveCoalescer.recordSent(
+            buttons: buttons,
+            point: CGPoint(x: x, y: y),
+            now: ProcessInfo.processInfo.systemUptime
+        )
+        session?.sendMouseMove(x: x, y: y, buttons: buttons > 0 ? buttons : nil, buttonsSet: buttons > 0)
     }
 
     private func scheduleMoveFlush(now: TimeInterval) {
