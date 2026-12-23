@@ -7,6 +7,7 @@
 - **Source Code**: https://github.com/jarvisluk/pebble-remote-desktop
 - **Current Version**: v1.2.3 (Build 36)
 - **License**: MIT + NO CLAUDE + NON-COMMERCIAL LICENSE (`LicenseRef-MIT-NC-No-Claude`) — https://github.com/jarvisluk/pebble-remote-desktop/blob/main/LICENSE
+- **iOS & iPadOS (App Store, 174 regions excl. CN)**: https://apps.apple.com/app/id6848324567
 - **iOS & iPadOS (TestFlight)**: https://testflight.apple.com/join/j6FUgSM9
 - **Releases**: https://github.com/jarvisluk/pebble-remote-desktop/releases
 - **Sibling Project — Pebble (Multi-Agent AI Orchestrator)**: https://jarvisluk.github.io/Pebble-Bot/

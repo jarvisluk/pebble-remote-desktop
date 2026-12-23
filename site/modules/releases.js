@@ -1,7 +1,7 @@
 export function createReleaseManager({ lang }) {
   const REPO_SLUG = 'jarvisluk/pebble-remote-desktop';
   const FALLBACK_VERSION = '1.2.3';
-  const TESTFLIGHT_URL = 'https://testflight.apple.com/join/j6FUgSM9';
+  const IOS_APPSTORE_URL = 'https://apps.apple.com/app/id6848324567';
   const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases`;
   const LATEST_RELEASE_URL = `https://github.com/${REPO_SLUG}/releases/latest`;
   const RELEASE_CACHE_KEY = 'pebble-rd-site-latest-release';
@@ -141,14 +141,14 @@ export function createReleaseManager({ lang }) {
     }
     if (os === 'ios') {
       return {
-        url: TESTFLIGHT_URL,
+        url: IOS_APPSTORE_URL,
         filename: '',
         external: true,
         label: {
-          en: 'Get iOS & iPadOS on TestFlight',
-          zh: '通过 TestFlight 安装 iOS / iPadOS',
+          en: 'Download on the App Store',
+          zh: '前往 App Store 下载',
         },
-        ext: 'TestFlight · iOS & iPadOS',
+        ext: 'App Store · iOS & iPadOS',
       };
     }
     return {
@@ -194,8 +194,8 @@ export function createReleaseManager({ lang }) {
 
     if (navBtn) {
       if (isIOS) {
-        navBtn.textContent = lang === 'zh' ? 'TestFlight 安装' : 'TestFlight';
-        navBtn.href = TESTFLIGHT_URL;
+        navBtn.textContent = lang === 'zh' ? 'App Store ↗' : 'App Store ↗';
+        navBtn.href = IOS_APPSTORE_URL;
         applyExternalTarget(navBtn, true);
       } else {
         navBtn.textContent = lang === 'zh' ? '版本发布' : 'Releases';
@@ -206,8 +206,8 @@ export function createReleaseManager({ lang }) {
 
     if (mobileNavBtn) {
       if (isIOS) {
-        mobileNavBtn.textContent = lang === 'zh' ? 'iOS TestFlight 安装 ↗' : 'iOS TestFlight ↗';
-        mobileNavBtn.href = TESTFLIGHT_URL;
+        mobileNavBtn.textContent = lang === 'zh' ? 'iOS App Store ↗' : 'iOS App Store ↗';
+        mobileNavBtn.href = IOS_APPSTORE_URL;
         applyExternalTarget(mobileNavBtn, true);
       } else {
         mobileNavBtn.textContent = lang === 'zh' ? '版本发布' : 'Releases';
@@ -225,8 +225,8 @@ export function createReleaseManager({ lang }) {
         parts.push(`<span>·</span><span>${dl.ext}</span>`);
       }
       if (!isIOS) {
-        const tfLabel = lang === 'zh' ? 'iOS TestFlight ↗' : 'iOS TestFlight ↗';
-        parts.push(`<span>·</span><a href="${TESTFLIGHT_URL}" target="_blank" rel="noopener noreferrer">${tfLabel}</a>`);
+        const storeLabel = lang === 'zh' ? 'iOS App Store ↗' : 'iOS App Store ↗';
+        parts.push(`<span>·</span><a href="${IOS_APPSTORE_URL}" target="_blank" rel="noopener noreferrer">${storeLabel}</a>`);
       }
       parts.push(`<span>·</span><a href="#clients">${otherText} ↓</a>`);
       heroMeta.innerHTML = parts.join('');
