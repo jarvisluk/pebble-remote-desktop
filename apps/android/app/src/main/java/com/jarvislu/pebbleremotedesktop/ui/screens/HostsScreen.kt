@@ -51,6 +51,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,17 +60,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.random.Random
+import java.util.UUID
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -88,22 +94,201 @@ import com.jarvislu.pebbleremotedesktop.ui.components.GuestAssistSheet
 import com.jarvislu.pebbleremotedesktop.ui.components.GuestSecurityBar
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageExpression
+import com.jarvislu.pebbleremotedesktop.ui.theme.LocalIsLifecycleStarted
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
+import com.jarvislu.pebbleremotedesktop.ui.theme.LocalReduceMotion
 import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleDimens
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
 
+private val PEBBLE_BOT_COLOR_HEXES = listOf(
+    "#d9774b",
+    "#e0a23a",
+    "#7fa14a",
+    "#5A8EC8",
+    "#5b8bb5",
+    "#9a7bc0",
+    "#c4605e",
+)
+
+private fun parsePebbleHexColor(hex: String): Color {
+    val clean = hex.removePrefix("#")
+    val rgb = clean.toLongOrNull(16) ?: 0x5A8EC8L
+    return Color((0xFF000000L or rgb).toInt())
+}
+
+private enum class StageEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
 private data class StagePebbleActor(
     val id: Int,
     val seed: String,
+    val colorHex: String,
     val sizeDp: Float,
     val cardId: String,
     val xFraction: Float,
-    val jumpArcDp: Float,
-    val jumping: Boolean,
-    val visible: Boolean,
+    val elevFraction: Float = 0f,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val tiltDeg: Float = 0f,
+    val expression: PebbleStageExpression = PebbleStageExpression.Awake,
+    val gazeX: Double = 0.0,
+    val gazeY: Double = 0.0,
+    val inFlightToCardId: String? = null,
+    val hopToken: Int = 0,
 )
+
+private fun resolveStageExitEdge(
+    sourceId: String,
+    targetId: String,
+    bounds: Map<String, Rect>,
+): StageEdge {
+    val src = bounds[sourceId]
+    val dst = bounds[targetId]
+    if (src != null && dst != null && !src.isEmpty && !dst.isEmpty) {
+        val dx = dst.center.x - src.center.x
+        val dy = dst.center.y - src.center.y
+        return if (abs(dx) >= abs(dy)) {
+            if (dx >= 0f) StageEdge.Right else StageEdge.Left
+        } else {
+            if (dy >= 0f) StageEdge.Bottom else StageEdge.Top
+        }
+    }
+    return if (Random.nextBoolean()) StageEdge.Right else StageEdge.Left
+}
+
+private fun StageEdge.opposite(): StageEdge = when (this) {
+    StageEdge.Left -> StageEdge.Right
+    StageEdge.Right -> StageEdge.Left
+    StageEdge.Top -> StageEdge.Bottom
+    StageEdge.Bottom -> StageEdge.Top
+}
+
+private fun reconcileStageActors(
+    current: List<StagePebbleActor>,
+    offlineCardIds: List<String>,
+): List<StagePebbleActor> {
+    if (offlineCardIds.isEmpty()) return emptyList()
+    val validSet = offlineCardIds.toSet()
+    val desiredCount = if (offlineCardIds.size == 1) 2 else 3
+    val sizes = if (desiredCount == 2) listOf(48f, 54f) else listOf(48f, 52f, 56f)
+
+    // Keep surviving actors, clearing any stale in-flight reservation pointing to an offline-removed card
+    val kept = current.take(desiredCount).map { actor ->
+        val validFlight = actor.inFlightToCardId?.takeIf { it in validSet }
+        actor.copy(
+            inFlightToCardId = validFlight,
+            elevFraction = 0f,
+            scaleX = 1f,
+            scaleY = 1f,
+            tiltDeg = 0f,
+            expression = PebbleStageExpression.Awake,
+        )
+    }.toMutableList()
+
+    // Ensure distinct official 7-color picks for newly spawned actors
+    val usedColors = kept.map { it.colorHex }.toMutableSet()
+    val availableColors = PEBBLE_BOT_COLOR_HEXES.filterNot { it in usedColors }.shuffled().toMutableList()
+    while (kept.size < desiredCount) {
+        val idx = kept.size
+        val nextColor = if (availableColors.isNotEmpty()) {
+            availableColors.removeAt(0)
+        } else {
+            PEBBLE_BOT_COLOR_HEXES.random()
+        }
+        val seedToken = UUID.randomUUID().toString().take(8)
+        kept.add(
+            StagePebbleActor(
+                id = (kept.maxOfOrNull { it.id } ?: -1) + 1,
+                seed = "pebble-stage-$seedToken-$idx",
+                colorHex = nextColor,
+                sizeDp = sizes[idx % sizes.size],
+                cardId = offlineCardIds[idx % offlineCardIds.size],
+                xFraction = if (idx == 0) 0.30f else if (idx == 1) 0.68f else 0.50f,
+            ),
+        )
+    }
+
+    // Re-home any actor whose card went online or disappeared, enforcing resident + reservedIncoming <= 2
+    val occupancy = mutableMapOf<String, Int>()
+    for (id in offlineCardIds) occupancy[id] = 0
+    for (actor in kept) {
+        if (actor.cardId in validSet) {
+            occupancy[actor.cardId] = (occupancy[actor.cardId] ?: 0) + 1
+        }
+    }
+
+    val reconciled = kept.mapIndexed { idx, actor ->
+        var targetCard = actor.cardId
+        if (targetCard !in validSet) {
+            targetCard = offlineCardIds.minByOrNull { occupancy[it] ?: 0 } ?: offlineCardIds.first()
+            occupancy[targetCard] = (occupancy[targetCard] ?: 0) + 1
+        }
+        actor.copy(
+            cardId = targetCard,
+            sizeDp = sizes[idx % sizes.size],
+        )
+    }.toMutableList()
+
+    // Enforce max 2 residents per card (spill over excess to least-occupied card)
+    val grouped = reconciled.groupBy { it.cardId }
+    for ((cardId, residents) in grouped) {
+        if (residents.size > 2 && offlineCardIds.size > 1) {
+            residents.drop(2).forEach { overflow ->
+                val dest = offlineCardIds
+                    .filter { it != cardId }
+                    .minByOrNull { cid -> reconciled.count { it.cardId == cid } }
+                    ?: cardId
+                val i = reconciled.indexOfFirst { it.id == overflow.id }
+                if (i >= 0) {
+                    reconciled[i] = reconciled[i].copy(cardId = dest, xFraction = 0.50f)
+                }
+            }
+        }
+    }
+
+    // Tidy resting horizontal slots per card so co-located BOTs never overlap
+    val finalByCard = reconciled.groupBy { it.cardId }
+    return reconciled.map { actor ->
+        val peers = finalByCard[actor.cardId].orEmpty()
+        val slotX = if (peers.size >= 2) {
+            val rank = peers.indexOfFirst { it.id == actor.id }
+            if (rank == 0) 0.30f else 0.68f
+        } else {
+            actor.xFraction.coerceIn(0.24f, 0.76f)
+        }
+        actor.copy(xFraction = slotX)
+    }
+}
+
+private fun applyCalmRestingPose(actors: List<StagePebbleActor>): List<StagePebbleActor> {
+    val grouped = actors.groupBy { it.cardId }
+    return actors.map { actor ->
+        val peers = grouped[actor.cardId].orEmpty()
+        val x = if (peers.size >= 2) {
+            if (peers.first().id == actor.id) 0.32f else 0.68f
+        } else {
+            0.50f
+        }
+        actor.copy(
+            xFraction = x,
+            elevFraction = 0f,
+            scaleX = 1f,
+            scaleY = 1f,
+            tiltDeg = 0f,
+            expression = PebbleStageExpression.Awake,
+            gazeX = 0.0,
+            gazeY = 0.0,
+            inFlightToCardId = null,
+        )
+    }
+}
 
 @Composable
 fun HostsScreen(
@@ -157,94 +342,321 @@ fun HostsScreen(
         }
     }
 
-    var stageActors by remember { mutableStateOf<List<StagePebbleActor>>(emptyList()) }
-
-    LaunchedEffect(offlineCardIds) {
-        if (offlineCardIds.isEmpty()) {
-            stageActors = emptyList()
-            return@LaunchedEffect
-        }
-        val actorSizes = if (offlineCardIds.size == 1) {
-            listOf(48f, 54f)
-        } else {
-            listOf(48f, 52f, 56f)
-        }
-        val initialSlots = listOf(0.16f, 0.48f, 0.76f)
-        stageActors = actorSizes.mapIndexed { idx, sizeDp ->
-            val card = offlineCardIds[idx % offlineCardIds.size]
-            val jitter = (Random.nextFloat() - 0.5f) * 0.12f
-            StagePebbleActor(
-                id = idx,
-                seed = "pebble-stage-v2-$idx",
-                sizeDp = sizeDp,
-                cardId = card,
-                xFraction = (initialSlots[idx % initialSlots.size] + jitter).coerceIn(0.08f, 0.80f),
-                jumpArcDp = 30f,
-                jumping = false,
-                visible = true,
-            )
-        }
-
-        fun pickSpacedX(cardId: String, excludeId: Int, currentX: Float): Float {
-            val others = stageActors.filter { it.cardId == cardId && it.id != excludeId }.map { it.xFraction }
-            var bestX = Random.nextFloat() * 0.72f + 0.08f
-            var bestScore = -1f
-            repeat(6) {
-                val candidate = Random.nextFloat() * 0.72f + 0.08f
-                val distOthers = others.minOfOrNull { abs(it - candidate) } ?: 1f
-                val distSelf = abs(candidate - currentX)
-                val score = distOthers * 1.4f + distSelf
-                if (score > bestScore) {
-                    bestScore = score
-                    bestX = candidate
-                }
+    val reduceMotion = LocalReduceMotion.current
+    val isLifecycleStarted = LocalIsLifecycleStarted.current
+    val probingCardIds = remember(state.streamStatus, state.connectingPeerId, syncedMeshComputers) {
+        buildSet {
+            if (state.streamStatus == StreamStatus.Connecting) add("primary")
+            val connPeer = state.connectingPeerId
+            if (!connPeer.isNullOrBlank()) {
+                add("mesh-$connPeer")
             }
-            return bestX
+        }
+    }
+
+    var stageActors by remember { mutableStateOf<List<StagePebbleActor>>(emptyList()) }
+    val cardBounds = remember { mutableStateMapOf<String, Rect>() }
+    var stageSparkCardId by remember { mutableStateOf<String?>(null) }
+    var stageHopToken by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(offlineCardIds, reduceMotion, isLifecycleStarted) {
+        stageSparkCardId = null
+        stageActors = reconcileStageActors(stageActors, offlineCardIds)
+        if (offlineCardIds.isEmpty()) return@LaunchedEffect
+        if (reduceMotion || !isLifecycleStarted) {
+            stageActors = applyCalmRestingPose(stageActors)
+            return@LaunchedEffect
         }
 
         fun updateActor(actorId: Int, transform: (StagePebbleActor) -> StagePebbleActor) {
             stageActors = stageActors.map { if (it.id == actorId) transform(it) else it }
         }
 
-        for (actorId in actorSizes.indices) {
-            launch {
-                // Stagger startup so the 2–3 Pebbles never hop in lockstep
-                delay(Random.nextLong(280L, 1500L))
-                while (isActive) {
-                    delay(Random.nextLong(1400L, 3600L))
-                    val current = stageActors.firstOrNull { it.id == actorId } ?: continue
-                    val arcHeight = Random.nextFloat() * 22f + 24f // 24dp..46dp randomized arc
-                    val shouldSwitchCard = offlineCardIds.size > 1 && Random.nextFloat() < 0.36f
-                    if (shouldSwitchCard) {
-                        updateActor(actorId) {
-                            it.copy(jumping = true, jumpArcDp = arcHeight, visible = false)
+        fun updateActors(ids: Set<Int>, transform: (StagePebbleActor) -> StagePebbleActor) {
+            stageActors = stageActors.map { if (it.id in ids) transform(it) else it }
+        }
+
+        suspend fun runStackBeat(cardId: String, baseId: Int, topId: Int) {
+            val baseX = 0.50f
+            // Base braces, top approaches and looks at base
+            updateActor(baseId) {
+                it.copy(xFraction = baseX, elevFraction = 0f, scaleX = 1.04f, scaleY = 0.96f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = -0.35)
+            }
+            updateActor(topId) {
+                it.copy(xFraction = 0.24f, elevFraction = 0f, scaleX = 1.08f, scaleY = 0.88f, expression = PebbleStageExpression.Awake, gazeX = 0.65, gazeY = -0.2)
+            }
+            delay(300L)
+            // Parabolic leap onto base's head
+            updateActor(topId) {
+                it.copy(xFraction = 0.38f, elevFraction = 0.72f, scaleX = 0.88f, scaleY = 1.15f, tiltDeg = 10f)
+            }
+            delay(240L)
+            // Land & squash both
+            updateActor(topId) {
+                it.copy(xFraction = baseX, elevFraction = 0.44f, scaleX = 1.12f, scaleY = 0.86f, tiltDeg = 2f, expression = PebbleStageExpression.Happy, gazeX = 0.0, gazeY = 0.0)
+            }
+            updateActor(baseId) {
+                it.copy(scaleX = 1.16f, scaleY = 0.84f, expression = PebbleStageExpression.Happy)
+            }
+            delay(240L)
+            // Balance sway gently
+            updateActor(topId) { it.copy(scaleX = 1f, scaleY = 1f, tiltDeg = -5f) }
+            updateActor(baseId) { it.copy(scaleX = 1.03f, scaleY = 0.96f, tiltDeg = 2f) }
+            delay(850L)
+            updateActor(topId) { it.copy(tiltDeg = 5f) }
+            updateActor(baseId) { it.copy(tiltDeg = -2f) }
+            delay(850L)
+            // Hop off smoothly to the right
+            updateActor(topId) {
+                it.copy(xFraction = 0.64f, elevFraction = 0.60f, scaleX = 0.90f, scaleY = 1.12f, tiltDeg = -10f, expression = PebbleStageExpression.Awake)
+            }
+            updateActor(baseId) {
+                it.copy(scaleX = 0.96f, scaleY = 1.05f, tiltDeg = 0f, expression = PebbleStageExpression.Awake, gazeX = 0.4, gazeY = 0.0)
+            }
+            delay(240L)
+            updateActor(topId) {
+                it.copy(xFraction = 0.70f, elevFraction = 0f, scaleX = 1.08f, scaleY = 0.90f, tiltDeg = 0f)
+            }
+            updateActor(baseId) { it.copy(xFraction = 0.30f, scaleX = 1f, scaleY = 1f, gazeX = 0.0) }
+            delay(220L)
+            updateActors(setOf(baseId, topId)) { it.copy(scaleX = 1f, scaleY = 1f, tiltDeg = 0f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0) }
+        }
+
+        suspend fun runCozyNapBeat(leftId: Int, rightId: Int) {
+            // Snuggle close together
+            updateActor(leftId) {
+                it.copy(xFraction = 0.41f, elevFraction = 0f, tiltDeg = 5f, scaleX = 1.06f, scaleY = 0.92f, expression = PebbleStageExpression.Sleepy, gazeX = 0.3, gazeY = 0.25)
+            }
+            updateActor(rightId) {
+                it.copy(xFraction = 0.59f, elevFraction = 0f, tiltDeg = -6f, scaleX = 1.06f, scaleY = 0.92f, expression = PebbleStageExpression.Sleepy, gazeX = -0.3, gazeY = 0.25)
+            }
+            delay(2400L)
+            // Soft stretch wake-up
+            updateActors(setOf(leftId, rightId)) {
+                it.copy(scaleX = 0.96f, scaleY = 1.06f, tiltDeg = 0f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0)
+            }
+            delay(260L)
+            updateActor(leftId) { it.copy(xFraction = 0.30f, scaleX = 1f, scaleY = 1f) }
+            updateActor(rightId) { it.copy(xFraction = 0.70f, scaleX = 1f, scaleY = 1f) }
+        }
+
+        suspend fun runGentleBoopBeat(cardId: String, leftId: Int, rightId: Int) {
+            updateActor(leftId) { it.copy(xFraction = 0.38f, gazeX = 0.65, scaleX = 1.05f, scaleY = 0.95f) }
+            updateActor(rightId) { it.copy(xFraction = 0.62f, gazeX = -0.65, scaleX = 1.05f, scaleY = 0.95f) }
+            delay(300L)
+            // Lean in & boop!
+            updateActor(leftId) { it.copy(xFraction = 0.45f, tiltDeg = 10f, scaleX = 0.92f, scaleY = 1.08f, expression = PebbleStageExpression.Happy) }
+            updateActor(rightId) { it.copy(xFraction = 0.55f, tiltDeg = -10f, scaleX = 0.92f, scaleY = 1.08f, expression = PebbleStageExpression.Surprised) }
+            stageSparkCardId = cardId
+            delay(360L)
+            stageSparkCardId = null
+            // Playful recoil hop
+            updateActor(leftId) { it.copy(xFraction = 0.32f, elevFraction = 0.16f, tiltDeg = -5f, expression = PebbleStageExpression.Happy) }
+            updateActor(rightId) { it.copy(xFraction = 0.68f, elevFraction = 0.16f, tiltDeg = 5f, expression = PebbleStageExpression.Happy) }
+            delay(240L)
+            updateActors(setOf(leftId, rightId)) {
+                it.copy(elevFraction = 0f, tiltDeg = 0f, scaleX = 1f, scaleY = 1f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0)
+            }
+        }
+
+        suspend fun runEdgeCrossHop(actor: StagePebbleActor, targetCardId: String) {
+            stageHopToken += 1
+            val token = stageHopToken
+            val exitEdge = resolveStageExitEdge(actor.cardId, targetCardId, cardBounds)
+            val entryEdge = exitEdge.opposite()
+
+            // Reserve target card & anticipation crouch
+            val lookX = when (exitEdge) {
+                StageEdge.Right -> 0.8
+                StageEdge.Left -> -0.8
+                else -> 0.0
+            }
+            val lookY = when (exitEdge) {
+                StageEdge.Top -> -0.7
+                StageEdge.Bottom -> 0.7
+                else -> 0.0
+            }
+            updateActor(actor.id) {
+                it.copy(
+                    inFlightToCardId = targetCardId,
+                    hopToken = token,
+                    scaleX = 1.12f,
+                    scaleY = 0.86f,
+                    gazeX = lookX,
+                    gazeY = lookY,
+                )
+            }
+            delay(180L)
+
+            // Leap smoothly past the exit edge (clipped by card's RoundedCornerShape)
+            val exitX = when (exitEdge) {
+                StageEdge.Left -> -0.22f
+                StageEdge.Right -> 1.22f
+                else -> actor.xFraction
+            }
+            val exitElev = when (exitEdge) {
+                StageEdge.Top -> 1.15f
+                StageEdge.Bottom -> -0.68f
+                else -> 0.28f
+            }
+            updateActor(actor.id) {
+                it.copy(
+                    xFraction = exitX,
+                    elevFraction = exitElev,
+                    scaleX = 0.86f,
+                    scaleY = 1.16f,
+                    tiltDeg = when (exitEdge) {
+                        StageEdge.Right -> 14f
+                        StageEdge.Left -> -14f
+                        else -> 0f
+                    },
+                )
+            }
+            delay(320L)
+
+            // Validate hopToken & target still offline and under capacity before committing
+            val currentActor = stageActors.firstOrNull { it.id == actor.id }
+            if (currentActor == null || currentActor.hopToken != token || targetCardId !in offlineCardIds) {
+                return
+            }
+
+            val entryX = when (entryEdge) {
+                StageEdge.Left -> -0.20f
+                StageEdge.Right -> 1.20f
+                else -> 0.50f
+            }
+            val entryElev = when (entryEdge) {
+                StageEdge.Top -> 1.10f
+                StageEdge.Bottom -> -0.62f
+                else -> 0.26f
+            }
+            // Place just outside target card's opposite edge
+            updateActor(actor.id) {
+                it.copy(
+                    cardId = targetCardId,
+                    xFraction = entryX,
+                    elevFraction = entryElev,
+                    inFlightToCardId = null,
+                )
+            }
+            delay(40L)
+
+            // Choose non-overlapping landing slot on target card
+            val existingOnTarget = stageActors.filter { it.cardId == targetCardId && it.id != actor.id }
+            val landX = if (existingOnTarget.isNotEmpty()) {
+                val peerX = existingOnTarget.first().xFraction
+                if (peerX < 0.50f) 0.70f else 0.30f
+            } else {
+                Random.nextFloat() * 0.40f + 0.30f
+            }
+            updateActor(actor.id) {
+                it.copy(
+                    xFraction = landX,
+                    elevFraction = 0f,
+                    scaleX = 1.12f,
+                    scaleY = 0.88f,
+                    tiltDeg = 0f,
+                    expression = PebbleStageExpression.Happy,
+                )
+            }
+            delay(260L)
+            updateActor(actor.id) {
+                it.copy(scaleX = 1f, scaleY = 1f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0)
+            }
+        }
+
+        // Single Active Beat Director Loop
+        delay(Random.nextLong(650L, 1200L))
+        while (isActive) {
+            delay(Random.nextLong(1900L, 3400L))
+            val actorsSnapshot = stageActors
+            if (actorsSnapshot.isEmpty()) continue
+
+            val byCard = actorsSnapshot.groupBy { it.cardId }
+            val pairCards = byCard.entries
+                .filter { (cid, list) -> list.size >= 2 && cid !in probingCardIds }
+                .map { it.key }
+
+            val canHop = offlineCardIds.size >= 2
+            val shouldHop = canHop && (pairCards.isEmpty() || Random.nextFloat() < 0.40f)
+
+            if (shouldHop) {
+                val candidates = actorsSnapshot.filter { it.cardId !in probingCardIds }
+                val mover = candidates.randomOrNull()
+                if (mover != null) {
+                    val eligibleTargets = offlineCardIds.filter { targetId ->
+                        if (targetId == mover.cardId || targetId in probingCardIds) return@filter false
+                        val residentCount = actorsSnapshot.count { it.cardId == targetId }
+                        val incomingCount = actorsSnapshot.count { it.inFlightToCardId == targetId }
+                        residentCount + incomingCount < 2
+                    }
+                    if (eligibleTargets.isNotEmpty()) {
+                        // Weight cards with 1 resident 1.8x when N >= 4 so pairs form organically
+                        val target = if (offlineCardIds.size >= 4) {
+                            val weights = eligibleTargets.map { cid ->
+                                if (actorsSnapshot.count { it.cardId == cid } == 1) 1.8f else 1.0f
+                            }
+                            val total = weights.sum()
+                            var pick = Random.nextFloat() * total
+                            var chosen = eligibleTargets.last()
+                            for (i in eligibleTargets.indices) {
+                                pick -= weights[i]
+                                if (pick <= 0f) {
+                                    chosen = eligibleTargets[i]
+                                    break
+                                }
+                            }
+                            chosen
+                        } else {
+                            eligibleTargets.random()
                         }
-                        delay(Random.nextLong(220L, 300L))
-                        val nextCard = offlineCardIds.filter { it != current.cardId }.randomOrNull()
-                            ?: offlineCardIds.first()
-                        val landingX = pickSpacedX(nextCard, actorId, current.xFraction)
-                        updateActor(actorId) {
-                            it.copy(
-                                cardId = nextCard,
-                                xFraction = landingX,
-                                jumpArcDp = arcHeight,
-                                visible = true,
-                            )
-                        }
-                        delay(Random.nextLong(220L, 300L))
-                        updateActor(actorId) { it.copy(jumping = false) }
-                    } else {
-                        val nextX = pickSpacedX(current.cardId, actorId, current.xFraction)
-                        val midX = (current.xFraction + nextX) / 2f
-                        updateActor(actorId) {
-                            it.copy(jumping = true, jumpArcDp = arcHeight, xFraction = midX)
-                        }
-                        delay(Random.nextLong(180L, 260L))
-                        updateActor(actorId) {
-                            it.copy(xFraction = nextX, jumping = false)
-                        }
+                        runEdgeCrossHop(mover, target)
+                        continue
                     }
                 }
+            }
+
+            if (pairCards.isNotEmpty()) {
+                val activeCard = pairCards.random()
+                val pair = byCard[activeCard].orEmpty().take(2)
+                if (pair.size == 2) {
+                    val roll = Random.nextFloat()
+                    when {
+                        roll < 0.42f -> runStackBeat(activeCard, pair[0].id, pair[1].id)
+                        roll < 0.80f -> runCozyNapBeat(pair[0].id, pair[1].id)
+                        else -> runGentleBoopBeat(activeCard, pair[0].id, pair[1].id)
+                    }
+                    continue
+                }
+            }
+
+            // Gentle solo micro-wander if no pair or hop triggered
+            val solo = actorsSnapshot.filter { it.cardId !in probingCardIds }.randomOrNull()
+            if (solo != null) {
+                val targetX = (solo.xFraction + (if (Random.nextBoolean()) 0.16f else -0.16f)).coerceIn(0.24f, 0.76f)
+                val dir = if (targetX >= solo.xFraction) 1.0 else -1.0
+                updateActor(solo.id) {
+                    it.copy(
+                        xFraction = (solo.xFraction + targetX) / 2f,
+                        elevFraction = 0.22f,
+                        scaleX = 0.92f,
+                        scaleY = 1.10f,
+                        tiltDeg = (dir * 7.0).toFloat(),
+                        gazeX = dir * 0.55,
+                    )
+                }
+                delay(220L)
+                updateActor(solo.id) {
+                    it.copy(
+                        xFraction = targetX,
+                        elevFraction = 0f,
+                        scaleX = 1.06f,
+                        scaleY = 0.94f,
+                        tiltDeg = 0f,
+                    )
+                }
+                delay(200L)
+                updateActor(solo.id) { it.copy(scaleX = 1f, scaleY = 1f, gazeX = 0.0) }
             }
         }
     }
@@ -474,6 +886,7 @@ fun HostsScreen(
                     else -> if (state.hostInfo != null && state.hostError == null) p.brand else p.mute
                 }
                 ScreenTileCard(
+                    cardId = "primary",
                     name = primaryName,
                     osLabel = primaryOs,
                     statusLabel = primaryStatusLabel,
@@ -481,6 +894,8 @@ fun HostsScreen(
                     previewBitmap = primaryPreview,
                     stageActors = stageActors.filter { it.cardId == "primary" },
                     isLoading = state.streamStatus == StreamStatus.Connecting,
+                    showSpark = stageSparkCardId == "primary",
+                    onBoundsChanged = { id, rect -> cardBounds[id] = rect },
                     onClick = {
                         state.clearPeerSwitchStatus()
                         state.selectDesktopTarget(target = null, name = primaryName)
@@ -559,6 +974,7 @@ fun HostsScreen(
                             else -> "Offline"
                         }
                         ScreenTileCard(
+                            cardId = cardId,
                             name = peer.displayName,
                             osLabel = peer.osBadge,
                             statusLabel = statusLabel,
@@ -566,6 +982,8 @@ fun HostsScreen(
                             previewBitmap = if (peer.online) state.previewFrames[cardId] else null,
                             stageActors = stageActors.filter { it.cardId == cardId },
                             isLoading = isConnecting,
+                            showSpark = stageSparkCardId == cardId,
+                            onBoundsChanged = { id, rect -> cardBounds[id] = rect },
                             onClick = {
                                 state.connectToMeshPeer(peer, onOpenDesktop = onOpenDesktop)
                             },
@@ -593,12 +1011,15 @@ fun HostsScreen(
                     secondarySavedHosts.forEach { saved ->
                         val cardId = "saved-${saved.id}"
                         ScreenTileCard(
+                            cardId = cardId,
                             name = cleanDeviceLabel(saved.name),
                             osLabel = "",
                             statusLabel = "Saved",
                             dotColor = p.mute,
                             previewBitmap = null,
                             stageActors = stageActors.filter { it.cardId == cardId },
+                            showSpark = stageSparkCardId == cardId,
+                            onBoundsChanged = { id, rect -> cardBounds[id] = rect },
                             onClick = {
                                 state.selectSavedHost(saved)
                                 onOpenDesktop()
@@ -919,6 +1340,7 @@ private fun NearbyLanHostsCard(
  */
 @Composable
 private fun ScreenTileCard(
+    cardId: String,
     name: String,
     osLabel: String,
     statusLabel: String,
@@ -926,16 +1348,22 @@ private fun ScreenTileCard(
     previewBitmap: ImageBitmap?,
     stageActors: List<StagePebbleActor>,
     isLoading: Boolean = false,
+    showSpark: Boolean = false,
+    onBoundsChanged: (String, Rect) -> Unit = { _, _ -> },
     onClick: () -> Unit,
     onOpenTerminal: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
+    val reduceMotion = LocalReduceMotion.current
     val shape = RoundedCornerShape(16.dp)
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
+            .onGloballyPositioned { coords ->
+                onBoundsChanged(cardId, coords.boundsInRoot())
+            }
             .clip(shape)
             .background(
                 Brush.verticalGradient(
@@ -957,62 +1385,134 @@ private fun ScreenTileCard(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            // Subtle warm stage floor line for offline / waiting cards
+            // Elevated warm stage horizon at ~66% card height, clear of the bottom-left pill
+            val horizonFromBottom = maxHeight * 0.34f
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 48.dp)
+                    .padding(bottom = horizonFromBottom)
                     .fillMaxWidth()
                     .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.045f)),
+                    .background(Color.White.copy(alpha = 0.055f)),
             )
 
-            // Playful wandering Pebbles visiting this card's stage
-            stageActors.forEach { actor ->
+            // Playful spring-driven Pebbles visiting this card's stage (sorted so stacked top BOT renders in front)
+            val orderedActors = stageActors.sortedBy { it.elevFraction }
+            orderedActors.forEach { actor ->
                 key(actor.id) {
-                    val jumpOffsetY by animateDpAsState(
-                        targetValue = if (actor.jumping) (-actor.jumpArcDp).dp else 0.dp,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "pebbleJump_${actor.id}",
-                    )
+                    val effectiveElev = if (isLoading) maxOf(actor.elevFraction, 0.14f) else actor.elevFraction
+                    val effectiveExpr = if (isLoading) PebbleStageExpression.Awake else actor.expression
                     val animatedX by animateFloatAsState(
                         targetValue = actor.xFraction,
                         animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessLow,
+                            dampingRatio = 0.78f,
+                            stiffness = Spring.StiffnessMediumLow,
                         ),
                         label = "pebbleX_${actor.id}",
                     )
-                    val actorAlpha by animateFloatAsState(
-                        targetValue = if (actor.visible) 1f else 0f,
-                        label = "pebbleAlpha_${actor.id}",
+                    val animatedElev by animateFloatAsState(
+                        targetValue = effectiveElev,
+                        animationSpec = spring(
+                            dampingRatio = 0.62f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "pebbleElev_${actor.id}",
                     )
-                    if (actorAlpha > 0.01f) {
-                        val travelWidth = (maxWidth - actor.sizeDp.dp - 20.dp).coerceAtLeast(0.dp)
-                        val xPos = travelWidth * animatedX + 10.dp
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .offset(x = xPos, y = (-42).dp + jumpOffsetY)
-                                .alpha(actorAlpha)
-                                .graphicsLayer {
-                                    scaleX = if (actor.jumping) 0.90f else 1.04f
-                                    scaleY = if (actor.jumping) 1.11f else 0.96f
-                                },
-                        ) {
-                            PebbleMascot(
-                                mood = PebbleMascotMood.Idle,
-                                size = actor.sizeDp.dp,
-                                seed = actor.seed,
-                                interactive = false,
-                                showStatusDot = false,
+                    val animatedScaleX by animateFloatAsState(
+                        targetValue = if (reduceMotion) 1f else actor.scaleX,
+                        animationSpec = spring(
+                            dampingRatio = 0.58f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "pebbleSx_${actor.id}",
+                    )
+                    val animatedScaleY by animateFloatAsState(
+                        targetValue = if (reduceMotion) 1f else actor.scaleY,
+                        animationSpec = spring(
+                            dampingRatio = 0.58f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "pebbleSy_${actor.id}",
+                    )
+                    val animatedTilt by animateFloatAsState(
+                        targetValue = if (reduceMotion) 0f else actor.tiltDeg,
+                        animationSpec = spring(
+                            dampingRatio = 0.70f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                        label = "pebbleTilt_${actor.id}",
+                    )
+
+                    val actorSize = actor.sizeDp.dp
+                    val xPos = maxWidth * animatedX - actorSize / 2f
+                    val yFromBottom = horizonFromBottom + maxHeight * (animatedElev * 0.48f) - 4.dp
+                    val shadowScale = (1f - animatedElev.coerceIn(0f, 1f) * 0.55f).coerceIn(0.35f, 1f)
+                    val shadowAlpha = (0.38f * (1f - animatedElev.coerceIn(0f, 1f) * 0.65f)).coerceIn(0.06f, 0.38f)
+
+                    // Ground shadow anchored on the 66% horizon
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .offset(
+                                x = xPos + actorSize * 0.16f,
+                                y = -horizonFromBottom + 3.dp,
+                            )
+                            .size(width = actorSize * 0.68f, height = 6.dp)
+                            .graphicsLayer {
+                                scaleX = shadowScale
+                                alpha = shadowAlpha
+                            }
+                            .background(Color.Black, CircleShape),
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .zIndex(1f + actor.elevFraction * 2f)
+                            .offset(x = xPos, y = -yFromBottom)
+                            .graphicsLayer {
+                                scaleX = animatedScaleX
+                                scaleY = animatedScaleY
+                                rotationZ = animatedTilt
+                            },
+                    ) {
+                        PebbleMascot(
+                            mood = PebbleMascotMood.Idle,
+                            size = actorSize,
+                            seed = actor.seed,
+                            interactive = false,
+                            showStatusDot = false,
+                            bodyColorOverride = parsePebbleHexColor(actor.colorHex),
+                            stageExpression = effectiveExpr,
+                            gazeX = actor.gazeX,
+                            gazeY = actor.gazeY,
+                            ambientAlive = !reduceMotion,
+                        )
+                        if (effectiveExpr == PebbleStageExpression.Sleepy && !reduceMotion) {
+                            Text(
+                                text = "z",
+                                color = Color.White.copy(alpha = 0.58f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 4.dp, y = (-6).dp),
                             )
                         }
                     }
                 }
+            }
+
+            if (showSpark && !reduceMotion) {
+                Text(
+                    text = "✦",
+                    color = Color(0xFFFFD87A),
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = horizonFromBottom + 44.dp)
+                        .zIndex(5f),
+                )
             }
         }
 

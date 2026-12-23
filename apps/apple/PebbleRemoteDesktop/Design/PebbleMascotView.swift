@@ -12,6 +12,14 @@ enum PebbleMascotMood: String, CaseIterable, Sendable {
     case error
 }
 
+/// Optional expressive eye state for offline stage playground actors.
+enum PebbleStageExpression: String, Equatable, Sendable {
+    case awake
+    case sleepy
+    case happy
+    case surprised
+}
+
 /// Exact canonical App Icon Pebble geometry (`scripts/generate-icons.swift` `PebbleSpec`).
 /// Used for the primary brand Pebble across opening/onboarding screens, brand headers, and status states
 /// so the main Pebble always matches the App Icon silhouette across launches.
@@ -114,11 +122,30 @@ struct PebbleMascotView: View {
     let mood: PebbleMascotMood
     private let isCanonical: Bool
     private let resolvedSeed: String?
+    private let bodyColorOverride: Color?
+    private let stageExpression: PebbleStageExpression?
+    private let gazeX: Double
+    private let gazeY: Double
+    private let ambientAlive: Bool
     @State private var startTime = Date()
 
-    init(size: CGFloat = 44, mood: PebbleMascotMood = .idle, seed: String? = nil) {
+    init(
+        size: CGFloat = 44,
+        mood: PebbleMascotMood = .idle,
+        seed: String? = nil,
+        bodyColorOverride: Color? = nil,
+        stageExpression: PebbleStageExpression? = nil,
+        gazeX: Double = 0,
+        gazeY: Double = 0,
+        ambientAlive: Bool = false
+    ) {
         self.size = size
         self.mood = mood
+        self.bodyColorOverride = bodyColorOverride
+        self.stageExpression = stageExpression
+        self.gazeX = gazeX
+        self.gazeY = gazeY
+        self.ambientAlive = ambientAlive
         if let seed, !seed.isEmpty {
             self.isCanonical = false
             self.resolvedSeed = PebbleLaunchSeeds.resolve(slot: seed)
@@ -144,6 +171,9 @@ struct PebbleMascotView: View {
     }
 
     private var bodyColor: Color {
+        if let bodyColorOverride {
+            return bodyColorOverride
+        }
         switch mood {
         case .idle, .connected:
             return PebbleTheme.mascotPrimary
@@ -157,6 +187,10 @@ struct PebbleMascotView: View {
     }
 
     private var auraColor: Color {
+        if let bodyColorOverride {
+            let alpha = stageExpression == .sleepy ? 0.14 : 0.26
+            return bodyColorOverride.opacity(alpha)
+        }
         switch mood {
         case .idle:
             return PebbleTheme.mascotPrimary.opacity(0.18)
@@ -184,7 +218,7 @@ struct PebbleMascotView: View {
 
     var body: some View {
         let params = isCanonical ? PebbleCanonicalIconSpec.params : pebbleParams(resolvedSeed ?? "prd")
-        let shouldAnimate = !reduceMotion && mood != .idle
+        let shouldAnimate = !reduceMotion && (mood != .idle || ambientAlive)
 
         ZStack {
             Circle()
@@ -224,9 +258,11 @@ struct PebbleMascotView: View {
 
     private func drawPebbleBody(in ctx: inout GraphicsContext, size sz: CGSize, params: PebbleParams, t: Double) {
         let k = min(sz.width, sz.height) / 100.0
-        let frame = (isCanonical && mood == .idle && t == 0.0)
+        let gazeStrength = (abs(gazeX) > 0.01 || abs(gazeY) > 0.01) ? 0.85 : 0.0
+        let gaze = PebbleGaze(k: gazeStrength, gx: gazeX, gy: gazeY, eye: 1.0)
+        let frame = (isCanonical && mood == .idle && !ambientAlive && t == 0.0)
             ? PebbleCanonicalIconSpec.idleFrame
-            : pebbleFrame(params, t: t, busy: mood != .idle, mood: coreMood)
+            : pebbleFrame(params, t: t, busy: mood != .idle, gaze: gaze, mood: coreMood)
         let scale = CGAffineTransform(scaleX: k, y: k)
         let bodyPath = Path(pebblePath(frame.corners, transform: scale))
 
@@ -236,8 +272,41 @@ struct PebbleMascotView: View {
         bodyCtx.translateBy(x: -50.0 * k, y: -50.0 * k)
         bodyCtx.fill(bodyPath, with: .color(bodyColor))
 
-        for eye in frame.eyes {
-            ctx.fill(Path(pebbleEyePath(eye, transform: scale)), with: .color(PebbleTheme.mascotEye))
+        switch stageExpression {
+        case .sleepy:
+            for eye in frame.eyes {
+                let cx = eye.cx * k
+                let cy = (eye.cy + 1.5) * k
+                let r = max(4.2, eye.width * 0.52) * k
+                var arc = Path()
+                arc.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: .degrees(20), endAngle: .degrees(160), clockwise: false)
+                ctx.stroke(arc, with: .color(PebbleTheme.mascotEye), style: StrokeStyle(lineWidth: max(2.0, 5.2 * k), lineCap: .round))
+            }
+        case .happy:
+            for eye in frame.eyes {
+                let cx = eye.cx * k
+                let cy = (eye.cy + 2.5) * k
+                let r = max(4.2, eye.width * 0.52) * k
+                var arc = Path()
+                arc.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: .degrees(200), endAngle: .degrees(340), clockwise: false)
+                ctx.stroke(arc, with: .color(PebbleTheme.mascotEye), style: StrokeStyle(lineWidth: max(2.0, 5.4 * k), lineCap: .round))
+            }
+        case .surprised:
+            for eye in frame.eyes {
+                ctx.fill(Path(pebbleEyePath(eye, transform: scale)), with: .color(PebbleTheme.mascotEye))
+                let dotR = max(1.4, eye.width * 0.22) * k
+                let dotRect = CGRect(
+                    x: (eye.cx + eye.width * 0.12) * k - dotR,
+                    y: (eye.cy - eye.height * 0.22) * k - dotR,
+                    width: dotR * 2,
+                    height: dotR * 2
+                )
+                ctx.fill(Path(ellipseIn: dotRect), with: .color(Color.white.opacity(0.85)))
+            }
+        case .awake, .none:
+            for eye in frame.eyes {
+                ctx.fill(Path(pebbleEyePath(eye, transform: scale)), with: .color(PebbleTheme.mascotEye))
+            }
         }
     }
 

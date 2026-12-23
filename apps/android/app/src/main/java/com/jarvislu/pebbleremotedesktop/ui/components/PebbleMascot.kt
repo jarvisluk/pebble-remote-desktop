@@ -21,9 +21,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -47,6 +50,13 @@ enum class PebbleMascotMood {
     Autofill,
     Locked,
     Error,
+}
+
+enum class PebbleStageExpression {
+    Awake,
+    Sleepy,
+    Happy,
+    Surprised,
 }
 
 private data class PebblePressFX(val sx: Double, val sy: Double, val dy: Double, val eye: Double)
@@ -185,6 +195,11 @@ fun PebbleMascot(
     seed: String? = null,
     interactive: Boolean = true,
     showStatusDot: Boolean = false,
+    bodyColorOverride: Color? = null,
+    stageExpression: PebbleStageExpression? = null,
+    gazeX: Double = 0.0,
+    gazeY: Double = 0.0,
+    ambientAlive: Boolean = false,
 ) {
     val p = LocalPalette.current
     val isStarted = LocalIsLifecycleStarted.current
@@ -198,6 +213,7 @@ fun PebbleMascot(
         }
     }
     val bodyPath = remember { Path() }
+    val eyeArcPath = remember { Path() }
 
     var startNanos by remember { mutableLongStateOf(0L) }
     val elapsedSec = remember { mutableDoubleStateOf(0.0) }
@@ -208,7 +224,7 @@ fun PebbleMascot(
 
     val coreMood = mood.toCoreMood()
     val isWorking = coreMood.isNotEmpty()
-    val shouldAnimate = isStarted && ((!reduceMotion && isWorking) || pressActive)
+    val shouldAnimate = isStarted && ((!reduceMotion && (isWorking || ambientAlive)) || pressActive)
     LaunchedEffect(shouldAnimate, pressActive) {
         if (!shouldAnimate) {
             elapsedSec.doubleValue = 0.0
@@ -230,7 +246,7 @@ fun PebbleMascot(
         }
     }
 
-    val bodyColor = when (mood) {
+    val bodyColor = bodyColorOverride ?: when (mood) {
         PebbleMascotMood.Idle -> p.mascotPrimary
         PebbleMascotMood.Connected -> p.mascotPrimary
         PebbleMascotMood.Autofill -> p.lilacInk
@@ -293,25 +309,83 @@ fun PebbleMascot(
             }
 
             val k = min(this.size.width, this.size.height) / 100f
-            val gaze = if (fx != null) PebbleGaze(eye = fx.eye) else PebbleGaze()
+            val hasExplicitGaze = gazeX != 0.0 || gazeY != 0.0
+            val gaze = when {
+                fx != null -> PebbleGaze(
+                    k = if (hasExplicitGaze) 1.0 else 0.0,
+                    gx = gazeX,
+                    gy = gazeY,
+                    eye = fx.eye,
+                )
+                hasExplicitGaze -> PebbleGaze(k = 1.0, gx = gazeX, gy = gazeY, eye = 1.0)
+                else -> PebbleGaze()
+            }
             val drawBodyAndEyes: DrawScope.() -> Unit = {
-                val frame = if (isCanonical && !isWorking && fx == null && t == 0.0) {
+                val frame = if (isCanonical && !isWorking && !ambientAlive && fx == null && t == 0.0) {
                     PebbleCanonicalIconSpec.idleFrame
                 } else {
                     pebbleFrame(params, t = t, busy = isWorking, gaze = gaze, mood = coreMood)
+                }
+                if (bodyColorOverride != null) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(bodyColor.copy(alpha = 0.24f), Color.Transparent),
+                            center = Offset(50f * k, 52f * k),
+                            radius = 58f * k,
+                        ),
+                        radius = 58f * k,
+                        center = Offset(50f * k, 52f * k),
+                    )
                 }
                 bodyPath.setPebbleOutline(frame.corners, k)
                 rotate(degrees = frame.bodyRotDeg.toFloat(), pivot = Offset(50f * k, 50f * k)) {
                     drawPath(bodyPath, color = bodyColor)
                 }
+                val eyeStroke = Stroke(width = max(1.6f, 2.8f * k), cap = StrokeCap.Round)
                 for (e in frame.eyes) {
-                    rotate(degrees = e.lean.toFloat(), pivot = Offset((e.cx * k).toFloat(), (e.cy * k).toFloat())) {
-                        drawRoundRect(
-                            color = p.mascotEye,
-                            topLeft = Offset((e.x * k).toFloat(), (e.y * k).toFloat()),
-                            size = Size((e.width * k).toFloat(), (e.height * k).toFloat()),
-                            cornerRadius = CornerRadius((e.rx * k).toFloat(), (e.rx * k).toFloat()),
-                        )
+                    val cx = (e.cx * k).toFloat()
+                    val cy = (e.cy * k).toFloat()
+                    val halfW = (e.width * k * 0.56).toFloat()
+                    val halfH = (e.height * k * 0.34).toFloat()
+                    rotate(degrees = e.lean.toFloat(), pivot = Offset(cx, cy)) {
+                        when (stageExpression) {
+                            PebbleStageExpression.Sleepy -> {
+                                eyeArcPath.reset()
+                                eyeArcPath.moveTo(cx - halfW, cy - halfH * 0.15f)
+                                eyeArcPath.quadraticTo(cx, cy + halfH * 1.15f, cx + halfW, cy - halfH * 0.15f)
+                                drawPath(eyeArcPath, color = p.mascotEye, style = eyeStroke)
+                            }
+                            PebbleStageExpression.Happy -> {
+                                eyeArcPath.reset()
+                                eyeArcPath.moveTo(cx - halfW, cy + halfH * 0.25f)
+                                eyeArcPath.quadraticTo(cx, cy - halfH * 1.25f, cx + halfW, cy + halfH * 0.25f)
+                                drawPath(eyeArcPath, color = p.mascotEye, style = eyeStroke)
+                            }
+                            PebbleStageExpression.Surprised -> {
+                                val sw = (e.width * k * 1.15).toFloat()
+                                val sh = (e.height * k * 1.12).toFloat()
+                                val srx = min(sw, sh) * 0.5f
+                                drawRoundRect(
+                                    color = p.mascotEye,
+                                    topLeft = Offset(cx - sw / 2f, cy - sh / 2f),
+                                    size = Size(sw, sh),
+                                    cornerRadius = CornerRadius(srx, srx),
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    radius = max(1.1f, sw * 0.22f),
+                                    center = Offset(cx - sw * 0.18f, cy - sh * 0.22f),
+                                )
+                            }
+                            else -> {
+                                drawRoundRect(
+                                    color = p.mascotEye,
+                                    topLeft = Offset((e.x * k).toFloat(), (e.y * k).toFloat()),
+                                    size = Size((e.width * k).toFloat(), (e.height * k).toFloat()),
+                                    cornerRadius = CornerRadius((e.rx * k).toFloat(), (e.rx * k).toFloat()),
+                                )
+                            }
+                        }
                     }
                 }
             }
