@@ -64,14 +64,14 @@ func TestWSProxyQueuePriorityAndDropToIDR(t *testing.T) {
 
 	// 2. CodecConfig must NOT be overwritten by IDR and must be popped before IDR.
 	item, ok = q.PopNext()
-	if !ok || item.msgType != websocket.MessageBinary || item.buf.Bytes()[1] != v2.MsgCodecConfig {
-		t.Fatalf("expected CodecConfig second, got ok=%v msgType=%v v2Type=0x%02x", ok, item.msgType, item.buf.Bytes()[1])
+	if !ok || item.msgType != websocket.MessageBinary || item.bytes()[1] != v2.MsgCodecConfig {
+		t.Fatalf("expected CodecConfig second, got ok=%v msgType=%v v2Type=0x%02x", ok, item.msgType, item.bytes()[1])
 	}
 	releaseWSFrameBuf(item.buf)
 
 	// 3. IDR keyframe popped third.
 	item, ok = q.PopNext()
-	if !ok || item.msgType != websocket.MessageBinary || item.buf.Bytes()[1] != v2.MsgVideoFrame || (item.buf.Bytes()[3]&v2.FlagKey) == 0 {
+	if !ok || item.msgType != websocket.MessageBinary || item.bytes()[1] != v2.MsgVideoFrame || (item.bytes()[3]&v2.FlagKey) == 0 {
 		t.Fatalf("expected IDR keyframe third, got ok=%v", ok)
 	}
 	releaseWSFrameBuf(item.buf)
@@ -95,7 +95,7 @@ func TestWSProxyQueuePriorityAndDropToIDR(t *testing.T) {
 		t.Fatalf("IDR must not request PLI")
 	}
 	item, ok = q.PopNext()
-	if !ok || (item.buf.Bytes()[3]&v2.FlagKey) == 0 {
+	if !ok || (item.bytes()[3]&v2.FlagKey) == 0 {
 		t.Fatalf("expected recovery IDR after awaitingIDR, got ok=%v", ok)
 	}
 	releaseWSFrameBuf(item.buf)

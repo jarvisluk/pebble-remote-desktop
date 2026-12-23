@@ -245,12 +245,8 @@ func TestLinkPebbleDualProcessSmoke(t *testing.T) {
 		}()
 	}
 
-	// Compile real pebble-remote-desktop binary into temp dir.
-	prdBin := filepath.Join(t.TempDir(), "pebble-remote-desktop")
-	buildCmd := exec.Command("go", "build", "-o", prdBin, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("build pebble-remote-desktop binary: %v\n%s", err, string(out))
-	}
+	// Reuse the single compiled pebble-remote-desktop binary across package tests.
+	prdBin := sharedDaemonBinary(t)
 
 	prdAddr := reserveLoopbackPort(t)
 	prdURL := "http://" + prdAddr

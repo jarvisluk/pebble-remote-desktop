@@ -6,20 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
 func TestPermProbeSubcommandExitsWithoutTouchingStateDir(t *testing.T) {
-	binName := "pebble-remote-desktop"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	bin := filepath.Join(t.TempDir(), binName)
-	buildCmd := exec.Command("go", "build", "-o", bin, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("build pebble-remote-desktop: %v\n%s", err, out)
-	}
+	bin := sharedDaemonBinary(t)
 
 	stateDir := t.TempDir()
 	localTok := filepath.Join(stateDir, "local-session.token")

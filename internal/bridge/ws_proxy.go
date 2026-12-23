@@ -182,6 +182,14 @@ func classifyWSProxyKind(upstreamPath string) wsProxyStreamKind {
 type wsQueuedFrame struct {
 	msgType websocket.MessageType
 	buf     *bytes.Buffer
+	raw     []byte // owned slice from videoQ (avoids second copy into pooled bytes.Buffer)
+}
+
+func (f wsQueuedFrame) bytes() []byte {
+	if f.buf != nil {
+		return f.buf.Bytes()
+	}
+	return f.raw
 }
 
 // WSProxyStats tracks cumulative proxy forwarding and backpressure metrics.
@@ -543,9 +551,7 @@ func (q *wsProxyQueue) popOneLocked() (wsQueuedFrame, bool) {
 					q.queuedDeltaBytes = 0
 				}
 			}
-			buf := acquireWSFrameBuf()
-			_, _ = buf.Write(vf.Data)
-			return wsQueuedFrame{msgType: websocket.MessageBinary, buf: buf}, true
+			return wsQueuedFrame{msgType: websocket.MessageBinary, raw: vf.Data}, true
 		}
 		if q.queuedDeltaBytes > 0 {
 			q.orphanBytesSaved.Add(q.queuedDeltaBytes)
@@ -1237,7 +1243,7 @@ func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn
 			for i := 0; i < n; i++ {
 				item := batch[i]
 				batch[i] = wsQueuedFrame{}
-				payload := item.buf.Bytes()
+				payload := item.bytes()
 				err := conn.Write(ctx, item.msgType, payload)
 				if err == nil && counters != nil {
 					counters.bytes.Add(uint64(len(payload)))
