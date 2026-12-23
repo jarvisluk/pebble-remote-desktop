@@ -1953,8 +1953,7 @@ export function DesktopView({
         <div className="stage-drawer-head">
           <button
             type="button"
-            className="stage-drawer-title-wrap"
-            style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
+            className="stage-drawer-title-wrap stage-drawer-title-btn"
             aria-expanded={showInlineDiag}
             onClick={() => setShowInlineDiag((v) => !v)}
           >
@@ -1972,7 +1971,7 @@ export function DesktopView({
               </span>
             </div>
           </button>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <div className="stage-drawer-head-actions">
             <button
               type="button"
               className="stage-drawer-close"
@@ -2016,7 +2015,7 @@ export function DesktopView({
           )}
 
           {showInlineDiag && (
-            <div className="stage-drawer-section" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, padding: '8px 10px', borderRadius: 10, background: 'rgba(255,255,255,0.05)' }}>
+            <div className="stage-drawer-section stage-drawer-diag-grid">
               <div>
                 <div className="stage-drawer-label">FPS</div>
                 <div className="mono">{Math.round(healthSnap.fps)}</div>
@@ -2092,15 +2091,16 @@ export function DesktopView({
           </div>
 
           {displays.length > 1 && (
-            <div className="stage-drawer-section">
-              <span className="stage-drawer-label">{t('deskDisplay')}</span>
-              <div className="stage-chip-group" role="group" aria-label={t('deskDisplay')}>
+            <fieldset className="stage-drawer-section stage-drawer-fieldset">
+              <legend className="stage-drawer-label">{t('deskDisplay')}</legend>
+              <div className="stage-chip-group" role="radiogroup" aria-label={t('deskDisplay')}>
                 {displays.map((d, idx) => (
                   <button
                     key={d.id}
                     type="button"
+                    role="radio"
                     className={`stage-chip${selectedDisplay === d.id ? ' is-active' : ''}`}
-                    aria-pressed={selectedDisplay === d.id}
+                    aria-checked={selectedDisplay === d.id}
                     onClick={() => {
                       setSelectedDisplay(d.id);
                       sendControl({ type: 'switch_display', displayId: d.id });
@@ -2110,18 +2110,19 @@ export function DesktopView({
                   </button>
                 ))}
               </div>
-            </div>
+            </fieldset>
           )}
 
-          <div className="stage-drawer-section">
-            <span className="stage-drawer-label">{t('deskQuality')}</span>
-            <div className="stage-chip-group" role="group" aria-label={t('deskQuality')}>
+          <fieldset className="stage-drawer-section stage-drawer-fieldset">
+            <legend className="stage-drawer-label">{t('deskQuality')}</legend>
+            <div className="stage-chip-group" role="radiogroup" aria-label={t('deskQuality')}>
               {(['auto', 'low', 'medium', 'high'] as const).map((q) => (
                 <button
                   key={q}
                   type="button"
+                  role="radio"
                   className={`stage-chip${preset === q ? ' is-active' : ''}`}
-                  aria-pressed={preset === q}
+                  aria-checked={preset === q}
                   onClick={() => {
                     userOverrodePresetRef.current = true;
                     setPreset(q);
@@ -2131,17 +2132,18 @@ export function DesktopView({
                 </button>
               ))}
             </div>
-          </div>
+          </fieldset>
 
-          <div className="stage-drawer-section">
-            <span className="stage-drawer-label">{t('deskFps')}</span>
-            <div className="stage-chip-group" role="group" aria-label={t('deskFps')}>
+          <fieldset className="stage-drawer-section stage-drawer-fieldset">
+            <legend className="stage-drawer-label">{t('deskFps')}</legend>
+            <div className="stage-chip-group" role="radiogroup" aria-label={t('deskFps')}>
               {[15, 30, 60, 120].map((v) => (
                 <button
                   key={v}
                   type="button"
+                  role="radio"
                   className={`stage-chip${fps === v ? ' is-active' : ''}`}
-                  aria-pressed={fps === v}
+                  aria-checked={fps === v}
                   onClick={() => {
                     userOverrodeFpsRef.current = true;
                     setFps(v);
@@ -2151,7 +2153,7 @@ export function DesktopView({
                 </button>
               ))}
             </div>
-          </div>
+          </fieldset>
         </div>
 
         <div className="stage-drawer-foot">
@@ -2285,7 +2287,7 @@ export function DesktopView({
           <div className="autofill-drawer-body">
             {matchData?.focus ? (
               <div className="card">
-                <div className="section-header" style={{ marginBottom: 8 }}>
+                <div className="section-header autofill-card-head">
                   <span className="setting-label">{matchData.focus.app || 'Active Window'}</span>
                   <span className={`badge ${matchData.isSecureField ? 'badge-ok' : 'badge-warn'}`}>
                     {matchData.isSecureField ? t('afSecureField') : t('afNonSecureField')}
@@ -2313,18 +2315,16 @@ export function DesktopView({
               </select>
             </label>
 
-            <div className="setting-row" style={{ padding: 0, border: 'none' }}>
+            <label className="setting-row autofill-autosubmit-row">
               <span className="setting-label">{t('afAutoSubmit')}</span>
-              <button
-                type="button"
+              <input
+                type="checkbox"
                 role="switch"
-                className="switch"
-                aria-checked={autoSubmit}
-                onClick={() => setAutoSubmit((v) => !v)}
-              >
-                <span className="switch-thumb" />
-              </button>
-            </div>
+                className="stage-native-switch"
+                checked={autoSubmit}
+                onChange={(e) => setAutoSubmit(e.target.checked)}
+              />
+            </label>
 
             <div>
               <div className="section-header">

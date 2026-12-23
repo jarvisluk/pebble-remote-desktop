@@ -44,15 +44,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -680,7 +681,7 @@ fun RemoteDesktopScreen(
                             onClick = { state.takeOverControl() },
                             shape = RoundedCornerShape(999.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = p.brand),
+                            colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
                         ) {
                             Text(
                                 text = PebbleI18n.t("desktop_take_over_control", "Take over"),
@@ -743,14 +744,15 @@ fun RemoteDesktopScreen(
             }
         }
 
-        val chromeColors = remember(p) {
+        val m3Colors = MaterialTheme.colorScheme
+        val chromeColors = remember(p, m3Colors) {
             PebbleStageChromeColors(
-                surface = p.card.copy(alpha = 0.92f),
-                border = p.s2,
-                ink = p.text,
+                surface = m3Colors.surfaceContainerLow,
+                border = m3Colors.outlineVariant,
+                ink = m3Colors.onSurface,
                 accent = p.brand,
                 warn = p.busy,
-                danger = p.danger,
+                danger = m3Colors.error,
             )
         }
 
@@ -831,7 +833,6 @@ fun RemoteDesktopScreen(
                             state.requestStreamRefresh()
                             isDrawerOpen = false
                         },
-                        modifier = Modifier.size(40.dp),
                     ) {
                         PebbleIcon(
                             iconRes = PebbleIcons.Refresh,
@@ -1008,105 +1009,108 @@ fun RemoteDesktopScreen(
                     }
                 }
 
-                // Inline Display segmented chips (only when >1 display)
+                // Inline Display segmented selector (only when >1 display)
                 if (state.displays.size > 1) {
-                    Row(
+                    SingleChoiceSegmentedButtonRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         state.displays.forEachIndexed { idx, d ->
                             val active = d.id == state.selectedDisplayId
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 34.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (active) p.brand else p.s1)
-                                    .border(0.75.dp, if (active) p.brand else p.s2, RoundedCornerShape(8.dp))
-                                    .clickable { state.selectDisplay(d.id) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "${idx + 1}",
-                                    color = if (active) p.eye else p.text,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                            }
+                            SegmentedButton(
+                                selected = active,
+                                onClick = { state.selectDisplay(d.id) },
+                                shape = SegmentedButtonDefaults.itemShape(idx, state.displays.size),
+                                icon = {},
+                                label = {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                },
+                            )
                         }
                     }
                 }
 
-                // L4 Footer: Compact inline toggles (Curtain, View-Only) + 2-tap safe Exit at bottom-right
-                Row(
+                // L4 Native M3 Switches (Curtain, View-Only) + Native Destructive Exit Button
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .clip(CircleShape)
-                            .background(if (state.sessionCurtainEnabled) p.brand else p.s1)
-                            .clickable { state.toggleSessionCurtain() }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Curtain",
-                            color = if (state.sessionCurtainEnabled) p.eye else p.text,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .clip(CircleShape)
-                            .background(if (state.isReadOnly) p.busy else p.s1)
-                            .clickable { state.toggleReadOnly() }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "View-Only",
-                            color = if (state.isReadOnly) p.eye else p.text,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    if (handleExit != null) {
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 36.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (exitConfirmArmed) p.danger else p.danger.copy(alpha = 0.16f),
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    text = "Privacy Curtain",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
                                 )
-                                .clickable {
-                                    if (exitConfirmArmed) {
-                                        exitConfirmArmed = false
-                                        isDrawerOpen = false
-                                        handleExit()
-                                    } else {
-                                        exitConfirmArmed = true
-                                    }
-                                }
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (exitConfirmArmed) "Tap to exit" else "Exit",
-                                color = if (exitConfirmArmed) Color.White else p.danger,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
+                            },
+                            trailingContent = {
+                                Switch(
+                                    checked = state.sessionCurtainEnabled,
+                                    onCheckedChange = { state.toggleSessionCurtain() },
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    text = "View-Only Mode",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            },
+                            trailingContent = {
+                                Switch(
+                                    checked = state.isReadOnly,
+                                    onCheckedChange = { state.toggleReadOnly() },
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+                }
+
+                if (handleExit != null) {
+                    Button(
+                        onClick = {
+                            if (exitConfirmArmed) {
+                                exitConfirmArmed = false
+                                isDrawerOpen = false
+                                handleExit()
+                            } else {
+                                exitConfirmArmed = true
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (exitConfirmArmed) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
+                            contentColor = if (exitConfirmArmed) {
+                                MaterialTheme.colorScheme.onError
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            },
+                        ),
+                    ) {
+                        Text(
+                            text = if (exitConfirmArmed) "Tap again to exit session" else "Exit Session",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
                     }
                 }
             },
@@ -1730,8 +1734,8 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
             modifier = Modifier
                 .padding(24.dp)
                 .clip(PebbleDimens.cardShape)
-                .background(Color(0xFF1F1D1B))
-                .border(0.75.dp, Color(0xFF33302D), PebbleDimens.cardShape)
+                .background(p.stagePill)
+                .border(0.75.dp, p.s2, PebbleDimens.cardShape)
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center,
         ) {

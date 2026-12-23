@@ -648,7 +648,7 @@ html.win-app .stage-drawer {
   justify-content: space-between;
   gap: var(--sp-2);
   padding: 14px 14px 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid color-mix(in srgb, var(--stage-text) 10%, transparent);
 }
 
 .stage-drawer-title-wrap {
@@ -656,6 +656,53 @@ html.win-app .stage-drawer {
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.stage-drawer-title-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.stage-drawer-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.stage-drawer-diag-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--stage-text) 6%, transparent);
+}
+
+.stage-drawer-fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+
+.autofill-card-head {
+  margin-bottom: 8px;
+}
+
+.autofill-autosubmit-row {
+  padding: 0;
+  border: none;
+  cursor: pointer;
+}
+
+.stage-native-switch {
+  accent-color: var(--accent);
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
 }
 
 .stage-drawer-dot {
@@ -671,7 +718,7 @@ html.win-app .stage-drawer {
 }
 
 .stage-drawer-dot.is-warn {
-  background: var(--warn-ink);
+  background: var(--busy);
 }
 
 .stage-drawer-dot.is-err {
@@ -709,12 +756,12 @@ html.win-app .stage-drawer {
   align-items: center;
   justify-content: center;
   color: var(--stage-mute);
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--stage-text) 7%, transparent);
   flex-shrink: 0;
 }
 
 .stage-drawer-close:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, var(--stage-text) 14%, transparent);
   color: var(--stage-text);
 }
 
@@ -743,20 +790,20 @@ html.win-app .stage-drawer {
   min-height: 60px;
   padding: 10px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: color-mix(in srgb, var(--stage-text) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--stage-text) 10%, transparent);
   color: var(--stage-text);
   text-align: left;
   touch-action: manipulation;
 }
 
 .stage-tile:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, var(--stage-text) 13%, transparent);
 }
 
 .stage-tile.is-active {
-  background: rgba(124, 176, 228, 0.2);
-  border-color: rgba(124, 176, 228, 0.5);
+  background: color-mix(in srgb, var(--stage-connect) 22%, transparent);
+  border-color: color-mix(in srgb, var(--stage-connect) 52%, transparent);
   color: var(--stage-text);
 }
 
@@ -794,8 +841,8 @@ html.win-app .stage-drawer {
   min-height: 32px;
   padding: 0 10px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: color-mix(in srgb, var(--stage-text) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--stage-text) 10%, transparent);
   color: var(--stage-text);
   font-size: var(--fs-xs);
   font-weight: 600;
@@ -803,12 +850,12 @@ html.win-app .stage-drawer {
 }
 
 .stage-chip:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, var(--stage-text) 13%, transparent);
 }
 
 .stage-chip.is-active {
-  background: rgba(124, 176, 228, 0.22);
-  border-color: rgba(124, 176, 228, 0.52);
+  background: color-mix(in srgb, var(--stage-connect) 22%, transparent);
+  border-color: color-mix(in srgb, var(--stage-connect) 52%, transparent);
   color: var(--stage-text);
 }
 
@@ -823,8 +870,8 @@ html.win-app .stage-drawer {
   min-height: 38px;
   padding: 0 12px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--stage-text) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--stage-text) 10%, transparent);
   color: var(--stage-text);
   font-size: var(--fs-xs);
   font-weight: 500;
@@ -836,7 +883,7 @@ html.win-app .stage-drawer {
 }
 
 .stage-drawer-row:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: color-mix(in srgb, var(--stage-text) 12%, transparent);
 }
 
 .stage-drawer-row-val {
@@ -846,23 +893,23 @@ html.win-app .stage-drawer {
 
 .stage-drawer-foot {
   padding: 10px 14px 14px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid color-mix(in srgb, var(--stage-text) 10%, transparent);
 }
 
 .stage-drawer-danger {
   width: 100%;
   min-height: 38px;
   border-radius: 10px;
-  background: rgba(239, 68, 68, 0.14);
-  border: 1px solid rgba(239, 68, 68, 0.32);
-  color: var(--danger);
+  background: var(--stage-danger-bg);
+  border: 1px solid color-mix(in srgb, var(--stage-danger-ink) 35%, transparent);
+  color: var(--stage-danger-ink);
   font-size: var(--fs-xs);
   font-weight: 600;
   touch-action: manipulation;
 }
 
 .stage-drawer-danger:hover {
-  background: rgba(239, 68, 68, 0.22);
+  background: color-mix(in srgb, var(--stage-danger-bg) 82%, var(--stage-danger-ink));
 }
 
 @media (max-width: 640px) {
