@@ -1200,10 +1200,53 @@ struct ClientUpdateInfo: Equatable, Sendable {
 }
 
 struct UpdateManifestPayload: Codable, Sendable {
+    var schemaVersion: Int?
     var version: String?
     var tag: String?
     var notes: String?
     var htmlUrl: String?
+    var url: String?
     var latest: UpdateReleaseInfo?
+    var channels: [String: UpdateReleaseInfo]?
     var compat: UpdateCompatInfo?
+
+    /// Resolves the best release entry matching `preferredChannel`, supporting both
+    /// schemaVersion 1 (`channels.stable`) and legacy flat/`latest` manifests.
+    func resolvedRelease(preferredChannel: String = "stable") -> UpdateReleaseInfo? {
+        if let channels {
+            if let ch = channels[preferredChannel] { return ch }
+            if let stable = channels["stable"] { return stable }
+            if let first = channels.values.first { return first }
+        }
+        if let latest { return latest }
+        let ver = (version ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ver.isEmpty {
+            return UpdateReleaseInfo(
+                version: ver,
+                tag: tag ?? "",
+                notes: notes ?? "",
+                htmlUrl: (htmlUrl?.isEmpty == false ? htmlUrl : url) ?? "",
+                compat: compat
+            )
+        }
+        return nil
+    }
+}
+
+struct GitHubLatestReleasePayload: Decodable, Sendable {
+    var tag_name: String?
+    var html_url: String?
+    var body: String?
+
+    func toReleaseInfo() -> UpdateReleaseInfo? {
+        let rawTag = (tag_name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawTag.isEmpty else { return nil }
+        let version = rawTag.hasPrefix("v") || rawTag.hasPrefix("V") ? String(rawTag.dropFirst()) : rawTag
+        return UpdateReleaseInfo(
+            version: version,
+            tag: rawTag,
+            notes: (body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            htmlUrl: (html_url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
 }

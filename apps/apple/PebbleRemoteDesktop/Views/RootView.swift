@@ -220,6 +220,15 @@ struct RootView: View {
             selectedTab = .settings
             sidebarSelection = .settings
         }
+        .onReceive(NotificationCenter.default.publisher(for: .pebbleCheckForUpdates)) { _ in
+            selectedTab = .settings
+            sidebarSelection = .settings
+            Task { @MainActor in
+                async let clientCheck: Void = client.checkClientUpdate(silent: false)
+                async let hostCheck: Void = client.checkForUpdates()
+                _ = await (clientCheck, hostCheck)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .pebbleOpenAddComputer)) { _ in
             showAddDeviceSheet = true
         }
@@ -260,7 +269,10 @@ struct RootView: View {
                 async let vault: Void = client.refreshVault()
                 async let audit: Void = client.refreshAudit()
                 async let settings: Void = client.refreshSettings()
-                _ = await (info, vault, audit, settings)
+                async let clientUpdate: Void = client.checkClientUpdateIfDue()
+                _ = await (info, vault, audit, settings, clientUpdate)
+            } else {
+                await client.checkClientUpdateIfDue()
             }
         }
         .task(id: client.hostURLString) {

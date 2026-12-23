@@ -5,6 +5,7 @@ extension Notification.Name {
     static let pebbleOpenAutofill = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openAutofill")
     static let pebbleToggleFullscreen = Notification.Name("com.jarvislu.pebbleRemoteDesktop.toggleFullscreen")
     static let pebbleOpenSettings = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openSettings")
+    static let pebbleCheckForUpdates = Notification.Name("com.jarvislu.pebbleRemoteDesktop.checkForUpdates")
     static let pebbleOpenAddComputer = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openAddComputer")
     static let pebbleLocalDaemonReady = Notification.Name("com.jarvislu.pebbleRemoteDesktop.localDaemonReady")
     static let pebbleUITestInjectQR = Notification.Name("com.jarvislu.pebbleRemoteDesktop.uiTestInjectQR")
@@ -37,6 +38,9 @@ private struct PebbleRemoteCommands: Commands {
                 NotificationCenter.default.post(name: .pebbleOpenSettings, object: nil)
             }
             .keyboardShortcut(",", modifiers: .command)
+            Button("Check for Updates…") {
+                NotificationCenter.default.post(name: .pebbleCheckForUpdates, object: nil)
+            }
         }
         CommandGroup(replacing: .newItem) {
             Button("Add Computer…") {

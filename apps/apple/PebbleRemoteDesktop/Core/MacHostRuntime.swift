@@ -724,6 +724,13 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        menu.addItem(makeActionItem(title: "Check for Updates…", image: symbolImage("arrow.down.circle")) { [weak self] in
+            self?.bringMainWindowFront()
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .pebbleCheckForUpdates, object: nil)
+            }
+        })
+
         menu.addItem(makeActionItem(title: "Settings…", image: symbolImage("gearshape"), keyEquivalent: ",") { [weak self] in
             self?.bringMainWindowFront()
             DispatchQueue.main.async {

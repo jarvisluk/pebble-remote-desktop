@@ -1764,10 +1764,12 @@ enum PlatformClientDistribution: String, Sendable {
     case macOSDirect
 }
 
+let platformAppStoreURL = URL(string: "https://apps.apple.com/app/id6848324567")!
 let platformTestFlightURL = URL(string: "https://testflight.apple.com/join/j6FUgSM9")!
 let platformReleasesURL = URL(string: "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest")!
 let platformAppCastURL = URL(string: "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest/download/appcast.xml")!
-let platformUpdateManifestURL = URL(string: "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest/download/update.json")!
+let platformUpdateManifestURL = URL(string: "https://raw.githubusercontent.com/jarvisluk/pebble-remote-desktop/update-manifest/update.json")!
+let platformGitHubLatestReleaseURL = URL(string: "https://api.github.com/repos/jarvisluk/pebble-remote-desktop/releases/latest")!
 
 var platformClientDistribution: PlatformClientDistribution {
     #if os(iOS)
@@ -1790,7 +1792,7 @@ var platformClientUpdateURL: URL {
     case .testFlight:
         return platformTestFlightURL
     case .appStore:
-        return platformTestFlightURL
+        return platformAppStoreURL
     case .sideload, .macOSDirect:
         return platformReleasesURL
     }

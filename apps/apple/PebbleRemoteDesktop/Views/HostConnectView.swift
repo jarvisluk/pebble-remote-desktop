@@ -231,6 +231,10 @@ struct HostConnectView: View {
                     unauthorizedBanner
                 }
 
+                if client.showClientUpdateBanner, let info = client.clientUpdateInfo {
+                    clientUpdateBanner(version: info.latestVersion)
+                }
+
                 if let status = client.pairingStatusMessage, !status.isEmpty {
                     pairingSuccessBanner(status)
                 }
@@ -476,6 +480,48 @@ struct HostConnectView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(PebbleTheme.warning.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    private func clientUpdateBanner(version: String) -> some View {
+        let verLabel = version.hasPrefix("v") ? version : "v\(version)"
+        return HStack(spacing: 12) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(PebbleTheme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(PebbleI18n.t("updateAvailableTag", fallback: "Update available: \(verLabel)"))
+                    .font(PebbleTheme.headlineFont(.semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Text("Pebble Desktop \(verLabel) is available.")
+                    .font(PebbleTheme.captionFont())
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button(PebbleI18n.t(platformClientUpdateButtonKey, fallback: "Update")) {
+                openPlatformExternalURL(platformClientUpdateURL)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(PebbleTheme.accent)
+            .pebbleProminentForeground()
+            .controlSize(platformControlSize)
+            Button {
+                client.dismissClientUpdateBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss update notification")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
         )
     }
 

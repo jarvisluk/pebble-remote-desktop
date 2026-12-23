@@ -53,6 +53,9 @@ final class RemoteClient: ObservableObject {
     private static let trackpadSensitivityDefaultsKey = "pebble.remoteDesktop.trackpadSensitivity"
     private static let keyRemapModeDefaultsKey = "pebble.remoteDesktop.keyRemapMode"
     private static let biometricLockEnabledDefaultsKey = "pebble.remoteDesktop.biometricLockEnabled"
+    private static let dismissedUpdateVersionDefaultsKey = "pebble.remoteDesktop.dismissedUpdateVersion"
+    private static let lastClientUpdateCheckDefaultsKey = "pebble.remoteDesktop.lastClientUpdateCheckAt"
+    private static let clientUpdateCheckInterval: TimeInterval = 6 * 60 * 60
 
     /// Zero-stutter hardware-decoded V2 remote desktop session (HEVC/H.264 + Control WS).
     let desktopSession = SmoothDesktopSession()
@@ -100,6 +103,7 @@ final class RemoteClient: ObservableObject {
     @Published var updateSupported: Bool = true
     @Published var clientUpdateInfo: ClientUpdateInfo? = nil
     @Published var clientUpdateChecking: Bool = false
+    @Published var dismissedUpdateVersion: String = ""
     @Published var appAppearance: AppAppearance {
         didSet {
             UserDefaults.standard.set(appAppearance.rawValue, forKey: Self.appearanceDefaultsKey)
@@ -260,6 +264,7 @@ final class RemoteClient: ObservableObject {
             defaults: .standard,
             key: Self.biometricLockEnabledDefaultsKey
         )
+        self.dismissedUpdateVersion = UserDefaults.standard.string(forKey: Self.dismissedUpdateVersionDefaultsKey) ?? ""
 
         if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
            let cached = try? Self.sharedJSONDecoder.decode([MeshPeer].self, from: data) {
@@ -915,13 +920,20 @@ final class RemoteClient: ObservableObject {
         guard hasConfiguredHost else { return }
         do {
             let fetched: RemoteSettings = try await requestJSON(method: "GET", path: "/api/settings")
-            remoteSettings = fetched
-            settingsSyncNotice = nil
-            persistLocalSettings(fetched)
+            if remoteSettings != fetched {
+                remoteSettings = fetched
+                persistLocalSettings(fetched)
+            }
+            if settingsSyncNotice != nil {
+                settingsSyncNotice = nil
+            }
             self.desktopSession.trackpadSensitivity = min(max(self.trackpadSensitivity, 0.5), 2.5)
             applyLocalPreferencesToSession()
         } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
-            settingsSyncNotice = diagLocalized("apple_settings_host_outdated_local_only", fallback: "Host version is outdated; preferences saved locally only")
+            let notice = diagLocalized("apple_settings_host_outdated_local_only", fallback: "Host version is outdated; preferences saved locally only")
+            if settingsSyncNotice != notice {
+                settingsSyncNotice = notice
+            }
         } catch {
             // Keep locally cached preferences silently when host is offline.
         }
@@ -992,18 +1004,43 @@ final class RemoteClient: ObservableObject {
         )
     }
 
+    var showClientUpdateBanner: Bool {
+        guard let info = clientUpdateInfo, info.hasUpdate, !info.latestVersion.isEmpty else {
+            return false
+        }
+        return dismissedUpdateVersion != info.latestVersion
+    }
+
+    func dismissClientUpdateBanner() {
+        guard let ver = clientUpdateInfo?.latestVersion, !ver.isEmpty else { return }
+        dismissedUpdateVersion = ver
+        UserDefaults.standard.set(ver, forKey: Self.dismissedUpdateVersionDefaultsKey)
+    }
+
+    func checkClientUpdateIfDue() async {
+        let last = UserDefaults.standard.object(forKey: Self.lastClientUpdateCheckDefaultsKey) as? Date
+        if let last, Date().timeIntervalSince(last) < Self.clientUpdateCheckInterval {
+            return
+        }
+        await checkClientUpdate(silent: true)
+    }
+
     func refreshUpdateStatus() async {
         guard hasConfiguredHost else {
-            updateStatus = nil
+            if updateStatus != nil { updateStatus = nil }
             return
         }
         do {
             let st: UpdateStatus = try await requestJSON(method: "GET", path: "/api/update/status")
-            updateStatus = st
-            updateSupported = true
+            if updateStatus != st {
+                updateStatus = st
+            }
+            if !updateSupported {
+                updateSupported = true
+            }
         } catch RemoteClientError.serverError(let code, _) where code == 404 || code == 405 || code == 501 {
-            updateStatus = nil
-            updateSupported = false
+            if updateStatus != nil { updateStatus = nil }
+            if updateSupported { updateSupported = false }
         } catch {
             // Retain last known update status when temporarily unreachable.
         }
@@ -1077,15 +1114,16 @@ final class RemoteClient: ObservableObject {
         } catch {}
     }
 
-    func checkClientUpdate() async {
+    func checkClientUpdate(silent: Bool = false) async {
         clientUpdateChecking = true
         defer { clientUpdateChecking = false }
-        var req = URLRequest(url: platformUpdateManifestURL)
-        req.timeoutInterval = 10
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+
+        let preferredChannel = updateStatus?.config.channel ?? "stable"
+        let resolved = await fetchLatestClientRelease(preferredChannel: preferredChannel)
+        UserDefaults.standard.set(Date(), forKey: Self.lastClientUpdateCheckDefaultsKey)
+
+        guard let release = resolved else {
+            if !silent {
                 clientUpdateInfo = ClientUpdateInfo(
                     latestVersion: "",
                     minClientVersion: effectiveMinClientVersion ?? "",
@@ -1096,41 +1134,63 @@ final class RemoteClient: ObservableObject {
                     checkedAt: Date(),
                     error: PebbleI18n.t("updateErrNetwork", fallback: "Unable to reach update server.")
                 )
-                return
             }
-            let manifest = try Self.sharedJSONDecoder.decode(UpdateManifestPayload.self, from: data)
-            let latestVer = (manifest.latest?.version ?? manifest.version ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let minVer = (manifest.latest?.compat?.minClientVersion ?? manifest.compat?.minClientVersion ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let current = platformClientShortVersion
-            let hasNewer = !latestVer.isEmpty && isSemVerNewer(latestVer, than: current)
-            let mustUpgrade = !minVer.isEmpty && isClientBelowMinimumVersion(current: current, minimum: minVer)
-            let notes = (manifest.latest?.notes ?? manifest.notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let htmlUrl = (manifest.latest?.htmlUrl ?? manifest.htmlUrl ?? platformReleasesURL.absoluteString)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            clientUpdateInfo = ClientUpdateInfo(
-                latestVersion: latestVer,
-                minClientVersion: minVer,
-                hasUpdate: hasNewer,
-                requiresUpgrade: mustUpgrade,
-                notes: notes,
-                htmlUrl: htmlUrl.isEmpty ? platformReleasesURL.absoluteString : htmlUrl,
-                checkedAt: Date(),
-                error: nil
-            )
-        } catch {
-            clientUpdateInfo = ClientUpdateInfo(
-                latestVersion: "",
-                minClientVersion: effectiveMinClientVersion ?? "",
-                hasUpdate: false,
-                requiresUpgrade: false,
-                notes: "",
-                htmlUrl: platformReleasesURL.absoluteString,
-                checkedAt: Date(),
-                error: PebbleI18n.t("updateErrNetwork", fallback: "Unable to check for client updates.")
-            )
+            return
         }
+
+        let latestVer = release.version.trimmingCharacters(in: .whitespacesAndNewlines)
+        let minVer = (release.compat?.minClientVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = platformClientShortVersion
+        let hasNewer = !latestVer.isEmpty && isSemVerNewer(latestVer, than: current)
+        let mustUpgrade = !minVer.isEmpty && isClientBelowMinimumVersion(current: current, minimum: minVer)
+        let notes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        let htmlUrl = release.htmlUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let next = ClientUpdateInfo(
+            latestVersion: latestVer,
+            minClientVersion: minVer,
+            hasUpdate: hasNewer,
+            requiresUpgrade: mustUpgrade,
+            notes: notes,
+            htmlUrl: htmlUrl.isEmpty ? platformReleasesURL.absoluteString : htmlUrl,
+            checkedAt: Date(),
+            error: nil
+        )
+        let unchanged = clientUpdateInfo?.latestVersion == next.latestVersion
+            && clientUpdateInfo?.minClientVersion == next.minClientVersion
+            && clientUpdateInfo?.hasUpdate == next.hasUpdate
+            && clientUpdateInfo?.requiresUpgrade == next.requiresUpgrade
+            && clientUpdateInfo?.htmlUrl == next.htmlUrl
+            && clientUpdateInfo?.error == nil
+        if !unchanged || !silent {
+            clientUpdateInfo = next
+        }
+    }
+
+    private func fetchLatestClientRelease(preferredChannel: String) async -> UpdateReleaseInfo? {
+        // 1. Primary: static update.json on the update-manifest branch (matches Go backend checker).
+        var manifestReq = URLRequest(url: platformUpdateManifestURL)
+        manifestReq.timeoutInterval = 10
+        manifestReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let (data, response) = try? await session.data(for: manifestReq),
+           let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+           let manifest = try? Self.sharedJSONDecoder.decode(UpdateManifestPayload.self, from: data),
+           let release = manifest.resolvedRelease(preferredChannel: preferredChannel) {
+            return release
+        }
+
+        // 2. Fallback: GitHub Releases latest API (matches Go backend checker fallback).
+        var apiReq = URLRequest(url: platformGitHubLatestReleaseURL)
+        apiReq.timeoutInterval = 10
+        apiReq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        if let (data, response) = try? await session.data(for: apiReq),
+           let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+           let payload = try? Self.sharedJSONDecoder.decode(GitHubLatestReleasePayload.self, from: data),
+           let release = payload.toReleaseInfo() {
+            return release
+        }
+
+        return nil
     }
 
     func fetchDesktopPermissions(target: String = "local") async throws -> PebbleDesktopPermissionsResponse {
@@ -1212,8 +1272,12 @@ final class RemoteClient: ObservableObject {
                     "status": "ok"
                 ]
             )
-            hostInfo = info
-            displays = info.displays
+            if hostInfo != info {
+                hostInfo = info
+            }
+            if displays != info.displays {
+                displays = info.displays
+            }
             upgradeLegacyHostAddressIfNeeded()
             if !info.hostname.isEmpty {
                 upsertSavedHost(url: hostURLString, name: info.hostname)
@@ -1892,7 +1956,9 @@ final class RemoteClient: ObservableObject {
 
     func refreshPendingHostJoinRequests() async {
         guard hasConfiguredHost, isLocalHostLoopback else {
-            pendingHostJoinRequests = []
+            if !pendingHostJoinRequests.isEmpty {
+                pendingHostJoinRequests = []
+            }
             return
         }
         struct ListResp: Decodable {
@@ -1900,7 +1966,10 @@ final class RemoteClient: ObservableObject {
         }
         do {
             let resp: ListResp = try await requestJSON(method: "GET", path: "/api/mesh/join-requests")
-            pendingHostJoinRequests = (resp.requests ?? []).filter { $0.status == "pending" }
+            let next = (resp.requests ?? []).filter { $0.status == "pending" }
+            if pendingHostJoinRequests != next {
+                pendingHostJoinRequests = next
+            }
         } catch {
             // Ignore when non-host or daemon restarting.
         }
@@ -2029,12 +2098,16 @@ final class RemoteClient: ObservableObject {
             }
         }
 
+        let nextPeersError: String?
         if primarySucceeded || fallbackSucceeded {
-            meshPeersSyncError = nil
+            nextPeersError = nil
         } else if let lastError {
-            meshPeersSyncError = lastError.localizedDescription
+            nextPeersError = lastError.localizedDescription
         } else {
-            meshPeersSyncError = "Unable to sync mesh peers from host."
+            nextPeersError = "Unable to sync mesh peers from host."
+        }
+        if meshPeersSyncError != nextPeersError {
+            meshPeersSyncError = nextPeersError
         }
 
         if !resolvedPeers.isEmpty {
@@ -2461,11 +2534,15 @@ final class RemoteClient: ObservableObject {
     }
 
     private func applyPairedPeers(_ peers: [MeshPeer]) {
-        pairedPeers = peers
+        if pairedPeers != peers {
+            pairedPeers = peers
+        }
         let computers = Self.deduplicatedComputerPeers(peers)
-        meshPeers = computers
-        if let encoded = try? Self.sharedJSONEncoder.encode(computers) {
-            UserDefaults.standard.set(encoded, forKey: Self.cachedMeshPeersDefaultsKey)
+        if meshPeers != computers {
+            meshPeers = computers
+            if let encoded = try? Self.sharedJSONEncoder.encode(computers) {
+                UserDefaults.standard.set(encoded, forKey: Self.cachedMeshPeersDefaultsKey)
+            }
         }
     }
 

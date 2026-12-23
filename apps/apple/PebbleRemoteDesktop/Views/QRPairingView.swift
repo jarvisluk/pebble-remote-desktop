@@ -32,6 +32,8 @@ struct PebbleQRCodeView: View {
     @State private var isGenerating: Bool = false
     @State private var errorText: String? = nil
     @State private var copiedFeedback: Bool = false
+    @State private var cachedQRImage: CGImage? = nil
+    @State private var cachedQRURI: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -74,31 +76,28 @@ struct PebbleQRCodeView: View {
             }
 
             if let invite = client.activeInvite, !invite.uri.isEmpty {
-                TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
-                    let remaining = invite.remainingSeconds(at: timeline.date)
-                    let expired = remaining <= 0
+                VStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color.white)
+                            .frame(width: 212, height: 212)
+                            .shadow(color: .black.opacity(0.22), radius: 12, y: 4)
 
-                    VStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(Color.white)
-                                .frame(width: 212, height: 212)
-                                .shadow(color: .black.opacity(0.22), radius: 12, y: 4)
+                        if let cgImage = (cachedQRURI == invite.uri ? cachedQRImage : nil) {
+                            Image(decorative: cgImage, scale: 1.0)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 184, height: 184)
+                                .opacity(invite.remainingSeconds(at: Date()) <= 0 ? 0.25 : 1.0)
+                        } else {
+                            Image(systemName: "qrcode")
+                                .font(AppFont.font(.hero))
+                                .foregroundStyle(Color.black.opacity(0.6))
+                        }
 
-                            if let cgImage = PebbleQRCodeRenderer.makeCGImage(from: invite.uri) {
-                                Image(decorative: cgImage, scale: 1.0)
-                                    .interpolation(.none)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: 184, height: 184)
-                                    .opacity(expired ? 0.25 : 1.0)
-                            } else {
-                                Image(systemName: "qrcode")
-                                    .font(AppFont.font(.hero))
-                                    .foregroundStyle(Color.black.opacity(0.6))
-                            }
-
-                            if expired {
+                        TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
+                            if invite.remainingSeconds(at: timeline.date) <= 0 {
                                 VStack(spacing: 6) {
                                     Text("QR Expired")
                                         .font(PebbleTheme.headlineFont(.bold))
@@ -117,54 +116,64 @@ struct PebbleQRCodeView: View {
                                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
                         }
-                        .frame(maxWidth: .infinity)
+                    }
+                    .frame(maxWidth: .infinity)
 
-                        VStack(spacing: 6) {
-                            HStack(spacing: 8) {
+                    VStack(spacing: 6) {
+                        HStack(spacing: 8) {
+                            TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
+                                let remaining = invite.remainingSeconds(at: timeline.date)
+                                let expired = remaining <= 0
                                 PebbleStatusPill(
                                     expired ? "Expired" : "Expires in \(formatCountdown(remaining))",
                                     color: expired ? PebbleTheme.warning : PebbleTheme.accent,
                                     systemImage: expired ? "clock.badge.exclamationmark" : "clock"
                                 )
-
-                                if !invite.hostname.isEmpty {
-                                    PebbleStatusPill(
-                                        invite.hostname,
-                                        color: PebbleTheme.textSecondary,
-                                        systemImage: "desktopcomputer",
-                                        showDot: false
-                                    )
-                                }
                             }
 
-                            Text(invite.hostUrl.isEmpty ? client.hostURLString : invite.hostUrl)
-                                .font(AppFont.mono(.caption))
-                                .foregroundStyle(PebbleTheme.textMuted)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-
-                            Button {
-                                copyToClipboard(invite.uri)
-                                copiedFeedback = true
-                                Task {
-                                    try? await Task.sleep(for: .seconds(1.8))
-                                    copiedFeedback = false
-                                }
-                            } label: {
-                                Label(
-                                    copiedFeedback ? "Pairing URI Copied" : "Copy Pairing URI",
-                                    systemImage: copiedFeedback ? "checkmark" : "doc.on.doc"
+                            if !invite.hostname.isEmpty {
+                                PebbleStatusPill(
+                                    invite.hostname,
+                                    color: PebbleTheme.textSecondary,
+                                    systemImage: "desktopcomputer",
+                                    showDot: false
                                 )
-                                .font(AppFont.font(.caption, weight: .semibold))
                             }
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
-                            .controlSize(platformControlSize)
-                            .tint(copiedFeedback ? PebbleTheme.success : PebbleTheme.accent)
-                            .frame(minHeight: platformMinHitTarget)
                         }
+
+                        Text(invite.hostUrl.isEmpty ? client.hostURLString : invite.hostUrl)
+                            .font(AppFont.mono(.caption))
+                            .foregroundStyle(PebbleTheme.textMuted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Button {
+                            copyToClipboard(invite.uri)
+                            copiedFeedback = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.8))
+                                copiedFeedback = false
+                            }
+                        } label: {
+                            Label(
+                                copiedFeedback ? "Pairing URI Copied" : "Copy Pairing URI",
+                                systemImage: copiedFeedback ? "checkmark" : "doc.on.doc"
+                            )
+                            .font(AppFont.font(.caption, weight: .semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(platformControlSize)
+                        .tint(copiedFeedback ? PebbleTheme.success : PebbleTheme.accent)
+                        .frame(minHeight: platformMinHitTarget)
                     }
-                    .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: .infinity)
+                .onChange(of: invite.uri, initial: true) { _, newURI in
+                    if cachedQRURI != newURI {
+                        cachedQRURI = newURI
+                        cachedQRImage = PebbleQRCodeRenderer.makeCGImage(from: newURI)
+                    }
                 }
             } else if isGenerating {
                 VStack(spacing: 10) {
