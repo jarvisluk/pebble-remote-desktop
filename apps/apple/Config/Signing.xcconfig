@@ -1,0 +1,6 @@
+APP_BUNDLE_ID = com.jarvislu.pebble-remote-desktop
+APP_GROUP_ID = group.$(APP_BUNDLE_ID)
+DEVELOPMENT_TEAM = 9SK9K2BH23
+
+#include "Version.xcconfig"
+#include? "Signing.local.xcconfig"

@@ -145,7 +145,7 @@ func TestBundleIDConsistency(t *testing.T) {
 	root := repoRoot(t)
 	files := []string{
 		"Makefile",
-		"apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj",
+		"apps/apple/Config/Signing.xcconfig",
 	}
 	for _, rel := range files {
 		raw, err := os.ReadFile(filepath.Join(root, rel))
@@ -159,6 +159,17 @@ func TestBundleIDConsistency(t *testing.T) {
 		if !strings.Contains(content, expectedBundleID) {
 			t.Errorf("%s missing canonical bundle ID %q", rel, expectedBundleID)
 		}
+	}
+	pbxRel := "apps/apple/PebbleRemoteDesktop.xcodeproj/project.pbxproj"
+	pbxRaw, err := os.ReadFile(filepath.Join(root, pbxRel))
+	if err != nil {
+		t.Fatalf("read %s: %v", pbxRel, err)
+	}
+	if strings.Contains(string(pbxRaw), forbiddenBundleIDTypo) {
+		t.Errorf("%s contains typo bundle ID %q; expected %q", pbxRel, forbiddenBundleIDTypo, expectedBundleID)
+	}
+	if !strings.Contains(string(pbxRaw), `"$(APP_BUNDLE_ID)"`) {
+		t.Errorf("%s must reference $(APP_BUNDLE_ID) from Signing.xcconfig", pbxRel)
 	}
 }
 

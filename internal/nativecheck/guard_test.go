@@ -32,8 +32,29 @@ func TestAppleProjectBundleIDClean(t *testing.T) {
 	if strings.Contains(content, "com.jarvisluk.") {
 		t.Error("project.pbxproj contains typo bundle prefix com.jarvisluk.; expected com.jarvislu.")
 	}
-	if !strings.Contains(content, "com.jarvislu.pebble-remote-desktop") {
-		t.Error("project.pbxproj missing canonical bundle ID com.jarvislu.pebble-remote-desktop")
+	if !strings.Contains(content, "Signing.xcconfig") {
+		t.Error("project.pbxproj must wire Signing.xcconfig as baseConfigurationReference")
+	}
+	if !strings.Contains(content, `"$(APP_BUNDLE_ID)"`) {
+		t.Error("project.pbxproj must derive PRODUCT_BUNDLE_IDENTIFIER from $(APP_BUNDLE_ID)")
+	}
+	signingPath := filepath.Join(root, "apps", "apple", "Config", "Signing.xcconfig")
+	signingRaw, err := os.ReadFile(signingPath)
+	if err != nil {
+		t.Fatalf("read Signing.xcconfig: %v", err)
+	}
+	signing := string(signingRaw)
+	if strings.Contains(signing, "com.jarvisluk.") {
+		t.Error("Signing.xcconfig contains typo bundle prefix com.jarvisluk.; expected com.jarvislu.")
+	}
+	if !strings.Contains(signing, "APP_BUNDLE_ID = com.jarvislu.pebble-remote-desktop") {
+		t.Error("Signing.xcconfig missing canonical APP_BUNDLE_ID = com.jarvislu.pebble-remote-desktop")
+	}
+	if !strings.Contains(signing, `#include "Version.xcconfig"`) {
+		t.Error("Signing.xcconfig must include Version.xcconfig")
+	}
+	if !strings.Contains(signing, `#include? "Signing.local.xcconfig"`) {
+		t.Error("Signing.xcconfig must optionally include Signing.local.xcconfig")
 	}
 }
 
