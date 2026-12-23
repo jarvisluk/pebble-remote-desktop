@@ -66,6 +66,9 @@ func buildWindowOptions(uiURL, goos string) application.WebviewWindowOptions {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "__perm-probe" {
+		os.Exit(desktop.RunPermissionProbe(os.Stdout))
+	}
 	log.SetFlags(log.Ltime | log.Lmsgprefix)
 	addr := flag.String("addr", defaultListenAddr, "Local HTTP listen address for embedded daemon")
 	dataDir := flag.String("data-dir", defaultDataDir(), "Directory for encrypted vault and mesh identity")
