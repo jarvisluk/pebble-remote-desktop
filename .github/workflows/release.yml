@@ -468,6 +468,17 @@ jobs:
           restore-keys: |
             xcode-ios-${{ runner.os }}-
 
+      - name: Setup Go for PebbleTunnel.xcframework
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: pebble-remote-desktop/go.mod
+          cache: true
+          cache-dependency-path: pebble-remote-desktop/go.sum
+
+      - name: Build PebbleTunnel.xcframework (iOS)
+        working-directory: pebble-remote-desktop
+        run: bash scripts/build-tunnel-ios.sh
+
       - name: Package unsigned iOS IPA (GitHub Releases)
         working-directory: pebble-remote-desktop
         env:
