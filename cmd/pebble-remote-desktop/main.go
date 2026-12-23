@@ -75,6 +75,46 @@ func (l tcpNoDelayListener) Accept() (net.Conn, error) {
 	return conn, nil
 }
 
+// shouldPublishLocalSessionToken reports whether this process should write its
+// per-process session token to <stateDir>/local-session.token.
+//
+// Secondary/eval processes started on a non-primary port while pointing at the
+// default user dataDir must not overwrite the live primary daemon's token file.
+// Processes using an isolated custom --data-dir may always publish there.
+func shouldPublishLocalSessionToken(boundAddr, stateDir, defaultAddr, defaultDataDir string) bool {
+	stateDir = strings.TrimSpace(stateDir)
+	if stateDir == "" {
+		return false
+	}
+	defaultDataDir = strings.TrimSpace(defaultDataDir)
+	if defaultDataDir != "" && sameCleanDir(stateDir, defaultDataDir) {
+		_, boundPort, err1 := net.SplitHostPort(strings.TrimSpace(boundAddr))
+		_, defaultPort, err2 := net.SplitHostPort(strings.TrimSpace(defaultAddr))
+		if err1 == nil && err2 == nil && boundPort != "" && defaultPort != "" && boundPort != defaultPort {
+			return false
+		}
+	}
+	return true
+}
+
+func sameCleanDir(a, b string) bool {
+	ca := filepath.Clean(expandHome(a))
+	cb := filepath.Clean(expandHome(b))
+	if absA, err := filepath.Abs(ca); err == nil {
+		ca = absA
+	}
+	if absB, err := filepath.Abs(cb); err == nil {
+		cb = absB
+	}
+	if ea, err := filepath.EvalSymlinks(ca); err == nil {
+		ca = ea
+	}
+	if eb, err := filepath.EvalSymlinks(cb); err == nil {
+		cb = eb
+	}
+	return ca == cb
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "update" {
 		os.Exit(runUpdateCLI(os.Args[2:]))
@@ -92,6 +132,15 @@ func main() {
 		fmt.Printf("pebble-remote-desktop %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 		return
 	}
+
+	// Bind the listening socket before touching stateDir/vault/token files so a
+	// failing or duplicate process exits cleanly without overwriting live tokens.
+	rawLn, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", *addr, err)
+	}
+	ln := tcpNoDelayListener{Listener: rawLn}
+	defer ln.Close()
 
 	stateDir := expandHome(*dataDir)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -178,11 +227,7 @@ func main() {
 		log.Printf("pebble-link: host-daemon client configured (url=%s hasToken=%v)", pebbleClient.BaseURL(), pebbleClient.HasToken())
 	}
 
-	rawLn, err := net.Listen("tcp", *addr)
-	if err != nil {
-		log.Fatalf("listen %s: %v", *addr, err)
-	}
-	ln := tcpNoDelayListener{Listener: rawLn}
+
 
 	srv := server.New(server.Config{
 		Version:      version,
@@ -200,8 +245,14 @@ func main() {
 		UI:           ui.Assets,
 	})
 	defer srv.Close()
-	if err := srv.PublishLocalSessionToken(); err != nil {
-		log.Printf("warning: failed to publish local session token: %v", err)
+	defaultAddr := strings.TrimPrefix(paths.DefaultLocalRemoteDesktopURL, "http://")
+	defaultDataDir := paths.PebbleRemoteDesktopDataDir()
+	if shouldPublishLocalSessionToken(ln.Addr().String(), stateDir, defaultAddr, defaultDataDir) {
+		if err := srv.PublishLocalSessionToken(); err != nil {
+			log.Printf("warning: failed to publish local session token: %v", err)
+		}
+	} else {
+		log.Printf("local-session.token: skipping publish for non-primary listener %s in default data dir %s", ln.Addr().String(), stateDir)
 	}
 	srv.StartDaemonEventSync()
 
