@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.3.0] - 2026-12-23
+
+### Features
+- **ui**: refactor offline stage animation with spring physics, 7-color cast, and unified cross-card hopping (`1e5cb9a`)
+- **settings**: live Android update manifest URL and 3-group Settings IA refactor (`85adf24`)
+
+### Bug Fixes
+- **a11y**: enforce 44pt iOS keyboard switcher targets and 24px terminal tab close button (`f187db0`)
+- **tests**: append .exe to temp __perm-probe test binaries on Windows (`11f353b`)
+- **daemon**: handle __perm-probe subcommand before binding socket or touching tokens (`2ffae38`)
+- **daemon**: bind socket before vault init and guard local-session.token publishing (`51d5471`)
+- **e2e**: ignore transient ENOTEMPTY during Chromium userDataDir cleanup (`001db70`)
+- **apple**: live update-manifest/GitHub check with banner & fix Settings flicker (`fe10fe3`)
+- **apple**: wire Signing.xcconfig and gitignore Signing.local.xcconfig (`100b1b7`)
+- **ui**: native SwiftUI Form, Material 3 controls, and semantic Web stage drawer (`edcde2e`)
+- **release**: build PebbleTunnel.xcframework before packaging iOS IPA (`b2213f8`)
+
+### Performance
+- **ui**: add stage animation benchmarks and optimize Apple/Android rendering pipeline (`7a8f221`)
+- **macos**: forward mouse_move directly to off-MainActor HID dispatcher without main-thread double coalescing (`0c9c86c`)
+
+### Documentation
+- **site**: point Pebble Desktop iOS download link to App Store (`23955aa`)
+- **site**: sync website metadata and capabilities to v1.2.3 (`c46113b`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 7371c68 and add wails __perm-probe test (`2646a7d`)
+- **server**: bound TestR21E2EBootstrapSWRAndCoherence P50 threshold under contention (`51ef84d`)
+- **deps**: bump pebble-kit to b2b429b (warm-TTFF IDR + TUN liveness) (`26d618c`)
+- **release**: add Xcode Cloud ci_post_clone.sh and weekly App Store auto-submit (`8560cc1`)
+- **appstore**: default releaseType to AFTER_APPROVAL in upload_asc.py (`302ea40`)
+
 ## [v1.2.3] - 2026-12-22
 
 ### Features
