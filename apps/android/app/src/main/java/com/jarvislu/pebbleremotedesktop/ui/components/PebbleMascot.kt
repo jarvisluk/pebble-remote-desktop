@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalIsLifecycleStarted
@@ -225,16 +226,25 @@ fun PebbleMascot(
     val coreMood = mood.toCoreMood()
     val isWorking = coreMood.isNotEmpty()
     val shouldAnimate = isStarted && ((!reduceMotion && (isWorking || ambientAlive)) || pressActive)
-    LaunchedEffect(shouldAnimate, pressActive) {
+    val ambientMinIntervalNanos = when {
+        !ambientAlive || isWorking || pressActive -> 0L
+        stageExpression == PebbleStageExpression.Sleepy -> 50_000_000L // 20fps sleepy breathing
+        else -> 33_333_333L // 30fps awake ambient breathing/blink
+    }
+    LaunchedEffect(shouldAnimate, pressActive, ambientMinIntervalNanos) {
         if (!shouldAnimate) {
             elapsedSec.doubleValue = 0.0
             startNanos = 0L
             return@LaunchedEffect
         }
+        var lastEmitNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
                 if (startNanos == 0L) startNanos = frameNanos
-                elapsedSec.doubleValue = (frameNanos - startNanos) / 1_000_000_000.0
+                if (ambientMinIntervalNanos == 0L || lastEmitNanos == 0L || (frameNanos - lastEmitNanos) >= ambientMinIntervalNanos) {
+                    lastEmitNanos = frameNanos
+                    elapsedSec.doubleValue = (frameNanos - startNanos) / 1_000_000_000.0
+                }
             }
         }
     }
@@ -252,6 +262,24 @@ fun PebbleMascot(
         PebbleMascotMood.Autofill -> p.lilacInk
         PebbleMascotMood.Locked -> p.mascotLocked
         PebbleMascotMood.Error -> p.mascotError
+    }
+
+    val density = LocalDensity.current
+    val sizePx = with(density) { size.toPx() }
+    val cachedK = sizePx / 100f
+    val cachedAuraBrush = remember(bodyColor, sizePx, bodyColorOverride != null) {
+        if (bodyColorOverride != null) {
+            Brush.radialGradient(
+                colors = listOf(bodyColor.copy(alpha = 0.24f), Color.Transparent),
+                center = Offset(50f * cachedK, 52f * cachedK),
+                radius = 58f * cachedK,
+            )
+        } else {
+            null
+        }
+    }
+    val cachedEyeStroke = remember(sizePx) {
+        Stroke(width = max(1.6f, 2.8f * cachedK), cap = StrokeCap.Round)
     }
 
     val statusColor = when (mood) {
@@ -326,13 +354,9 @@ fun PebbleMascot(
                 } else {
                     pebbleFrame(params, t = t, busy = isWorking, gaze = gaze, mood = coreMood)
                 }
-                if (bodyColorOverride != null) {
+                if (cachedAuraBrush != null) {
                     drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(bodyColor.copy(alpha = 0.24f), Color.Transparent),
-                            center = Offset(50f * k, 52f * k),
-                            radius = 58f * k,
-                        ),
+                        brush = cachedAuraBrush,
                         radius = 58f * k,
                         center = Offset(50f * k, 52f * k),
                     )
@@ -341,7 +365,6 @@ fun PebbleMascot(
                 rotate(degrees = frame.bodyRotDeg.toFloat(), pivot = Offset(50f * k, 50f * k)) {
                     drawPath(bodyPath, color = bodyColor)
                 }
-                val eyeStroke = Stroke(width = max(1.6f, 2.8f * k), cap = StrokeCap.Round)
                 for (e in frame.eyes) {
                     val cx = (e.cx * k).toFloat()
                     val cy = (e.cy * k).toFloat()
@@ -353,13 +376,13 @@ fun PebbleMascot(
                                 eyeArcPath.reset()
                                 eyeArcPath.moveTo(cx - halfW, cy - halfH * 0.15f)
                                 eyeArcPath.quadraticTo(cx, cy + halfH * 1.15f, cx + halfW, cy - halfH * 0.15f)
-                                drawPath(eyeArcPath, color = p.mascotEye, style = eyeStroke)
+                                drawPath(eyeArcPath, color = p.mascotEye, style = cachedEyeStroke)
                             }
                             PebbleStageExpression.Happy -> {
                                 eyeArcPath.reset()
                                 eyeArcPath.moveTo(cx - halfW, cy + halfH * 0.25f)
                                 eyeArcPath.quadraticTo(cx, cy - halfH * 1.25f, cx + halfW, cy + halfH * 0.25f)
-                                drawPath(eyeArcPath, color = p.mascotEye, style = eyeStroke)
+                                drawPath(eyeArcPath, color = p.mascotEye, style = cachedEyeStroke)
                             }
                             PebbleStageExpression.Surprised -> {
                                 val sw = (e.width * k * 1.15).toFloat()

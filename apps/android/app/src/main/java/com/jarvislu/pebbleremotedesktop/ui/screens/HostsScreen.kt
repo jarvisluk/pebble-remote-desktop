@@ -76,7 +76,9 @@ import kotlin.math.abs
 import kotlin.random.Random
 import java.util.UUID
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -355,7 +357,21 @@ fun HostsScreen(
     }
 
     var stageActors by remember { mutableStateOf<List<StagePebbleActor>>(emptyList()) }
-    val cardBounds = remember { mutableStateMapOf<String, Rect>() }
+    // Plain HashMap (non-snapshot): bounds are only read inside the coroutine director, never during composition
+    val cardBounds = remember { HashMap<String, Rect>() }
+    val updateCardBounds: (String, Rect) -> Unit = remember {
+        { id, rect ->
+            val prev = cardBounds[id]
+            if (prev == null ||
+                abs(prev.left - rect.left) > 1f ||
+                abs(prev.top - rect.top) > 1f ||
+                abs(prev.width - rect.width) > 1f ||
+                abs(prev.height - rect.height) > 1f
+            ) {
+                cardBounds[id] = rect
+            }
+        }
+    }
     var stageSparkCardId by remember { mutableStateOf<String?>(null) }
     var stageHopToken by remember { mutableIntStateOf(0) }
 
@@ -892,10 +908,10 @@ fun HostsScreen(
                     statusLabel = primaryStatusLabel,
                     dotColor = primaryDotColor,
                     previewBitmap = primaryPreview,
-                    stageActors = stageActors.filter { it.cardId == "primary" },
+                    stageActorsProvider = { stageActors.filter { it.cardId == "primary" } },
                     isLoading = state.streamStatus == StreamStatus.Connecting,
-                    showSpark = stageSparkCardId == "primary",
-                    onBoundsChanged = { id, rect -> cardBounds[id] = rect },
+                    showSparkProvider = { stageSparkCardId == "primary" },
+                    onBoundsChanged = updateCardBounds,
                     onClick = {
                         state.clearPeerSwitchStatus()
                         state.selectDesktopTarget(target = null, name = primaryName)
@@ -980,10 +996,10 @@ fun HostsScreen(
                             statusLabel = statusLabel,
                             dotColor = dotColor,
                             previewBitmap = if (peer.online) state.previewFrames[cardId] else null,
-                            stageActors = stageActors.filter { it.cardId == cardId },
+                            stageActorsProvider = { stageActors.filter { it.cardId == cardId } },
                             isLoading = isConnecting,
-                            showSpark = stageSparkCardId == cardId,
-                            onBoundsChanged = { id, rect -> cardBounds[id] = rect },
+                            showSparkProvider = { stageSparkCardId == cardId },
+                            onBoundsChanged = updateCardBounds,
                             onClick = {
                                 state.connectToMeshPeer(peer, onOpenDesktop = onOpenDesktop)
                             },
@@ -1017,9 +1033,9 @@ fun HostsScreen(
                             statusLabel = "Saved",
                             dotColor = p.mute,
                             previewBitmap = null,
-                            stageActors = stageActors.filter { it.cardId == cardId },
-                            showSpark = stageSparkCardId == cardId,
-                            onBoundsChanged = { id, rect -> cardBounds[id] = rect },
+                            stageActorsProvider = { stageActors.filter { it.cardId == cardId } },
+                            showSparkProvider = { stageSparkCardId == cardId },
+                            onBoundsChanged = updateCardBounds,
                             onClick = {
                                 state.selectSavedHost(saved)
                                 onOpenDesktop()
@@ -1339,6 +1355,160 @@ private fun NearbyLanHostsCard(
  * hopping stage when disconnected, with a clean bottom-left device/OS/status pill.
  */
 @Composable
+private fun PebbleStageLayer(
+    maxWidthDp: Dp,
+    maxHeightDp: Dp,
+    actorsProvider: () -> List<StagePebbleActor>,
+    sparkProvider: () -> Boolean,
+    isLoading: Boolean,
+) {
+    val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val maxWidthPx = with(density) { maxWidthDp.toPx() }
+    val maxHeightPx = with(density) { maxHeightDp.toPx() }
+    val horizonFromBottomDp = maxHeightDp * 0.34f
+    val horizonFromBottomPx = maxHeightPx * 0.34f
+    val floorSinkPx = with(density) { 4.dp.toPx() }
+    val shadowOffsetYPx = with(density) { 3.dp.toPx() }
+
+    val stageActors = actorsProvider()
+    val showSpark = sparkProvider()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Elevated warm stage horizon at ~66% card height, clear of the bottom-left pill
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = horizonFromBottomDp)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color.White.copy(alpha = 0.055f)),
+        )
+
+        val orderedActors = stageActors.sortedBy { it.elevFraction }
+        orderedActors.forEach { actor ->
+            key(actor.id) {
+                val effectiveElev = if (isLoading) maxOf(actor.elevFraction, 0.14f) else actor.elevFraction
+                val effectiveExpr = if (isLoading) PebbleStageExpression.Awake else actor.expression
+                // Hold State<Float> without delegating in Composition; read strictly inside graphicsLayer
+                // so spring motion causes ZERO recompositions and ZERO relayouts per frame (60-120fps).
+                val animatedX = animateFloatAsState(
+                    targetValue = actor.xFraction,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                    label = "pebbleX_${actor.id}",
+                )
+                val animatedElev = animateFloatAsState(
+                    targetValue = effectiveElev,
+                    animationSpec = spring(
+                        dampingRatio = 0.62f,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "pebbleElev_${actor.id}",
+                )
+                val animatedScaleX = animateFloatAsState(
+                    targetValue = if (reduceMotion) 1f else actor.scaleX,
+                    animationSpec = spring(
+                        dampingRatio = 0.58f,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "pebbleSx_${actor.id}",
+                )
+                val animatedScaleY = animateFloatAsState(
+                    targetValue = if (reduceMotion) 1f else actor.scaleY,
+                    animationSpec = spring(
+                        dampingRatio = 0.58f,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "pebbleSy_${actor.id}",
+                )
+                val animatedTilt = animateFloatAsState(
+                    targetValue = if (reduceMotion) 0f else actor.tiltDeg,
+                    animationSpec = spring(
+                        dampingRatio = 0.70f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                    label = "pebbleTilt_${actor.id}",
+                )
+
+                val actorSize = actor.sizeDp.dp
+                val actorSizePx = with(density) { actorSize.toPx() }
+                val actorColor = remember(actor.colorHex) { parsePebbleHexColor(actor.colorHex) }
+
+                // Ground shadow anchored on the 66% horizon, positioned purely via graphicsLayer
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .size(width = actorSize * 0.68f, height = 6.dp)
+                        .graphicsLayer {
+                            val xFrac = animatedX.value
+                            val elev = animatedElev.value.coerceIn(0f, 1f)
+                            translationX = maxWidthPx * xFrac - actorSizePx * 0.34f
+                            translationY = -horizonFromBottomPx + shadowOffsetYPx
+                            scaleX = (1f - elev * 0.55f).coerceIn(0.35f, 1f)
+                            alpha = (0.38f * (1f - elev * 0.65f)).coerceIn(0.06f, 0.38f)
+                        }
+                        .background(Color.Black, CircleShape),
+                )
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .zIndex(1f + actor.elevFraction * 2f)
+                        .graphicsLayer {
+                            val xFrac = animatedX.value
+                            val elev = animatedElev.value
+                            translationX = maxWidthPx * xFrac - actorSizePx * 0.5f
+                            translationY = -(horizonFromBottomPx + maxHeightPx * (elev * 0.48f) - floorSinkPx)
+                            scaleX = animatedScaleX.value
+                            scaleY = animatedScaleY.value
+                            rotationZ = animatedTilt.value
+                        },
+                ) {
+                    PebbleMascot(
+                        mood = PebbleMascotMood.Idle,
+                        size = actorSize,
+                        seed = actor.seed,
+                        interactive = false,
+                        showStatusDot = false,
+                        bodyColorOverride = actorColor,
+                        stageExpression = effectiveExpr,
+                        gazeX = actor.gazeX,
+                        gazeY = actor.gazeY,
+                        ambientAlive = !reduceMotion,
+                    )
+                    if (effectiveExpr == PebbleStageExpression.Sleepy && !reduceMotion) {
+                        Text(
+                            text = "z",
+                            color = Color.White.copy(alpha = 0.58f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 4.dp, y = (-6).dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showSpark && !reduceMotion) {
+            Text(
+                text = "✦",
+                color = Color(0xFFFFD87A),
+                fontSize = 14.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = horizonFromBottomDp + 44.dp)
+                    .zIndex(5f),
+            )
+        }
+    }
+}
+
+@Composable
 private fun ScreenTileCard(
     cardId: String,
     name: String,
@@ -1346,15 +1516,14 @@ private fun ScreenTileCard(
     statusLabel: String,
     dotColor: Color,
     previewBitmap: ImageBitmap?,
-    stageActors: List<StagePebbleActor>,
+    stageActorsProvider: () -> List<StagePebbleActor>,
     isLoading: Boolean = false,
-    showSpark: Boolean = false,
+    showSparkProvider: () -> Boolean = { false },
     onBoundsChanged: (String, Rect) -> Unit = { _, _ -> },
     onClick: () -> Unit,
     onOpenTerminal: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
-    val reduceMotion = LocalReduceMotion.current
     val shape = RoundedCornerShape(16.dp)
 
     BoxWithConstraints(
@@ -1385,135 +1554,13 @@ private fun ScreenTileCard(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            // Elevated warm stage horizon at ~66% card height, clear of the bottom-left pill
-            val horizonFromBottom = maxHeight * 0.34f
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = horizonFromBottom)
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.055f)),
+            PebbleStageLayer(
+                maxWidthDp = maxWidth,
+                maxHeightDp = maxHeight,
+                actorsProvider = stageActorsProvider,
+                sparkProvider = showSparkProvider,
+                isLoading = isLoading,
             )
-
-            // Playful spring-driven Pebbles visiting this card's stage (sorted so stacked top BOT renders in front)
-            val orderedActors = stageActors.sortedBy { it.elevFraction }
-            orderedActors.forEach { actor ->
-                key(actor.id) {
-                    val effectiveElev = if (isLoading) maxOf(actor.elevFraction, 0.14f) else actor.elevFraction
-                    val effectiveExpr = if (isLoading) PebbleStageExpression.Awake else actor.expression
-                    val animatedX by animateFloatAsState(
-                        targetValue = actor.xFraction,
-                        animationSpec = spring(
-                            dampingRatio = 0.78f,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "pebbleX_${actor.id}",
-                    )
-                    val animatedElev by animateFloatAsState(
-                        targetValue = effectiveElev,
-                        animationSpec = spring(
-                            dampingRatio = 0.62f,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                        label = "pebbleElev_${actor.id}",
-                    )
-                    val animatedScaleX by animateFloatAsState(
-                        targetValue = if (reduceMotion) 1f else actor.scaleX,
-                        animationSpec = spring(
-                            dampingRatio = 0.58f,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                        label = "pebbleSx_${actor.id}",
-                    )
-                    val animatedScaleY by animateFloatAsState(
-                        targetValue = if (reduceMotion) 1f else actor.scaleY,
-                        animationSpec = spring(
-                            dampingRatio = 0.58f,
-                            stiffness = Spring.StiffnessMedium,
-                        ),
-                        label = "pebbleSy_${actor.id}",
-                    )
-                    val animatedTilt by animateFloatAsState(
-                        targetValue = if (reduceMotion) 0f else actor.tiltDeg,
-                        animationSpec = spring(
-                            dampingRatio = 0.70f,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "pebbleTilt_${actor.id}",
-                    )
-
-                    val actorSize = actor.sizeDp.dp
-                    val xPos = maxWidth * animatedX - actorSize / 2f
-                    val yFromBottom = horizonFromBottom + maxHeight * (animatedElev * 0.48f) - 4.dp
-                    val shadowScale = (1f - animatedElev.coerceIn(0f, 1f) * 0.55f).coerceIn(0.35f, 1f)
-                    val shadowAlpha = (0.38f * (1f - animatedElev.coerceIn(0f, 1f) * 0.65f)).coerceIn(0.06f, 0.38f)
-
-                    // Ground shadow anchored on the 66% horizon
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .offset(
-                                x = xPos + actorSize * 0.16f,
-                                y = -horizonFromBottom + 3.dp,
-                            )
-                            .size(width = actorSize * 0.68f, height = 6.dp)
-                            .graphicsLayer {
-                                scaleX = shadowScale
-                                alpha = shadowAlpha
-                            }
-                            .background(Color.Black, CircleShape),
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .zIndex(1f + actor.elevFraction * 2f)
-                            .offset(x = xPos, y = -yFromBottom)
-                            .graphicsLayer {
-                                scaleX = animatedScaleX
-                                scaleY = animatedScaleY
-                                rotationZ = animatedTilt
-                            },
-                    ) {
-                        PebbleMascot(
-                            mood = PebbleMascotMood.Idle,
-                            size = actorSize,
-                            seed = actor.seed,
-                            interactive = false,
-                            showStatusDot = false,
-                            bodyColorOverride = parsePebbleHexColor(actor.colorHex),
-                            stageExpression = effectiveExpr,
-                            gazeX = actor.gazeX,
-                            gazeY = actor.gazeY,
-                            ambientAlive = !reduceMotion,
-                        )
-                        if (effectiveExpr == PebbleStageExpression.Sleepy && !reduceMotion) {
-                            Text(
-                                text = "z",
-                                color = Color.White.copy(alpha = 0.58f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 4.dp, y = (-6).dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (showSpark && !reduceMotion) {
-                Text(
-                    text = "✦",
-                    color = Color(0xFFFFD87A),
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = horizonFromBottom + 44.dp)
-                        .zIndex(5f),
-                )
-            }
         }
 
         if (onOpenTerminal != null) {

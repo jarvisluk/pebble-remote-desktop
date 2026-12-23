@@ -28,10 +28,7 @@ struct HostConnectView: View {
     var onRePairScan: (() -> Void)? = nil
     var onOpenHostSettings: (() -> Void)? = nil
 
-    @State private var stageActors: [PebbleStageActor] = []
-    @State private var tileFrames: [String: CGRect] = [:]
-    @State private var stageSparkCardID: String? = nil
-    @State private var stageHopToken: Int = 0
+    @State private var stageStore = PebbleStageStore()
     @State private var tileStatusBanner: String? = nil
     @State private var probingTileID: String? = nil
     @State private var decodedThumbnails: [String: Image] = [:]
@@ -285,7 +282,7 @@ struct HostConnectView: View {
                     }
                     .coordinateSpace(name: "pebbleComputersGrid")
                     .onPreferenceChange(PebbleTileFramePreferenceKey.self) { frames in
-                        tileFrames = frames
+                        stageStore.updateTileFrames(frames)
                     }
                 }
             }
@@ -717,9 +714,9 @@ struct HostConnectView: View {
 
                 if !item.isOnline {
                     PebbleStageOverlay(
-                        actors: stageActors.filter { $0.cardID == item.id },
+                        cardID: item.id,
+                        stageStore: stageStore,
                         isProbing: probingTileID == item.id,
-                        showSpark: stageSparkCardID == item.id,
                         reduceMotion: reduceMotion
                     )
                 }
@@ -865,9 +862,9 @@ struct HostConnectView: View {
         isActive: Bool
     ) -> [PebbleStageActor] {
         guard !offlineIDs.isEmpty else {
-            stageSparkCardID = nil
+            stageStore.sparkCardID = nil
             withAnimation(.easeOut(duration: 0.22)) {
-                stageActors = []
+                stageStore.actors = []
             }
             return []
         }
@@ -875,7 +872,7 @@ struct HostConnectView: View {
         let validSet = Set(offlineIDs)
         let targetCount = offlineIDs.count == 1 ? 2 : 3
         let sizePalette: [CGFloat] = [56, 48, 51]
-        var next = stageActors.filter { validSet.contains($0.cardID) }
+        var next = stageStore.actors.filter { validSet.contains($0.cardID) }
 
         // Clear any in-flight state on reconcile (backgrounding, resize, card removal, or online transition)
         for i in next.indices {
@@ -926,7 +923,7 @@ struct HostConnectView: View {
                     gazeY: 0,
                     isVisible: true,
                     inFlightToCardID: nil,
-                    hopToken: stageHopToken
+                    hopToken: stageStore.hopToken
                 )
             )
         }
@@ -948,10 +945,10 @@ struct HostConnectView: View {
         applyCalmRestingPose(to: &next, forceNap: reduceMotion || !isActive)
 
         if reduceMotion || !isActive {
-            stageActors = next
+            stageStore.actors = next
         } else {
             withAnimation(.spring(response: 0.52, dampingFraction: 0.78)) {
-                stageActors = next
+                stageStore.actors = next
             }
         }
         return next
@@ -991,7 +988,7 @@ struct HostConnectView: View {
 
     @MainActor
     private func runPebbleStageLoop(offlineIDs: [String], reduceMotion: Bool, isActive: Bool) async {
-        stageHopToken &+= 1
+        stageStore.hopToken &+= 1
         var actors = reconcilePebbleStage(offlineIDs: offlineIDs, reduceMotion: reduceMotion, isActive: isActive)
         guard !actors.isEmpty, !reduceMotion, isActive else { return }
 
@@ -1024,7 +1021,7 @@ struct HostConnectView: View {
                 // All cards currently solo or probing; rest gently
                 applyCalmRestingPose(to: &actors)
                 withAnimation(.spring(response: 0.55, dampingFraction: 0.80)) {
-                    stageActors = actors
+                    stageStore.actors = actors
                 }
             }
         }
@@ -1058,7 +1055,7 @@ struct HostConnectView: View {
             actors[topIdx].scaleY = 0.84
             actors[topIdx].expression = .awake
             actors[topIdx].gazeX = -0.45
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 280_000_000)
         guard !Task.isCancelled else { return }
@@ -1072,7 +1069,7 @@ struct HostConnectView: View {
             actors[topIdx].tiltDeg = -10.0
             actors[baseIdx].gazeX = 0.1
             actors[baseIdx].gazeY = -0.8
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 280_000_000)
         guard !Task.isCancelled else { return }
@@ -1091,7 +1088,7 @@ struct HostConnectView: View {
             actors[baseIdx].expression = .surprised
             actors[baseIdx].gazeX = 0
             actors[baseIdx].gazeY = -0.75
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 450_000_000)
         guard !Task.isCancelled else { return }
@@ -1101,7 +1098,7 @@ struct HostConnectView: View {
             actors[baseIdx].expression = .happy
             actors[topIdx].xFraction = 0.525
             actors[topIdx].tiltDeg = 7.5
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 780_000_000)
         guard !Task.isCancelled else { return }
@@ -1109,7 +1106,7 @@ struct HostConnectView: View {
         withAnimation(.easeInOut(duration: 0.75)) {
             actors[topIdx].xFraction = 0.475
             actors[topIdx].tiltDeg = -6.5
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 820_000_000)
         guard !Task.isCancelled else { return }
@@ -1124,7 +1121,7 @@ struct HostConnectView: View {
             actors[baseIdx].scaleX = 1.0
             actors[baseIdx].scaleY = 1.0
             actors[baseIdx].expression = .awake
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 250_000_000)
         guard !Task.isCancelled else { return }
@@ -1138,7 +1135,7 @@ struct HostConnectView: View {
             actors[topIdx].expression = .awake
             actors[baseIdx].xFraction = 0.36
             applyCalmRestingPose(to: &actors)
-            stageActors = actors
+            stageStore.actors = actors
         }
     }
 
@@ -1160,7 +1157,7 @@ struct HostConnectView: View {
             actors[bIdx].expression = .sleepy
             actors[aIdx].gazeX = 0
             actors[bIdx].gazeX = 0
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 4_600_000_000)
         guard !Task.isCancelled else { return }
@@ -1169,7 +1166,7 @@ struct HostConnectView: View {
             actors[aIdx].xFraction = 0.36
             actors[bIdx].xFraction = 0.64
             applyCalmRestingPose(to: &actors)
-            stageActors = actors
+            stageStore.actors = actors
         }
     }
 
@@ -1186,13 +1183,13 @@ struct HostConnectView: View {
             actors[bIdx].xFraction = 0.58
             actors[bIdx].elevFraction = 0.16
             actors[bIdx].tiltDeg = -8.0
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 230_000_000)
         guard !Task.isCancelled else { return }
 
         // Boop + sparkle
-        stageSparkCardID = cardID
+        stageStore.sparkCardID = cardID
         withAnimation(.spring(response: 0.34, dampingFraction: 0.62)) {
             actors[aIdx].xFraction = 0.445
             actors[aIdx].elevFraction = 0
@@ -1204,10 +1201,10 @@ struct HostConnectView: View {
             actors[bIdx].scaleX = 0.90
             actors[bIdx].scaleY = 1.10
             actors[bIdx].expression = .happy
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 560_000_000)
-        stageSparkCardID = nil
+        stageStore.sparkCardID = nil
         guard !Task.isCancelled else { return }
 
         // Bounce lightly back
@@ -1215,7 +1212,7 @@ struct HostConnectView: View {
             actors[aIdx].xFraction = 0.36
             actors[bIdx].xFraction = 0.64
             applyCalmRestingPose(to: &actors)
-            stageActors = actors
+            stageStore.actors = actors
         }
     }
 
@@ -1253,8 +1250,8 @@ struct HostConnectView: View {
 
         // Compute dominant-axis edge direction from real card CGRects (fallback to list order)
         let exitEdge = resolveExitEdge(from: sourceCard, to: targetCard, offlineIDs: offlineIDs)
-        stageHopToken &+= 1
-        let token = stageHopToken
+        stageStore.hopToken &+= 1
+        let token = stageStore.hopToken
         actors[actorIdx].inFlightToCardID = targetCard
         actors[actorIdx].hopToken = token
 
@@ -1263,7 +1260,7 @@ struct HostConnectView: View {
             actors[actorIdx].scaleX = 1.15
             actors[actorIdx].scaleY = 0.85
             actors[actorIdx].expression = .happy
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 210_000_000)
         guard !Task.isCancelled, actors[actorIdx].hopToken == token else { return }
@@ -1289,7 +1286,7 @@ struct HostConnectView: View {
                 actors[actorIdx].tiltDeg = -8.0
             }
             actors[actorIdx].isVisible = false
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 380_000_000)
         guard !Task.isCancelled, actors[actorIdx].hopToken == token else { return }
@@ -1299,7 +1296,7 @@ struct HostConnectView: View {
             actors[actorIdx].inFlightToCardID = nil
             actors[actorIdx].isVisible = true
             applyCalmRestingPose(to: &actors)
-            stageActors = actors
+            stageStore.actors = actors
             return
         }
 
@@ -1328,7 +1325,7 @@ struct HostConnectView: View {
             actors[actorIdx].elevFraction = -0.52
         }
         actors[actorIdx].isVisible = true
-        stageActors = actors
+        stageStore.actors = actors
 
         // Brief frame settle so SwiftUI animates cleanly from entry edge -> landing spot
         try? await Task.sleep(nanoseconds: 35_000_000)
@@ -1345,19 +1342,19 @@ struct HostConnectView: View {
                 actors[r.offset].expression = .surprised
                 actors[r.offset].gazeX = landX > r.element.xFraction ? 0.75 : -0.75
             }
-            stageActors = actors
+            stageStore.actors = actors
         }
         try? await Task.sleep(nanoseconds: 420_000_000)
         guard !Task.isCancelled, actors[actorIdx].hopToken == token else { return }
 
         withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
             applyCalmRestingPose(to: &actors)
-            stageActors = actors
+            stageStore.actors = actors
         }
     }
 
     private func resolveExitEdge(from sourceID: String, to targetID: String, offlineIDs: [String]) -> PebbleStageEdge {
-        if let src = tileFrames[sourceID], let dst = tileFrames[targetID], !src.isEmpty, !dst.isEmpty {
+        if let src = stageStore.tileFrames[sourceID], let dst = stageStore.tileFrames[targetID], !src.isEmpty, !dst.isEmpty {
             let dx = dst.midX - src.midX
             let dy = dst.midY - src.midY
             if abs(dx) >= abs(dy) {
@@ -1484,13 +1481,37 @@ private struct PebbleStageActor: Identifiable, Equatable {
     var hopToken: Int
 }
 
+@MainActor
+private final class PebbleStageStore: ObservableObject {
+    @Published var actors: [PebbleStageActor] = []
+    @Published var sparkCardID: String? = nil
+    // Non-published: layout bounds and hop token never need to trigger SwiftUI view invalidations
+    var tileFrames: [String: CGRect] = [:]
+    var hopToken: Int = 0
+
+    func updateTileFrames(_ incoming: [String: CGRect]) {
+        for (id, rect) in incoming {
+            if let existing = tileFrames[id],
+               abs(existing.origin.x - rect.origin.x) <= 1.0,
+               abs(existing.origin.y - rect.origin.y) <= 1.0,
+               abs(existing.size.width - rect.size.width) <= 1.0,
+               abs(existing.size.height - rect.size.height) <= 1.0 {
+                continue
+            }
+            tileFrames[id] = rect
+        }
+    }
+}
+
 private struct PebbleStageOverlay: View {
-    let actors: [PebbleStageActor]
+    let cardID: String
+    @ObservedObject var stageStore: PebbleStageStore
     let isProbing: Bool
-    let showSpark: Bool
     let reduceMotion: Bool
 
     var body: some View {
+        let actors = stageStore.actors.filter { $0.cardID == cardID }
+        let showSpark = stageStore.sparkCardID == cardID
         GeometryReader { geo in
             let floorLineY = geo.size.height * 0.66
             let sortedActors = actors.sorted { $0.elevFraction < $1.elevFraction }

@@ -121,7 +121,7 @@ struct PebbleMascotView: View {
     let size: CGFloat
     let mood: PebbleMascotMood
     private let isCanonical: Bool
-    private let resolvedSeed: String?
+    private let cachedParams: PebbleParams
     private let bodyColorOverride: Color?
     private let stageExpression: PebbleStageExpression?
     private let gazeX: Double
@@ -148,10 +148,10 @@ struct PebbleMascotView: View {
         self.ambientAlive = ambientAlive
         if let seed, !seed.isEmpty {
             self.isCanonical = false
-            self.resolvedSeed = PebbleLaunchSeeds.resolve(slot: seed)
+            self.cachedParams = pebbleParams(PebbleLaunchSeeds.resolve(slot: seed))
         } else {
             self.isCanonical = true
-            self.resolvedSeed = nil
+            self.cachedParams = PebbleCanonicalIconSpec.params
         }
     }
 
@@ -216,8 +216,12 @@ struct PebbleMascotView: View {
         }
     }
 
+    private var ambientFrameInterval: TimeInterval? {
+        guard mood == .idle && ambientAlive else { return nil }
+        return stageExpression == .sleepy ? (1.0 / 20.0) : (1.0 / 30.0)
+    }
+
     var body: some View {
-        let params = isCanonical ? PebbleCanonicalIconSpec.params : pebbleParams(resolvedSeed ?? "prd")
         let shouldAnimate = !reduceMotion && (mood != .idle || ambientAlive)
 
         ZStack {
@@ -233,12 +237,12 @@ struct PebbleMascotView: View {
                 .frame(width: size * 1.24, height: size * 1.24)
 
             if shouldAnimate {
-                TimelineView(.animation) { timeline in
+                TimelineView(.animation(minimumInterval: ambientFrameInterval)) { timeline in
                     let t = max(0.0, timeline.date.timeIntervalSince(startTime))
-                    mascotCanvas(params: params, t: t, reduced: false)
+                    mascotCanvas(params: cachedParams, t: t, reduced: false)
                 }
             } else {
-                mascotCanvas(params: params, t: 0.0, reduced: true)
+                mascotCanvas(params: cachedParams, t: 0.0, reduced: true)
             }
         }
         .frame(width: size, height: size)
