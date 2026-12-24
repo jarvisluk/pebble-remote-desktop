@@ -37,8 +37,10 @@ func TestMeshPunchEndpoint(t *testing.T) {
 
 	// Invalid JSON body -> 400.
 	badReq := httptest.NewRequest(http.MethodPost, "/api/mesh/punch", strings.NewReader(`{invalid`))
+	badReq.Host = "127.0.0.1:7890"
+	badReq.RemoteAddr = "127.0.0.1:12345"
 	badReq.Header.Set("Content-Type", "application/json")
-	badReq.Header.Set("Authorization", "Bearer "+srv.localSessionToken)
+	badReq.Header.Set("Origin", "http://127.0.0.1:7890")
 	badRec := httptest.NewRecorder()
 	h.ServeHTTP(badRec, badReq)
 	if badRec.Code != http.StatusBadRequest {
