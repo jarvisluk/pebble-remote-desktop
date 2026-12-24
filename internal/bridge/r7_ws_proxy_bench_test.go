@@ -67,7 +67,7 @@ func BenchmarkR7WSProxyQueue_BackpressureDrain(b *testing.B) {
 		kbuf.Write(keyPayload)
 		q.Enqueue(websocket.MessageBinary, kbuf)
 		if item, ok := q.PopNext(); ok {
-			releaseWSFrameBuf(item.buf)
+			releaseWSQueuedFrame(item)
 		}
 	}
 }

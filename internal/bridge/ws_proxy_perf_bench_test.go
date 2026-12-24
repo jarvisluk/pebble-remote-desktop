@@ -86,7 +86,7 @@ func BenchmarkWSProxyQueue_VideoKeyAndDelta(b *testing.B) {
 			if !ok {
 				b.Fatal("expected video frame")
 			}
-			releaseWSFrameBuf(item.buf)
+			releaseWSQueuedFrame(item)
 		}
 	}
 }

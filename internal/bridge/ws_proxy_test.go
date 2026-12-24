@@ -686,7 +686,7 @@ func BenchmarkWSProxyQueueEnqueuePop(b *testing.B) {
 		_, _ = buf.Write(rawDelta)
 		q.Enqueue(websocket.MessageBinary, buf)
 		if item, ok := q.PopNext(); ok {
-			releaseWSFrameBuf(item.buf)
+			releaseWSQueuedFrame(item)
 		}
 	}
 }

@@ -115,6 +115,47 @@ func releaseWSFrameBuf(buf *bytes.Buffer) {
 	}
 }
 
+const wsProxyZeroCopyMinBytes = 2048
+
+// wsVideoPayloadForQueue returns the slice to hand to videoQ.
+// For frames larger than wsProxyZeroCopyMinBytes, it transfers ownership of
+// the pooled backing slice (zero copy; recycled in releaseWSQueuedFrame).
+// For tiny frames inside a 64 KiB pooled buffer, it copies into a right-sized
+// slice and returns the 64 KiB buffer immediately so backpressure flushes
+// never churn the pool with 64 KiB reallocations.
+func wsVideoPayloadForQueue(buf *bytes.Buffer, data []byte) (payload []byte, transferred bool) {
+	if len(data) >= wsProxyZeroCopyMinBytes {
+		return data, true
+	}
+	payload = make([]byte, len(data))
+	copy(payload, data)
+	releaseWSFrameBuf(buf)
+	return payload, false
+}
+
+// releaseWSFrameRaw returns a detached pooled backing slice (previously owned
+// by videoQ) back to wsVideoFrameBufPool for reuse, eliminating per-frame
+// make([]byte) + copy on video keyframe and delta forwarding.
+func releaseWSFrameRaw(raw []byte) {
+	if raw == nil {
+		return
+	}
+	capBytes := cap(raw)
+	if capBytes > wsProxySmallMaxPooledBytes && capBytes <= wsProxyMaxPooledBytes {
+		wsVideoFrameBufPool.Put(bytes.NewBuffer(raw[:0]))
+	}
+}
+
+func releaseWSQueuedFrame(f wsQueuedFrame) {
+	if f.buf != nil {
+		releaseWSFrameBuf(f.buf)
+		return
+	}
+	if f.raw != nil {
+		releaseWSFrameRaw(f.raw)
+	}
+}
+
 func readWSMessagePooledForKind(ctx context.Context, conn *websocket.Conn, kind wsProxyStreamKind) (websocket.MessageType, *bytes.Buffer, error) {
 	msgType, reader, err := conn.Reader(ctx)
 	if err != nil {
@@ -441,9 +482,7 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 		q.signalLocked()
 
 	case (v2Type == v2wire.MsgVideoFrame && (flags&v2wire.FlagKey) != 0) || v2Type == v2wire.MsgStillJPEG:
-		payload := make([]byte, len(data))
-		copy(payload, data)
-		releaseWSFrameBuf(buf)
+		payload, _ := wsVideoPayloadForQueue(buf, data)
 		if q.queuedDeltaBytes > 0 {
 			q.orphanBytesSaved.Add(q.queuedDeltaBytes)
 			q.queuedDeltaBytes = 0
@@ -463,9 +502,7 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 			beforeShed = q.videoQ.Stats().ShedFrames
 		}
 		seq := binary.BigEndian.Uint32(data[16:20])
-		payload := make([]byte, len(data))
-		copy(payload, data)
-		releaseWSFrameBuf(buf)
+		payload, transferred := wsVideoPayloadForQueue(buf, data)
 		if q.videoQ.Enqueue(mediaqueue.VideoFrame{
 			Data:       payload,
 			IsKeyFrame: false,
@@ -475,6 +512,9 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 			q.signalLocked()
 		} else {
 			saved := uint64(len(payload))
+			if transferred {
+				releaseWSFrameBuf(buf)
+			}
 			if q.queuedDeltaBytes > 0 {
 				saved += q.queuedDeltaBytes
 				q.queuedDeltaBytes = 0
@@ -1260,11 +1300,11 @@ func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn
 						}
 					}
 				}
-				releaseWSFrameBuf(item.buf)
+				releaseWSQueuedFrame(item)
 				if err != nil {
 					dl.disarm()
 					for j := i + 1; j < n; j++ {
-						releaseWSFrameBuf(batch[j].buf)
+						releaseWSQueuedFrame(batch[j])
 						batch[j] = wsQueuedFrame{}
 					}
 					return
