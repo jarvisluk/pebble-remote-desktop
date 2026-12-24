@@ -199,6 +199,11 @@ func writeUpdateArtifactHeaders(w http.ResponseWriter, art *update.PreparedArtif
 	if art.SHA256 != "" {
 		h.Set("ETag", `"`+art.SHA256+`"`)
 	}
+	if art.Source == update.ArtifactSourceSelfBundle {
+		h.Set("Cache-Control", "private, no-cache")
+	} else {
+		h.Set("Cache-Control", "private, max-age=3600, immutable")
+	}
 }
 
 func servePreparedUpdateArtifact(w http.ResponseWriter, r *http.Request, art *update.PreparedArtifact) {
@@ -219,6 +224,7 @@ func servePreparedUpdateArtifact(w http.ResponseWriter, r *http.Request, art *up
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", info.Size()))
 	if art.Filename != "" {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(art.Filename, `"`, "")))
 	}

@@ -16,28 +16,28 @@ import (
 )
 
 const (
-	DefaultRepo             = "jarvisluk/pebble-remote-desktop"
-	DefaultAPIBase          = "https://api.github.com"
-	DefaultWebBase          = "https://github.com"
-	ChannelStable           = "stable"
-	ChannelPrerelease       = "prerelease"
-	ErrCodeRateLimited      = "rate_limited"
-	ErrCodeNetwork          = "network_error"
-	ErrCodeInvalidResponse  = "invalid_response"
-	ErrCodeInvalidProxy     = "invalid_proxy"
-	ErrCodeInvalidSignature = "invalid_signature"
-	ErrCodeChecksumMismatch = "checksum_mismatch"
-	ErrCodeYanked           = "release_yanked"
-	ErrCodeDowngrade        = "downgrade_rejected"
-	ErrCodeNoAsset          = "asset_not_found"
-	ErrCodeUnsupported      = "self_update_unsupported"
-	ErrCodeNotWritable      = "not_writable"
-	ErrCodeBusy             = "update_busy"
+	DefaultRepo               = "jarvisluk/pebble-remote-desktop"
+	DefaultAPIBase            = "https://api.github.com"
+	DefaultWebBase            = "https://github.com"
+	ChannelStable             = "stable"
+	ChannelPrerelease         = "prerelease"
+	ErrCodeRateLimited        = "rate_limited"
+	ErrCodeNetwork            = "network_error"
+	ErrCodeInvalidResponse    = "invalid_response"
+	ErrCodeInvalidProxy       = "invalid_proxy"
+	ErrCodeInvalidSignature   = "invalid_signature"
+	ErrCodeChecksumMismatch   = "checksum_mismatch"
+	ErrCodeYanked             = "release_yanked"
+	ErrCodeDowngrade          = "downgrade_rejected"
+	ErrCodeNoAsset            = "asset_not_found"
+	ErrCodeUnsupported        = "self_update_unsupported"
+	ErrCodeNotWritable        = "not_writable"
+	ErrCodeBusy               = "update_busy"
 	ErrCodeApplyFailed        = "apply_failed"
 	ErrCodeDraining           = "session_active_deferred"
 	ErrCodeBundleIncompatible = "bundle_incompatible"
 	maxNotesRunes             = 8000
-	maxManifestBytes        = 2 << 20
+	maxManifestBytes          = 2 << 20
 )
 
 // CheckError is a structured error with a machine-readable Code.
@@ -158,6 +158,30 @@ func ValidateProxyURL(raw string) (string, error) {
 	}
 }
 
+var (
+	sharedArtifactTransport = &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+		DisableCompression:  true,
+	}
+	sharedArtifactClient = &http.Client{
+		Timeout:   60 * time.Second,
+		Transport: sharedArtifactTransport,
+	}
+	sharedMetadataTransport = &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	}
+	sharedMetadataClient = &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: sharedMetadataTransport,
+	}
+)
+
 func (c *Checker) httpClient(proxyURL string) (*http.Client, func(), error) {
 	cleanProxy, err := ValidateProxyURL(proxyURL)
 	if err != nil {
@@ -167,15 +191,7 @@ func (c *Checker) httpClient(proxyURL string) (*http.Client, func(), error) {
 		if c.HTTPClient != nil {
 			return c.HTTPClient, func() {}, nil
 		}
-		return &http.Client{
-			Timeout: 15 * time.Second,
-			Transport: &http.Transport{
-				Proxy:               http.ProxyFromEnvironment,
-				MaxIdleConns:        8,
-				MaxIdleConnsPerHost: 4,
-				IdleConnTimeout:     30 * time.Second,
-			},
-		}, func() {}, nil
+		return sharedMetadataClient, func() {}, nil
 	}
 	u, _ := url.Parse(cleanProxy)
 	tr := &http.Transport{
@@ -185,6 +201,28 @@ func (c *Checker) httpClient(proxyURL string) (*http.Client, func(), error) {
 		IdleConnTimeout:     15 * time.Second,
 	}
 	return &http.Client{Timeout: 15 * time.Second, Transport: tr}, tr.CloseIdleConnections, nil
+}
+
+func (c *Checker) artifactHTTPClient(proxyURL string) (*http.Client, func(), error) {
+	cleanProxy, err := ValidateProxyURL(proxyURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cleanProxy == "" {
+		if c.HTTPClient != nil {
+			return c.HTTPClient, func() {}, nil
+		}
+		return sharedArtifactClient, func() {}, nil
+	}
+	u, _ := url.Parse(cleanProxy)
+	tr := &http.Transport{
+		Proxy:               http.ProxyURL(u),
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+		DisableCompression:  true,
+	}
+	return &http.Client{Timeout: 60 * time.Second, Transport: tr}, tr.CloseIdleConnections, nil
 }
 
 func normalizeReleaseInfo(r *ReleaseInfo, repo string) *ReleaseInfo {

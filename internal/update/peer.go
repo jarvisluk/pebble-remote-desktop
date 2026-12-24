@@ -292,7 +292,7 @@ func (m *Manager) runPeerFollow(
 		m.emit(snap)
 	}
 
-	client, cleanup, err := m.checker.httpClient(proxy)
+	client, cleanup, err := m.checker.artifactHTTPClient(proxy)
 	if err != nil {
 		fail(err)
 		return
@@ -448,7 +448,9 @@ func (m *Manager) downloadFromPeerEndpoint(
 	}()
 
 	hasher := sha256.New()
-	buf := make([]byte, 64*1024)
+	bufPtr := largeCopyBufPool.Get().(*[]byte)
+	defer largeCopyBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var written int64
 	lastPct := -1
 	for {

@@ -7,10 +7,26 @@ import (
 	"net/http"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jarvisluk/pebble-remote-desktop/internal/update"
 )
+
+const (
+	peerOfferBroadcastConcurrency = 8
+	peerOfferBroadcastTimeout     = 2 * time.Second
+)
+
+var sharedPeerOfferClient = &http.Client{
+	Timeout: peerOfferBroadcastTimeout,
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	},
+}
 
 func (s *Server) collectTrustedPeerUpdateInfo() []update.PeerInfo {
 	if s.meshPairing == nil {
@@ -65,23 +81,40 @@ func (s *Server) broadcastUpdatePeerOffer(ctx context.Context, version, baseURL 
 	if err != nil {
 		return
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	sem := make(chan struct{}, peerOfferBroadcastConcurrency)
+	var wg sync.WaitGroup
 	for _, p := range peers {
-		if strings.TrimSpace(p.HostURL) == "" {
+		hostURL := strings.TrimSpace(p.HostURL)
+		if hostURL == "" {
 			continue
 		}
-		endpoint := strings.TrimRight(p.HostURL, "/") + "/api/update/peer-offer"
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if reqErr != nil {
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if tok := strings.TrimSpace(p.AuthToken); tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
-		resp, doErr := client.Do(req)
-		if doErr == nil {
-			_ = resp.Body.Close()
-		}
+		endpoint := strings.TrimRight(hostURL, "/") + "/api/update/peer-offer"
+		tok := strings.TrimSpace(p.AuthToken)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			reqCtx, cancel := context.WithTimeout(ctx, peerOfferBroadcastTimeout)
+			defer cancel()
+			req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+			if reqErr != nil {
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+			resp, doErr := sharedPeerOfferClient.Do(req)
+			if doErr == nil {
+				_ = resp.Body.Close()
+			}
+		}()
 	}
+	wg.Wait()
 }

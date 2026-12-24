@@ -52,6 +52,7 @@ object ApkSelfUpdater {
 
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     private const val UPDATES_DIR_NAME = "updates"
+    private const val IO_BUFFER_BYTES = 128 * 1024
     const val HEADER_UPDATE_SHA256 = "X-Pebble-Update-SHA256"
 
     /**
@@ -101,6 +102,7 @@ object ApkSelfUpdater {
                 expectedSha256 = asset.sha256,
                 authToken = meshAuthToken,
                 requireHttps = false,
+                cacheVersion = version,
                 onProgress = onProgress,
             )
             if (meshResult.isSuccess) {
@@ -112,6 +114,7 @@ object ApkSelfUpdater {
             context = context,
             httpClient = httpClient,
             asset = asset,
+            cacheVersion = version,
             onProgress = onProgress,
         )
     }
@@ -149,7 +152,7 @@ object ApkSelfUpdater {
     fun sha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->
-            val buffer = ByteArray(64 * 1024)
+            val buffer = ByteArray(IO_BUFFER_BYTES)
             while (true) {
                 val read = input.read(buffer)
                 if (read <= 0) break
@@ -159,12 +162,14 @@ object ApkSelfUpdater {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private fun normalizeSha256(raw: String): String = raw
+        .trim()
+        .removePrefix("sha256:")
+        .removePrefix("SHA256:")
+        .lowercase()
+
     fun verifySha256(file: File, expectedHex: String): Boolean {
-        val cleanExpected = expectedHex
-            .trim()
-            .removePrefix("sha256:")
-            .removePrefix("SHA256:")
-            .lowercase()
+        val cleanExpected = normalizeSha256(expectedHex)
         if (cleanExpected.length != 64) return false
         val actual = sha256Hex(file).lowercase()
         return MessageDigest.isEqual(actual.toByteArray(), cleanExpected.toByteArray())
@@ -270,6 +275,7 @@ object ApkSelfUpdater {
         httpClient: OkHttpClient,
         asset: UpdateAsset,
         onProgress: (Int) -> Unit,
+        cacheVersion: String? = null,
     ): Result<File> = downloadAndVerifyApkFromUrl(
         context = context,
         httpClient = httpClient,
@@ -279,6 +285,7 @@ object ApkSelfUpdater {
         expectedSha256 = asset.sha256,
         authToken = null,
         requireHttps = true,
+        cacheVersion = cacheVersion,
         onProgress = onProgress,
     )
 
@@ -291,6 +298,7 @@ object ApkSelfUpdater {
         expectedSha256: String,
         authToken: String?,
         requireHttps: Boolean,
+        cacheVersion: String? = null,
         onProgress: (Int) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         if (requireHttps && !url.startsWith("https://", ignoreCase = true)) {
@@ -302,13 +310,46 @@ object ApkSelfUpdater {
 
         val updatesDir = File(context.cacheDir, UPDATES_DIR_NAME).apply {
             if (!exists()) mkdirs()
-            listFiles()?.forEach { old -> runCatching { old.delete() } }
         }
-        val safeName = fileName
-            .substringAfterLast('/')
-            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .ifBlank { "pebble-update.apk" }
+        val cleanVersion = cacheVersion
+            ?.trim()
+            ?.removePrefix("v")
+            ?.removePrefix("V")
+            ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .orEmpty()
+        val safeName = if (cleanVersion.isNotEmpty()) {
+            "$cleanVersion.apk"
+        } else {
+            fileName
+                .substringAfterLast('/')
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "pebble-update.apk" }
+        }
         val targetFile = File(updatesDir, safeName)
+        val cleanExpectedSha = normalizeSha256(expectedSha256)
+
+        // Fast path: reuse an already-staged APK if its SHA-256 matches the expected digest.
+        if (cleanExpectedSha.length == 64 && targetFile.isFile && targetFile.length() > 0L) {
+            if (verifySha256(targetFile, cleanExpectedSha)) {
+                if (!verifyMatchingSigningCert(context, targetFile)) {
+                    runCatching { targetFile.delete() }
+                    return@withContext Result.failure(
+                        SecurityException("APK signing certificate does not match the installed app"),
+                    )
+                }
+                onProgress(100)
+                return@withContext Result.success(targetFile)
+            }
+            runCatching { targetFile.delete() }
+        }
+
+        // Remove stale APK files before staging the new download.
+        updatesDir.listFiles()?.forEach { old ->
+            if (old.absolutePath != targetFile.absolutePath) {
+                runCatching { old.delete() }
+            }
+        }
+        val partFile = File(updatesDir, "$safeName.part")
 
         try {
             val reqBuilder = Request.Builder().url(url).get()
@@ -316,6 +357,7 @@ object ApkSelfUpdater {
                 reqBuilder.header("Authorization", "Bearer ${authToken.trim()}")
             }
             var headerSha256 = ""
+            val actualSha256: String
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(
@@ -329,14 +371,16 @@ object ApkSelfUpdater {
                 val totalBytes = if (body.contentLength() > 0L) body.contentLength() else expectedSize
                 var readBytes = 0L
                 var lastPct = -1
+                val digest = MessageDigest.getInstance("SHA-256")
 
                 body.byteStream().use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        val buf = ByteArray(32 * 1024)
+                    FileOutputStream(partFile).use { output ->
+                        val buf = ByteArray(IO_BUFFER_BYTES)
                         while (true) {
                             val n = input.read(buf)
                             if (n <= 0) break
                             output.write(buf, 0, n)
+                            digest.update(buf, 0, n)
                             readBytes += n
                             if (totalBytes > 0L) {
                                 val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
@@ -349,32 +393,51 @@ object ApkSelfUpdater {
                         output.flush()
                     }
                 }
+                actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
             }
 
-            val effectiveExpectedSha = expectedSha256.ifBlank { headerSha256 }
-            if (effectiveExpectedSha.isNotBlank() && !verifySha256(targetFile, effectiveExpectedSha)) {
-                runCatching { targetFile.delete() }
-                return@withContext Result.failure(
-                    SecurityException("APK SHA-256 checksum mismatch"),
-                )
+            val actualBytes = actualSha256.toByteArray()
+            val cleanHeaderSha = normalizeSha256(headerSha256)
+            val effectiveExpectedSha = cleanExpectedSha.ifBlank { cleanHeaderSha }
+            if (effectiveExpectedSha.isNotBlank()) {
+                if (effectiveExpectedSha.length != 64 ||
+                    !MessageDigest.isEqual(actualBytes, effectiveExpectedSha.toByteArray())
+                ) {
+                    runCatching { partFile.delete() }
+                    return@withContext Result.failure(
+                        SecurityException("APK SHA-256 checksum mismatch"),
+                    )
+                }
             }
-            if (headerSha256.isNotBlank() && expectedSha256.isNotBlank() && !verifySha256(targetFile, headerSha256)) {
-                runCatching { targetFile.delete() }
-                return@withContext Result.failure(
-                    SecurityException("APK relay header SHA-256 checksum mismatch"),
-                )
+            if (cleanHeaderSha.isNotBlank() && cleanExpectedSha.isNotBlank()) {
+                if (cleanHeaderSha.length != 64 ||
+                    !MessageDigest.isEqual(actualBytes, cleanHeaderSha.toByteArray())
+                ) {
+                    runCatching { partFile.delete() }
+                    return@withContext Result.failure(
+                        SecurityException("APK relay header SHA-256 checksum mismatch"),
+                    )
+                }
             }
 
-            if (!verifyMatchingSigningCert(context, targetFile)) {
-                runCatching { targetFile.delete() }
+            if (!verifyMatchingSigningCert(context, partFile)) {
+                runCatching { partFile.delete() }
                 return@withContext Result.failure(
                     SecurityException("APK signing certificate does not match the installed app"),
                 )
             }
 
+            if (targetFile.exists()) {
+                runCatching { targetFile.delete() }
+            }
+            if (!partFile.renameTo(targetFile)) {
+                partFile.copyTo(targetFile, overwrite = true)
+                runCatching { partFile.delete() }
+            }
+            onProgress(100)
             Result.success(targetFile)
         } catch (err: Throwable) {
-            runCatching { targetFile.delete() }
+            runCatching { partFile.delete() }
             Result.failure(err)
         }
     }
