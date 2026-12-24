@@ -14,11 +14,13 @@ class RemoteClientFatalErrorTest {
     fun connectStageFatalErrorRoutesPermissionDeniedAndFatalErrors() {
         var permMsg: String? = null
         var errMsg: String? = null
+        var stageMsg: String? = null
         var closed = false
 
         val callbacks = V2StreamCallbacks(
             onPermissionDenied = { permMsg = it },
             onError = { errMsg = it },
+            onConnectStage = { stageMsg = it },
             onClosed = { closed = true },
         )
 
@@ -43,7 +45,8 @@ class RemoteClientFatalErrorTest {
         val nonFatalObj = Json.parseToJsonElement(
             """{"type":"connect_stage","stage":"encoder_ready"}""",
         ).jsonObject
-        assertFalse(dispatchV2ConnectStageMessage(nonFatalObj, callbacks))
+        assertTrue(dispatchV2ConnectStageMessage(nonFatalObj, callbacks))
+        assertEquals("encoder_ready", stageMsg)
         assertNull(permMsg)
         assertNull(errMsg)
     }
@@ -52,11 +55,13 @@ class RemoteClientFatalErrorTest {
     fun videoSocketClose1008FailsFastInsteadOfGenericClose() {
         var permMsg: String? = null
         var errMsg: String? = null
+        var stageMsg: String? = null
         var closed = false
 
         val callbacks = V2StreamCallbacks(
             onPermissionDenied = { permMsg = it },
             onError = { errMsg = it },
+            onConnectStage = { stageMsg = it },
             onClosed = { closed = true },
         )
 

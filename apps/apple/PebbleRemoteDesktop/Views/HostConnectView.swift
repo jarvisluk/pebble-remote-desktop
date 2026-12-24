@@ -466,7 +466,7 @@ struct HostConnectView: View {
                     .foregroundStyle(PebbleTheme.textPrimary)
                 Spacer()
             }
-            Text("Enable Screen Recording and Accessibility so remote devices can view and control this Mac.")
+            Text(PebbleI18n.t("perm_enable_short_desc", fallback: "Enable Screen Recording and Accessibility so remote devices can view and control this Mac."))
                 .font(PebbleTheme.captionFont())
                 .foregroundStyle(.secondary)
             PebbleFlowLayout(spacing: 8) {

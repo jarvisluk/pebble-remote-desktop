@@ -348,7 +348,19 @@
     "desktop_stage_stall_warning": "Connection is taking longer than usual",
     "desktop_action_compat_mode": "Compat Mode",
     "desktop_action_copy_diagnostics": "Copy Details",
-    "desktop_streaming": "Streaming"
+    "desktop_streaming": "Streaming",
+    "desktop_overlay_perm_required": "Screen Recording Required",
+    "desktop_overlay_host_unreachable": "Host Unreachable",
+    "desktop_overlay_ready_to_stream": "Ready to Stream",
+    "desktop_overlay_stream_from": "V2 HEVC/H.264 stream from",
+    "desktop_overlay_unconfigured_host": "unconfigured host",
+    "desktop_overlay_reconnect": "Reconnect",
+    "perm_enable_footer": "Enable Screen Recording, Accessibility, Input Monitoring, and Automation on this Mac to stream and control the desktop. Clicking Enable opens macOS System Settings alongside the drag-to-grant guide.",
+    "perm_move_to_apps_hint": "Move Pebble Remote Desktop into /Applications so macOS can remember Screen Recording and Accessibility permissions reliably.",
+    "perm_enable_short_desc": "Enable Screen Recording and Accessibility so remote devices can view and control this Mac.",
+    "settings_perm_input_monitoring": "Input Monitoring",
+    "settings_perm_automation": "Automation (System Events)",
+    "settings_perm_full_disk_access": "Full Disk Access"
   },
   "web": {
     "web_open_in_window": "Open Desktop Window",

@@ -813,6 +813,7 @@ fun RemoteDesktopScreen(
                     isLowQuality = state.codecPreference == "jpeg",
                 )
             },
+            onLowerQuality = { state.selectCodec("jpeg") },
             onRefreshStream = { state.connectStream() },
             drawerContent = { _ ->
                 // L1 Header: clickable telemetry pill (toggles inline diagnostics) + Refresh + Close
@@ -1760,6 +1761,12 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
                 phase = phase,
                 label = label,
                 accentColor = p.brand,
+                onRetry = { state.refreshAllAndConnect() },
+                onCompatMode = if (state.codecPreference != "jpeg") {
+                    { state.selectCodec("jpeg") }
+                } else {
+                    null
+                },
             )
         }
         return
@@ -1783,9 +1790,9 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
         PebbleMascot(mood = mood, size = 68.dp, interactive = true)
         Text(
             text = when (state.streamStatus) {
-                StreamStatus.PermissionDenied -> "Screen Recording Required"
-                StreamStatus.Error -> "Host Unreachable"
-                else -> "Ready to Stream"
+                StreamStatus.PermissionDenied -> PebbleI18n.t("desktop_overlay_perm_required", "Screen Recording Required")
+                StreamStatus.Error -> PebbleI18n.t("desktop_overlay_host_unreachable", "Host Unreachable")
+                else -> PebbleI18n.t("desktop_overlay_ready_to_stream", "Ready to Stream")
             },
             color = p.text,
             style = MaterialTheme.typography.titleMedium,
@@ -1793,7 +1800,8 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
         )
         Text(
             text = state.streamError
-                ?: "V2 HEVC/H.264 stream from ${state.hostUrl.ifBlank { "unconfigured host" }}",
+                ?: PebbleI18n.t("desktop_overlay_stream_from", "V2 HEVC/H.264 stream from") +
+                    " ${state.hostUrl.ifBlank { PebbleI18n.t("desktop_overlay_unconfigured_host", "unconfigured host") }}",
             color = p.text2,
             style = MaterialTheme.typography.bodySmall,
         )
@@ -1804,7 +1812,7 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
         ) {
             PebbleIcon(iconRes = PebbleIcons.Refresh, contentDescription = null, tint = p.eye, size = 16.dp)
             Spacer(Modifier.width(6.dp))
-            Text("Reconnect", fontWeight = FontWeight.SemiBold)
+            Text(PebbleI18n.t("desktop_overlay_reconnect", "Reconnect"), fontWeight = FontWeight.SemiBold)
         }
     }
 }

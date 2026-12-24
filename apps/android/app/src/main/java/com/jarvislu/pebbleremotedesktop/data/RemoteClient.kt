@@ -1713,18 +1713,19 @@ internal fun dispatchV2ConnectStageMessage(
     obj: JsonObject,
     callbacks: V2StreamCallbacks,
 ): Boolean {
-    val parsed = DesktopV2WireCore.parseConnectStageFatalFast(obj.toString())
-    if (parsed != null) {
-        if (parsed.isPermissionDenied) {
-            callbacks.onPermissionDenied(parsed.message)
+    val raw = obj.toString()
+    val parsedFatal = DesktopV2WireCore.parseConnectStageFatalFast(raw)
+    if (parsedFatal != null) {
+        if (parsedFatal.isPermissionDenied) {
+            callbacks.onPermissionDenied(parsedFatal.message)
         } else {
-            callbacks.onError(parsed.message)
+            callbacks.onError(parsedFatal.message)
         }
         return true
     }
-    val stage = obj.get("stage")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-    if (stage.isNotEmpty() && !stage.equals("fatal_error", ignoreCase = true)) {
-        callbacks.onConnectStage(stage)
+    val stageEvent = DesktopV2WireCore.parseConnectStageFast(raw) ?: return false
+    if (!stageEvent.isFatal) {
+        callbacks.onConnectStage(stageEvent.stage)
         return true
     }
     return false

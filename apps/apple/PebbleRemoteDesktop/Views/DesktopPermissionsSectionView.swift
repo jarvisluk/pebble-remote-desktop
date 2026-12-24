@@ -98,7 +98,7 @@ struct DesktopPermissionsSectionView: View {
                 .help("Refresh Permissions")
             }
         } footer: {
-            Text("Enable Screen Recording, Accessibility, Input Monitoring, and Automation on this Mac to stream and control the desktop. Clicking Enable opens macOS System Settings alongside the drag-to-grant guide.")
+            Text(PebbleI18n.t("perm_enable_footer", fallback: "Enable Screen Recording, Accessibility, Input Monitoring, and Automation on this Mac to stream and control the desktop. Clicking Enable opens macOS System Settings alongside the drag-to-grant guide."))
         }
         .task {
             await coordinator.refresh(force: true)
@@ -127,7 +127,7 @@ struct DesktopPermissionsSectionView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(PebbleTheme.warning)
             }
-            Text("Move Pebble Remote Desktop into /Applications so macOS can remember Screen Recording and Accessibility permissions reliably.")
+            Text(PebbleI18n.t("perm_move_to_apps_hint", fallback: "Move Pebble Remote Desktop into /Applications so macOS can remember Screen Recording and Accessibility permissions reliably."))
                 .font(AppFont.font(.caption))
                 .foregroundStyle(.secondary)
             Button("Reveal in Finder") {
@@ -316,11 +316,11 @@ struct DesktopPermissionsSectionView: View {
 
     private func displayName(for item: PebbleDesktopPermissionItem) -> String {
         switch item.id {
-        case "screen_recording": return "Screen Recording"
-        case "accessibility": return "Accessibility"
-        case "input_monitoring": return "Input Monitoring"
-        case "automation": return "Automation (System Events)"
-        case "full_disk_access": return "Full Disk Access"
+        case "screen_recording": return PebbleI18n.t("settings_perm_screen_recording", fallback: "Screen Recording")
+        case "accessibility": return PebbleI18n.t("settings_perm_accessibility", fallback: "Accessibility")
+        case "input_monitoring": return PebbleI18n.t("settings_perm_input_monitoring", fallback: "Input Monitoring")
+        case "automation": return PebbleI18n.t("settings_perm_automation", fallback: "Automation (System Events)")
+        case "full_disk_access": return PebbleI18n.t("settings_perm_full_disk_access", fallback: "Full Disk Access")
         default: return item.name.isEmpty ? item.id : item.name
         }
     }

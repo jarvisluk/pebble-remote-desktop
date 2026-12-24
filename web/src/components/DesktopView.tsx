@@ -17,6 +17,7 @@ import {
   MSG_CODEC_CONFIG,
   MSG_STILL_JPEG,
   MSG_VIDEO_FRAME,
+  parseDesktopV2ConnectStage,
   parseDesktopV2ServerTextError,
   parseV2FrameInto,
   parseVideoTextMessageFast,
@@ -1069,19 +1070,12 @@ export function DesktopView({
             return;
           }
           if (data.includes('"connect_stage"')) {
-            try {
-              const obj = JSON.parse(data) as { type?: string; stage?: string };
-              if (obj?.type?.toLowerCase() === 'connect_stage' && typeof obj.stage === 'string') {
-                const st = obj.stage.trim().toLowerCase();
-                if (st && st !== 'fatal_error') {
-                  setServerStage(st);
-                  if (st === 'capture_starting' || st === 'first_frame_proxied') {
-                    setConnectPhase((cur) => (cur === 'handshake' ? 'decoding' : cur));
-                  }
-                }
+            const stageEv = parseDesktopV2ConnectStage(data);
+            if (stageEv && !stageEv.isFatal) {
+              setServerStage(stageEv.stage);
+              if (stageEv.isDecodingPhase) {
+                setConnectPhase((cur) => (cur === 'handshake' ? 'decoding' : cur));
               }
-            } catch {
-              // ignore malformed connect_stage
             }
           }
           const parsedErr = parseDesktopV2ServerTextError(data);

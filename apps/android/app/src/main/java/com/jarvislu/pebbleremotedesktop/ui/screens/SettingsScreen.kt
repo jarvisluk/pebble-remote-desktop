@@ -78,6 +78,7 @@ import com.jarvislu.pebbleremotedesktop.data.ThemeMode
 import com.jarvislu.pebbleremotedesktop.data.TouchInputMode
 import com.jarvislu.pebbleremotedesktop.data.hostDisplayLabel
 import com.jarvislu.pebbleremotedesktop.data.normalizeMeshHostUrl
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
 import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
 import com.jarvislu.pebbleremotedesktop.ui.theme.pebbleSwitchColors
@@ -189,7 +190,7 @@ fun SettingsScreen(
                     SettingsSectionHeader(title = "System Permissions")
                     SettingsCard {
                         HostPermissionListItem(
-                            title = "Screen Recording",
+                            title = PebbleI18n.t("settings_perm_screen_recording", "Screen Recording"),
                             subtitle = "Required for remote desktop capture",
                             granted = if (requiresMacOSPerms) currentHost.permissions.screenRecording else null,
                             notRequired = !requiresMacOSPerms,
