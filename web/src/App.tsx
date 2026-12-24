@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AuthGate } from './components/AuthGate';
-import { DesktopView } from './components/DesktopView';
 import { buildVisibleHostPeers, HostsView } from './components/HostsView';
 import {
   IconDevices,
@@ -10,11 +9,22 @@ import {
   IconTerminal,
   IconVault,
 } from './components/Icons';
-import { SettingsView } from './components/SettingsView';
 import { PairingApprovalModal } from './components/PairingApprovalModal';
-import { TerminalView, type TerminalLaunchRequest } from './components/TerminalView';
-import { VaultView } from './components/VaultView';
+import type { TerminalLaunchRequest } from './components/TerminalView';
 import { WinWindowControls } from './components/WinWindowControls';
+
+const DesktopView = lazy(() =>
+  import('./components/DesktopView').then((m) => ({ default: m.DesktopView }))
+);
+const TerminalView = lazy(() =>
+  import('./components/TerminalView').then((m) => ({ default: m.TerminalView }))
+);
+const VaultView = lazy(() =>
+  import('./components/VaultView').then((m) => ({ default: m.VaultView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
 import { detectInitialLocale, dictionaries, type MessageKey } from './i18n/messages';
 import {
   ApiError,
@@ -554,55 +564,57 @@ export function App() {
           />
         )}
 
-        {route === 'desktop' && (
-          <DesktopView
-            t={t}
-            target={desktopTarget}
-            targetLabel={desktopLabel}
-            targetOs={desktopTarget === 'local' ? info?.os : desktopTargetOs}
-            displays={displays}
-            capabilities={capabilities}
-            settings={settings}
-            onDisconnect={handleDisconnectDesktop}
-            onToast={pushToast}
-          />
-        )}
+        <Suspense fallback={null}>
+          {route === 'desktop' && (
+            <DesktopView
+              t={t}
+              target={desktopTarget}
+              targetLabel={desktopLabel}
+              targetOs={desktopTarget === 'local' ? info?.os : desktopTargetOs}
+              displays={displays}
+              capabilities={capabilities}
+              settings={settings}
+              onDisconnect={handleDisconnectDesktop}
+              onToast={pushToast}
+            />
+          )}
 
-        {(terminalMounted || route === 'terminal') && (
-          <TerminalView
-            t={t}
-            active={route === 'terminal'}
-            launchRequest={terminalLaunchReq}
-            onToast={pushToast}
-          />
-        )}
+          {(terminalMounted || route === 'terminal') && (
+            <TerminalView
+              t={t}
+              active={route === 'terminal'}
+              launchRequest={terminalLaunchReq}
+              onToast={pushToast}
+            />
+          )}
 
-        {route === 'vault' && (
-          <VaultView
-            t={t}
-            refreshSignal={vaultRefreshSignal}
-            onToast={pushToast}
-          />
-        )}
+          {route === 'vault' && (
+            <VaultView
+              t={t}
+              refreshSignal={vaultRefreshSignal}
+              onToast={pushToast}
+            />
+          )}
 
-        {route === 'settings' && (
-          <SettingsView
-            t={t}
-            theme={theme}
-            locale={locale}
-            hostOS={info?.os}
-            capabilities={capabilities}
-            settings={settings}
-            permissions={permissions}
-            onChangeTheme={setTheme}
-            onChangeLocale={setLocale}
-            onSettingsUpdated={(next) => setSettings(normalizeHostSettings(next))}
-            onRequestPermissions={handleRequestPermissions}
-            onLeaveNetwork={handleLeaveNetwork}
-            onRefreshAll={loadBootstrap}
-            onToast={pushToast}
-          />
-        )}
+          {route === 'settings' && (
+            <SettingsView
+              t={t}
+              theme={theme}
+              locale={locale}
+              hostOS={info?.os}
+              capabilities={capabilities}
+              settings={settings}
+              permissions={permissions}
+              onChangeTheme={setTheme}
+              onChangeLocale={setLocale}
+              onSettingsUpdated={(next) => setSettings(normalizeHostSettings(next))}
+              onRequestPermissions={handleRequestPermissions}
+              onLeaveNetwork={handleLeaveNetwork}
+              onRefreshAll={loadBootstrap}
+              onToast={pushToast}
+            />
+          )}
+        </Suspense>
       </main>
 
       {/* Narrow-screen bottom navigation */}
