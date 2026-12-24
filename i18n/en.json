@@ -333,7 +333,22 @@
     "settings_subpage_security_desc": "Vault lock and clipboard protection",
     "settings_subpage_permissions_desc": "Screen Recording, Accessibility, and local service",
     "settings_subpage_network_desc": "Pairing QR, devices, advanced connection, and membership",
-    "settings_update_banner_dismiss": "Dismiss update notification"
+    "settings_update_banner_dismiss": "Dismiss update notification",
+    "desktop_state_connecting": "Connecting…",
+    "desktop_state_reconnecting": "Reconnecting…",
+    "desktop_state_waiting_frame": "Waiting for first frame…",
+    "desktop_state_fallback_tier": "Switching to fallback stream…",
+    "desktop_stage_mesh_resolving": "Resolving peer…",
+    "desktop_stage_mesh_dialing": "Dialing tunnel…",
+    "desktop_stage_mesh_handshake": "Authenticating & handshaking…",
+    "desktop_stage_mesh_fallback_datagram": "Switching to datagram fallback…",
+    "desktop_stage_mesh_fallback_ws": "Switching to WebSocket fallback…",
+    "desktop_stage_capture_starting": "Starting remote capture…",
+    "desktop_stage_first_frame_proxied": "Waiting for first frame…",
+    "desktop_stage_stall_warning": "Connection is taking longer than usual",
+    "desktop_action_compat_mode": "Compat Mode",
+    "desktop_action_copy_diagnostics": "Copy Details",
+    "desktop_streaming": "Streaming"
   },
   "web": {
     "web_open_in_window": "Open Desktop Window",

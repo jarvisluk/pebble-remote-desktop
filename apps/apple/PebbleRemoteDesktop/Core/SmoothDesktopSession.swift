@@ -98,6 +98,11 @@ final class SmoothDesktopSession: ObservableObject {
     @Published var lastFreezeMs: Int = 0
     @Published var errorMessage: String? = nil
 
+    // Intermediate connection progress & diagnostics (discrete / 0.5s ticker while connecting only!)
+    @Published var connectDiagnostics: PebbleConnectDiagnostics? = nil
+    @Published var isWaitingFirstFrame: Bool = false
+    @Published var lastServerStage: String = ""
+
     // Still image (JPEG fallback) & instant progressive preview
     @Published var stillImage: PebblePlatformImage? = nil
     @Published var previewImage: PebblePlatformImage? = nil
@@ -150,6 +155,19 @@ final class SmoothDesktopSession: ObservableObject {
     private var telemetryTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt: Int = 0
+    private var diagTickerTask: Task<Void, Never>?
+
+    // Internal connection telemetry counters (published only via throttled connectDiagnostics snapshot)
+    private var connectStartedAt: TimeInterval = 0
+    private var connectTraceId: String = ""
+    private var connectRoute: String = "ws"
+    private var connectWsOpen: Bool = false
+    private var connectVideoReady: Bool = false
+    private var connectCodecConfigReady: Bool = false
+    private var connectBinaryPackets: Int = 0
+    private var connectKeyFrames: Int = 0
+    private var connectKeyframeRequests: Int = 0
+    private var connectSteps: [PebbleConnectStep] = []
 
     // JPEG still fallback stats (only used when on v2-jpeg or degraded-polling)
     private var jpegWindowFrames: Int = 0
@@ -181,6 +199,7 @@ final class SmoothDesktopSession: ObservableObject {
         pollingTask?.cancel()
         telemetryTask?.cancel()
         reconnectTask?.cancel()
+        diagTickerTask?.cancel()
         smoothCancelWebSocketAsync(videoTask, delegate: videoDelegate)
     }
 
@@ -211,8 +230,39 @@ final class SmoothDesktopSession: ObservableObject {
             return false
         }
         fallbackConfig = nil
+        recordConnectStep(
+            label: PebbleI18n.t("desktop_state_fallback_tier", fallback: "Switching to fallback stream…"),
+            detail: fb.hostURL.host ?? "",
+            isWarning: true
+        )
         connect(config: fb, fallbackConfig: nil)
         return true
+    }
+
+    func manualRetry() {
+        guard let cfg = config else { return }
+        connect(config: cfg, fallbackConfig: fallbackConfig)
+    }
+
+    func switchCompatMode() {
+        guard let cfg = config else { return }
+        let gen = generation
+        recordConnectStep(
+            label: PebbleI18n.t("desktop_action_compat_mode", fallback: "Compat Mode"),
+            detail: "polling",
+            isWarning: true
+        )
+        openVideoTier(.degradedPolling, config: cfg, generation: gen)
+    }
+
+    func copyConnectDiagnostics(_ snapshot: PebbleConnectDiagnostics) {
+        let summary = snapshot.diagnosticSummaryText
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(summary, forType: .string)
+        #elseif canImport(UIKit)
+        UIPasteboard.general.string = summary
+        #endif
     }
 
     func connect(config: PebbleDesktopConnectionConfig, fallbackConfig: PebbleDesktopConnectionConfig? = nil) {
@@ -254,6 +304,9 @@ final class SmoothDesktopSession: ObservableObject {
         self.codecLabel = Self.label(for: initialTier)
         self.state = .connecting(tier: initialTier)
         self.isConnected = false
+        self.isWaitingFirstFrame = false
+        self.lastServerStage = ""
+        self.startConnectDiagnostics(for: config, tier: initialTier, generation: gen)
 
         openControlSocket(config: config)
         openVideoTier(initialTier, config: config, generation: gen)
@@ -278,6 +331,7 @@ final class SmoothDesktopSession: ObservableObject {
         telemetryTask = nil
         reconnectTask?.cancel()
         reconnectTask = nil
+        stopConnectDiagTicker()
 
         let wsToCancel = videoTask
         let delToRelease = videoDelegate
@@ -313,6 +367,7 @@ final class SmoothDesktopSession: ObservableObject {
             pliCount = 0
             lastFreezeMs = 0
             errorMessage = nil
+            clearConnectDiagnostics()
         }
     }
 
@@ -527,6 +582,15 @@ final class SmoothDesktopSession: ObservableObject {
         codecLabel = Self.label(for: nextTier)
         if !isConnected {
             state = .connecting(tier: nextTier)
+            isWaitingFirstFrame = false
+            recordConnectStep(
+                label: nextTier == Self.preferredInitialTier
+                    ? PebbleI18n.t("desktop_state_connecting", fallback: "Connecting…")
+                    : PebbleI18n.t("desktop_state_fallback_tier", fallback: "Switching to fallback stream…"),
+                detail: Self.label(for: nextTier),
+                isWarning: nextTier != Self.preferredInitialTier
+            )
+            publishConnectDiagnostics()
         }
 
         if nextTier == .degradedPolling {
@@ -577,6 +641,9 @@ final class SmoothDesktopSession: ObservableObject {
             onOpen: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == gen, self.videoTask === ws else { return }
+                    self.connectWsOpen = true
+                    self.recordConnectStep(label: "Socket open", detail: Self.label(for: nextTier))
+                    self.publishConnectDiagnostics()
                     self.startVideoKeepalivePing(ws: ws, generation: gen)
                     self.armFirstFrameTimeout(for: nextTier, config: config, generation: gen)
                 }
@@ -612,6 +679,8 @@ final class SmoothDesktopSession: ObservableObject {
         videoReceiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws] in
             var lastRawCodecConfig: Data?
             var lastRawCodecType: DesktopV2Codec?
+            var firstPacketNotified = false
+            var firstKeyFrameNotified = false
             while !Task.isCancelled {
                 do {
                     let message = try await ws.receive()
@@ -628,10 +697,36 @@ final class SmoothDesktopSession: ObservableObject {
                                     lastRawCodecType = packet.header.codec
                                     lastRawCodecConfig = packet.payload
                                     worker.handleCodecConfig(cfg)
+                                    await MainActor.run { [weak self] in
+                                        guard let self, self.generation == gen else { return }
+                                        self.connectCodecConfigReady = true
+                                        if !self.hasLiveVideoFrame {
+                                            self.isWaitingFirstFrame = true
+                                            self.recordConnectStep(label: "Codec config", detail: Self.label(for: self.tier))
+                                            self.publishConnectDiagnostics()
+                                        }
+                                    }
                                 }
                             case .videoFrame:
                                 let hdr = packet.header
                                 let payload = packet.payload
+                                let isKey = hdr.flags.contains(.key)
+                                if !firstPacketNotified || (!firstKeyFrameNotified && isKey) {
+                                    let isFirstPkt = !firstPacketNotified
+                                    let isFirstKF = !firstKeyFrameNotified && isKey
+                                    firstPacketNotified = true
+                                    if isFirstKF { firstKeyFrameNotified = true }
+                                    await MainActor.run { [weak self] in
+                                        guard let self, self.generation == gen else { return }
+                                        if isFirstPkt { self.connectBinaryPackets += 1 }
+                                        if isFirstKF {
+                                            self.connectKeyFrames += 1
+                                            self.isWaitingFirstFrame = true
+                                            self.recordConnectStep(label: "Keyframe received", detail: "\(payload.count)B")
+                                        }
+                                        if !self.hasLiveVideoFrame { self.publishConnectDiagnostics() }
+                                    }
+                                }
                                 if hdr.codec == .jpeg || isJPEGTier {
                                     let bytes = Int64(payload.count)
                                     coalescer.submit(payload) { [weak self] img in
@@ -651,6 +746,7 @@ final class SmoothDesktopSession: ObservableObject {
                                                 self.state = .streaming(tier: self.tier)
                                                 self.reconnectAttempt = 0
                                                 self.errorMessage = nil
+                                                self.clearConnectDiagnostics()
                                             }
                                         }
                                     }
@@ -662,7 +758,27 @@ final class SmoothDesktopSession: ObservableObject {
                             }
                         }
                     case .string(let text):
-                        if let parsed = SmoothDesktopSessionErrorClassifier.parseServerTextMessage(text) {
+                        if text.contains("\"connect_stage\""),
+                           let jsonData = text.data(using: .utf8),
+                           let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+                           (obj["type"] as? String)?.lowercased() == "connect_stage" {
+                            let stage = (obj["stage"] as? String) ?? ""
+                            let detail = (obj["detail"] as? String) ?? ""
+                            if stage.lowercased() == "fatal_error" {
+                                if let parsed = SmoothDesktopSessionErrorClassifier.parseServerTextMessage(text), parsed.isFatal {
+                                    await MainActor.run { [weak self] in
+                                        guard let self, self.generation == gen else { return }
+                                        self.failSession(message: parsed.message, generation: gen)
+                                    }
+                                    break
+                                }
+                            } else if !stage.isEmpty {
+                                await MainActor.run { [weak self] in
+                                    guard let self, self.generation == gen else { return }
+                                    self.handleServerConnectStage(stage, detail: detail)
+                                }
+                            }
+                        } else if let parsed = SmoothDesktopSessionErrorClassifier.parseServerTextMessage(text) {
                             if parsed.isFatal {
                                 await MainActor.run { [weak self] in
                                     guard let self, self.generation == gen else { return }
@@ -688,6 +804,12 @@ final class SmoothDesktopSession: ObservableObject {
                                 if !readyMeta.codec.isEmpty {
                                     let badge = readyMeta.codec.uppercased()
                                     if self.codecLabel != badge { self.codecLabel = badge }
+                                }
+                                self.connectVideoReady = true
+                                if !self.hasLiveVideoFrame {
+                                    self.isWaitingFirstFrame = true
+                                    self.recordConnectStep(label: "Video ready", detail: self.codecLabel)
+                                    self.publishConnectDiagnostics()
                                 }
                             }
                         } else if text.contains("\"error\""),
@@ -796,6 +918,7 @@ final class SmoothDesktopSession: ObservableObject {
         telemetryTask = nil
         reconnectTask?.cancel()
         reconnectTask = nil
+        stopConnectDiagTicker()
 
         let wsToCancel = videoTask
         let delToRelease = videoDelegate
@@ -837,10 +960,21 @@ final class SmoothDesktopSession: ObservableObject {
         firstFrameTimeoutTask = nil
 
         reconnectAttempt += 1
+        isWaitingFirstFrame = false
         state = .reconnecting(tier: tier, attempt: reconnectAttempt)
         if !reason.isEmpty {
             errorMessage = reason
         }
+        if connectStartedAt <= 0 {
+            connectStartedAt = ProcessInfo.processInfo.systemUptime
+        }
+        recordConnectStep(
+            label: "\(PebbleI18n.t("desktop_state_reconnecting", fallback: "Reconnecting…")) (#\(reconnectAttempt))",
+            detail: reason,
+            isWarning: true
+        )
+        publishConnectDiagnostics()
+        startConnectDiagTicker(generation: gen)
         let delayNs = UInt64(min(5.0, 0.5 * pow(1.6, Double(min(reconnectAttempt, 6)))) * 1_000_000_000)
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
@@ -891,6 +1025,7 @@ final class SmoothDesktopSession: ObservableObject {
                                         self.hasLiveVideoFrame = true
                                         self.state = .streaming(tier: self.tier)
                                         self.errorMessage = nil
+                                        self.clearConnectDiagnostics()
                                     }
                                 }
                             }
@@ -1005,6 +1140,7 @@ final class SmoothDesktopSession: ObservableObject {
                 if !self.isConnected { self.isConnected = true }
                 if self.state != .streaming(tier: self.tier) { self.state = .streaming(tier: self.tier) }
                 if self.errorMessage != nil { self.errorMessage = nil }
+                self.clearConnectDiagnostics()
                 self.capturePreviewSnapshotInBackground()
             }
         }
@@ -1021,7 +1157,9 @@ final class SmoothDesktopSession: ObservableObject {
 
         decoderWorker.onRequestKeyframe = { [weak self] in
             Task { @MainActor [weak self] in
-                self?.sendVideoRawString(DesktopQoSMessageEncoder.encodeKeyframeRequest())
+                guard let self else { return }
+                self.connectKeyframeRequests += 1
+                self.sendVideoRawString(DesktopQoSMessageEncoder.encodeKeyframeRequest())
             }
         }
 
@@ -1198,5 +1336,158 @@ final class SmoothDesktopSession: ObservableObject {
         case .v2JPEG: return .degradedPolling
         case .degradedPolling: return nil
         }
+    }
+
+    // MARK: - Intermediate Connection Diagnostics Helpers
+
+    static func localizedLabel(forServerStage stage: String) -> String? {
+        switch stage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "mesh_resolving":
+            return PebbleI18n.t("desktop_stage_mesh_resolving", fallback: "Resolving peer…")
+        case "mesh_dialing":
+            return PebbleI18n.t("desktop_stage_mesh_dialing", fallback: "Dialing tunnel…")
+        case "mesh_stream_handshake":
+            return PebbleI18n.t("desktop_stage_mesh_handshake", fallback: "Authenticating & handshaking…")
+        case "mesh_fallback_datagram":
+            return PebbleI18n.t("desktop_stage_mesh_fallback_datagram", fallback: "Switching to datagram fallback…")
+        case "mesh_fallback_ws":
+            return PebbleI18n.t("desktop_stage_mesh_fallback_ws", fallback: "Switching to WebSocket fallback…")
+        case "capture_starting":
+            return PebbleI18n.t("desktop_stage_capture_starting", fallback: "Starting remote capture…")
+        case "first_frame_proxied":
+            return PebbleI18n.t("desktop_stage_first_frame_proxied", fallback: "Waiting for first frame…")
+        case "stall_warning":
+            return PebbleI18n.t("desktop_stage_stall_warning", fallback: "Connection is taking longer than usual")
+        default:
+            return nil
+        }
+    }
+
+    private func startConnectDiagnostics(for config: PebbleDesktopConnectionConfig, tier: DesktopSessionTier, generation gen: Int) {
+        connectStartedAt = ProcessInfo.processInfo.systemUptime
+        connectTraceId = String(format: "%08x", UInt32.random(in: 0...UInt32.max))
+        let scheme = config.hostURL.scheme?.lowercased() ?? "ws"
+        let host = config.hostURL.host?.lowercased() ?? ""
+        if host == "127.0.0.1" || host == "localhost" {
+            connectRoute = "local"
+        } else if scheme == "ws" || scheme == "http" {
+            connectRoute = "lan-direct"
+        } else {
+            connectRoute = "ws"
+        }
+        connectWsOpen = false
+        connectVideoReady = false
+        connectCodecConfigReady = false
+        connectBinaryPackets = 0
+        connectKeyFrames = 0
+        connectKeyframeRequests = 0
+        connectSteps = []
+        recordConnectStep(
+            label: PebbleI18n.t("desktop_state_connecting", fallback: "Connecting…"),
+            detail: Self.label(for: tier)
+        )
+        publishConnectDiagnostics()
+        startConnectDiagTicker(generation: gen)
+    }
+
+    private func handleServerConnectStage(_ stage: String, detail: String) {
+        let cleanStage = stage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanStage.isEmpty else { return }
+        lastServerStage = cleanStage
+        if cleanStage == "capture_starting" || cleanStage == "first_frame_proxied" {
+            isWaitingFirstFrame = true
+        }
+        let isWarn = cleanStage == "stall_warning" || cleanStage.contains("fallback")
+        let label = Self.localizedLabel(forServerStage: cleanStage) ?? cleanStage
+        recordConnectStep(label: label, detail: detail, isWarning: isWarn)
+        publishConnectDiagnostics()
+    }
+
+    private func recordConnectStep(label: String, detail: String = "", isWarning: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsedMs = connectStartedAt > 0 ? max(0, Int(((now - connectStartedAt) * 1000.0).rounded())) : 0
+        connectSteps.append(PebbleConnectStep(elapsedMs: elapsedMs, label: label, detail: detail, isWarning: isWarning))
+        if connectSteps.count > 24 {
+            connectSteps.removeFirst(connectSteps.count - 24)
+        }
+    }
+
+    private func publishConnectDiagnostics() {
+        guard !hasLiveVideoFrame, connectStartedAt > 0 else { return }
+        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - connectStartedAt)
+        let substatus: String = {
+            if let stageLabel = Self.localizedLabel(forServerStage: lastServerStage) {
+                return stageLabel
+            }
+            if case .reconnecting(_, let attempt) = state {
+                let base = PebbleI18n.t("desktop_state_reconnecting", fallback: "Reconnecting…")
+                return attempt > 1 ? "\(base) (#\(attempt))" : base
+            }
+            if isWaitingFirstFrame {
+                return PebbleI18n.t("desktop_state_waiting_frame", fallback: "Waiting for first frame…")
+            }
+            return PebbleI18n.t("desktop_state_connecting", fallback: "Connecting…")
+        }()
+        let stallHint: String = {
+            guard elapsed >= 2.5 else { return "" }
+            if !connectWsOpen {
+                return PebbleI18n.t("desktop_stage_mesh_dialing", fallback: "Dialing tunnel…")
+            }
+            if !connectCodecConfigReady {
+                return PebbleI18n.t("desktop_stage_capture_starting", fallback: "Starting remote capture…")
+            }
+            return PebbleI18n.t("desktop_state_waiting_frame", fallback: "Waiting for first frame…")
+        }()
+        connectDiagnostics = PebbleConnectDiagnostics(
+            traceId: connectTraceId,
+            target: config?.target ?? "local",
+            route: connectRoute,
+            tier: tier.rawValue,
+            substatus: substatus,
+            elapsedSec: elapsed,
+            wsOpen: connectWsOpen,
+            videoReady: connectVideoReady,
+            codecConfigReady: connectCodecConfigReady,
+            binaryPackets: connectBinaryPackets,
+            keyFrames: connectKeyFrames,
+            droppedNonKey: 0,
+            formatDescNilDrops: 0,
+            layerNilDrops: 0,
+            keyframeRequestsSent: connectKeyframeRequests,
+            lastServerStage: lastServerStage,
+            stallHint: stallHint,
+            steps: connectSteps
+        )
+    }
+
+    private func startConnectDiagTicker(generation gen: Int) {
+        diagTickerTask?.cancel()
+        diagTickerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, !Task.isCancelled, self.generation == gen, !self.hasLiveVideoFrame else { break }
+                self.publishConnectDiagnostics()
+            }
+        }
+    }
+
+    private func stopConnectDiagTicker() {
+        diagTickerTask?.cancel()
+        diagTickerTask = nil
+    }
+
+    private func clearConnectDiagnostics() {
+        stopConnectDiagTicker()
+        connectStartedAt = 0
+        connectWsOpen = false
+        connectVideoReady = false
+        connectCodecConfigReady = false
+        connectBinaryPackets = 0
+        connectKeyFrames = 0
+        connectKeyframeRequests = 0
+        connectSteps = []
+        if isWaitingFirstFrame { isWaitingFirstFrame = false }
+        if !lastServerStage.isEmpty { lastServerStage = "" }
+        if connectDiagnostics != nil { connectDiagnostics = nil }
     }
 }

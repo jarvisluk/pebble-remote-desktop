@@ -95,6 +95,29 @@ const CONNECT_PHASE_PCT: Record<ConnectPhase, string> = {
   ready: '100%',
 };
 
+function localizedServerStageLabel(stage: string, t: (k: MessageKey) => string): string | null {
+  switch (stage.trim().toLowerCase()) {
+    case 'mesh_resolving':
+      return t('desktop_stage_mesh_resolving');
+    case 'mesh_dialing':
+      return t('desktop_stage_mesh_dialing');
+    case 'mesh_stream_handshake':
+      return t('desktop_stage_mesh_handshake');
+    case 'mesh_fallback_datagram':
+      return t('desktop_stage_mesh_fallback_datagram');
+    case 'mesh_fallback_ws':
+      return t('desktop_stage_mesh_fallback_ws');
+    case 'capture_starting':
+      return t('desktop_stage_capture_starting');
+    case 'first_frame_proxied':
+      return t('desktop_stage_first_frame_proxied');
+    case 'stall_warning':
+      return t('desktop_stage_stall_warning');
+    default:
+      return null;
+  }
+}
+
 function generateDesktopTraceId(): string {
   const bytes = new Uint8Array(4);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -214,6 +237,7 @@ export function DesktopView({
   });
   const [status, setStatus] = useState<StreamStatus>('connecting');
   const [connectPhase, setConnectPhase] = useState<ConnectPhase>('handshake');
+  const [serverStage, setServerStage] = useState<string>('');
   const [frameRevealed, setFrameRevealed] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -309,6 +333,7 @@ export function DesktopView({
       if (!hasFrameRef.current) {
         hasFrameRef.current = true;
         setConnectPhase('ready');
+        setServerStage('');
         setFrameRevealed(true);
         setStatus('live');
         setErrorText('');
@@ -620,6 +645,7 @@ export function DesktopView({
     pendingInputSentRef.current.clear();
     setStatus('connecting');
     setConnectPhase('handshake');
+    setServerStage('');
     setFrameRevealed(false);
     setErrorText('');
     if (fpsStatRef.current) {
@@ -1041,6 +1067,22 @@ export function DesktopView({
               lastVideoRttMsRef.current = Math.max(0, Math.min(60000, Date.now() - pongTs));
             }
             return;
+          }
+          if (data.includes('"connect_stage"')) {
+            try {
+              const obj = JSON.parse(data) as { type?: string; stage?: string };
+              if (obj?.type?.toLowerCase() === 'connect_stage' && typeof obj.stage === 'string') {
+                const st = obj.stage.trim().toLowerCase();
+                if (st && st !== 'fatal_error') {
+                  setServerStage(st);
+                  if (st === 'capture_starting' || st === 'first_frame_proxied') {
+                    setConnectPhase((cur) => (cur === 'handshake' ? 'decoding' : cur));
+                  }
+                }
+              }
+            } catch {
+              // ignore malformed connect_stage
+            }
           }
           const parsedErr = parseDesktopV2ServerTextError(data);
           if (parsedErr) {
@@ -2476,7 +2518,8 @@ export function DesktopView({
                 </div>
                 <div className="connect-progress-meta">
                   <span className="connect-progress-label">
-                    {connectPhase === 'decoding' ? t('deskWaitingFrame') : t('deskConnecting')}
+                    {localizedServerStageLabel(serverStage, t) ??
+                      (connectPhase === 'decoding' ? t('deskWaitingFrame') : t('deskConnecting'))}
                   </span>
                   <span className="connect-progress-pct mono">{CONNECT_PHASE_PCT[connectPhase]}</span>
                 </div>
@@ -2496,6 +2539,7 @@ export function DesktopView({
                 onClick={() => {
                   setStatus('connecting');
                   setConnectPhase('handshake');
+                  setServerStage('');
                   setFrameRevealed(false);
                   setErrorText('');
                   setForcedJpeg(false);

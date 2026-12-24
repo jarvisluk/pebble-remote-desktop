@@ -177,6 +177,8 @@ class RemoteAppState(
         private set
     var streamError by mutableStateOf<String?>(null)
         private set
+    var connectStage by mutableStateOf("")
+        private set
     var hasRenderedFrame by mutableStateOf(false)
         private set
     var frameWidth by mutableIntStateOf(0)
@@ -453,6 +455,7 @@ class RemoteAppState(
                         if (streamStatus != StreamStatus.Connected) {
                             streamStatus = StreamStatus.Connected
                         }
+                        if (connectStage.isNotEmpty()) connectStage = ""
                         streamError = null
                     }
                 }
@@ -1183,6 +1186,7 @@ class RemoteAppState(
         }
         streamStatus = StreamStatus.Connecting
         streamError = null
+        connectStage = ""
         isReadOnly = false
         controlTakenOver = false
         activeCodec = ""
@@ -1255,6 +1259,13 @@ class RemoteAppState(
                     scope.launch(Dispatchers.Main) {
                         if (!isInDesktopSession) return@launch
                         rttMs = rtt
+                    }
+                },
+                onConnectStage = { stage ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
+                    scope.launch(Dispatchers.Main) {
+                        if (!isInDesktopSession || hasRenderedFrame) return@launch
+                        connectStage = stage.lowercase()
                     }
                 },
                 onPermissionDenied = { msg ->

@@ -53,6 +53,7 @@ data class V2StreamCallbacks(
     val onStillJpeg: (DesktopV2FrameHeader, ByteArray, Int, Int) -> Unit = { _, _, _, _ -> },
     val onTelemetry: (codec: String?, fps: Int?, bitrateKbps: Int?, width: Int?, height: Int?) -> Unit = { _, _, _, _, _ -> },
     val onRttMs: (Int) -> Unit = {},
+    val onConnectStage: (stage: String) -> Unit = {},
     val onPermissionDenied: (String) -> Unit = {},
     val onControlRoleChanged: (viewOnly: Boolean, reason: String) -> Unit = { _, _ -> },
     val onError: (String) -> Unit = {},
@@ -1712,13 +1713,21 @@ internal fun dispatchV2ConnectStageMessage(
     obj: JsonObject,
     callbacks: V2StreamCallbacks,
 ): Boolean {
-    val parsed = DesktopV2WireCore.parseConnectStageFatalFast(obj.toString()) ?: return false
-    if (parsed.isPermissionDenied) {
-        callbacks.onPermissionDenied(parsed.message)
-    } else {
-        callbacks.onError(parsed.message)
+    val parsed = DesktopV2WireCore.parseConnectStageFatalFast(obj.toString())
+    if (parsed != null) {
+        if (parsed.isPermissionDenied) {
+            callbacks.onPermissionDenied(parsed.message)
+        } else {
+            callbacks.onError(parsed.message)
+        }
+        return true
     }
-    return true
+    val stage = obj.get("stage")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+    if (stage.isNotEmpty() && !stage.equals("fatal_error", ignoreCase = true)) {
+        callbacks.onConnectStage(stage)
+        return true
+    }
+    return false
 }
 
 internal fun dispatchV2VideoSocketClosed(

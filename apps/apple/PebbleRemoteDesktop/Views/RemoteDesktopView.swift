@@ -1075,6 +1075,9 @@ private struct StageConnectingBanner: View {
 
     @State private var codecLabel: String
     @State private var sessionState: DesktopSessionState
+    @State private var isWaitingFirstFrame: Bool
+    @State private var lastServerStage: String
+    @State private var diagnostics: PebbleConnectDiagnostics?
 
     init(session: SmoothDesktopSession, stageAccent: Color, hudInk: Color) {
         self.session = session
@@ -1082,50 +1085,65 @@ private struct StageConnectingBanner: View {
         self.hudInk = hudInk
         self._codecLabel = State(initialValue: session.codecLabel)
         self._sessionState = State(initialValue: session.state)
-    }
-
-    private static func phase(for state: DesktopSessionState) -> PebbleConnectPhase {
-        switch state {
-        case .connecting:
-            return PebbleConnectPhase.forSessionState(isStreaming: false, isWaitingFirstFrame: false, isReconnecting: false)
-        case .reconnecting:
-            return PebbleConnectPhase.forSessionState(isStreaming: false, isWaitingFirstFrame: false, isReconnecting: true)
-        case .streaming:
-            return PebbleConnectPhase.forSessionState(isStreaming: true, isWaitingFirstFrame: false, isReconnecting: false)
-        case .idle, .failed:
-            return .handshake
-        }
+        self._isWaitingFirstFrame = State(initialValue: session.isWaitingFirstFrame)
+        self._lastServerStage = State(initialValue: session.lastServerStage)
+        self._diagnostics = State(initialValue: session.connectDiagnostics)
     }
 
     private var phase: PebbleConnectPhase {
-        Self.phase(for: sessionState)
+        let isReconnecting: Bool = {
+            if case .reconnecting = sessionState { return true }
+            return false
+        }()
+        return PebbleConnectPhase.forSessionState(
+            isStreaming: sessionState.isConnected,
+            isWaitingFirstFrame: isWaitingFirstFrame,
+            isReconnecting: isReconnecting
+        )
     }
 
     private var statusLabel: String {
         switch sessionState {
-        case .connecting:
-            return "Connecting \(codecLabel)…"
         case .reconnecting(_, let attempt):
-            return attempt > 1 ? "Reconnecting \(codecLabel) (\(attempt))…" : "Reconnecting \(codecLabel)…"
+            let base = PebbleI18n.t("desktop_state_reconnecting", fallback: "Reconnecting…")
+            return attempt > 1 ? "\(base) (#\(attempt))" : base
         case .streaming:
-            return "Streaming \(codecLabel)"
-        case .idle, .failed:
-            return "Connecting \(codecLabel)…"
+            let base = PebbleI18n.t("desktop_streaming", fallback: "Streaming")
+            return codecLabel.isEmpty ? base : "\(base) \(codecLabel)"
+        case .connecting, .idle, .failed:
+            if let stageLabel = SmoothDesktopSession.localizedLabel(forServerStage: lastServerStage) {
+                return stageLabel
+            }
+            if isWaitingFirstFrame {
+                let base = PebbleI18n.t("desktop_state_waiting_frame", fallback: "Waiting for first frame…")
+                return codecLabel.isEmpty ? base : "\(base) (\(codecLabel))"
+            }
+            let base = PebbleI18n.t("desktop_state_connecting", fallback: "Connecting…")
+            return codecLabel.isEmpty ? base : "\(base) (\(codecLabel))"
         }
     }
 
     var body: some View {
+        let canSwitchCompat = sessionState.activeTier != .degradedPolling
         PebbleConnectProgressView(
             phase: phase,
             label: statusLabel,
             accentColor: stageAccent,
-            inkColor: hudInk
+            inkColor: hudInk,
+            diagnostics: diagnostics,
+            onRetry: { session.manualRetry() },
+            onCompatMode: canSwitchCompat ? { session.switchCompatMode() } : nil,
+            onCopyDiagnostics: diagnostics.map { snap in
+                { session.copyConnectDiagnostics(snap) }
+            }
         )
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .pebbleStageGlassCapsule()
-        .allowsHitTesting(false)
         .onReceive(session.$codecLabel.removeDuplicates()) { codecLabel = $0 }
         .onReceive(session.$state.removeDuplicates()) { sessionState = $0 }
+        .onReceive(session.$isWaitingFirstFrame.removeDuplicates()) { isWaitingFirstFrame = $0 }
+        .onReceive(session.$lastServerStage.removeDuplicates()) { lastServerStage = $0 }
+        .onReceive(session.$connectDiagnostics.removeDuplicates()) { diagnostics = $0 }
     }
 }

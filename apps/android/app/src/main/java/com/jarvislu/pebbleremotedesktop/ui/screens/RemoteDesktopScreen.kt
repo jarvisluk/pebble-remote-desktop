@@ -1715,20 +1715,37 @@ private fun mapHardwareKey(key: Key): String? = when (key) {
     else -> null
 }
 
+private fun localizedConnectStageLabel(stage: String): String? = when (stage.trim().lowercase(Locale.US)) {
+    "mesh_resolving" -> PebbleI18n.t("desktop_stage_mesh_resolving", "Resolving peer…")
+    "mesh_dialing" -> PebbleI18n.t("desktop_stage_mesh_dialing", "Dialing tunnel…")
+    "mesh_stream_handshake" -> PebbleI18n.t("desktop_stage_mesh_handshake", "Authenticating & handshaking…")
+    "mesh_fallback_datagram" -> PebbleI18n.t("desktop_stage_mesh_fallback_datagram", "Switching to datagram fallback…")
+    "mesh_fallback_ws" -> PebbleI18n.t("desktop_stage_mesh_fallback_ws", "Switching to WebSocket fallback…")
+    "capture_starting" -> PebbleI18n.t("desktop_stage_capture_starting", "Starting remote capture…")
+    "first_frame_proxied" -> PebbleI18n.t("desktop_stage_first_frame_proxied", "Waiting for first frame…")
+    "stall_warning" -> PebbleI18n.t("desktop_stage_stall_warning", "Connection is taking longer than usual")
+    else -> null
+}
+
 @Composable
 private fun StreamEmptyOverlay(state: RemoteAppState) {
     val p = LocalPalette.current
-    if (state.streamStatus == StreamStatus.Connecting) {
+    val isAwaitingFirstFrame = state.streamStatus == StreamStatus.Connecting ||
+        (state.streamStatus == StreamStatus.Connected && !state.hasRenderedFrame)
+    if (isAwaitingFirstFrame) {
         val hasNegotiatedCodec = state.activeCodec.isNotBlank() && !state.activeCodec.equals("auto", ignoreCase = true)
+        val stageWaitingFrame = state.connectStage == "capture_starting" || state.connectStage == "first_frame_proxied"
+        val waitingFirstFrame = hasNegotiatedCodec || stageWaitingFrame || state.streamStatus == StreamStatus.Connected
         val phase = PebbleConnectPhase.forSessionState(
             isStreaming = state.hasRenderedFrame,
-            isWaitingFirstFrame = hasNegotiatedCodec,
+            isWaitingFirstFrame = waitingFirstFrame,
             isReconnecting = false,
         )
-        val label = if (phase == PebbleConnectPhase.Decoding) {
-            "Waiting for ${state.activeCodec.uppercase(Locale.US)} frame…"
+        val label = localizedConnectStageLabel(state.connectStage) ?: if (phase == PebbleConnectPhase.Decoding) {
+            val base = PebbleI18n.t("desktop_state_waiting_frame", "Waiting for first frame…")
+            if (hasNegotiatedCodec) "$base (${state.activeCodec.uppercase(Locale.US)})" else base
         } else {
-            "Connecting V2 Stream…"
+            PebbleI18n.t("desktop_state_connecting", "Connecting…")
         }
         Box(
             modifier = Modifier

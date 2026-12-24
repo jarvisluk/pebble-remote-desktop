@@ -408,8 +408,14 @@ func TestAppleFatalErrorAndReconnectBannerGuards(t *testing.T) {
 	if strings.Contains(bannerSrc, `"Decoding `) {
 		t.Errorf("StageConnectingBanner must not show misleading 'Decoding ...' label when no stream is decoding")
 	}
-	if !strings.Contains(bannerSrc, `"Reconnecting `) {
+	if !strings.Contains(bannerSrc, `"Reconnecting `) && !strings.Contains(bannerSrc, `PebbleI18n.t("desktop_state_reconnecting"`) {
 		t.Errorf("StageConnectingBanner must show a distinct 'Reconnecting ...' label for .reconnecting state")
+	}
+	if !strings.Contains(bannerSrc, "isWaitingFirstFrame: isWaitingFirstFrame") {
+		t.Errorf("StageConnectingBanner must wire live isWaitingFirstFrame into PebbleConnectPhase.forSessionState")
+	}
+	if !strings.Contains(bannerSrc, "diagnostics: diagnostics") {
+		t.Errorf("StageConnectingBanner must pass connectDiagnostics to PebbleConnectProgressView")
 	}
 
 	sessionPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Core", "SmoothDesktopSession.swift")
