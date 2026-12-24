@@ -1087,6 +1087,9 @@ data class ParsedPairingUri(
     val inviteId: String,
     val meshId: String = "",
     val meshSize: Int = 1,
+    val addrs: List<String> = emptyList(),
+    val relay: String = "",
+    val tailcat: String = "",
 ) {
     companion object {
         fun parse(raw: String): Result<ParsedPairingUri> {
@@ -1129,6 +1132,8 @@ data class ParsedPairingUri(
                     .split(',')
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
+                val relay = (params["r"] ?: params["relay"]).orEmpty()
+                val tailcat = (params["tc"] ?: params["tailcat"]).orEmpty()
                 val rawHost = addrs.firstOrNull().orEmpty()
                 val hostname = (params["n"] ?: params["name"]).orEmpty()
                 val meshId = (params["m"] ?: params["mesh"]).orEmpty()
@@ -1137,25 +1142,29 @@ data class ParsedPairingUri(
                 if (peerId.isBlank()) {
                     return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_missing_peer_id", "Missing required parameter: p (peerId)")))
                 }
-                val normalizedHost = if (rawHost.isBlank()) {
-                    ""
-                } else if (rawHost.startsWith("http://", ignoreCase = true) || rawHost.startsWith("https://", ignoreCase = true)) {
-                    rawHost.trimEnd('/')
-                } else {
-                    "http://${rawHost.trimEnd('/')}"
-                }
-                return Result.success(
-                    ParsedPairingUri(
-                        rawUri = trimmed,
-                        hostUrl = normalizedHost,
-                        token = token,
-                        peerId = peerId,
-                        hostname = hostname.ifBlank { peerId.take(12) },
-                        inviteId = "",
-                        meshId = meshId,
-                        meshSize = meshSize,
-                    ),
+                val provisional = ParsedPairingUri(
+                    rawUri = trimmed,
+                    hostUrl = "",
+                    token = token,
+                    peerId = peerId,
+                    hostname = hostname.ifBlank { peerId.take(12) },
+                    inviteId = "",
+                    meshId = meshId,
+                    meshSize = meshSize,
+                    addrs = addrs,
+                    relay = relay,
+                    tailcat = tailcat,
                 )
+                val normalizedHost = if (rawHost.isNotBlank()) {
+                    if (rawHost.startsWith("http://", ignoreCase = true) || rawHost.startsWith("https://", ignoreCase = true)) {
+                        rawHost.trimEnd('/')
+                    } else {
+                        "http://${rawHost.trimEnd('/')}"
+                    }
+                } else {
+                    PebbleTunnel.buildCandidateLinks(provisional).firstOrNull().orEmpty()
+                }
+                return Result.success(provisional.copy(hostUrl = normalizedHost))
             }
 
             val rawHost = params["host"].orEmpty()

@@ -13,6 +13,9 @@ case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)  HOST_TAG="linux-x86_64" ;;
   Linux-aarch64) HOST_TAG="linux-arm64" ;;
 esac
+if [ ! -d "$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin" ] && [ -d "$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin" ]; then
+  HOST_TAG="darwin-x86_64"
+fi
 
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin"
 API_LEVEL="${ANDROID_API_LEVEL:-24}"

@@ -93,6 +93,15 @@ final class FastLANDiscoveryBrowser {
         inner.evictStaleCachedPeers()
     }
 
+    nonisolated static func cachedPeersSnapshot(
+        userDefaults: UserDefaults = .standard
+    ) -> [FastLANDiscoveredPeer] {
+        LANDiscoveryBrowser.cachedPeersSnapshot(
+            defaultsKey: Self.cacheDefaultsKey,
+            userDefaults: userDefaults
+        )
+    }
+
     nonisolated static func deduplicate(_ input: [FastLANDiscoveredPeer]) -> [FastLANDiscoveredPeer] {
         LANDiscoveryBrowser.deduplicate(input, remoteDesktopOnly: false)
     }

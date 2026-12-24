@@ -73,6 +73,33 @@ class RemoteClient(
     private val storage: SecureStorage = SecureStorage(context),
 ) {
 
+    private val appContext: Context = context.applicationContext
+
+    internal val meshHintStore: PebbleMeshHintStore = PebbleMeshHintStore(
+        prefs = appContext.getSharedPreferences("pebble_mesh_hints_v1", Context.MODE_PRIVATE),
+    )
+
+    internal val tunnelController: TunnelSessionController = TunnelSessionController(
+        hintStore = meshHintStore,
+        isCellularOnly = { PebbleTunnel.isPureCellularNetwork(appContext) },
+        normalizeUrl = ::normalizeBaseUrl,
+    )
+
+    fun stopTunnel() {
+        tunnelController.stopAndReset()
+    }
+
+    private fun resolveEffectiveBaseUrlBlocking(rawUrl: String, token: String = ""): String {
+        val normalized = normalizeBaseUrl(rawUrl)
+        val effectiveToken = token.ifBlank { storage.getSessionToken(normalized) }
+        return tunnelController.resolveEffectiveBaseUrlBlocking(normalized, token = effectiveToken)
+    }
+
+    private suspend fun resolveEffectiveBaseUrl(rawUrl: String, token: String = ""): String =
+        withContext(Dispatchers.IO) {
+            resolveEffectiveBaseUrlBlocking(rawUrl, token)
+        }
+
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val OCTET_MEDIA = "application/octet-stream".toMediaType()
@@ -283,7 +310,8 @@ class RemoteClient(
         if (normalized.isBlank()) {
             throw RemoteApiException("No host configured", 0)
         }
-        val url = "$normalized$path"
+        val effectiveBase = resolveEffectiveBaseUrlBlocking(normalized)
+        val url = "$effectiveBase$path"
         val isUnauthenticatedPath = path == "/api/mesh/join" ||
             path == "/api/health" ||
             path == "/api/guest/session/join" ||
@@ -345,9 +373,12 @@ class RemoteClient(
         if (unique.isEmpty()) return@withContext null
         if (unique.size == 1) return@withContext unique.first()
 
-        // Probe all candidates in parallel, preferring desktop (:7890 / /api/info) over Pebble Bot (:3789 / /api/bootstrap)
+        val httpCandidates = unique.filterNot { PebbleTunnel.isTunnelUrl(it) }
+        if (httpCandidates.isEmpty()) return@withContext unique.first()
+        if (httpCandidates.size == 1) return@withContext httpCandidates.first()
+
         val results = coroutineScope {
-            unique.mapIndexed { idx, url ->
+            httpCandidates.mapIndexed { idx, url ->
                 async {
                     val isDesktop = probeUrl(url, "/api/info")
                     if (isDesktop) return@async Triple(0, idx, url)
@@ -382,8 +413,9 @@ class RemoteClient(
     ): String = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) throw RemoteApiException("No host configured", 0)
+        val effectiveBase = resolveEffectiveBaseUrlBlocking(normalized)
         val reqBuilder = Request.Builder()
-            .url("$normalized$path")
+            .url("$effectiveBase$path")
             .withBearerAuth(normalized)
             .header("Accept", "application/json")
         when (method) {
@@ -409,8 +441,9 @@ class RemoteClient(
     ): ByteArray = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) throw RemoteApiException("No host configured", 0)
+        val effectiveBase = resolveEffectiveBaseUrlBlocking(normalized)
         val req = Request.Builder()
-            .url("$normalized$path")
+            .url("$effectiveBase$path")
             .withBearerAuth(normalized)
             .get()
             .build()
@@ -429,8 +462,9 @@ class RemoteClient(
     ): String = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) throw RemoteApiException("No host configured", 0)
+        val effectiveBase = resolveEffectiveBaseUrlBlocking(normalized)
         val req = Request.Builder()
-            .url("$normalized$path")
+            .url("$effectiveBase$path")
             .withBearerAuth(normalized)
             .post(payload.toRequestBody(OCTET_MEDIA))
             .build()
@@ -640,7 +674,8 @@ class RemoteClient(
     ): ByteArray? = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) return@withContext null
-        val url = buildDesktopFrameUrl(normalized, target = target, quality = quality)
+        val effectiveBase = runCatching { resolveEffectiveBaseUrlBlocking(normalized) }.getOrNull() ?: return@withContext null
+        val url = buildDesktopFrameUrl(effectiveBase, target = target, quality = quality)
         val req = Request.Builder()
             .url(url)
             .withBearerAuth(normalized)
@@ -730,7 +765,9 @@ class RemoteClient(
         onPendingApproval: ((sasCode: String, requestId: String) -> Unit)? = null,
     ): MeshJoinBootstrap {
         val parsed = ParsedPairingUri.parse(uri).getOrThrow()
-        val expectedHost = normalizeBaseUrl(parsed.hostUrl)
+        val (effectiveHost, persistedHost) = withContext(Dispatchers.IO) {
+            tunnelController.resolveJoinEndpointBlocking(parsed)
+        }
         val req = MeshJoinRequest(
             inviteId = parsed.inviteId,
             token = parsed.token,
@@ -741,7 +778,7 @@ class RemoteClient(
         )
         val body = json.encodeToString(req)
         val joinResp = requestJson<MeshJoinResponse>(
-            baseUrl = expectedHost,
+            baseUrl = effectiveHost,
             method = "POST",
             path = "/api/mesh/join",
             bodyJson = body,
@@ -753,22 +790,21 @@ class RemoteClient(
                 throw RemoteApiException("Missing poll nonce for pending pairing request", 502)
             }
             onPendingApproval?.invoke(joinResp.sasCode, joinResp.requestId)
-            pollJoinRequestApproval(expectedHost, joinResp.requestId, joinResp.pollNonce)
+            pollJoinRequestApproval(effectiveHost, joinResp.requestId, joinResp.pollNonce)
         } else {
             joinResp.bootstrap ?: throw RemoteApiException("Pairing response missing bootstrap", 502)
         }
 
-        // CRIT-2 / MED-2: Validate bootstrap.hostUrl matches the scanned QR hostUrl.
-        if (bootstrap.hostUrl.isNotBlank()) {
+        if (bootstrap.hostUrl.isNotBlank() && !PebbleTunnel.isTunnelUrl(persistedHost)) {
             val returnedHost = normalizeBaseUrl(bootstrap.hostUrl)
-            if (!returnedHost.equals(expectedHost, ignoreCase = true)) {
+            if (!returnedHost.equals(persistedHost, ignoreCase = true)) {
                 throw RemoteApiException("Host URL mismatch in pairing bootstrap", 400)
             }
         }
 
-        saveHostUrl(expectedHost, name = bootstrap.inviterName.ifBlank { parsed.hostname })
+        saveHostUrl(persistedHost, name = bootstrap.inviterName.ifBlank { parsed.hostname })
         if (bootstrap.sessionToken.isNotBlank() || bootstrap.meshId.isNotBlank()) {
-            saveMeshSession(bootstrap.meshId, bootstrap.sessionToken, expectedHost)
+            saveMeshSession(bootstrap.meshId, bootstrap.sessionToken, persistedHost)
         }
         return bootstrap
     }
@@ -822,8 +858,9 @@ class RemoteClient(
     private suspend fun fetchRawJson(baseUrl: String, path: String): String? = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) return@withContext null
+        val effectiveBase = runCatching { resolveEffectiveBaseUrlBlocking(normalized) }.getOrNull() ?: return@withContext null
         val req = Request.Builder()
-            .url("$normalized$path")
+            .url("$effectiveBase$path")
             .withBearerAuth(normalized)
             .get()
             .build()
@@ -945,12 +982,22 @@ class RemoteClient(
             return
         }
         val gen = connectionGen.incrementAndGet()
-        val videoUrl = buildV2VideoWsUrl(normalized, displayId, codec, quality, fps, target)
-        val controlUrl = buildV2ControlWsUrl(normalized, displayId, target)
 
-        // Offload EncryptedSharedPreferences token read and WebSocket setup off the Main thread
         streamIoExecutor.execute {
             if (connectionGen.get() != gen) return@execute
+
+            val effectiveBase = try {
+                resolveEffectiveBaseUrlBlocking(normalized)
+            } catch (err: Throwable) {
+                if (connectionGen.get() == gen) {
+                    callbacks.onError(err.message ?: "Failed to start mesh tunnel")
+                }
+                return@execute
+            }
+            if (connectionGen.get() != gen) return@execute
+
+            val videoUrl = buildV2VideoWsUrl(effectiveBase, displayId, codec, quality, fps, target)
+            val controlUrl = buildV2ControlWsUrl(effectiveBase, displayId, target)
 
             val videoReq = Request.Builder()
                 .url(videoUrl)
@@ -1112,11 +1159,21 @@ class RemoteClient(
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) return
         val gen = audioConnectionGen.incrementAndGet()
-        val audioUrl = buildV2AudioWsUrl(normalized, displayId, target)
 
         streamIoExecutor.execute {
             if (audioConnectionGen.get() != gen) return@execute
 
+            val effectiveBase = try {
+                resolveEffectiveBaseUrlBlocking(normalized)
+            } catch (err: Throwable) {
+                if (audioConnectionGen.get() == gen) {
+                    callbacks.onError(err.message ?: "Failed to start mesh tunnel")
+                }
+                return@execute
+            }
+            if (audioConnectionGen.get() != gen) return@execute
+
+            val audioUrl = buildV2AudioWsUrl(effectiveBase, displayId, target)
             val audioReq = Request.Builder()
                 .url(audioUrl)
                 .withBearerAuth(normalized)
@@ -1625,8 +1682,9 @@ class RemoteClient(
         withContext(Dispatchers.IO) {
             val base = normalizeBaseUrl(rawBaseUrl)
             if (base.isBlank()) return@withContext emptyList()
+            val effectiveBase = resolveEffectiveBaseUrlBlocking(base)
             val req = Request.Builder()
-                .url("$base/api/terminal/targets")
+                .url("$effectiveBase/api/terminal/targets")
                 .withBearerAuth(base)
                 .get()
                 .build()
@@ -1641,8 +1699,9 @@ class RemoteClient(
         withContext(Dispatchers.IO) {
             val base = normalizeBaseUrl(rawBaseUrl)
             if (base.isBlank()) return@withContext emptyList()
+            val effectiveBase = resolveEffectiveBaseUrlBlocking(base)
             val req = Request.Builder()
-                .url("$base/api/terminals")
+                .url("$effectiveBase/api/terminals")
                 .withBearerAuth(base)
                 .get()
                 .build()
@@ -1662,11 +1721,12 @@ class RemoteClient(
     ): TerminalSessionInfo = withContext(Dispatchers.IO) {
         val base = normalizeBaseUrl(rawBaseUrl)
         if (base.isBlank()) throw RemoteApiException("No host configured", 0)
+        val effectiveBase = resolveEffectiveBaseUrlBlocking(base)
         val payload = json.encodeToString(
             TerminalCreateRequest(target = target, targetName = targetName, cols = cols, rows = rows),
         )
         val req = Request.Builder()
-            .url("$base/api/terminals")
+            .url("$effectiveBase/api/terminals")
             .withBearerAuth(base)
             .post(payload.toRequestBody(JSON_MEDIA))
             .build()
@@ -1681,13 +1741,14 @@ class RemoteClient(
         withContext(Dispatchers.IO) {
             val base = normalizeBaseUrl(rawBaseUrl)
             if (base.isBlank() || termId.isBlank()) return@withContext
+            val effectiveBase = resolveEffectiveBaseUrlBlocking(base)
             val encoded = URLEncoder.encode(termId, "UTF-8")
             val req = Request.Builder()
-                .url("$base/api/terminals/$encoded")
+                .url("$effectiveBase/api/terminals/$encoded")
                 .withBearerAuth(base)
                 .delete()
                 .build()
-            httpClient.newCall(req).execute().use { /* best-effort close */ }
+            httpClient.newCall(req).execute().use { }
         }
 
     fun openTerminalWebSocket(
@@ -1697,11 +1758,14 @@ class RemoteClient(
     ): WebSocket? {
         val base = normalizeBaseUrl(rawBaseUrl)
         if (base.isBlank() || termId.isBlank()) return null
-        val wsBase = toWsBase(base)
+        val effectiveBase = tunnelController.cachedLoopbackFor(base)
+            ?: runCatching { resolveEffectiveBaseUrlBlocking(base) }.getOrNull()
+            ?: return null
+        val wsBase = toWsBase(effectiveBase)
         val encoded = URLEncoder.encode(termId, "UTF-8")
         val req = Request.Builder()
             .url("$wsBase/api/terminals/$encoded/ws")
-            .header("Origin", base)
+            .header("Origin", effectiveBase)
             .withBearerAuth(base)
             .build()
         return httpClient.newWebSocket(req, listener)

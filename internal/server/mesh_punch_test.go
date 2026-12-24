@@ -2,12 +2,14 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func TestMeshPunchEndpoint(t *testing.T) {
@@ -63,5 +65,54 @@ func TestMeshPunchEndpoint(t *testing.T) {
 	}
 	if !resp.OK || resp.Skipped != 1 {
 		t.Fatalf("expected ok=true skipped=1, got %+v", resp)
+	}
+}
+
+func TestMeshPunchProxiesToLinkedPebbleDaemon(t *testing.T) {
+	var gotMethod, gotPath, gotBody string
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"punched":["198.51.100.30:41641"],"skipped":0}`))
+	}))
+	defer daemon.Close()
+
+	srv := New(Config{
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL: daemon.URL,
+		}),
+	})
+	h := hostTestHandler(srv)
+
+	rec := doJSON(t, h, http.MethodPost, "/api/mesh/punch", map[string]any{
+		"udpAddrs": []string{"198.51.100.30:41641"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from proxied punch, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotMethod != http.MethodPost || gotPath != "/api/mesh/punch" {
+		t.Fatalf("unexpected proxied request %s %s", gotMethod, gotPath)
+	}
+	if !strings.Contains(gotBody, "198.51.100.30:41641") {
+		t.Fatalf("expected proxied body to contain target addr, got %q", gotBody)
+	}
+	if !strings.Contains(rec.Body.String(), `"punched":["198.51.100.30:41641"]`) {
+		t.Fatalf("unexpected proxied response body=%s", rec.Body.String())
+	}
+
+	loopReq := httptest.NewRequest(http.MethodPost, "/api/mesh/punch", strings.NewReader(`{"udpAddrs":["198.51.100.30:41641"]}`))
+	loopReq.Host = "127.0.0.1:7890"
+	loopReq.RemoteAddr = "127.0.0.1:12345"
+	loopReq.Header.Set("Content-Type", "application/json")
+	loopReq.Header.Set("Origin", "http://127.0.0.1:7890")
+	loopReq.Header.Set(bridge.DesktopProxyHopHeader, "1")
+	loopRec := httptest.NewRecorder()
+	h.ServeHTTP(loopRec, loopReq)
+	if loopRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when proxy hop header prevents loop, got %d body=%s", loopRec.Code, loopRec.Body.String())
 	}
 }

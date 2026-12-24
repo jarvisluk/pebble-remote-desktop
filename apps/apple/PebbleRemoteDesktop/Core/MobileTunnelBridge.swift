@@ -150,7 +150,7 @@ enum MobileTunnelBridge {
         candidates: [(link: String, token: String)],
         defaultToken: String = "",
         directTimeoutMs: Int = 1500,
-        staggerMs: Int = 150,
+        staggerMs: Int = 180,
         directOnly: Bool = false,
         onCellular: Bool = false,
         probePath: String? = "/api/health"

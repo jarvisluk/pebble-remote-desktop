@@ -187,6 +187,46 @@ final class RemoteClient: ObservableObject {
         return normalized
     }
 
+    nonisolated static func buildTunnelRaceLinks(
+        normalized: String,
+        entryHints: [String],
+        directHint: String?,
+        cachedLANPeers: [FastLANDiscoveredPeer],
+        isCellularOnly: Bool
+    ) -> [String] {
+        var raceLinks: [String] = []
+        func appendUnique(_ link: String) {
+            let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !raceLinks.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+                return
+            }
+            raceLinks.append(trimmed)
+        }
+
+        if !isCellularOnly && !cachedLANPeers.isEmpty {
+            var knownAddrs: [String] = [normalized]
+            knownAddrs.append(contentsOf: entryHints)
+            if let directHint, !directHint.isEmpty {
+                knownAddrs.append(directHint)
+            }
+            for lanLink in LANDiscoveryBrowser.matchingLANMeshLinks(
+                forProfileAddresses: knownAddrs,
+                cachedPeers: cachedLANPeers
+            ) {
+                appendUnique(lanLink)
+            }
+        }
+        for hint in entryHints {
+            appendUnique(hint)
+        }
+        if let directHint {
+            appendUnique(directHint)
+        }
+        appendUnique(normalized)
+        return raceLinks
+    }
+
     private func resolveEffectiveBaseURL(for rawURL: String, token: String = "", allowTransientRetry: Bool = true) async throws -> String {
         let normalized = Self.normalizeBaseURL(rawURL)
         guard !normalized.isEmpty else {
@@ -203,23 +243,20 @@ final class RemoteClient: ObservableObject {
         }
         let hintKey = normalized.lowercased()
         let isCellularOnly = DesktopNetworkPathMonitor.shared.isCellularOnly
-        var raceLinks: [String] = []
-        for hint in PebbleMeshHintStore.shared.entryHints(forKey: hintKey) {
-            if !raceLinks.contains(where: { $0.caseInsensitiveCompare(hint) == .orderedSame }) {
-                raceLinks.append(hint)
-            }
-        }
-        if let direct = PebbleMeshHintStore.shared.directHint(forKey: hintKey),
-           !raceLinks.contains(where: { $0.caseInsensitiveCompare(direct) == .orderedSame }) {
-            raceLinks.append(direct)
-        }
-        if !raceLinks.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
-            raceLinks.append(normalized)
-        }
+        let cachedLANPeers = isCellularOnly
+            ? []
+            : FastLANDiscoveryBrowser.deduplicate(lanBrowser.peers + FastLANDiscoveryBrowser.cachedPeersSnapshot())
+        let raceLinks = Self.buildTunnelRaceLinks(
+            normalized: normalized,
+            entryHints: PebbleMeshHintStore.shared.entryHints(forKey: hintKey),
+            directHint: PebbleMeshHintStore.shared.directHint(forKey: hintKey),
+            cachedLANPeers: cachedLANPeers,
+            isCellularOnly: isCellularOnly
+        )
 
         do {
             let endpoint: MobileTunnelBridge.TunnelEndpoint
-            if raceLinks.count > 1 {
+            if raceLinks.count > 1 || isCellularOnly {
                 endpoint = try await MobileTunnelBridge.startRace(
                     candidates: raceLinks.map { (link: $0, token: token) },
                     defaultToken: token,
