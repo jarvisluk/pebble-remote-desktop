@@ -18,6 +18,7 @@ import (
 
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/testenv"
 )
 
 type mockSiblingDaemon struct {
@@ -262,7 +263,7 @@ func TestLinkPebbleDualProcessSmoke(t *testing.T) {
 		"--pebble-url", siblingURL,
 	)
 	prdCmd.Env = append(
-		os.Environ(),
+		testenv.ScrubEnvSlice(os.Environ()),
 		"HOME="+tmpHome,
 		"XDG_CONFIG_HOME="+filepath.Join(tmpHome, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(tmpHome, ".local", "share"),
