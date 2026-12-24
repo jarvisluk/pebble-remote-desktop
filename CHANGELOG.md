@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.4] - 2026-12-24
+
+### Features
+- **mesh**: complete Pebble Desktop network parity (kit 87ba41b, Apple Bonjour mesh links, Android tunnel race/hints/cellular) (`370b678`)
+- **mesh**: bump pebble-kit to ba10e71 and wire punch, cellular filter, and hints (`428575c`)
+- **ios**: route in-app client updates directly to App Store (`ceec134`)
+- **update**: implement cross-platform Mesh self-bundle, LRU relay cache, peer-offer, macOS/Windows swap, Android relay, and iOS redirect UX (`c0382fd`)
+- **desktop**: sync pebble-kit 3d3e99c, reuse SSOT connect_stage parser, wire onLowerQuality + progress actions, and localize overlay/permission strings (`423dda2`)
+- **desktop**: wire intermediate connection stages and diagnostics across Apple, Android, and Web (`ed97f96`)
+- **ui**: refactor offline stage animation with spring physics, 7-color cast, and unified cross-card hopping (`1e5cb9a`)
+- **settings**: live Android update manifest URL and 3-group Settings IA refactor (`85adf24`)
+
+### Bug Fixes
+- **i18n**: bundle Apple strings JSON, fix key leaks/reuse, hide duplicate Picker labels, and add guards (`54d6c78`)
+- **server**: proxy POST /api/mesh/punch to linked Pebble daemon when local mesh node is absent (`ca54b6f`)
+- **apple**: clear stale cached online state and race tunnel candidates concurrently (`ec680ef`)
+- **update**: harden Windows deferred binary swap and preserve staged artifact (`792614e`)
+- **update**: harden singleflight ctx, lock-free cache, offer dedup, swap retries, android range resume (`8c4dd40`)
+- **desktop**: localize ffmpeg_missing & health dock labels and stop autoPop on fatal error (`e5fef0d`)
+- **update**: stub deferred Windows binary swap in unit tests for synchronous verification (`3157ea4`)
+- **update**: satisfy archcheck HideWindow and sleep:allow guards (`2afe04e`)
+- **a11y**: enforce 44pt iOS keyboard switcher targets and 24px terminal tab close button (`f187db0`)
+- **tests**: append .exe to temp __perm-probe test binaries on Windows (`11f353b`)
+- **daemon**: handle __perm-probe subcommand before binding socket or touching tokens (`2ffae38`)
+- **daemon**: bind socket before vault init and guard local-session.token publishing (`51d5471`)
+- **e2e**: ignore transient ENOTEMPTY during Chromium userDataDir cleanup (`001db70`)
+- **apple**: live update-manifest/GitHub check with banner & fix Settings flicker (`fe10fe3`)
+- **apple**: wire Signing.xcconfig and gitignore Signing.local.xcconfig (`100b1b7`)
+- **ui**: native SwiftUI Form, Material 3 controls, and semantic Web stage drawer (`edcde2e`)
+- **release**: build PebbleTunnel.xcframework before packaging iOS IPA (`b2213f8`)
+
+### Performance
+- **bridge**: pool raw video byte slices via lock-free channel to avoid per-frame bytes.Buffer allocs (`c84f5cf`)
+- **update**: accelerate cross-platform mesh auto-update hot paths (`4b17a54`)
+- **bridge**: transfer pooled video frame slices into videoQ to cut EnqueuePop allocs by 99% (`d711748`)
+- **web**: lazy-load route views to cut initial entry bundle by 77% (`62d35a4`)
+- **bridge**: avoid video frame double-copy in wsProxyQueue and share test daemon binary (`80d71cd`)
+- **ui**: add stage animation benchmarks and optimize Apple/Android rendering pipeline (`7a8f221`)
+- **macos**: forward mouse_move directly to off-MainActor HID dispatcher without main-thread double coalescing (`0c9c86c`)
+
+### Documentation
+- **site**: point Pebble Desktop iOS download link to App Store (`23955aa`)
+- **site**: sync website metadata and capabilities to v1.2.3 (`c46113b`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 6cc1417 (native Windows/Linux capture & HW encoding, v1.2.4) (`b43326a`)
+- **sync**: sync WinWindowControls mirror from pebble-kit (`dc0d747`)
+- **server**: set loopback RemoteAddr/Origin on invalid-JSON punch test request (`782568d`)
+- **release**: switch auto-release to direct-to-main without PR churn (`f209d35`)
+- **deps**: bump pebble-kit to 7371c68 and add wails __perm-probe test (`2646a7d`)
+- **server**: bound TestR21E2EBootstrapSWRAndCoherence P50 threshold under contention (`51ef84d`)
+- **deps**: bump pebble-kit to b2b429b (warm-TTFF IDR + TUN liveness) (`26d618c`)
+- **release**: add Xcode Cloud ci_post_clone.sh and weekly App Store auto-submit (`8560cc1`)
+- **appstore**: default releaseType to AFTER_APPROVAL in upload_asc.py (`302ea40`)
+
 ## [v1.2.3] - 2026-12-22
 
 ### Features
