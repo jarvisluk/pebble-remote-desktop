@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.10] - 2026-12-25
+
+### Performance
+- **wails**: lazy-create and destroy WebView window in tray to eliminate idle WebView2 memory (`3fb3e3c`)
+- **memory**: upgrade `pebble-kit` to `v0.9.0` and wire idle cache & stage animation hooks (`5863c56`)
+- **memory**: slash background memory across macOS, Wails, Go sidecar, iOS, and Android (`342c5ec`)
+
+### Bug Fixes
+- **server**: register SSE peer session before flushing connected header (`f7e9d11`)
+
 ## [v1.2.4] - 2026-12-24
 
 ### Features
