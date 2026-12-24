@@ -139,6 +139,7 @@ export const zhCN: Record<string, string> = {
   desktop_audio_unmute: '取消静音',
   desktop_autofill: '自动填充',
   desktop_display_select: '切换显示器',
+  desktop_err_ffmpeg_missing: '远端主机缺少 FFmpeg，无法开启视频推流（请安装 FFmpeg 后重试）',
   desktop_exit_fullscreen: '退出全屏',
   desktop_fullscreen: '全屏',
   desktop_input_direct: '直触模式',

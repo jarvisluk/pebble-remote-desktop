@@ -346,6 +346,7 @@
     "desktop_stage_capture_starting": "Starting remote capture…",
     "desktop_stage_first_frame_proxied": "Waiting for first frame…",
     "desktop_stage_stall_warning": "Connection is taking longer than usual",
+    "desktop_err_ffmpeg_missing": "FFmpeg is required on the remote host to enable video streaming.",
     "desktop_action_compat_mode": "Compat Mode",
     "desktop_action_copy_diagnostics": "Copy Details",
     "desktop_streaming": "Streaming",

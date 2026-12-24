@@ -183,6 +183,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "desktop_audio_unmute" to "取消静音",
     "desktop_autofill" to "自动填充",
     "desktop_display_select" to "切换显示器",
+    "desktop_err_ffmpeg_missing" to "远端主机缺少 FFmpeg，无法开启视频推流（请安装 FFmpeg 后重试）",
     "desktop_exit_fullscreen" to "退出全屏",
     "desktop_fullscreen" to "全屏",
     "desktop_input_direct" to "直触模式",

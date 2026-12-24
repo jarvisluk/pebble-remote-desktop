@@ -346,6 +346,7 @@
     "desktop_stage_capture_starting": "正在启动远端画面采集…",
     "desktop_stage_first_frame_proxied": "正在等待首帧…",
     "desktop_stage_stall_warning": "连接耗时较长",
+    "desktop_err_ffmpeg_missing": "远端主机缺少 FFmpeg，无法开启视频推流（请安装 FFmpeg 后重试）",
     "desktop_action_compat_mode": "兼容模式",
     "desktop_action_copy_diagnostics": "复制详情",
     "desktop_streaming": "画面已就绪",

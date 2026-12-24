@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson, buildWsUrl, getSessionToken, isMacOSPlatform } from '../lib/api';
 import { diagLogger } from '../lib/diagnosticsLogger';
 import { guestText, type GuestRestrictionReason } from '../lib/guestApi';
-import { DesktopHealthDock } from './DesktopHealthDock';
+import { DesktopHealthDock, type DesktopHealthDockLabels } from './DesktopHealthDock';
 import { appendHealthSample, type DesktopHealthSample } from '../lib/desktopHealthCore';
 import {
   CODEC_JPEG,
   classifyDesktopV2SocketClose,
   createV2FrameHeader,
+  desktopV2ErrorMessageKey,
   DesktopVideoWorkerClient,
   encodeDisplaySwitchControl,
   encodeQoSFeedback,
@@ -117,6 +118,32 @@ function localizedServerStageLabel(stage: string, t: (k: MessageKey) => string):
     default:
       return null;
   }
+}
+
+const LOCALIZED_DESKTOP_ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
+  desktop_err_ffmpeg_missing: 'desktop_err_ffmpeg_missing',
+  desktop_err_screen_recording_denied: 'desktop_err_screen_recording_denied',
+  desktop_err_permission_denied: 'desktop_err_permission_denied',
+  desktop_err_unsupported_slot: 'desktop_err_unsupported_slot',
+  desktop_err_unauthorized: 'desktop_err_unauthorized',
+  desktop_err_forbidden: 'desktop_err_forbidden',
+  desktop_err_target_offline: 'desktop_err_target_offline',
+  desktop_err_too_many_viewers: 'desktop_err_too_many_viewers',
+  desktop_err_peer_view_disabled: 'desktop_err_peer_view_disabled',
+  desktop_err_self_control_blocked: 'desktop_err_self_control_blocked',
+  desktop_err_fatal: 'desktop_err_fatal',
+  desktop_err_policy_violation: 'desktop_err_policy_violation',
+};
+
+function localizedDesktopError(
+  code: string | undefined,
+  fallbackMessage: string,
+  t: (k: MessageKey) => string
+): string {
+  const key = desktopV2ErrorMessageKey(code);
+  const msgKey = LOCALIZED_DESKTOP_ERROR_KEYS[key];
+  if (msgKey) return t(msgKey);
+  return fallbackMessage;
 }
 
 function generateDesktopTraceId(): string {
@@ -1080,11 +1107,12 @@ export function DesktopView({
           }
           const parsedErr = parseDesktopV2ServerTextError(data);
           if (parsedErr) {
+            const localizedMsg = localizedDesktopError(parsedErr.code, parsedErr.message, t);
             if (parsedErr.isFatal) {
-              failStreamFast(parsedErr.message);
+              failStreamFast(localizedMsg);
             } else if (!hasFrameRef.current) {
               setStatus('error');
-              setErrorText(parsedErr.message);
+              setErrorText(localizedMsg);
             }
             return;
           }
@@ -1144,7 +1172,7 @@ export function DesktopView({
         if (fatalStreamError) return;
         const classifiedClose = classifyDesktopV2SocketClose(ev.code, ev.reason, lastFatalErrorMsg);
         if (classifiedClose) {
-          failStreamFast(classifiedClose.message);
+          failStreamFast(localizedDesktopError(classifiedClose.code, classifiedClose.message, t));
           return;
         }
         startHttpFallback();
@@ -1934,6 +1962,44 @@ export function DesktopView({
       ? 'H.264'
       : 'JPEG';
 
+  const healthDockLabels = useMemo<DesktopHealthDockLabels>(
+    () => ({
+      smoothTitle: t('deskHealthSmoothTitle'),
+      jitterTitle: t('deskHealthJitterTitle'),
+      lagTitle: t('deskHealthLagTitle'),
+      reconnectingTitle: t('deskHealthReconnectingTitle'),
+      smoothCause: t('deskHealthSmoothCause'),
+      jitterCause: t('deskHealthJitterCause'),
+      lagCause: t('deskHealthLagCause'),
+      reconnectingCause: t('deskHealthReconnectingCause'),
+      reconnectingShort: t('deskHealthReconnectingShort'),
+      idleShort: t('deskHealthIdleShort'),
+      liveStreamFallback: t('deskHealthLiveFallback'),
+      waitingKeyframe: t('deskHealthWaitingKeyframe'),
+      peakLabel: t('deskHealthPeak'),
+      dropsLabel: t('deskHealthDrops'),
+      noDropsLabel: t('deskHealthNoDrops'),
+      controlsBtn: t('deskHealthControlsBtn'),
+      retryBtn: t('deskHealthRetryBtn'),
+      inspectBtn: t('deskHealthInspectBtn'),
+      dismissLabel: t('deskHealthDismissLabel'),
+      diagAriaLabel: t('deskHealthDiagAriaLabel'),
+      closeLabel: t('close'),
+      fpsLabel: t('deskFps'),
+      latencyLabel: t('deskHealthLatency'),
+      bitrateLabel: t('deskHealthBitrate'),
+      drops30sLabel: t('deskHealthDrops30s'),
+      trend30sLabel: t('deskHealthTrend30s'),
+      smoothModeOnBtn: t('deskHealthSmoothModeOnBtn'),
+      lowerQualityBtn: t('deskHealthLowerQualityBtn'),
+      reconnectNowBtn: t('deskHealthReconnectNowBtn'),
+      refreshBtn: t('refresh'),
+      openControlsLabel: t('deskOpenControls'),
+      openControlsSub: t('deskHealthOpenControlsSub'),
+    }),
+    [t]
+  );
+
   return (
     <div className="desktop-workspace" ref={stageRef}>
       {/* Pebble Native Connection Health Dock (A + C + Soft-Jade Pebble above 3-bar sliver) */}
@@ -1956,6 +2022,7 @@ export function DesktopView({
         anchorClassName={`stage-edge-zone stage-edge-${edgeSide}`}
         ariaLabel={t('deskOpenControls')}
         title={t('deskControlCenter')}
+        labels={healthDockLabels}
         onOpenDrawer={() => setDrawerOpen(true)}
         onEdgeSideChange={setEdgeSidePersisted}
         onLongPressPill={() => setShowKeysPopover(true)}

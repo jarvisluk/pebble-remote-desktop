@@ -183,6 +183,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "desktop_audio_unmute" to "Unmute Audio",
     "desktop_autofill" to "Autofill",
     "desktop_display_select" to "Select Display",
+    "desktop_err_ffmpeg_missing" to "FFmpeg is required on the remote host to enable video streaming.",
     "desktop_exit_fullscreen" to "Exit Fullscreen",
     "desktop_fullscreen" to "Fullscreen",
     "desktop_input_direct" to "Direct Touch",

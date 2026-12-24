@@ -139,6 +139,7 @@ export const en: Record<string, string> = {
   desktop_audio_unmute: 'Unmute Audio',
   desktop_autofill: 'Autofill',
   desktop_display_select: 'Select Display',
+  desktop_err_ffmpeg_missing: 'FFmpeg is required on the remote host to enable video streaming.',
   desktop_exit_fullscreen: 'Exit Fullscreen',
   desktop_fullscreen: 'Fullscreen',
   desktop_input_direct: 'Direct Touch',
