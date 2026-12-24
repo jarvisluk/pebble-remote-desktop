@@ -115,4 +115,23 @@ func TestMeshPunchProxiesToLinkedPebbleDaemon(t *testing.T) {
 	if loopRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when proxy hop header prevents loop, got %d body=%s", loopRec.Code, loopRec.Body.String())
 	}
+
+	// Regression: unreachable linked daemon must produce a single 502 response without double-write corruption.
+	deadDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := deadDaemon.URL
+	deadDaemon.Close()
+	deadSrv := New(Config{
+		PebbleClient: bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+			BaseURL: deadURL,
+		}),
+	})
+	deadRec := doJSON(t, hostTestHandler(deadSrv), http.MethodPost, "/api/mesh/punch", map[string]any{
+		"udpAddrs": []string{"198.51.100.30:41641"},
+	})
+	if deadRec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 for unreachable daemon, got %d body=%s", deadRec.Code, deadRec.Body.String())
+	}
+	if strings.Contains(deadRec.Body.String(), "mesh_punch_proxy_failed") {
+		t.Fatalf("unexpected double-written JSON body after proxy error: %q", deadRec.Body.String())
+	}
 }

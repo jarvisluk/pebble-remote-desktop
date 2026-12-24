@@ -1095,10 +1095,37 @@ func (c *PebbleDaemonClient) buildProxyWSHeadersResolved(r *http.Request, auth *
 	return upHeaders
 }
 
+func rawQueryParamBridge(rawQuery, key string) string {
+	for len(rawQuery) > 0 {
+		part := rawQuery
+		if amp := strings.IndexByte(rawQuery, '&'); amp >= 0 {
+			part = rawQuery[:amp]
+			rawQuery = rawQuery[amp+1:]
+		} else {
+			rawQuery = ""
+		}
+		if part == "" {
+			continue
+		}
+		if eq := strings.IndexByte(part, '='); eq >= 0 {
+			if part[:eq] == key {
+				val := part[eq+1:]
+				if strings.IndexByte(val, '%') >= 0 || strings.IndexByte(val, '+') >= 0 {
+					if unescaped, err := url.QueryUnescape(val); err == nil {
+						return unescaped
+					}
+				}
+				return val
+			}
+		}
+	}
+	return ""
+}
+
 func (c *PebbleDaemonClient) buildProxyWSHeadersWithAuth(r *http.Request, auth *daemonAuthState) http.Header {
 	var queryTraceID string
 	if r != nil && r.URL != nil {
-		queryTraceID = r.URL.Query().Get("trace_id")
+		queryTraceID = rawQueryParamBridge(r.URL.RawQuery, "trace_id")
 	}
 	var headerTraceID string
 	if r != nil {
@@ -1151,7 +1178,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		return err
 	}
 
-	traceID := v2wire.ResolveTraceID(r.URL.Query().Get("trace_id"), r.Header.Get(v2wire.HeaderTraceID))
+	traceID := v2wire.ResolveTraceID(rawQueryParamBridge(r.URL.RawQuery, "trace_id"), r.Header.Get(v2wire.HeaderTraceID))
 	transportClass := realClientTransportClass(r)
 	proxyStart := time.Now()
 	proxyStatus := "closed"
@@ -1363,7 +1390,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	wg.Wait()
 	if telemetryFn != nil {
 		stats := downQ.Stats()
-		target := trimASCIIWhitespaceBridge(r.URL.Query().Get("target"))
+		target := trimASCIIWhitespaceBridge(rawQueryParamBridge(r.URL.RawQuery, "target"))
 		if target == "" {
 			target = "local"
 		}

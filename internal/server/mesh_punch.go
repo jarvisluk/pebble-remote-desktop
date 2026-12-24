@@ -30,14 +30,15 @@ func (s *Server) meshPunchNode() *mesh.Node {
 }
 
 func (s *Server) handleMeshPunch(w http.ResponseWriter, r *http.Request) {
-	if s.meshPunchNode() == nil && s.pebbleClient != nil && !hasDesktopProxyHop(r) {
-		if err := s.pebbleClient.ProxyDesktopRequest(w, r, "/api/mesh/punch"); err != nil {
-			writeCodeError(w, http.StatusBadGateway, "mesh_punch_proxy_failed", err.Error())
-		}
+	node := s.meshPunchNode()
+	if node == nil && s.pebbleClient != nil && !hasDesktopProxyHop(r) {
+		// ProxyDesktopRequest writes HTTP error responses via desktopProxy.ErrorHandler,
+		// so do not write a second response body on error.
+		_ = s.pebbleClient.ProxyDesktopRequest(w, r, "/api/mesh/punch")
 		return
 	}
 	mesh.NewMeshPunchHandler(mesh.MeshPunchHandlerOptions{
-		Node:      s.meshPunchNode,
+		Node:      func() *mesh.Node { return node },
 		WriteJSON: writeJSON,
 	})(w, r)
 }
