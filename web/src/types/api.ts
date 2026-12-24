@@ -28,6 +28,8 @@ export interface HostInfo {
   os: string;
   arch: string;
   nodeId: string;
+  meshId?: string;
+  meshName?: string;
   app?: string;
   version?: string;
   protocolVersion?: number;
@@ -35,9 +37,33 @@ export interface HostInfo {
   permissions: PermissionsSummary;
   displays: DisplayInfo[];
   pebbleLinked?: boolean;
+  localPebbleDetected?: boolean;
   compat?: {
     minClientVersion: string;
   };
+}
+
+export interface MeshProfileMetadata {
+  meshId: string;
+  meshName?: string;
+  savedAt: string;
+  peerCount: number;
+  active?: boolean;
+}
+
+export interface MeshProfilesListResponse {
+  currentMeshId: string;
+  profiles: MeshProfileMetadata[];
+}
+
+export interface AuthFailureDiagnostic {
+  code: string;
+  error: string;
+  previousMeshId?: string;
+  currentMeshId?: string;
+  canRestoreBackup?: boolean;
+  switchedAt?: string;
+  graceRemainingMs?: number;
 }
 
 export interface HostCapabilities {

@@ -1,8 +1,17 @@
 import { useEffect, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
-import { apiJson, cleanPeerName, formatOSLabel, hasMissingMacOSPermissions } from '../lib/api';
+import { apiJson, cleanPeerName, formatOSLabel, hasMissingMacOSPermissions, isLoopbackWindowOrigin } from '../lib/api';
+import { findRecoverableMeshBackup } from '../lib/controlPlaneFailover';
 import { formatShortTime } from '../lib/timeFormat';
-import type { HostInfo, MeshInvite, MeshPeer, PermissionsSummary } from '../types/api';
+import type {
+  AuthFailureDiagnostic,
+  HostInfo,
+  MeshInvite,
+  MeshPeer,
+  MeshProfileMetadata,
+  MeshProfilesListResponse,
+  PermissionsSummary,
+} from '../types/api';
 import {
   IconClose,
   IconCopy,
@@ -25,6 +34,7 @@ interface HostsViewProps {
   info: HostInfo | null;
   permissions: PermissionsSummary;
   peers: MeshPeer[];
+  unauthorizedTargets?: Record<string, AuthFailureDiagnostic>;
   onRefresh: () => void;
   onConnectPeer: (target: string, label: string, os?: string) => void;
   onOpenTerminal: (target: string, label: string) => void;
@@ -92,6 +102,7 @@ export function HostsView({
   info,
   permissions,
   peers,
+  unauthorizedTargets = {},
   onRefresh,
   onConnectPeer,
   onOpenTerminal,
@@ -106,6 +117,8 @@ export function HostsView({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<MeshPeer | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [recoverableBackup, setRecoverableBackup] = useState<MeshProfileMetadata | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState(false);
 
   const loadInvites = async () => {
     try {
@@ -119,6 +132,45 @@ export function HostsView({
   useEffect(() => {
     loadInvites();
   }, []);
+
+  useEffect(() => {
+    const remoteCount = peers.filter((p) => !p.isSelf).length;
+    if (!isLoopbackWindowOrigin() || remoteCount > 0) {
+      setRecoverableBackup(null);
+      return;
+    }
+    let cancelled = false;
+    apiJson<MeshProfilesListResponse>('/api/mesh/profiles', { skipAuthTrigger: true })
+      .then((res) => {
+        if (cancelled) return;
+        const found = findRecoverableMeshBackup(res.profiles, res.currentMeshId || info?.meshId, remoteCount);
+        setRecoverableBackup(found);
+      })
+      .catch(() => {
+        if (!cancelled) setRecoverableBackup(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [peers, info?.meshId]);
+
+  const handleRestoreMeshBackup = async () => {
+    if (!recoverableBackup || restoringBackup) return;
+    setRestoringBackup(true);
+    try {
+      await apiJson(`/api/mesh/profiles/${encodeURIComponent(recoverableBackup.meshId)}/switch`, {
+        method: 'POST',
+        body: JSON.stringify({ meshName: recoverableBackup.meshName || '' }),
+      });
+      setRecoverableBackup(null);
+      onToast(recoverableBackup.meshName || recoverableBackup.meshId, 'Mesh backup restored', 'ok');
+      onRefresh();
+    } catch (err) {
+      onToast('Restore failed', err instanceof Error ? err.message : 'Unable to restore backup', 'error');
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -236,6 +288,40 @@ export function HostsView({
           </div>
         </div>
 
+        {info?.localPebbleDetected && !info?.pebbleLinked && isLoopbackWindowOrigin() && (
+          <div className="perm-banner" role="status">
+            <div className="perm-banner-info">
+              <div className="perm-banner-title">Local Pebble Detected</div>
+              <div className="perm-banner-desc">
+                Restart with --link-pebble to share Pebble Mesh identity and Vault with your local Pebble daemon.
+              </div>
+            </div>
+          </div>
+        )}
+
+        {recoverableBackup && (
+          <div className="perm-banner" role="status">
+            <div className="perm-banner-info">
+              <div className="perm-banner-title">
+                Previous Mesh Backup Available ({recoverableBackup.peerCount})
+              </div>
+              <div className="perm-banner-desc">
+                {recoverableBackup.meshName || recoverableBackup.meshId}
+              </div>
+            </div>
+            <div className="page-actions">
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={restoringBackup}
+                onClick={handleRestoreMeshBackup}
+              >
+                {restoringBackup ? t('loading') : 'Restore'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {missingPerm && (
           <div className="perm-banner" role="status">
             <div className="perm-banner-info">
@@ -266,8 +352,12 @@ export function HostsView({
           <div className="hosts-grid">
             {allPeers.map((peer) => {
               const displayName = cleanPeerName(peer.deviceName, peer.peerId);
-              const isOnline = peer.online === true;
               const target = peer.isSelf ? 'local' : peer.desktopTarget || peer.peerId || 'local';
+              const isAuthExpired =
+                Boolean(unauthorizedTargets[(target || '').toLowerCase()]) ||
+                Boolean(unauthorizedTargets[(peer.peerId || '').toLowerCase()]) ||
+                Boolean(unauthorizedTargets[(peer.id || '').toLowerCase()]);
+              const isOnline = !isAuthExpired && peer.online === true;
               const osText = [formatOSLabel(peer.os), peer.arch].filter(Boolean).join(' · ');
 
               return (
@@ -281,7 +371,9 @@ export function HostsView({
                         <div className="host-name" title={displayName}>
                           {displayName}
                         </div>
-                        <div className="host-meta">{osText}</div>
+                        <div className="host-meta">
+                          {isAuthExpired ? `${osText ? `${osText} · ` : ''}Auth Expired` : osText}
+                        </div>
                       </div>
                     </div>
 

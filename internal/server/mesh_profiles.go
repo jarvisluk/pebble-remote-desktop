@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/pairing"
 )
 
 // meshProfileVaultFiles lists vault state filenames in dataDir that are backed up
@@ -51,10 +53,7 @@ func (s *Server) profileStore() *mesh.ProfileStore {
 				if s.meshPairing == nil {
 					return 0
 				}
-				s.meshPairing.mu.RLock()
-				n := len(s.meshPairing.peers)
-				s.meshPairing.mu.RUnlock()
-				return n
+				return s.meshPairing.localPeerCount()
 			},
 			BeforeBackup: func() error {
 				if s.meshPairing != nil {
@@ -69,9 +68,7 @@ func (s *Server) profileStore() *mesh.ProfileStore {
 						peerCount = s.meshPairing.reloadFromBytes(res.RestoredFiles[meshPeersFilename])
 					}
 				} else if s.meshPairing != nil {
-					s.meshPairing.mu.RLock()
-					peerCount = len(s.meshPairing.peers)
-					s.meshPairing.mu.RUnlock()
+					peerCount = s.meshPairing.localPeerCount()
 				}
 				s.meshProfileMu.Lock()
 				s.activeMeshID = res.MeshID
@@ -108,17 +105,37 @@ func (s *Server) backupCurrentMeshProfile(meshID, meshName string) (MeshProfileM
 	return *meta, nil
 }
 
-// switchMeshProfile atomically backs up the current Mesh profile and either restores
-// an existing backed-up profile for targetMeshID or initializes a clean peer/vault state,
-// reloading s.meshPairing peers and token index in place.
-func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshProfileSwitchResult, error) {
+// switchMeshProfileWithOptions performs a guarded two-phase Mesh profile switch using
+// pebble-kit's ProfileStore.SwitchWithOptions, recording superseded peer token hashes
+// into GraceTokenRing on commit so clients receive structured mesh_profile_switched diagnostics.
+func (s *Server) switchMeshProfileWithOptions(ctx context.Context, targetMeshID, targetMeshName string, opts mesh.SwitchOptions) (MeshProfileSwitchResult, error) {
 	if s == nil {
 		return MeshProfileSwitchResult{}, errors.New("server is nil")
 	}
-	res, err := s.profileStore().Switch(targetMeshID, targetMeshName)
+	var priorTokenHashes []string
+	if s.meshPairing != nil {
+		priorTokenHashes = s.meshPairing.snapshotTokenHashes()
+	}
+
+	res, err := s.profileStore().SwitchWithOptions(ctx, targetMeshID, targetMeshName, opts)
 	if err != nil {
 		return MeshProfileSwitchResult{}, err
 	}
+
+	if len(priorTokenHashes) > 0 && s.graceTokens != nil && !strings.EqualFold(res.PreviousMeshID, res.MeshID) {
+		canRestore := res.Backup != nil && res.Backup.PeerCount > 0
+		s.graceTokens.RecordSwitchedTokenHashes(priorTokenHashes, pairing.GraceBatchMetadata{
+			Reason:           pairing.GraceReasonProfileSwitched,
+			PreviousMeshID:   res.PreviousMeshID,
+			CurrentMeshID:    res.MeshID,
+			CanRestoreBackup: canRestore,
+		})
+	}
+
+	s.infoCache.Store(nil)
+	s.bootstrapCache.Store(nil)
+	s.peersRespCache.Store(nil)
+	s.invitesRespCache.Store(nil)
 	s.invalidateVaultCaches()
 	s.refreshLANAdvertiser()
 	if strings.TrimSpace(s.dataDir) != "" && s.events != nil && s.events.subCount.Load() > 0 {
@@ -129,6 +146,15 @@ func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshPro
 		})
 	}
 	return *res, nil
+}
+
+// switchMeshProfile atomically backs up the current Mesh profile and either restores
+// an existing backed-up profile for targetMeshID or initializes a clean peer/vault state,
+// reloading s.meshPairing peers and token index in place.
+func (s *Server) switchMeshProfile(targetMeshID, targetMeshName string) (MeshProfileSwitchResult, error) {
+	return s.switchMeshProfileWithOptions(context.Background(), targetMeshID, targetMeshName, mesh.SwitchOptions{
+		AllowCreateEmpty: true,
+	})
 }
 
 // listMeshProfiles returns metadata for all backed-up Mesh profiles in <dataDir>/mesh-profiles/.
@@ -157,16 +183,33 @@ func (s *Server) handleMeshProfileSwitch(w http.ResponseWriter, r *http.Request)
 	}
 
 	var body struct {
-		MeshName string `json:"meshName"`
+		MeshName              string `json:"meshName"`
+		AllowCreateEmpty      *bool  `json:"allowCreateEmpty"`
+		ExpectedCurrentMeshID string `json:"expectedCurrentMeshId"`
 	}
 	if err := decodeJSON(r, &body, true); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
 
-	res, err := s.switchMeshProfile(meshID, body.MeshName)
+	allowCreateEmpty := true
+	if body.AllowCreateEmpty != nil {
+		allowCreateEmpty = *body.AllowCreateEmpty
+	}
+
+	res, err := s.switchMeshProfileWithOptions(r.Context(), meshID, body.MeshName, mesh.SwitchOptions{
+		AllowCreateEmpty:      allowCreateEmpty,
+		ExpectedCurrentMeshID: strings.TrimSpace(body.ExpectedCurrentMeshID),
+	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		switch {
+		case errors.Is(err, mesh.ErrRefuseWipeToEmptyProfile):
+			writeCodeError(w, http.StatusConflict, mesh.PairingErrCodeNonEmptyMeshSwitchBlocked, err.Error())
+		case errors.Is(err, mesh.ErrMeshIDMismatch):
+			writeCodeError(w, http.StatusConflict, "mesh_id_mismatch", err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 

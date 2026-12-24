@@ -51,10 +51,14 @@ struct HostInfo: Codable, Hashable, Sendable {
     var os: String
     var arch: String
     var nodeId: String
+    var meshId: String
+    var meshName: String
     var app: String
     var version: String
     var protocolVersion: Int
     var minClientProtocol: Int
+    var pebbleLinked: Bool
+    var localPebbleDetected: Bool
     var compat: UpdateCompatInfo?
     var permissions: HostPermissions
     var displays: [DisplayInfo]
@@ -64,10 +68,14 @@ struct HostInfo: Codable, Hashable, Sendable {
         os: String = "",
         arch: String = "",
         nodeId: String = "",
+        meshId: String = "",
+        meshName: String = "",
         app: String = "",
         version: String = "",
         protocolVersion: Int = 0,
         minClientProtocol: Int = 0,
+        pebbleLinked: Bool = false,
+        localPebbleDetected: Bool = false,
         compat: UpdateCompatInfo? = nil,
         permissions: HostPermissions = HostPermissions(),
         displays: [DisplayInfo] = []
@@ -76,10 +84,14 @@ struct HostInfo: Codable, Hashable, Sendable {
         self.os = os
         self.arch = arch
         self.nodeId = nodeId
+        self.meshId = meshId
+        self.meshName = meshName
         self.app = app
         self.version = version
         self.protocolVersion = protocolVersion
         self.minClientProtocol = minClientProtocol
+        self.pebbleLinked = pebbleLinked
+        self.localPebbleDetected = localPebbleDetected
         self.compat = compat
         self.permissions = permissions
         self.displays = displays
@@ -91,10 +103,14 @@ struct HostInfo: Codable, Hashable, Sendable {
         os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
         arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
         nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId) ?? ""
+        meshId = try c.decodeIfPresent(String.self, forKey: .meshId) ?? ""
+        meshName = try c.decodeIfPresent(String.self, forKey: .meshName) ?? ""
         app = try c.decodeIfPresent(String.self, forKey: .app) ?? ""
         version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
         protocolVersion = try c.decodeIfPresent(Int.self, forKey: .protocolVersion) ?? 0
         minClientProtocol = try c.decodeIfPresent(Int.self, forKey: .minClientProtocol) ?? 0
+        pebbleLinked = try c.decodeIfPresent(Bool.self, forKey: .pebbleLinked) ?? false
+        localPebbleDetected = try c.decodeIfPresent(Bool.self, forKey: .localPebbleDetected) ?? false
         compat = try c.decodeIfPresent(UpdateCompatInfo.self, forKey: .compat)
         permissions = try c.decodeIfPresent(HostPermissions.self, forKey: .permissions) ?? HostPermissions()
         displays = try c.decodeIfPresent([DisplayInfo].self, forKey: .displays) ?? []

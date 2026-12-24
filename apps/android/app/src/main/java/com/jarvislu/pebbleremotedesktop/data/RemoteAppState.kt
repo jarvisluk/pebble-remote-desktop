@@ -61,6 +61,15 @@ class RemoteAppState(
         private set
     var hostUrl by mutableStateOf(client.getSavedHostUrl())
         private set
+    var activeStreamHostUrl by mutableStateOf<String?>(null)
+        private set
+    val controlPlaneHostUrl: String
+        get() = hostUrl
+    val effectiveStreamHostUrl: String
+        get() = activeStreamHostUrl?.takeIf { it.isNotBlank() } ?: hostUrl
+    var unauthorizedHostUrls by mutableStateOf<Set<String>>(emptySet())
+        private set
+    private var controlPlaneFailoverJob: Job? = null
     var activeDesktopTarget by mutableStateOf<String?>(null)
         private set
     var activeComputerName by mutableStateOf<String?>(null)
@@ -505,18 +514,114 @@ class RemoteAppState(
         authErrorMessage = null
     }
 
+    fun clearUnauthorizedHost(url: String) {
+        val norm = ControlPlaneFailover.normalizeHostUrl(url)
+        if (norm.isNotEmpty() && norm in unauthorizedHostUrls) {
+            unauthorizedHostUrls = unauthorizedHostUrls - norm
+        }
+    }
+
+    fun hostReachability(url: String, peerOnline: Boolean): HostReachabilityState =
+        ControlPlaneFailover.resolveHostReachability(
+            hostUrl = url,
+            unauthorizedHostUrls = unauthorizedHostUrls,
+            peerOnline = peerOnline,
+        )
+
     private fun isHttp401ErrorMessage(message: String?): Boolean =
         DesktopV2WireCore.isHttp401ErrorMessage(message)
 
-    private fun handleApiError(e: Throwable): Boolean {
+    private fun handleApiError(e: Throwable, failedHostUrl: String = hostUrl): Boolean {
         val is401 = (e is RemoteApiException && e.statusCode == 401) ||
             isHttp401ErrorMessage(e.message)
-        if (is401) {
-            authRequired = true
-            authErrorMessage = "Pairing expired or device access was revoked (401). Your saved computers are kept — please scan the QR code on your computer to pair again."
+        if (!is401) return false
+
+        val failureCode = AuthFailureCode.parse((e as? RemoteApiException)?.errorCode)
+        val normFailed = ControlPlaneFailover.normalizeHostUrl(failedHostUrl)
+        if (normFailed.isNotEmpty()) {
+            unauthorizedHostUrls = unauthorizedHostUrls + normFailed
+        }
+
+        val normControlPlane = ControlPlaneFailover.normalizeHostUrl(hostUrl)
+        if (normFailed.isNotEmpty() && normControlPlane.isNotEmpty() && normFailed != normControlPlane) {
             return true
         }
-        return false
+
+        attemptControlPlaneFailover(failedHostUrl = failedHostUrl, failureCode = failureCode)
+        return true
+    }
+
+    private fun attemptControlPlaneFailover(failedHostUrl: String, failureCode: AuthFailureCode) {
+        if (controlPlaneFailoverJob?.isActive == true) return
+        val savedCandidates = savedHosts.map { host ->
+            val norm = normalizeMeshHostUrl(host.url)
+            ControlPlaneCandidate(
+                url = norm,
+                source = ControlPlaneCandidateSource.SAVED_HOST,
+                displayName = host.name,
+                hasToken = storage.getSessionToken(norm).isNotBlank(),
+                isRecentlyHealthy = ControlPlaneFailover.normalizeHostUrl(norm) !in unauthorizedHostUrls,
+                lastSuccessAtMs = host.addedAt,
+            )
+        }
+        val peerCandidates = meshPeers.mapNotNull { peer ->
+            val norm = peer.normalizedHostUrl
+            if (norm.isBlank()) null
+            else ControlPlaneCandidate(
+                url = norm,
+                source = ControlPlaneCandidateSource.CACHED_MESH_PEER,
+                displayName = peer.displayName,
+                peerId = peer.peerId,
+                hasToken = storage.getSessionToken(norm).isNotBlank(),
+                isRecentlyHealthy = peer.online,
+            )
+        }
+
+        controlPlaneFailoverJob = scope.launch {
+            try {
+                val outcome = ControlPlaneFailover.executeFailover(
+                    failedHostUrl = failedHostUrl,
+                    failureCode = failureCode,
+                    unauthorizedHostUrls = unauthorizedHostUrls,
+                    savedHosts = savedCandidates,
+                    cachedMeshPeers = peerCandidates,
+                    probe = { cand ->
+                        try {
+                            client.getInfo(cand.url)
+                            ControlPlaneProbeOutcome.Healthy
+                        } catch (err: RemoteApiException) {
+                            if (err.statusCode == 401) {
+                                ControlPlaneProbeOutcome.Unauthorized(AuthFailureCode.parse(err.errorCode))
+                            } else {
+                                ControlPlaneProbeOutcome.Unreachable(err.message ?: "HTTP ${err.statusCode}")
+                            }
+                        } catch (err: Exception) {
+                            ControlPlaneProbeOutcome.Unreachable(err.message ?: "unreachable")
+                        }
+                    },
+                )
+                unauthorizedHostUrls = unauthorizedHostUrls + outcome.newlyUnauthorizedHostUrls
+                val selected = outcome.selectedCandidate
+                if (selected != null) {
+                    clearUnauthorizedHost(selected.url)
+                    clearAuthError()
+                    if (!normalizeMeshHostUrl(hostUrl).equals(normalizeMeshHostUrl(selected.url), ignoreCase = true)) {
+                        hostUrl = client.saveHostUrl(selected.url, name = selected.displayName.takeIf { it.isNotBlank() })
+                        savedHosts = storage.getSavedHosts()
+                    }
+                    refreshMetadataOnly()
+                } else if (outcome.shouldSetGlobalUnauthorized) {
+                    authRequired = true
+                    authErrorMessage = if (failureCode == AuthFailureCode.MESH_PROFILE_SWITCHED) {
+                        "Host switched Mesh profile (401). Re-pair with your computer or restore its previous Mesh backup."
+                    } else {
+                        "Pairing expired or device access was revoked (401). Your saved computers are kept — please scan the QR code on your computer to pair again."
+                    }
+                }
+            } finally {
+                controlPlaneFailoverJob = null
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -576,6 +681,8 @@ class RemoteAppState(
     fun updateHostUrl(newUrl: String, displayName: String? = null) {
         peerSwitchStatusMessage = null
         clearAuthError()
+        clearUnauthorizedHost(newUrl)
+        activeStreamHostUrl = null
         activeDesktopTarget = null
         activeComputerName = displayName
         previewFrames.clear()
@@ -591,6 +698,7 @@ class RemoteAppState(
     }
 
     fun selectDesktopTarget(target: String?, name: String? = null) {
+        activeStreamHostUrl = null
         val clean = target?.trim().orEmpty()
         activeDesktopTarget = if (clean.isEmpty() || clean.equals("local", ignoreCase = true)) null else clean
         activeComputerName = name?.trim()?.takeIf { it.isNotBlank() }
@@ -1153,13 +1261,15 @@ class RemoteAppState(
     }
 
     private fun connectAudioStream() {
-        if (!isInDesktopSession || hostUrl.isBlank()) return
+        val streamBase = effectiveStreamHostUrl
+        if (!isInDesktopSession || streamBase.isBlank()) return
+        val streamTarget = if (activeStreamHostUrl.isNullOrBlank()) activeDesktopTarget else null
         audioPlayer.setMuted(false)
         audioPlayer.start()
         client.connectDesktopAudio(
-            baseUrl = hostUrl,
+            baseUrl = streamBase,
             displayId = selectedDisplayId,
-            target = activeDesktopTarget,
+            target = streamTarget,
             callbacks = AudioStreamCallbacks(
                 onFormat = { rate, channels ->
                     audioPlayer.configure(rate, channels)
@@ -1178,11 +1288,13 @@ class RemoteAppState(
     }
 
     fun connectStream(overrideCodec: String? = null) {
-        if (hostUrl.isBlank()) {
+        val streamBase = effectiveStreamHostUrl
+        if (streamBase.isBlank()) {
             streamStatus = StreamStatus.Error
             streamError = "No host configured"
             return
         }
+        val streamTarget = if (activeStreamHostUrl.isNullOrBlank()) activeDesktopTarget else null
         wireVideoControllerCallbacks()
         val requestedCodec = overrideCodec ?: when (codecPreference) {
             "auto" -> if (DesktopVideoDecoderController.supportsHardwareHevc) "auto" else "h264"
@@ -1201,12 +1313,12 @@ class RemoteAppState(
         videoController.reset(clearFrame = false)
 
         client.connectDesktopV2(
-            baseUrl = hostUrl,
+            baseUrl = streamBase,
             displayId = selectedDisplayId,
             codec = requestedCodec,
             quality = qualityPreset.wireValue,
             fps = targetFps,
-            target = activeDesktopTarget,
+            target = streamTarget,
             callbacks = V2StreamCallbacks(
                 onVideoOpen = {
                     scope.launch(Dispatchers.Main) {
@@ -1687,11 +1799,14 @@ class RemoteAppState(
             isLoadingMeshPeers = true
             meshPeersError = null
             try {
-                meshPeers = client.refreshMeshPeers(hostUrl)
+                val activeBase = hostUrl
+                meshPeers = client.refreshMeshPeers(activeBase)
+                clearUnauthorizedHost(activeBase)
                 refreshDesktopPreviews()
             } catch (e: Exception) {
-                handleApiError(e)
-                if (meshPeers.isNotEmpty()) {
+                val handled401 = handleApiError(e, failedHostUrl = hostUrl)
+                // Do not blanket-wipe healthy peers offline on a single-host 401 while failover runs.
+                if (!handled401 && meshPeers.isNotEmpty()) {
                     meshPeers = meshPeers.map { it.copy(online = false) }
                 }
                 meshPeersError = if (authRequired) authErrorMessage else (e.message ?: PebbleI18n.t("android_mesh_peers_load_failed", "Unable to load paired devices"))
@@ -1806,18 +1921,43 @@ class RemoteAppState(
             connectingPeerId = peerKey
             try {
                 val info = client.getInfo(targetUrl)
-                previewFrames.clear()
+                clearUnauthorizedHost(targetUrl)
                 activeDesktopTarget = null
                 activeComputerName = peer.displayName
-                hostUrl = client.saveHostUrl(targetUrl, name = peer.displayName)
-                savedHosts = storage.getSavedHosts()
-                hostInfo = info
+                val shouldOverrideControlPlane = ControlPlaneFailover.shouldOverrideControlPlane(
+                    currentControlPlaneUrl = hostUrl,
+                    tappedTargetUrl = targetUrl,
+                )
+                if (shouldOverrideControlPlane) {
+                    activeStreamHostUrl = null
+                    previewFrames.clear()
+                    hostUrl = client.saveHostUrl(targetUrl, name = peer.displayName)
+                    savedHosts = storage.getSavedHosts()
+                    hostInfo = info
+                    refreshMetadataOnly()
+                } else {
+                    // Keep control plane anchored on `hostUrl`; stream directly from standalone `targetUrl`.
+                    activeStreamHostUrl = targetUrl
+                    savedHosts = storage.upsertHost(
+                        SavedHost(
+                            id = UUID.randomUUID().toString(),
+                            name = cleanDeviceLabel(peer.displayName),
+                            url = targetUrl,
+                            addedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
                 peerSwitchStatusMessage = null
-                refreshMetadataOnly()
                 onOpenDesktop()
-            } catch (_: Exception) {
-                val shortAddr = targetUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
-                peerSwitchStatusMessage = "${peer.displayName} ($shortAddr) isn't reachable on :7890 yet — make sure pebble-remote-desktop is running on that computer."
+            } catch (err: Exception) {
+                val is401 = (err is RemoteApiException && err.statusCode == 401) || isHttp401ErrorMessage(err.message)
+                if (is401) {
+                    handleApiError(err, failedHostUrl = targetUrl)
+                    peerSwitchStatusMessage = "${peer.displayName} session expired (401). Re-pair ${peer.displayName} without affecting your other computers."
+                } else {
+                    val shortAddr = targetUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                    peerSwitchStatusMessage = "${peer.displayName} ($shortAddr) isn't reachable on :7890 yet — make sure pebble-remote-desktop is running on that computer."
+                }
             } finally {
                 if (connectingPeerId == peerKey) {
                     connectingPeerId = null

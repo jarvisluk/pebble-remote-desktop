@@ -224,24 +224,26 @@ func TestPullEnrollBacksUpOldProfileBeforeSwitching(t *testing.T) {
 	dataDir2 := t.TempDir()
 
 	srv1 := New(Config{
-		Version:     "0.1.0",
-		NodeID:      "node_pull_host1",
-		Hostname:    "Mac Mini",
-		DataDir:     dataDir1,
-		OwnerAuthFn: allowTestOwnerAuth,
+		Version:      "0.1.0",
+		NodeID:       "node_pull_host1",
+		Hostname:     "Mac Mini",
+		DataDir:      dataDir1,
+		PebbleClient: newMockPebbleLinkClient(t),
+		OwnerAuthFn:  allowTestOwnerAuth,
 	})
-	ts1 := httptest.NewServer(hostTestHandler(srv1))
+	ts1 := httptest.NewServer(srv1.Handler())
 	defer ts1.Close()
 	srv1.listenAddr = strings.TrimPrefix(ts1.URL, "http://")
 
 	srv2 := New(Config{
-		Version:     "0.1.0",
-		NodeID:      "node_pull_host2",
-		Hostname:    "MacBook Pro",
-		DataDir:     dataDir2,
-		OwnerAuthFn: allowTestOwnerAuth,
+		Version:      "0.1.0",
+		NodeID:       "node_pull_host2",
+		Hostname:     "MacBook Pro",
+		DataDir:      dataDir2,
+		PebbleClient: newMockPebbleLinkClient(t),
+		OwnerAuthFn:  allowTestOwnerAuth,
 	})
-	ts2 := httptest.NewServer(hostTestHandler(srv2))
+	ts2 := httptest.NewServer(srv2.Handler())
 	defer ts2.Close()
 	srv2.listenAddr = strings.TrimPrefix(ts2.URL, "http://")
 
@@ -278,19 +280,20 @@ func TestPullEnrollBacksUpOldProfileBeforeSwitching(t *testing.T) {
 	q1.Set("host", ts1.URL)
 	u1.RawQuery = q1.Encode()
 
-	// Execute pull-enroll approval on Host 2.
+	// Execute pull-enroll approval on Host 2 (explicitly confirming replacement of non-empty Mesh).
 	bs := completeApprovedJoin(t, srv2, "192.168.1.99:5000", map[string]any{
-		"inviteId":        inv2Resp.Invite.ID,
-		"token":           u2.Query().Get("token"),
-		"deviceName":      "Jarvis iPhone",
-		"os":              "ios",
-		"arch":            "arm64",
-		"peerId":          "ios_phone_pull_profile",
-		"direction":       "pull",
-		"targetMeshId":    inv1Resp.Invite.MeshID,
-		"targetMeshName":  "Mac Mini Mesh",
-		"targetHostUrl":   ts1.URL,
-		"targetInviteUri": u1.String(),
+		"inviteId":                 inv2Resp.Invite.ID,
+		"token":                    u2.Query().Get("token"),
+		"deviceName":               "Jarvis iPhone",
+		"os":                       "ios",
+		"arch":                     "arm64",
+		"peerId":                   "ios_phone_pull_profile",
+		"direction":                "pull",
+		"targetMeshId":             inv1Resp.Invite.MeshID,
+		"targetMeshName":           "Mac Mini Mesh",
+		"targetHostUrl":            ts1.URL,
+		"targetInviteUri":          u1.String(),
+		"allowReplaceNonEmptyMesh": true,
 	})
 	if bs.MeshID != inv1Resp.Invite.MeshID {
 		t.Fatalf("bootstrap meshId = %q, want %q", bs.MeshID, inv1Resp.Invite.MeshID)

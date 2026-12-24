@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/pairing"
 )
 
 func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
@@ -419,8 +421,14 @@ func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Full mesh network teardown: back up current Mesh profile first, then clear all paired peers, active invites, and persisted membership state.
+	var clearedTokenHashes []string
+	var backedUp bool
+	prevMeshID := s.currentMeshID()
 	if s.meshPairing.hasPeers() {
-		_, _ = s.backupCurrentMeshProfile("", "")
+		clearedTokenHashes = s.meshPairing.snapshotTokenHashes()
+		if _, bErr := s.backupCurrentMeshProfile("", ""); bErr == nil {
+			backedUp = true
+		}
 	}
 	var clearedPeers, clearedInvites int
 	s.meshPairing.mu.Lock()
@@ -462,6 +470,14 @@ func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.meshPairing.mu.Unlock()
+
+	if len(clearedTokenHashes) > 0 && s.graceTokens != nil {
+		s.graceTokens.RecordSwitchedTokenHashes(clearedTokenHashes, pairing.GraceBatchMetadata{
+			Reason:           pairing.GraceReasonProfileSwitched,
+			PreviousMeshID:   prevMeshID,
+			CanRestoreBackup: backedUp,
+		})
+	}
 
 	s.clearFrameCache()
 	disconnectedStreams := s.disconnectActiveStreams()

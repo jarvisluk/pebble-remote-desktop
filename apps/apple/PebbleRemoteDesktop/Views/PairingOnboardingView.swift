@@ -1038,17 +1038,26 @@ struct PairingOnboardingView: View {
                 hostname: invite.name,
                 inviteId: "",
                 meshId: invite.meshId,
-                meshSize: invite.meshSize
+                meshSize: invite.meshSize,
+                peerCount: invite.peerCount,
+                pebbleLinked: invite.pebbleLinked
             )
         } else {
             errorMessage = "Not a valid Pebble pairing QR code."
             return
         }
-        let direction = resolvePairingDirection(
-            localMeshID: client.currentMeshID,
-            localMeshSize: client.currentMeshSize,
-            targetMeshID: parsed.meshId,
-            targetMeshSize: parsed.meshSize
+        let targetCtx = PebblePairingNodeContext(
+            peerId: parsed.peerId,
+            meshId: parsed.meshId,
+            meshName: parsed.hostname,
+            meshSize: parsed.meshSize,
+            peerCount: parsed.peerCount ?? max(0, parsed.meshSize - 1),
+            pebbleLinked: parsed.pebbleLinked,
+            hostUrl: parsed.hostUrl
+        )
+        let direction = PebblePairingPreflight.resolveDirection(
+            local: client.currentPairingNodeContext(),
+            target: targetCtx
         )
         switch direction {
         case .sameMesh:

@@ -98,9 +98,16 @@ func main() {
 		hostname = "localhost"
 	}
 
+	discoveredPebble := bridge.DiscoverLocalPebble("")
 	sharedPebbleDir := expandHome(*pebbleDir)
 	if *linkPebble && sharedPebbleDir == "" {
-		sharedPebbleDir = bridge.DiscoverLocalPebble("").PreferredStateDir
+		sharedPebbleDir = discoveredPebble.PreferredStateDir
+	}
+	if !*linkPebble && strings.TrimSpace(*pebbleURL) == "" && discoveredPebble.Detected {
+		log.Printf(
+			"pebble-link hint: detected local Pebble state (%q) while running standalone; restart with --link-pebble to share Pebble Mesh identity and Vault",
+			discoveredPebble.PreferredStateDir,
+		)
 	}
 
 	nodeID := hostname
@@ -171,8 +178,9 @@ func main() {
 		Autofill:     autofillEngine,
 		Prober:       prober,
 		Audit:        auditSink,
-		PebbleClient: pebbleClient,
-		MeshIdentity:  meshID,
+		PebbleClient:        pebbleClient,
+		LocalPebbleDetected: discoveredPebble.Detected,
+		MeshIdentity:        meshID,
 		UI:            ui.Assets,
 		RendezvousURL: strings.TrimSpace(*rendezvousURL),
 		OnRestart: func(req update.RestartRequest) {

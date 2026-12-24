@@ -30,10 +30,17 @@ type crossRepoGoldenVector struct {
 
 func loadGoldenVectorsForMatrix(t *testing.T) []crossRepoGoldenVector {
 	t.Helper()
-	candidates := []string{
+	var candidates []string
+	if envKit := strings.TrimSpace(os.Getenv("PEBBLE_KIT_DIR")); envKit != "" {
+		candidates = append(candidates, filepath.Join(envKit, "pairing", "testdata", "golden_qr_vectors.json"))
+	}
+	candidates = append(candidates,
 		filepath.Join("..", "..", "..", "pebble-kit", "pairing", "testdata", "golden_qr_vectors.json"),
 		filepath.Join("..", "..", "..", "..", "pebble-kit", "pairing", "testdata", "golden_qr_vectors.json"),
 		filepath.Join("..", "..", "..", "pebble-kit-worktrees", "qr-pair-l3-speed", "pairing", "testdata", "golden_qr_vectors.json"),
+	)
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		candidates = append(candidates, filepath.Join(home, "codespace", "pebble-kit", "pairing", "testdata", "golden_qr_vectors.json"))
 	}
 	for _, p := range candidates {
 		raw, err := os.ReadFile(p)

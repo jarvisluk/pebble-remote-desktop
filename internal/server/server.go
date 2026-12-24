@@ -30,6 +30,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/mesh/pathmgr"
 	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
+	"github.com/jarvisluk/pebble-kit/pairing"
 	"github.com/jarvisluk/pebble-kit/rendezvous"
 	"github.com/jarvisluk/pebble-kit/terminal"
 	"github.com/jarvisluk/pebble-kit/vault"
@@ -158,6 +159,7 @@ type cachedInfoPayload struct {
 	permsFnPtr     uintptr
 	listPermsFnPtr uintptr
 	displaysFnPtr  uintptr
+	meshID         string
 }
 
 type cachedBootstrapPayload struct {
@@ -172,6 +174,7 @@ type cachedBootstrapPayload struct {
 	lanIPsFnPtr     uintptr
 	hostPort        string
 	pebbleLinked    bool
+	meshID          string
 }
 
 type cachedPeersRespPayload struct {
@@ -273,19 +276,22 @@ type CompatInfo struct {
 }
 
 type infoResponse struct {
-	Hostname          string             `json:"hostname"`
-	OS                string             `json:"os"`
-	Arch              string             `json:"arch"`
-	NodeID            string             `json:"nodeId"`
-	App               string             `json:"app,omitempty"`
-	Version           string             `json:"version,omitempty"`
-	ProtocolVersion   int                `json:"protocolVersion,omitempty"`
-	MinClientProtocol int                `json:"minClientProtocol,omitempty"`
-	Permissions       PermissionsSummary `json:"permissions"`
-	Displays          []DisplayInfo      `json:"displays"`
-	PebbleLinked      bool               `json:"pebbleLinked,omitempty"`
-	OwnerAuthBridgeID string             `json:"ownerAuthBridgeId,omitempty"`
-	Compat            *CompatInfo        `json:"compat,omitempty"`
+	Hostname            string             `json:"hostname"`
+	OS                  string             `json:"os"`
+	Arch                string             `json:"arch"`
+	NodeID              string             `json:"nodeId"`
+	MeshID              string             `json:"meshId,omitempty"`
+	MeshName            string             `json:"meshName,omitempty"`
+	App                 string             `json:"app,omitempty"`
+	Version             string             `json:"version,omitempty"`
+	ProtocolVersion     int                `json:"protocolVersion,omitempty"`
+	MinClientProtocol   int                `json:"minClientProtocol,omitempty"`
+	Permissions         PermissionsSummary `json:"permissions"`
+	Displays            []DisplayInfo      `json:"displays"`
+	PebbleLinked        bool               `json:"pebbleLinked,omitempty"`
+	LocalPebbleDetected bool               `json:"localPebbleDetected,omitempty"`
+	OwnerAuthBridgeID   string             `json:"ownerAuthBridgeId,omitempty"`
+	Compat              *CompatInfo        `json:"compat,omitempty"`
 }
 
 // PermissionsSummary reports OS privacy permissions needed for capture and input.
@@ -326,6 +332,14 @@ func appendInfoResponseJSON(dst []byte, resp *infoResponse) []byte {
 	dst = appendJSONString(dst, resp.Arch)
 	dst = append(dst, `,"nodeId":`...)
 	dst = appendJSONString(dst, resp.NodeID)
+	if resp.MeshID != "" {
+		dst = append(dst, `,"meshId":`...)
+		dst = appendJSONString(dst, resp.MeshID)
+	}
+	if resp.MeshName != "" {
+		dst = append(dst, `,"meshName":`...)
+		dst = appendJSONString(dst, resp.MeshName)
+	}
 	if resp.App != "" {
 		dst = append(dst, `,"app":`...)
 		dst = appendJSONString(dst, resp.App)
@@ -352,6 +366,9 @@ func appendInfoResponseJSON(dst []byte, resp *infoResponse) []byte {
 	}
 	if resp.PebbleLinked {
 		dst = append(dst, `,"pebbleLinked":true`...)
+	}
+	if resp.LocalPebbleDetected {
+		dst = append(dst, `,"localPebbleDetected":true`...)
 	}
 	if resp.OwnerAuthBridgeID != "" {
 		dst = append(dst, `,"ownerAuthBridgeId":`...)
@@ -392,8 +409,9 @@ type Config struct {
 	Autofill       *autofill.Engine
 	Prober         autofill.ContextProber
 	Audit          *bridge.RingAuditSink
-	PebbleClient   *bridge.PebbleDaemonClient
-	MeshIdentity   *mesh.Identity
+	PebbleClient        *bridge.PebbleDaemonClient
+	LocalPebbleDetected bool
+	MeshIdentity        *mesh.Identity
 	UI             fs.FS
 
 	// Optional overrides for deterministic testing and host owner authentication.
@@ -442,6 +460,8 @@ type Server struct {
 	prober                 autofill.ContextProber
 	audit                  *bridge.RingAuditSink
 	pebbleClient           *bridge.PebbleDaemonClient
+	localPebbleDetected    bool
+	graceTokens            *pairing.GraceTokenRing
 	terminals              *terminal.Manager
 	uiFS                   fs.FS
 	meshPairing            *meshPairingStore
@@ -617,6 +637,8 @@ func New(cfg Config) *Server {
 		prober:                 cfg.Prober,
 		audit:                  cfg.Audit,
 		pebbleClient:           cfg.PebbleClient,
+		localPebbleDetected:    cfg.LocalPebbleDetected,
+		graceTokens:            pairing.NewGraceTokenRing(pairing.GraceTokenRingConfig{}),
 		meshIdentity:           cfg.MeshIdentity,
 		uiFS:                   cfg.UI,
 		meshPairing:            newMeshPairingStore(cfg.DataDir),
@@ -633,6 +655,14 @@ func New(cfg Config) *Server {
 		healthJSON:             healthJSON,
 		closeCtx:               closeCtx,
 		closeCancel:            closeCancel,
+	}
+	if strings.TrimSpace(s.dataDir) != "" {
+		if active, err := s.profileStore().LoadActiveProfile(); err == nil && active != nil && strings.TrimSpace(active.MeshID) != "" {
+			s.meshProfileMu.Lock()
+			s.activeMeshID = strings.TrimSpace(active.MeshID)
+			s.activeMeshName = strings.TrimSpace(active.MeshName)
+			s.meshProfileMu.Unlock()
+		}
 	}
 	if cfg.RendezvousClient != nil {
 		s.guestState.setRendezvousClient(cfg.RendezvousClient)
@@ -1079,18 +1109,20 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	permsPtr := s.permissionsFnPtr()
 	listPermsPtr := s.listPermissionsFnPtr()
 	displaysPtr := s.displaysFnPtr()
+	curMeshID := s.currentMeshID()
 
 	now := time.Now().UnixNano()
 	if snap := s.infoCache.Load(); snap != nil &&
 		now < snap.expiresAt &&
 		snap.permsFnPtr == permsPtr &&
 		snap.listPermsFnPtr == listPermsPtr &&
-		snap.displaysFnPtr == displaysPtr {
+		snap.displaysFnPtr == displaysPtr &&
+		snap.meshID == curMeshID {
 		writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
 		return
 	}
 
-	raw, err := s.infoFlight.Do("info", func() ([]byte, error) {
+	raw, err := s.infoFlight.Do("info|"+curMeshID, func() ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
 		defer cancel()
 
@@ -1115,19 +1147,22 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			ownerAuthBridgeID = s.ownerAuthBridge.bridgeID
 		}
 		resp := infoResponse{
-			Hostname:          s.hostname,
-			OS:                runtime.GOOS,
-			Arch:              runtime.GOARCH,
-			NodeID:            s.nodeID,
-			App:               compat.AppPebbleDesktop,
-			Version:           s.version,
-			ProtocolVersion:   compat.CurrentProtocol,
-			MinClientProtocol: 1,
-			Permissions:       perms,
-			Displays:          displays,
-			PebbleLinked:      s.pebbleClient != nil,
-			OwnerAuthBridgeID: ownerAuthBridgeID,
-			Compat:            &CompatInfo{MinClientVersion: DefaultMinClientVersion},
+			Hostname:            s.hostname,
+			OS:                  runtime.GOOS,
+			Arch:                runtime.GOARCH,
+			NodeID:              s.nodeID,
+			MeshID:              curMeshID,
+			MeshName:            s.currentMeshName(),
+			App:                 compat.AppPebbleDesktop,
+			Version:             s.version,
+			ProtocolVersion:     compat.CurrentProtocol,
+			MinClientProtocol:   1,
+			Permissions:         perms,
+			Displays:            displays,
+			PebbleLinked:        s.pebbleClient != nil,
+			LocalPebbleDetected: s.localPebbleDetected && s.pebbleClient == nil,
+			OwnerAuthBridgeID:   ownerAuthBridgeID,
+			Compat:              &CompatInfo{MinClientVersion: DefaultMinClientVersion},
 		}
 		encoded := appendInfoResponseJSON(make([]byte, 0, 256+len(displays)*96), &resp)
 		encoded = append(encoded, '\n')
@@ -1137,6 +1172,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			permsFnPtr:     permsPtr,
 			listPermsFnPtr: listPermsPtr,
 			displaysFnPtr:  displaysPtr,
+			meshID:         curMeshID,
 		})
 		return encoded, nil
 	})

@@ -65,6 +65,10 @@ final class RemoteClient: ObservableObject {
     let lanBrowser = FastLANDiscoveryBrowser()
 
     @Published var hostURLString: String
+    /// Independent streaming target host URL (decoupled from persistent control-plane `hostURLString`).
+    /// When set, desktop video/control/audio streams connect directly to this URL while control-plane
+    /// APIs (`/api/info`, `/api/mesh/peers`, `/api/vault/*`) stay anchored on `controlPlaneHostURL`.
+    @Published var activeStreamHostURL: String? = nil
     @Published var savedHosts: [SavedHost] = []
     @Published var activeDesktopTarget: String? = nil
     @Published var activeComputerName: String? = nil
@@ -76,6 +80,9 @@ final class RemoteClient: ObservableObject {
     @Published var connectionState: RemoteConnectionState = .disconnected
     @Published var connectionError: String?
     @Published var isUnauthorized: Bool = false
+    /// Normalized host URLs that returned HTTP 401 (host-scoped, never wipes other healthy peers).
+    @Published var unauthorizedHostURLs: Set<String> = []
+    @Published var unauthorizedHostCodes: [String: PebbleAuthFailureCode] = [:]
     @Published var meshPeersSyncError: String? = nil
     var currentFPS: Double { desktopSession.fps }
     @Published var vaultItems: [VaultItem] = []
@@ -537,17 +544,39 @@ final class RemoteClient: ObservableObject {
 
     // MARK: - Multi-Host Management
 
+    /// Canonical control-plane host URL (anchored to `127.0.0.1:7890` on macOS).
+    var controlPlaneHostURL: String {
+        hostURLString
+    }
+
+    func hostReachability(for hostURL: String, peerOnline: Bool?) -> PebbleHostReachabilityState {
+        PebbleControlPlaneFailover.resolveHostReachability(
+            hostURL: hostURL,
+            unauthorizedHostURLs: unauthorizedHostURLs,
+            peerOnline: peerOnline
+        )
+    }
+
+    func clearUnauthorizedHost(_ rawURL: String) {
+        let norm = PebbleControlPlaneFailover.normalizeHostURL(rawURL)
+        guard !norm.isEmpty else { return }
+        unauthorizedHostURLs.remove(norm)
+        unauthorizedHostCodes.removeValue(forKey: norm)
+    }
+
     func setHostURL(_ raw: String, displayName: String? = nil, token: String? = nil) {
         let normalized = Self.normalizeBaseURL(raw)
         guard !normalized.isEmpty else { return }
 
         hostURLString = normalized
+        activeStreamHostURL = nil
         activeDesktopTarget = nil
         activeComputerName = nil
         hostInfo = nil
         hostDiagnostics = nil
         settingsSyncNotice = nil
         isUnauthorized = false
+        clearUnauthorizedHost(normalized)
         meshPeersSyncError = nil
         UserDefaults.standard.set(normalized, forKey: Self.hostURLDefaultsKey)
 
@@ -560,6 +589,22 @@ final class RemoteClient: ObservableObject {
         if shouldStayConnected {
             connect()
         }
+    }
+
+    /// Streams desktop directly from a standalone peer host WITHOUT overwriting `controlPlaneHostURL` (`hostURLString`).
+    func selectDirectStreamHost(url raw: String, displayName: String? = nil, os: String? = nil) {
+        let normalized = Self.normalizeBaseURL(raw)
+        guard !normalized.isEmpty else { return }
+        activeStreamHostURL = normalized
+        activeDesktopTarget = nil
+        if let cleanName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanName.isEmpty {
+            activeComputerName = cleanName
+        }
+        if let cleanOS = os?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanOS.isEmpty {
+            desktopSession.remotePlatform = cleanOS
+        }
+        upsertSavedHost(url: normalized, name: displayName)
+        connect(force: true)
     }
 
     func upsertSavedHost(url: String, name: String? = nil) {
@@ -675,6 +720,7 @@ final class RemoteClient: ObservableObject {
     // MARK: - Parallel Non-Blocking Connection Lifecycle
 
     func selectDesktopTarget(target: String?, name: String? = nil, os: String? = nil) {
+        activeStreamHostURL = nil
         let trimmed = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty || trimmed.lowercased() == "local" {
             activeDesktopTarget = nil
@@ -815,7 +861,11 @@ final class RemoteClient: ObservableObject {
             }
         }
 
-        let effectiveBase = effectiveBaseURLString
+        let directStreamBase = Self.normalizeBaseURL(activeStreamHostURL ?? "")
+        let isDirectRemoteStream = !directStreamBase.isEmpty
+            && directStreamBase.caseInsensitiveCompare(normalized) != .orderedSame
+
+        let effectiveBase = isDirectRemoteStream ? directStreamBase : effectiveBaseURLString
         guard let baseURL = URL(string: effectiveBase) else {
             connectionError = RemoteClientError.noHostConfigured.localizedDescription
             isConnected = false
@@ -823,6 +873,9 @@ final class RemoteClient: ObservableObject {
             return
         }
         let effectiveTarget: String? = {
+            if isDirectRemoteStream {
+                return nil
+            }
             let trimmed = activeDesktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if trimmed.isEmpty || trimmed.lowercased() == "local" {
                 return nil
@@ -835,8 +888,9 @@ final class RemoteClient: ObservableObject {
         // 127.0.0.1:3789 (/api/desktop/v2/...) — the exact same endpoint as Pebble.app — instead
         // of bouncing every frame through the local :7890 httputil.ReverseProxy hop.
         var streamHostURL = baseURL
-        var streamToken = token
-        if isLocalHostLoopback,
+        var streamToken = isDirectRemoteStream ? resolvedSessionToken(for: directStreamBase) : token
+        if !isDirectRemoteStream,
+           isLocalHostLoopback,
            effectiveTarget != nil,
            let direct = platformResolveLocalPebbleDirectEndpoint() {
             streamHostURL = direct.url
@@ -1555,7 +1609,10 @@ final class RemoteClient: ObservableObject {
     // MARK: - Mesh QR Pairing API
 
     var currentMeshID: String {
-        if let mid = activeInvite?.meshId, !mid.isEmpty {
+        if let infoMesh = hostInfo?.meshId.trimmingCharacters(in: .whitespacesAndNewlines), !infoMesh.isEmpty {
+            return infoMesh
+        }
+        if let mid = activeInvite?.meshId.trimmingCharacters(in: .whitespacesAndNewlines), !mid.isEmpty {
             return mid
         }
         return ""
@@ -1569,6 +1626,20 @@ final class RemoteClient: ObservableObject {
             return peerCount
         }
         return isLocalHostLoopback ? max(1, peerCount + 1) : max(2, peerCount + 1)
+    }
+
+    func currentPairingNodeContext() -> PebblePairingNodeContext {
+        let remotePeers = max(0, max(meshPeers.count, pairedPeers.count) - (isLocalHostLoopback ? 0 : 1))
+        let linked: Bool? = hostInfo != nil ? hostInfo!.pebbleLinked : nil
+        return PebblePairingNodeContext(
+            peerId: hostInfo?.nodeId ?? "",
+            meshId: currentMeshID,
+            meshName: hostInfo?.meshName.isEmpty == false ? hostInfo!.meshName : (hostInfo?.hostname ?? ""),
+            meshSize: currentMeshSize,
+            peerCount: remotePeers,
+            pebbleLinked: linked,
+            hostUrl: controlPlaneHostURL
+        )
     }
 
     func createMeshInvite(pullEnroll: Bool = false) async throws -> MeshInvite {
@@ -1590,8 +1661,24 @@ final class RemoteClient: ObservableObject {
 
     /// Pulls a standalone computer into this device's existing Mesh network by minting a single-use
     /// pull-enroll invite on the current Mesh and requesting approval on the scanned computer.
-    func pullHostIntoCurrentMesh(_ parsed: ParsedPairingURI) async throws -> MeshJoinBootstrap {
+    func pullHostIntoCurrentMesh(_ parsed: ParsedPairingURI, allowReplaceNonEmptyMesh: Bool = false) async throws -> MeshJoinBootstrap {
         let targetBase = Self.normalizeBaseURL(parsed.hostUrl)
+        let localCtx = currentPairingNodeContext()
+        let targetCtx = PebblePairingNodeContext(
+            peerId: parsed.peerId,
+            meshId: parsed.meshId,
+            meshName: parsed.hostname,
+            meshSize: parsed.meshSize,
+            peerCount: parsed.peerCount ?? max(0, parsed.meshSize - 1),
+            pebbleLinked: parsed.pebbleLinked,
+            hostUrl: targetBase
+        )
+        try PebblePairingPreflight.checkPullEnroll(
+            local: localCtx,
+            target: targetCtx,
+            options: PebblePullPreflightOptions(allowReplaceNonEmptyMesh: allowReplaceNonEmptyMesh)
+        )
+
         let effectiveTargetBase = try await resolveEffectiveBaseURL(for: targetBase, token: parsed.token)
         guard !effectiveTargetBase.isEmpty, let joinURL = URL(string: effectiveTargetBase + "/api/mesh/join") else {
             throw RemoteClientError.invalidURL(parsed.hostUrl)
@@ -2233,9 +2320,11 @@ final class RemoteClient: ObservableObject {
                 await self?.refreshMeshThumbnails()
             }
         } else if !primarySucceeded && !fallbackSucceeded && !meshPeers.isEmpty {
-            // Host is unreachable: retain paired list for continuity, but clear stale online flags
-            // so the UI never displays cached devices as live "ONLINE".
-            meshPeers = Self.markPeersOffline(meshPeers)
+            // Only mark peers offline if control-plane failover did NOT recover and the host is
+            // genuinely unreachable rather than mid-failover on a single-host 401.
+            if isUnauthorized || unauthorizedHostURLs.isEmpty {
+                meshPeers = Self.markPeersOffline(meshPeers)
+            }
         }
     }
 
@@ -2305,7 +2394,8 @@ final class RemoteClient: ObservableObject {
             }
             if http.statusCode == 401 {
                 if markUnauthorizedOn401 && !(isLocalHostLoopback && platformIsLocalDaemonStarting()) {
-                    markUnauthorized()
+                    let code = PebbleAuthFailureCode.parse(Self.extractErrorCode(from: data))
+                    await handleUnauthorizedResponse(for: req.url, failureCode: code)
                 }
                 return nil
             }
@@ -2314,6 +2404,7 @@ final class RemoteClient: ObservableObject {
                 isUnauthorized = false
                 connectionError = nil
             }
+            clearUnauthorizedHost(hostURLString)
             return try JSONSerialization.jsonObject(with: data) as? [String: Any]
         } catch {
             return nil
@@ -2941,14 +3032,179 @@ final class RemoteClient: ObservableObject {
         return true
     }
 
-    private func markUnauthorized() {
+    private var controlPlaneFailoverTask: Task<PebbleControlPlaneFailoverOutcome, Never>?
+
+    private func markUnauthorized(code: PebbleAuthFailureCode = .invalidToken) {
         isUnauthorized = true
-        if isLocalHostLoopback {
+        if code == .meshProfileSwitched {
+            connectionError = "Host switched Mesh profile. Re-pair with this computer or restore its previous Mesh backup."
+        } else if isLocalHostLoopback {
             connectionError = "Local host session expired. Reconnect to refresh the local session token."
         } else if platformSupportsQRScanner {
             connectionError = "Session expired or unauthorized. Scan your computer's QR code to re-pair."
         } else {
             connectionError = "Session expired or unauthorized. Re-pair with this computer on your local network."
+        }
+    }
+
+    private func requestOriginURLString(_ url: URL?) -> String {
+        guard let url, let scheme = url.scheme, let host = url.host else { return "" }
+        let portPart = url.port.map { ":\($0)" } ?? ""
+        return PebbleControlPlaneFailover.normalizeHostURL("\(scheme)://\(host)\(portPart)")
+    }
+
+    private func buildFailoverCandidates() -> ([PebbleControlPlaneCandidate], [PebbleControlPlaneCandidate]) {
+        let saved: [PebbleControlPlaneCandidate] = savedHosts.map { host in
+            let norm = Self.normalizeBaseURL(host.url)
+            let hasTok = (resolvedSessionToken(for: norm) ?? "").isEmpty == false
+            return PebbleControlPlaneCandidate(
+                url: norm,
+                source: PebbleControlPlaneFailover.isLoopbackHostURL(norm) ? .localLoopbackDaemon : .savedHost,
+                displayName: host.displayName,
+                hasToken: hasTok,
+                isRecentlyHealthy: !unauthorizedHostURLs.contains(PebbleControlPlaneFailover.normalizeHostURL(norm)),
+                lastSuccessAt: host.lastConnectedAt
+            )
+        }
+        let cachedPeers: [PebbleControlPlaneCandidate] = meshPeers.compactMap { peer in
+            let raw = peer.hostUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !raw.isEmpty else { return nil }
+            let norm = Self.normalizeBaseURL(raw)
+            let hasTok = (resolvedSessionToken(for: norm) ?? "").isEmpty == false
+            return PebbleControlPlaneCandidate(
+                url: norm,
+                source: .cachedMeshPeer,
+                displayName: peer.cleanDisplayName,
+                peerId: peer.peerId,
+                hasToken: hasTok,
+                isRecentlyHealthy: peer.online == true
+            )
+        }
+        return (saved, cachedPeers)
+    }
+
+    private func probeControlPlaneCandidate(_ candidate: PebbleControlPlaneCandidate) async -> PebbleControlPlaneProbeResult.Outcome {
+        let base = Self.normalizeBaseURL(candidate.url)
+        guard !base.isEmpty, let probeURL = URL(string: base + "/api/info") else {
+            return .unreachable(reason: "invalid url")
+        }
+        var req = URLRequest(url: probeURL)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 2.5
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        var candidateToken: String? = resolvedSessionToken(for: base)
+        if candidate.source == .localLoopbackDaemon,
+           let localTok = platformReadLocalHostSessionToken(),
+           !localTok.isEmpty {
+            candidateToken = localTok
+        } else if candidate.source == .localPebbleDaemon,
+                  let direct = platformResolveLocalPebbleDirectEndpoint(),
+                  !direct.token.isEmpty {
+            candidateToken = direct.token
+        }
+        if let candidateToken, !candidateToken.isEmpty {
+            req.setValue("Bearer \(candidateToken)", forHTTPHeaderField: "Authorization")
+        }
+
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                return .unreachable(reason: "non-http response")
+            }
+            if (200..<300).contains(http.statusCode) {
+                if let candidateToken, !candidateToken.isEmpty {
+                    keychain.saveSessionToken(candidateToken, for: base)
+                }
+                return .healthy
+            }
+            if http.statusCode == 401 {
+                let code = PebbleAuthFailureCode.parse(Self.extractErrorCode(from: data))
+                return .unauthorized(code: code)
+            }
+            return .unreachable(reason: "HTTP \(http.statusCode)")
+        } catch {
+            return .unreachable(reason: error.localizedDescription)
+        }
+    }
+
+    /// Handles a 401 response with host-scoped isolation and automatic control-plane failover.
+    /// Single-host 401 marks ONLY that host `authExpired` and fails over to local `:7890`/`:3789`
+    /// or another healthy saved host so all other Mesh peers stay `ONLINE`.
+    private func handleUnauthorizedResponse(for requestURL: URL?, failureCode: PebbleAuthFailureCode) async {
+        let reqOrigin = requestOriginURLString(requestURL)
+        let currentControlPlane = PebbleControlPlaneFailover.normalizeHostURL(hostURLString)
+        let failedHost = reqOrigin.isEmpty ? currentControlPlane : reqOrigin
+
+        if !failedHost.isEmpty {
+            unauthorizedHostURLs.insert(failedHost)
+            unauthorizedHostCodes[failedHost] = failureCode
+        }
+
+        // If the 401 came from a non-control-plane host (e.g. direct stream peer or pairing target),
+        // isolate it to that host only without touching the healthy control plane.
+        if !reqOrigin.isEmpty && !currentControlPlane.isEmpty && reqOrigin != currentControlPlane {
+            return
+        }
+
+        let task: Task<PebbleControlPlaneFailoverOutcome, Never>
+        if let existing = controlPlaneFailoverTask {
+            task = existing
+        } else {
+            let (saved, peers) = buildFailoverCandidates()
+            let existingUnauthorized = unauthorizedHostURLs
+            let hasLocalDaemon = platformHasLocalHostDaemon
+            let localHostURL = PebbleControlPlaneFailover.defaultLocalHostDaemonURL
+            let created = Task<PebbleControlPlaneFailoverOutcome, Never> { @MainActor [weak self] in
+                defer { self?.controlPlaneFailoverTask = nil }
+                guard let self else {
+                    return PebbleControlPlaneFailoverOutcome(
+                        scope: .globalUnauthorized(failedHostURLs: [failedHost], lastCode: failureCode),
+                        selectedCandidate: nil,
+                        newlyUnauthorizedHostURLs: [failedHost],
+                        probeResults: []
+                    )
+                }
+                return await PebbleControlPlaneFailover.executeFailover(
+                    failedHostURL: failedHost,
+                    failureCode: failureCode,
+                    unauthorizedHostURLs: existingUnauthorized,
+                    platformHasLocalHostDaemon: hasLocalDaemon,
+                    localHostDaemonURL: localHostURL,
+                    localPebbleDaemonURL: PebbleControlPlaneFailover.defaultLocalPebbleDaemonURL,
+                    savedHosts: saved,
+                    cachedMeshPeers: peers,
+                    probe: { [weak self] candidate in
+                        guard let self else { return .unreachable(reason: "deallocated") }
+                        return await self.probeControlPlaneCandidate(candidate)
+                    }
+                )
+            }
+            controlPlaneFailoverTask = created
+            task = created
+        }
+
+        let outcome = await task.value
+        unauthorizedHostURLs.formUnion(outcome.newlyUnauthorizedHostURLs)
+
+        if let selected = outcome.selectedCandidate {
+            let nextURL = Self.normalizeBaseURL(selected.url)
+            clearUnauthorizedHost(nextURL)
+            isUnauthorized = false
+            connectionError = nil
+            meshPeersSyncError = nil
+            if PebbleControlPlaneFailover.normalizeHostURL(hostURLString) != PebbleControlPlaneFailover.normalizeHostURL(nextURL) {
+                hostURLString = nextURL
+                UserDefaults.standard.set(nextURL, forKey: Self.hostURLDefaultsKey)
+                upsertSavedHost(url: nextURL, name: selected.displayName)
+                Task { [weak self] in
+                    guard let self else { return }
+                    await self.refreshInfo()
+                    await self.refreshMeshPeers()
+                }
+            }
+        } else if outcome.shouldSetGlobalUnauthorized {
+            markUnauthorized(code: failureCode)
         }
     }
 
@@ -2974,13 +3230,18 @@ final class RemoteClient: ObservableObject {
         guard (200..<300).contains(http.statusCode) else {
             let msg = Self.extractErrorMessage(from: data)
             if http.statusCode == 401, !(isLocalHostLoopback && platformIsLocalDaemonStarting()) {
-                markUnauthorized()
+                let code = PebbleAuthFailureCode.parse(Self.extractErrorCode(from: data))
+                await handleUnauthorizedResponse(for: activeReq.url, failureCode: code)
             }
             throw RemoteClientError.serverError(statusCode: http.statusCode, message: msg)
         }
         if isUnauthorized {
             isUnauthorized = false
             connectionError = nil
+        }
+        let okOrigin = requestOriginURLString(activeReq.url)
+        if !okOrigin.isEmpty {
+            clearUnauthorizedHost(okOrigin)
         }
         let contentType = http.value(forHTTPHeaderField: "Content-Type")
         if Self.isHTMLOrNonJSONPayload(contentType: contentType, data: data) {
@@ -3019,6 +3280,15 @@ final class RemoteClient: ObservableObject {
             return true
         }
         return false
+    }
+
+    private static func extractErrorCode(from data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let code = obj["code"] as? String else {
+            return nil
+        }
+        let cleaned = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     private static func extractErrorMessage(from data: Data) -> String {

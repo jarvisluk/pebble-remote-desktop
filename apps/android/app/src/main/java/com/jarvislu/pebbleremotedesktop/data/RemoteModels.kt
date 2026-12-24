@@ -27,10 +27,14 @@ data class HostInfoResponse(
     val os: String = "",
     val arch: String = "",
     val nodeId: String = "",
+    val meshId: String = "",
+    val meshName: String = "",
     val app: String = "",
     val version: String = "",
     val protocolVersion: Int = 0,
     val minClientProtocol: Int = 0,
+    val pebbleLinked: Boolean = false,
+    val localPebbleDetected: Boolean = false,
     val compat: UpdateCompatInfo? = null,
     val permissions: PermissionsSummary = PermissionsSummary(),
     val displays: List<DisplayInfo> = emptyList(),
@@ -1087,11 +1091,19 @@ data class ParsedPairingUri(
     val inviteId: String,
     val meshId: String = "",
     val meshSize: Int = 1,
+    val peerCount: Int? = null,
+    val pebbleLinked: Boolean? = null,
     val addrs: List<String> = emptyList(),
     val relay: String = "",
     val tailcat: String = "",
 ) {
     companion object {
+        private fun parseOptionalBool(raw: String?): Boolean? = when (raw?.trim()?.lowercase()) {
+            "1", "true", "yes" -> true
+            "0", "false", "no" -> false
+            else -> null
+        }
+
         fun parse(raw: String): Result<ParsedPairingUri> {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) {
@@ -1139,6 +1151,8 @@ data class ParsedPairingUri(
                 val meshId = (params["m"] ?: params["mesh"]).orEmpty()
                 val rawSize = (params["s"] ?: params["size"]).orEmpty()
                 val meshSize = maxOf(1, rawSize.toIntOrNull() ?: 1)
+                val peerCount = (params["pc"] ?: params["peercount"])?.toIntOrNull()?.takeIf { it >= 0 }
+                val pebbleLinked = parseOptionalBool(params["pl"] ?: params["pebblelinked"])
                 if (peerId.isBlank()) {
                     return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_missing_peer_id", "Missing required parameter: p (peerId)")))
                 }
@@ -1151,6 +1165,8 @@ data class ParsedPairingUri(
                     inviteId = "",
                     meshId = meshId,
                     meshSize = meshSize,
+                    peerCount = peerCount,
+                    pebbleLinked = pebbleLinked,
                     addrs = addrs,
                     relay = relay,
                     tailcat = tailcat,
@@ -1175,6 +1191,8 @@ data class ParsedPairingUri(
             val meshId = (params["mesh"] ?: params["m"]).orEmpty()
             val rawSize = (params["size"] ?: params["s"]).orEmpty()
             val meshSize = maxOf(1, rawSize.toIntOrNull() ?: 1)
+            val peerCount = (params["pc"] ?: params["peercount"])?.toIntOrNull()?.takeIf { it >= 0 }
+            val pebbleLinked = parseOptionalBool(params["pl"] ?: params["pebblelinked"])
 
             if (rawHost.isBlank()) {
                 return Result.failure(IllegalArgumentException(PebbleI18n.t("android_pair_err_missing_host", "Missing required parameter: host")))
@@ -1205,6 +1223,8 @@ data class ParsedPairingUri(
                     inviteId = inviteId,
                     meshId = meshId,
                     meshSize = meshSize,
+                    peerCount = peerCount,
+                    pebbleLinked = pebbleLinked,
                 ),
             )
         }
