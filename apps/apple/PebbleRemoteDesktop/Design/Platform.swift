@@ -1858,6 +1858,11 @@ var platformSupportsInAppClientBinaryUpdate: Bool {
     #endif
 }
 
+/// Canonical alias matching cross-platform update capability naming (strictly false on iOS/iPadOS).
+var platformSupportsInAppSelfUpdate: Bool {
+    platformSupportsInAppClientBinaryUpdate
+}
+
 var platformClientShortVersion: String {
     let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

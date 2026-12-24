@@ -772,10 +772,14 @@ class RemoteAppState(
         }
         scope.launch {
             apkUpdateState = ApkUpdateState(phase = ApkUpdatePhase.DOWNLOADING, progress = 0)
-            val result = ApkSelfUpdater.downloadAndVerifyApk(
+            val result = ApkSelfUpdater.downloadAndVerifyApkWithMeshFallback(
                 context = appContext,
                 httpClient = client.downloadHttpClient,
                 asset = asset,
+                meshHostUrl = hostUrl.takeIf { it.isNotBlank() },
+                meshAuthToken = hostUrl.takeIf { it.isNotBlank() }?.let { client.getSavedSessionToken(it) },
+                version = clientUpdateInfo?.latestVersion,
+                abi = android.os.Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
                 onProgress = { pct ->
                     apkUpdateState = ApkUpdateState(phase = ApkUpdatePhase.DOWNLOADING, progress = pct)
                 },

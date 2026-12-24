@@ -807,6 +807,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/update/cancel", s.handleUpdateCancel)
 	s.mux.HandleFunc("PATCH /api/update/config", s.handleUpdateConfig)
 	s.mux.HandleFunc("PUT /api/update/config", s.handleUpdateConfig)
+	s.mux.HandleFunc("GET /api/update/self-bundle", s.handleUpdateSelfBundle)
+	s.mux.HandleFunc("GET /api/update/release-artifact", s.handleUpdateReleaseArtifact)
+	s.mux.HandleFunc("POST /api/update/peer-offer", s.handleUpdatePeerOffer)
 
 	// Desktop Capture & V2 Hardware Streaming (Video, Control, Audio, File Transfer)
 	s.mux.HandleFunc("GET /api/desktop/displays", s.handleDesktopDisplays)

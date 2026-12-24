@@ -115,22 +115,25 @@ type ApplyOptions struct {
 
 // Options configures a Manager instance.
 type Options struct {
-	StateDir          string
-	CurrentVersion    string
-	CurrentBuild      int
-	DeviceID          string
-	Repo              string
-	ManifestURL       string
-	SignatureURL      string
-	PublicKey         ed25519.PublicKey
-	RequireSignature  bool
-	APIBase           string
-	HTTPClient        *http.Client
-	InitialDelay      time.Duration
-	InstallTargetPath string
-	Drain             *DrainHooks
-	OnRestart         func(RestartRequest)
-	OnChange          func(Status)
+	StateDir            string
+	CurrentVersion      string
+	CurrentBuild        int
+	DeviceID            string
+	Repo                string
+	ManifestURL         string
+	SignatureURL        string
+	ReleaseDownloadBase string
+	RelayCacheMaxBytes  int64
+	PublicKey           ed25519.PublicKey
+	RequireSignature    bool
+	APIBase             string
+	HTTPClient          *http.Client
+	InitialDelay        time.Duration
+	InstallTargetPath   string
+	PeerProvider        func() []PeerInfo
+	Drain               *DrainHooks
+	OnRestart           func(RestartRequest)
+	OnChange            func(Status)
 }
 
 type persistedState struct {
@@ -195,16 +198,22 @@ func ValidateConfig(cfg Config) (Config, error) {
 
 // Manager coordinates update checks, downloads, verification, draining, and atomic swaps.
 type Manager struct {
-	statePath         string
-	currentVersion    string
-	currentBuild      int
-	deviceID          string
-	checker           *Checker
-	initialDelay      time.Duration
-	installTargetPath string
-	drainHooks        *DrainHooks
-	onRestart         func(RestartRequest)
-	onChange          func(Status)
+	stateDir            string
+	statePath           string
+	currentVersion      string
+	currentBuild        int
+	deviceID            string
+	checker             *Checker
+	releaseDownloadBase string
+	relayMaxBytes       int64
+	relayFlight         artifactFlight
+	peerBackoff         *peerBackoffTracker
+	peerProvider        func() []PeerInfo
+	initialDelay        time.Duration
+	installTargetPath   string
+	drainHooks          *DrainHooks
+	onRestart           func(RestartRequest)
+	onChange            func(Status)
 
 	mu            sync.Mutex
 	cfg           Config
@@ -233,9 +242,10 @@ func NewManager(opts Options) *Manager {
 	if initDelay <= 0 {
 		initDelay = defaultInitWait
 	}
+	stateDir := strings.TrimSpace(opts.StateDir)
 	statePath := ""
-	if strings.TrimSpace(opts.StateDir) != "" {
-		statePath = filepath.Join(strings.TrimSpace(opts.StateDir), "update.json")
+	if stateDir != "" {
+		statePath = filepath.Join(stateDir, "update.json")
 	}
 	ver := cmp.Or(strings.TrimSpace(opts.CurrentVersion), "0.1.0")
 	target := DetectInstallTarget(opts.InstallTargetPath)
@@ -243,10 +253,15 @@ func NewManager(opts Options) *Manager {
 		CleanupStaleBackup(target.Path)
 	}
 	m := &Manager{
-		statePath:         statePath,
-		currentVersion:    ver,
-		currentBuild:      opts.CurrentBuild,
-		deviceID:          strings.TrimSpace(opts.DeviceID),
+		stateDir:            stateDir,
+		statePath:           statePath,
+		currentVersion:      ver,
+		currentBuild:        opts.CurrentBuild,
+		deviceID:            strings.TrimSpace(opts.DeviceID),
+		releaseDownloadBase: strings.TrimSpace(opts.ReleaseDownloadBase),
+		relayMaxBytes:       opts.RelayCacheMaxBytes,
+		peerBackoff:         newPeerBackoffTracker(),
+		peerProvider:        opts.PeerProvider,
 		checker: &Checker{
 			Repo:             opts.Repo,
 			ManifestURL:      opts.ManifestURL,
@@ -704,6 +719,52 @@ func (m *Manager) runApply(
 		return
 	}
 
+	m.mu.Lock()
+	targetKind := m.installTarget.Kind
+	m.mu.Unlock()
+	format := ArtifactFormatRaw
+	if strings.HasSuffix(strings.ToLower(asset.URL), ".zip") {
+		format = ArtifactFormatZip
+	}
+	m.finishApplyFromStage(ctx, myID, rel, stagePath, targetPath, targetKind, format, drainTimeout)
+}
+
+func (m *Manager) finishApplyFromStage(
+	ctx context.Context,
+	myID uint64,
+	rel ReleaseInfo,
+	stagePath string,
+	targetPath string,
+	targetKind string,
+	format string,
+	drainTimeout time.Duration,
+) {
+	fail := func(err error) {
+		m.mu.Lock()
+		if m.applyID != myID {
+			m.mu.Unlock()
+			return
+		}
+		if errors.Is(err, context.Canceled) {
+			if m.latest != nil {
+				m.state = StateAvailable
+			} else {
+				m.state = StateIdle
+			}
+			m.errMsg = ""
+			m.errCode = ""
+		} else {
+			m.state = StateError
+			m.errMsg = err.Error()
+			m.errCode = ErrorCodeOf(err)
+		}
+		m.progress = 0
+		m.drain = nil
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		m.emit(snap)
+	}
+
 	// Transition to staging.
 	m.mu.Lock()
 	if m.applyID != myID {
@@ -787,10 +848,44 @@ func (m *Manager) runApply(
 	m.mu.Unlock()
 	m.emit(snap)
 
-	backupPath, err := AtomicSwapBinary(targetPath, stagePath)
-	if err != nil {
-		fail(err)
-		return
+	var (
+		backupPath string
+		err        error
+	)
+	if targetKind == InstallKindAppBundle && runtime.GOOS == "darwin" {
+		if format != ArtifactFormatZip {
+			fail(&CheckError{Code: ErrCodeBundleIncompatible, Message: "expected zip archive for macOS app bundle update"})
+			return
+		}
+		extractDir, mkErr := os.MkdirTemp(filepath.Dir(targetPath), ".pebble-app-stage-*")
+		if mkErr != nil {
+			fail(&CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("create app stage dir: %v", mkErr), Err: mkErr})
+			return
+		}
+		stagedApp, exErr := ExtractAppBundleFromZip(stagePath, extractDir)
+		if exErr != nil {
+			_ = os.RemoveAll(extractDir)
+			fail(exErr)
+			return
+		}
+		backupPath, err = ScheduleAppBundleSwap(targetPath, stagedApp, os.Getpid())
+		if err != nil {
+			_ = os.RemoveAll(extractDir)
+			fail(err)
+			return
+		}
+	} else if runtime.GOOS == "windows" {
+		backupPath, err = ScheduleWindowsBinarySwap(targetPath, stagePath, os.Getpid())
+		if err != nil {
+			fail(err)
+			return
+		}
+	} else {
+		backupPath, err = AtomicSwapBinary(targetPath, stagePath)
+		if err != nil {
+			fail(err)
+			return
+		}
 	}
 
 	m.mu.Lock()

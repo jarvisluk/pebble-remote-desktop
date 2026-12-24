@@ -52,6 +52,69 @@ object ApkSelfUpdater {
 
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     private const val UPDATES_DIR_NAME = "updates"
+    const val HEADER_UPDATE_SHA256 = "X-Pebble-Update-SHA256"
+
+    /**
+     * Builds the authenticated Mesh Host relay URL for fetching an Android APK artifact.
+     */
+    fun buildMeshReleaseArtifactUrl(hostUrl: String, version: String, abi: String): String? {
+        val base = hostUrl.trim().trimEnd('/')
+        val cleanVer = version.trim().removePrefix("v").removePrefix("V")
+        if (base.isEmpty() || cleanVer.isEmpty()) return null
+        val lower = base.lowercase()
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) return null
+        val cleanAbi = abi.trim().ifEmpty {
+            Build.SUPPORTED_ABIS?.firstOrNull()?.trim().orEmpty().ifEmpty { "universal" }
+        }
+        val encodedVer = Uri.encode(cleanVer)
+        val encodedAbi = Uri.encode(cleanAbi)
+        return "$base/api/update/release-artifact?version=$encodedVer&os=android&arch=$encodedAbi&kind=apk"
+    }
+
+    /**
+     * Attempts to download and strictly verify the APK from the authenticated Mesh Host relay
+     * first (`GET /api/update/release-artifact`), falling back to the GitHub Releases HTTPS URL.
+     * Both paths enforce SHA-256 verification (when available) and installed signing certificate match.
+     */
+    suspend fun downloadAndVerifyApkWithMeshFallback(
+        context: Context,
+        httpClient: OkHttpClient,
+        asset: UpdateAsset,
+        meshHostUrl: String?,
+        meshAuthToken: String?,
+        version: String?,
+        abi: String?,
+        onProgress: (Int) -> Unit,
+    ): Result<File> {
+        val relayUrl = if (!meshHostUrl.isNullOrBlank() && !version.isNullOrBlank()) {
+            buildMeshReleaseArtifactUrl(meshHostUrl, version, abi.orEmpty())
+        } else {
+            null
+        }
+        if (relayUrl != null) {
+            val meshResult = downloadAndVerifyApkFromUrl(
+                context = context,
+                httpClient = httpClient,
+                url = relayUrl,
+                fileName = asset.name,
+                expectedSize = asset.size,
+                expectedSha256 = asset.sha256,
+                authToken = meshAuthToken,
+                requireHttps = false,
+                onProgress = onProgress,
+            )
+            if (meshResult.isSuccess) {
+                return meshResult
+            }
+            // Fall back to direct GitHub Releases HTTPS download if Mesh relay is unavailable.
+        }
+        return downloadAndVerifyApk(
+            context = context,
+            httpClient = httpClient,
+            asset = asset,
+            onProgress = onProgress,
+        )
+    }
 
     fun pickAndroidApkAsset(
         assets: List<UpdateAsset>,
@@ -207,34 +270,63 @@ object ApkSelfUpdater {
         httpClient: OkHttpClient,
         asset: UpdateAsset,
         onProgress: (Int) -> Unit,
+    ): Result<File> = downloadAndVerifyApkFromUrl(
+        context = context,
+        httpClient = httpClient,
+        url = asset.url.trim(),
+        fileName = asset.name,
+        expectedSize = asset.size,
+        expectedSha256 = asset.sha256,
+        authToken = null,
+        requireHttps = true,
+        onProgress = onProgress,
+    )
+
+    private suspend fun downloadAndVerifyApkFromUrl(
+        context: Context,
+        httpClient: OkHttpClient,
+        url: String,
+        fileName: String,
+        expectedSize: Long,
+        expectedSha256: String,
+        authToken: String?,
+        requireHttps: Boolean,
+        onProgress: (Int) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
-        val url = asset.url.trim()
-        if (!url.startsWith("https://", ignoreCase = true)) {
+        if (requireHttps && !url.startsWith("https://", ignoreCase = true)) {
             return@withContext Result.failure(IllegalArgumentException("Refusing to download APK over non-HTTPS URL"))
+        }
+        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid APK download URL scheme"))
         }
 
         val updatesDir = File(context.cacheDir, UPDATES_DIR_NAME).apply {
             if (!exists()) mkdirs()
             listFiles()?.forEach { old -> runCatching { old.delete() } }
         }
-        val safeName = asset.name
+        val safeName = fileName
             .substringAfterLast('/')
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
             .ifBlank { "pebble-update.apk" }
         val targetFile = File(updatesDir, safeName)
 
         try {
-            val req = Request.Builder().url(url).get().build()
-            httpClient.newCall(req).execute().use { resp ->
+            val reqBuilder = Request.Builder().url(url).get()
+            if (!authToken.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${authToken.trim()}")
+            }
+            var headerSha256 = ""
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(
                         IllegalStateException("APK download failed with HTTP ${resp.code}"),
                     )
                 }
+                headerSha256 = resp.header(HEADER_UPDATE_SHA256).orEmpty().trim()
                 val body = resp.body ?: return@withContext Result.failure(
                     IllegalStateException("APK download returned empty body"),
                 )
-                val totalBytes = if (body.contentLength() > 0L) body.contentLength() else asset.size
+                val totalBytes = if (body.contentLength() > 0L) body.contentLength() else expectedSize
                 var readBytes = 0L
                 var lastPct = -1
 
@@ -259,10 +351,17 @@ object ApkSelfUpdater {
                 }
             }
 
-            if (asset.sha256.isNotBlank() && !verifySha256(targetFile, asset.sha256)) {
+            val effectiveExpectedSha = expectedSha256.ifBlank { headerSha256 }
+            if (effectiveExpectedSha.isNotBlank() && !verifySha256(targetFile, effectiveExpectedSha)) {
                 runCatching { targetFile.delete() }
                 return@withContext Result.failure(
                     SecurityException("APK SHA-256 checksum mismatch"),
+                )
+            }
+            if (headerSha256.isNotBlank() && expectedSha256.isNotBlank() && !verifySha256(targetFile, headerSha256)) {
+                runCatching { targetFile.delete() }
+                return@withContext Result.failure(
+                    SecurityException("APK relay header SHA-256 checksum mismatch"),
                 )
             }
 

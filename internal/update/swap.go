@@ -1,8 +1,11 @@
 package update
 
 import (
+	"archive/zip"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -20,6 +23,22 @@ type InstallTarget struct {
 	Kind      string
 	Supported bool
 	Reason    string
+}
+
+// AppBundleRoot returns the enclosing .app directory path if p sits inside "<Name>.app/Contents/MacOS/...".
+func AppBundleRoot(p string) (string, bool) {
+	cleaned := filepath.Clean(strings.TrimSpace(p))
+	const marker = ".app/Contents/MacOS/"
+	idx := strings.Index(filepath.ToSlash(cleaned), marker)
+	if idx < 0 {
+		return "", false
+	}
+	slash := filepath.ToSlash(cleaned)
+	appRoot := slash[:idx+len(".app")]
+	if appRoot == ".app" {
+		return "", false
+	}
+	return filepath.FromSlash(appRoot), true
 }
 
 // DetectInstallTarget inspects overridePath (or os.Executable()) and checks writability.
@@ -43,14 +62,173 @@ func DetectInstallTarget(overridePath string) InstallTarget {
 	if strings.Contains(p, "go-build") {
 		return InstallTarget{Path: p, Kind: InstallKindGoRun, Supported: false, Reason: "running via go run"}
 	}
-	if runtime.GOOS == "darwin" && strings.Contains(p, ".app/Contents/MacOS/") {
-		return InstallTarget{Path: p, Kind: InstallKindAppBundle, Supported: false, Reason: "managed by macOS app bundle (Sparkle)"}
+	if appRoot, ok := AppBundleRoot(p); ok && runtime.GOOS == "darwin" {
+		parent := filepath.Dir(appRoot)
+		if !isDirWritable(parent) {
+			return InstallTarget{Path: appRoot, Kind: InstallKindAppBundle, Supported: false, Reason: "app bundle parent directory is not writable"}
+		}
+		return InstallTarget{Path: appRoot, Kind: InstallKindAppBundle, Supported: true}
 	}
 	dir := filepath.Dir(p)
 	if !isDirWritable(dir) {
 		return InstallTarget{Path: p, Kind: InstallKindBinary, Supported: false, Reason: "install directory is not writable"}
 	}
 	return InstallTarget{Path: p, Kind: InstallKindBinary, Supported: true}
+}
+
+// ExtractAppBundleFromZip extracts a macOS .app bundle zip into destDir,
+// preventing zip-slip path traversal and preserving executable bits.
+func ExtractAppBundleFromZip(zipPath, destDir string) (string, error) {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("open app bundle zip: %v", err), Err: err}
+	}
+	defer zr.Close()
+
+	absDest, err := filepath.Abs(destDir)
+	if err != nil {
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+	}
+	cleanDest := absDest + string(os.PathSeparator)
+
+	var appRootName string
+	for _, f := range zr.File {
+		name := filepath.Clean(strings.TrimPrefix(f.Name, "/"))
+		if name == "." || name == "" {
+			continue
+		}
+		if strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
+			return "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("unsafe zip entry path %q", f.Name)}
+		}
+		target := filepath.Join(absDest, name)
+		if !strings.HasPrefix(target+string(os.PathSeparator), cleanDest) && target != absDest {
+			return "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("zip entry escapes dest dir: %q", f.Name)}
+		}
+		if appRootName == "" {
+			parts := strings.Split(filepath.ToSlash(name), "/")
+			if len(parts) > 0 && strings.HasSuffix(parts[0], ".app") {
+				appRootName = parts[0]
+			}
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, f.Mode().Perm()|0o755); err != nil {
+				return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+			}
+			continue
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			rc, err := f.Open()
+			if err != nil {
+				return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+			}
+			linkBytes, err := io.ReadAll(io.LimitReader(rc, 4096))
+			_ = rc.Close()
+			if err != nil {
+				return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+			}
+			linkTarget := string(linkBytes)
+			if filepath.IsAbs(linkTarget) {
+				return "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("unsafe absolute symlink in zip: %q", linkTarget)}
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), linkTarget))
+			if !strings.HasPrefix(resolved+string(os.PathSeparator), cleanDest) && resolved != absDest {
+				return "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("symlink escapes bundle root: %q", linkTarget)}
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+			}
+			_ = os.Remove(target)
+			if err := os.Symlink(linkTarget, target); err != nil {
+				return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		}
+		mode := f.Mode().Perm()
+		if mode == 0 {
+			mode = 0o644
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			_ = rc.Close()
+			return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		}
+		_, copyErr := io.Copy(out, rc)
+		closeErr := out.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return "", &CheckError{Code: ErrCodeApplyFailed, Message: copyErr.Error(), Err: copyErr}
+		}
+		if closeErr != nil {
+			return "", &CheckError{Code: ErrCodeApplyFailed, Message: closeErr.Error(), Err: closeErr}
+		}
+	}
+	if appRootName == "" {
+		return "", &CheckError{Code: ErrCodeInvalidResponse, Message: "zip archive does not contain a .app bundle"}
+	}
+	return filepath.Join(absDest, appRootName), nil
+}
+
+// ScheduleAppBundleSwap writes and launches a detached macOS helper script that waits for pid
+// to exit, atomically swaps targetAppPath with stagedAppPath keeping a .bak backup, relaunches
+// via `open -g`, and cleans up the helper script.
+func ScheduleAppBundleSwap(targetAppPath, stagedAppPath string, pid int) (backupPath string, err error) {
+	backupPath = targetAppPath + ".bak"
+	scriptFile, err := os.CreateTemp("", "pebble-app-swap-*.sh")
+	if err != nil {
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("create swap helper: %v", err), Err: err}
+	}
+	scriptPath := scriptFile.Name()
+	script := fmt.Sprintf(`#!/bin/sh
+set -e
+PID=%d
+TARGET=%s
+STAGED=%s
+BACKUP=%s
+SELF=%s
+while kill -0 "$PID" 2>/dev/null; do
+  sleep 0.2
+done
+rm -rf "$BACKUP"
+mv "$TARGET" "$BACKUP"
+if ! mv "$STAGED" "$TARGET"; then
+  mv "$BACKUP" "$TARGET"
+  exit 1
+fi
+/usr/bin/open -g "$TARGET" >/dev/null 2>&1 || true
+rm -f "$SELF"
+`, pid, shellQuote(targetAppPath), shellQuote(stagedAppPath), shellQuote(backupPath), shellQuote(scriptPath))
+	if _, err := scriptFile.WriteString(script); err != nil {
+		_ = scriptFile.Close()
+		_ = os.Remove(scriptPath)
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+	}
+	if err := scriptFile.Chmod(0o700); err != nil {
+		_ = scriptFile.Close()
+		_ = os.Remove(scriptPath)
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+	}
+	if err := scriptFile.Close(); err != nil {
+		_ = os.Remove(scriptPath)
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+	}
+	cmd := exec.Command("/bin/sh", scriptPath)
+	if err := cmd.Start(); err != nil {
+		_ = os.Remove(scriptPath)
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("launch swap helper: %v", err), Err: err}
+	}
+	_ = cmd.Process.Release()
+	return backupPath, nil
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
 func isDirWritable(dir string) bool {

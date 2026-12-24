@@ -267,6 +267,36 @@ private struct SettingsSystemUpdatesView: View {
                         .controlSize(platformControlSize)
                     }
                     .padding(.vertical, 2)
+                } else if !platformSupportsInAppSelfUpdate,
+                          let info = client.clientUpdateInfo,
+                          info.hasUpdate {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label {
+                            Text(
+                                info.latestVersion.isEmpty
+                                    ? PebbleI18n.t("clientUpdateSummaryText", fallback: "A newer app version is available.")
+                                    : PebbleI18n.t("updateAvailableTag", fallback: "Update available: v\(info.latestVersion)")
+                            )
+                                .font(.footnote)
+                                .foregroundStyle(PebbleTheme.accent)
+                        } icon: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .foregroundStyle(PebbleTheme.accent)
+                        }
+                        Button {
+                            openPlatformExternalURL(platformClientUpdateURL)
+                        } label: {
+                            Label(
+                                PebbleI18n.t(platformClientUpdateButtonKey, fallback: "Update App"),
+                                systemImage: "arrow.up.right.square"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(PebbleTheme.accent)
+                        .pebbleProminentForeground()
+                        .controlSize(platformControlSize)
+                    }
+                    .padding(.vertical, 2)
                 }
 
                 // Client Update Sub-block (App Store 2.5.2 compliant on iOS/iPadOS)

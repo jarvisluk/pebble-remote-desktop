@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -27,6 +29,7 @@ func (s *Server) UpdateManager() *update.Manager {
 		CurrentBuild:   s.currentBuild,
 		DeviceID:       s.nodeID,
 		ManifestURL:    s.updateManifestURL,
+		PeerProvider:   s.collectTrustedPeerUpdateInfo,
 		OnRestart:      s.onRestart,
 		Drain: &update.DrainHooks{
 			Snapshot: s.activeSessionDrainStatus,
@@ -182,4 +185,112 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func writeUpdateArtifactHeaders(w http.ResponseWriter, art *update.PreparedArtifact) {
+	h := w.Header()
+	h.Set(update.HeaderUpdateVersion, art.Version)
+	h.Set(update.HeaderUpdateKind, art.Kind)
+	h.Set(update.HeaderUpdateFormat, art.Format)
+	h.Set(update.HeaderUpdateSHA256, art.SHA256)
+	h.Set(update.HeaderUpdateOS, art.OS)
+	h.Set(update.HeaderUpdateArch, art.Arch)
+	h.Set(update.HeaderUpdateSource, art.Source)
+	if art.SHA256 != "" {
+		h.Set("ETag", `"`+art.SHA256+`"`)
+	}
+}
+
+func servePreparedUpdateArtifact(w http.ResponseWriter, r *http.Request, art *update.PreparedArtifact) {
+	writeUpdateArtifactHeaders(w, art)
+	if art.SHA256 != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), `"`+art.SHA256+`"`) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	f, err := os.Open(art.Path)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to open prepared artifact"})
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to stat prepared artifact"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if art.Filename != "" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, strings.ReplaceAll(art.Filename, `"`, "")))
+	}
+	http.ServeContent(w, r, art.Filename, info.ModTime(), f)
+}
+
+func writeUpdateArtifactError(w http.ResponseWriter, err error) {
+	code := update.ErrorCodeOf(err)
+	status := http.StatusBadGateway
+	switch code {
+	case update.ErrCodeBundleIncompatible:
+		status = http.StatusConflict
+	case update.ErrCodeInvalidResponse:
+		status = http.StatusBadRequest
+	case update.ErrCodeNoAsset:
+		status = http.StatusNotFound
+	case update.ErrCodeUnsupported:
+		status = http.StatusNotImplemented
+	case update.ErrCodeChecksumMismatch:
+		status = http.StatusBadGateway
+	}
+	payload := map[string]any{"error": err.Error()}
+	if code != "" {
+		payload["code"] = code
+	}
+	writeJSON(w, status, payload)
+}
+
+func (s *Server) handleUpdateSelfBundle(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	art, err := s.UpdateManager().PrepareSelfBundle(update.SelfBundleRequest{
+		OS:   q.Get("os"),
+		Arch: q.Get("arch"),
+		Kind: q.Get("kind"),
+	})
+	if err != nil {
+		writeUpdateArtifactError(w, err)
+		return
+	}
+	servePreparedUpdateArtifact(w, r, art)
+}
+
+func (s *Server) handleUpdateReleaseArtifact(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	art, err := s.UpdateManager().PrepareReleaseArtifact(ctx, update.ReleaseArtifactRequest{
+		Version: q.Get("version"),
+		OS:      q.Get("os"),
+		Arch:    q.Get("arch"),
+		Kind:    q.Get("kind"),
+	})
+	if err != nil {
+		writeUpdateArtifactError(w, err)
+		return
+	}
+	servePreparedUpdateArtifact(w, r, art)
+}
+
+func (s *Server) handleUpdatePeerOffer(w http.ResponseWriter, r *http.Request) {
+	var offer update.PeerOffer
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&offer); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if offer.AuthToken == "" {
+		offer.AuthToken = extractRequestToken(r)
+	}
+	res := s.UpdateManager().HandlePeerOffer(r.Context(), offer)
+	if res.Accepted {
+		writeJSON(w, http.StatusAccepted, res)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

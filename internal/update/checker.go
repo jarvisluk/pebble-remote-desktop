@@ -33,9 +33,10 @@ const (
 	ErrCodeUnsupported      = "self_update_unsupported"
 	ErrCodeNotWritable      = "not_writable"
 	ErrCodeBusy             = "update_busy"
-	ErrCodeApplyFailed      = "apply_failed"
-	ErrCodeDraining         = "session_active_deferred"
-	maxNotesRunes           = 8000
+	ErrCodeApplyFailed        = "apply_failed"
+	ErrCodeDraining           = "session_active_deferred"
+	ErrCodeBundleIncompatible = "bundle_incompatible"
+	maxNotesRunes             = 8000
 	maxManifestBytes        = 2 << 20
 )
 
