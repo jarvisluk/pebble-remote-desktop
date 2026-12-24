@@ -48,11 +48,12 @@ struct GuestAssistSheetView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Picker(PebbleI18n.t("guest_title"), selection: $selectedTab) {
-                        Text(PebbleI18n.t("guest_share_code_title")).tag(Tab.host)
-                        Text(PebbleI18n.t("connect", fallback: "Connect")).tag(Tab.join)
+                    Picker(PebbleI18n.t("guest_mode_label"), selection: $selectedTab) {
+                        Text(PebbleI18n.t("guest_tab_host")).tag(Tab.host)
+                        Text(PebbleI18n.t("guest_tab_join")).tag(Tab.join)
                     }
                     .pickerStyle(.segmented)
+                    .labelsHidden()
                     .onChange(of: selectedTab) { _, _ in
                         clearError()
                     }
@@ -70,7 +71,7 @@ struct GuestAssistSheetView: View {
             .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(PebbleI18n.t("close", fallback: "Close")) {
+                    Button(PebbleI18n.t("action_close", fallback: "Close")) {
                         dismiss()
                     }
                 }
@@ -108,28 +109,30 @@ struct GuestAssistSheetView: View {
     private var createSessionCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(PebbleI18n.t("hostsInviteExpires", fallback: "Expires"))
+                Text(PebbleI18n.t("pairing_expires_in", fallback: "Expires in"))
                     .font(PebbleTheme.captionFont(.semibold))
                     .foregroundStyle(PebbleTheme.textSecondary)
 
-                Picker(PebbleI18n.t("hostsInviteExpires", fallback: "Expires"), selection: $selectedTTL) {
+                Picker(PebbleI18n.t("pairing_expires_in", fallback: "Expires in"), selection: $selectedTTL) {
                     ForEach(ttlOptions, id: \.value) { option in
                         Text(option.label).tag(option.value)
                     }
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(PebbleI18n.t("guest_title"))
+                Text(PebbleI18n.t("guest_permission_label"))
                     .font(PebbleTheme.captionFont(.semibold))
                     .foregroundStyle(PebbleTheme.textSecondary)
 
-                Picker(PebbleI18n.t("guest_title"), selection: $defaultPermissionMode) {
-                    Text(PebbleI18n.t("deskViewOnlyMode", fallback: "View Only")).tag(GuestPermissionMode.viewOnly)
-                    Text(PebbleI18n.t("deskTakeOverControl", fallback: "Allow Control")).tag(GuestPermissionMode.fullControl)
+                Picker(PebbleI18n.t("guest_permission_label"), selection: $defaultPermissionMode) {
+                    Text(PebbleI18n.t("guest_perm_view_only", fallback: "View Only")).tag(GuestPermissionMode.viewOnly)
+                    Text(PebbleI18n.t("guest_perm_full_control", fallback: "Allow Control")).tag(GuestPermissionMode.fullControl)
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
             }
 
             hintLines(includeShareHint: true)
@@ -137,7 +140,7 @@ struct GuestAssistSheetView: View {
             errorBanner
 
             HStack(spacing: 10) {
-                Button(PebbleI18n.t("cancel", fallback: "Cancel")) {
+                Button(PebbleI18n.t("action_cancel", fallback: "Cancel")) {
                     dismiss()
                 }
                 .buttonStyle(.bordered)
@@ -152,7 +155,7 @@ struct GuestAssistSheetView: View {
                         ProgressView()
                             .controlSize(.small)
                     } else {
-                        Text(PebbleI18n.t("guest_share_code_title"))
+                        Text(PebbleI18n.t("guest_create_code"))
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -211,8 +214,8 @@ struct GuestAssistSheetView: View {
                 } label: {
                     Label(
                         copiedKind == .code
-                            ? PebbleI18n.t("copied", fallback: "Copied")
-                            : PebbleI18n.t("copy", fallback: "Copy"),
+                            ? PebbleI18n.t("action_copied", fallback: "Copied")
+                            : PebbleI18n.t("action_copy", fallback: "Copy"),
                         systemImage: copiedKind == .code ? "checkmark" : "doc.on.doc"
                     )
                 }
@@ -228,8 +231,8 @@ struct GuestAssistSheetView: View {
                     } label: {
                         Label(
                             copiedKind == .link
-                                ? PebbleI18n.t("copied", fallback: "Copied")
-                                : PebbleI18n.t("hostsCopyUri", fallback: "Copy Link"),
+                                ? PebbleI18n.t("action_copied", fallback: "Copied")
+                                : PebbleI18n.t("guest_copy_link", fallback: "Copy Link"),
                             systemImage: copiedKind == .link ? "checkmark" : "link"
                         )
                     }
@@ -258,12 +261,12 @@ struct GuestAssistSheetView: View {
 
     private func approvalCard(_ session: GuestSessionResponse) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(PebbleI18n.t("pairApproveSubtitle", fallback: "Verify that the 6-digit security code matches the guest device."))
+            Text(PebbleI18n.t("guest_approve_subtitle", fallback: "Verify that the 6-digit security code matches the guest device."))
                 .font(PebbleTheme.captionFont())
                 .foregroundStyle(PebbleTheme.textSecondary)
 
             VStack(spacing: 8) {
-                Text(PebbleI18n.t("pairApproveCodeLabel", fallback: "Security Verification Code"))
+                Text(PebbleI18n.t("guest_approve_code_label", fallback: "Security Verification Code"))
                     .font(PebbleTheme.captionFont(.semibold))
                     .foregroundStyle(PebbleTheme.textSecondary)
 
@@ -280,11 +283,18 @@ struct GuestAssistSheetView: View {
                     .stroke(PebbleTheme.accent.opacity(0.28), lineWidth: 1)
             )
 
-            Picker(PebbleI18n.t("guest_title"), selection: $approvalPermissionMode) {
-                Text(PebbleI18n.t("deskViewOnlyMode", fallback: "View Only")).tag(GuestPermissionMode.viewOnly)
-                Text(PebbleI18n.t("deskTakeOverControl", fallback: "Allow Control")).tag(GuestPermissionMode.fullControl)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(PebbleI18n.t("guest_permission_label"))
+                    .font(PebbleTheme.captionFont(.semibold))
+                    .foregroundStyle(PebbleTheme.textSecondary)
+
+                Picker(PebbleI18n.t("guest_permission_label"), selection: $approvalPermissionMode) {
+                    Text(PebbleI18n.t("guest_perm_view_only", fallback: "View Only")).tag(GuestPermissionMode.viewOnly)
+                    Text(PebbleI18n.t("guest_perm_full_control", fallback: "Allow Control")).tag(GuestPermissionMode.fullControl)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
-            .pickerStyle(.segmented)
 
             hintLines(includeShareHint: false)
 
@@ -294,7 +304,7 @@ struct GuestAssistSheetView: View {
                 Button {
                     Task { await handleReject() }
                 } label: {
-                    Text(PebbleI18n.t("pairRejectBtn", fallback: "Decline"))
+                    Text(PebbleI18n.t("guest_reject_btn", fallback: "Decline"))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)
@@ -309,7 +319,7 @@ struct GuestAssistSheetView: View {
                         ProgressView()
                             .controlSize(.small)
                     } else {
-                        Text(PebbleI18n.t("pairApproveBtn", fallback: "Approve"))
+                        Text(PebbleI18n.t("guest_approve_btn", fallback: "Approve"))
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -349,7 +359,7 @@ struct GuestAssistSheetView: View {
             errorBanner
 
             HStack(spacing: 10) {
-                Button(PebbleI18n.t("cancel", fallback: "Cancel")) {
+                Button(PebbleI18n.t("action_cancel", fallback: "Cancel")) {
                     dismiss()
                 }
                 .buttonStyle(.bordered)
@@ -364,7 +374,7 @@ struct GuestAssistSheetView: View {
                         ProgressView()
                             .controlSize(.small)
                     } else {
-                        Text(PebbleI18n.t("connect", fallback: "Connect"))
+                        Text(PebbleI18n.t("action_connect", fallback: "Connect"))
                     }
                 }
                 .buttonStyle(.borderedProminent)

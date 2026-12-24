@@ -46,6 +46,8 @@
 		A100000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A100002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
+		A10000362C00000100000001 /* strings-en.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000362C00000100000001 /* strings-en.json */; };
+		A10000372C00000100000001 /* strings-zh.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000372C00000100000001 /* strings-zh.json */; };
 		A100002D2C00000100000001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = B100002D2C00000100000001 /* InfoPlist.strings */; };
 		A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000012C00000100000001 /* PebbleDesktopKit */; };
 		A20000012C00000100000001 /* PebbleRemoteDesktopApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000012C00000100000001 /* PebbleRemoteDesktopApp.swift */; };
@@ -86,6 +88,8 @@
 		A200000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
 		A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000112C00000100000001 /* PrivacyInfo.xcprivacy */; };
 		A200002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
+		A20000362C00000100000001 /* strings-en.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000362C00000100000001 /* strings-en.json */; };
+		A20000372C00000100000001 /* strings-zh.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000372C00000100000001 /* strings-zh.json */; };
 		A200002D2C00000100000001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = B100002D2C00000100000001 /* InfoPlist.strings */; };
 		A20000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000022C00000100000001 /* PebbleDesktopKit */; };
 /* End PBXBuildFile section */
@@ -128,6 +132,8 @@
 		B10000352C00000100000001 /* GuestSecurityBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestSecurityBarView.swift; sourceTree = "<group>"; };
 		B10000322C00000100000001 /* PebbleTunnel.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = PebbleTunnel.xcframework; path = "../../build/mobile/ios/PebbleTunnel.xcframework"; sourceTree = "<group>"; };
 		B100002C2C00000100000001 /* terminal-embed.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = "terminal-embed.html"; path = "Resources/terminal-embed.html"; sourceTree = "<group>"; };
+		B10000362C00000100000001 /* strings-en.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-en.json"; path = "Resources/strings-en.json"; sourceTree = "<group>"; };
+		B10000372C00000100000001 /* strings-zh.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-zh.json"; path = "Resources/strings-zh.json"; sourceTree = "<group>"; };
 		B100002E2C00000100000001 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		B100002F2C00000100000001 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		B100000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -192,6 +198,8 @@
 				B100002D2C00000100000001 /* InfoPlist.strings */,
 				B10000112C00000100000001 /* PrivacyInfo.xcprivacy */,
 				B100002C2C00000100000001 /* terminal-embed.html */,
+				B10000362C00000100000001 /* strings-en.json */,
+				B10000372C00000100000001 /* strings-zh.json */,
 			);
 			path = PebbleRemoteDesktop;
 			sourceTree = "<group>";
@@ -352,6 +360,8 @@
 				A100000C2C00000100000001 /* Assets.xcassets in Resources */,
 				A10000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */,
 				A100002C2C00000100000001 /* terminal-embed.html in Resources */,
+				A10000362C00000100000001 /* strings-en.json in Resources */,
+				A10000372C00000100000001 /* strings-zh.json in Resources */,
 				A100002D2C00000100000001 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -363,6 +373,8 @@
 				A200000C2C00000100000001 /* Assets.xcassets in Resources */,
 				A20000122C00000100000001 /* PrivacyInfo.xcprivacy in Resources */,
 				A200002C2C00000100000001 /* terminal-embed.html in Resources */,
+				A20000362C00000100000001 /* strings-en.json in Resources */,
+				A20000372C00000100000001 /* strings-zh.json in Resources */,
 				A200002D2C00000100000001 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

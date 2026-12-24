@@ -101,8 +101,8 @@ export function GuestAssistModal({
   const tabOptions = useMemo(
     () =>
       [
-        { value: 'host' as const, label: gt('guest_share_code_title') },
-        { value: 'join' as const, label: t('connect') },
+        { value: 'host' as const, label: gt('guest_tab_host') },
+        { value: 'join' as const, label: gt('guest_tab_join') },
       ] as const,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [locale, t],
@@ -111,8 +111,8 @@ export function GuestAssistModal({
   const permOptions = useMemo(
     () =>
       [
-        { value: 'view_only' as const, label: t('deskViewOnlyMode') },
-        { value: 'full_control' as const, label: t('deskTakeOverControl') },
+        { value: 'view_only' as const, label: gt('guest_perm_view_only') },
+        { value: 'full_control' as const, label: gt('guest_perm_full_control') },
       ] as const,
     [t],
   );
@@ -267,7 +267,7 @@ export function GuestAssistModal({
           <PebbleSegmented
             value={tab}
             options={tabOptions}
-            ariaLabel={gt('guest_title')}
+            ariaLabel={gt('guest_mode_label')}
             onChange={(next) => {
               setTab(next);
               setErrorInfo(null);
@@ -316,7 +316,7 @@ export function GuestAssistModal({
                   <PebbleSegmented
                     value={approvalMode}
                     options={permOptions}
-                    ariaLabel={gt('guest_title')}
+                    ariaLabel={gt('guest_permission_label')}
                     onChange={setApprovalMode}
                   />
                 </div>
@@ -402,11 +402,11 @@ export function GuestAssistModal({
                 </div>
 
                 <div className="guest-preset-block">
-                  <span className="pb-field-label">{gt('guest_title')}</span>
+                  <span className="pb-field-label">{gt('guest_permission_label')}</span>
                   <PebbleSegmented
                     value={defaultMode}
                     options={permOptions}
-                    ariaLabel={gt('guest_title')}
+                    ariaLabel={gt('guest_permission_label')}
                     onChange={setDefaultMode}
                   />
                 </div>
@@ -424,7 +424,7 @@ export function GuestAssistModal({
                 <div className="modal-footer pairing-approval-actions">
                   <PebbleButton onClick={onClose}>{t('cancel')}</PebbleButton>
                   <PebbleButton variant="primary" disabled={busy !== null} onClick={handleCreateSession}>
-                    {busy === 'create' ? t('loading') : gt('guest_share_code_title')}
+                    {busy === 'create' ? t('loading') : gt('guest_create_code')}
                   </PebbleButton>
                 </div>
               </>

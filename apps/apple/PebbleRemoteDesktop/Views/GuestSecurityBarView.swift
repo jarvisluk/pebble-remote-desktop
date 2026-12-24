@@ -121,8 +121,8 @@ struct GuestSecurityBarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(PebbleI18n.t("close", fallback: "Close"))
-                .help(PebbleI18n.t("close", fallback: "Close"))
+                .accessibilityLabel(PebbleI18n.t("action_close", fallback: "Close"))
+                .help(PebbleI18n.t("action_close", fallback: "Close"))
             }
 
             if session.isPreempted {

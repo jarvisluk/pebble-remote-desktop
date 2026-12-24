@@ -361,7 +361,20 @@
     "perm_enable_short_desc": "Enable Screen Recording and Accessibility so remote devices can view and control this Mac.",
     "settings_perm_input_monitoring": "Input Monitoring",
     "settings_perm_automation": "Automation (System Events)",
-    "settings_perm_full_disk_access": "Full Disk Access"
+    "settings_perm_full_disk_access": "Full Disk Access",
+    "action_copied": "Copied",
+    "guest_approve_btn": "Approve",
+    "guest_approve_code_label": "Security Verification Code",
+    "guest_approve_subtitle": "Verify that the 6-digit security code matches the guest device.",
+    "guest_copy_link": "Copy Link",
+    "guest_create_code": "Create Code",
+    "guest_mode_label": "Assistance Mode",
+    "guest_perm_full_control": "Allow Control",
+    "guest_perm_view_only": "View Only",
+    "guest_permission_label": "Permission",
+    "guest_reject_btn": "Decline",
+    "guest_tab_host": "Share Code",
+    "guest_tab_join": "Join with Code"
   },
   "web": {
     "web_open_in_window": "Open Desktop Window",

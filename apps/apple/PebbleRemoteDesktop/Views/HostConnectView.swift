@@ -582,7 +582,7 @@ struct HostConnectView: View {
                     }
                 }
             } label: {
-                Label(PebbleI18n.t("retry", fallback: "Retry"), systemImage: "arrow.clockwise")
+                Label(PebbleI18n.t("action_retry", fallback: "Retry"), systemImage: "arrow.clockwise")
             }
             .buttonStyle(.bordered)
             .controlSize(platformControlSize)

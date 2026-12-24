@@ -200,8 +200,8 @@ fun GuestAssistSheet(
             // Dual Tab Selector
             GuestSegmentedRow(
                 options = listOf(
-                    GuestAssistTab.HOST to PebbleI18n.t("guest_share_code_title", "One-Time Assistance Code"),
-                    GuestAssistTab.JOIN to PebbleI18n.t("action_connect", "Connect"),
+                    GuestAssistTab.HOST to PebbleI18n.t("guest_tab_host", "Share Code"),
+                    GuestAssistTab.JOIN to PebbleI18n.t("guest_tab_join", "Join with Code"),
                 ),
                 selected = activeTab,
                 onSelect = { next ->
@@ -369,15 +369,15 @@ private fun HostCreateSection(
         )
 
         Text(
-            text = PebbleI18n.t("guest_title", "Temporary Assistance"),
+            text = PebbleI18n.t("guest_permission_label", "Permission"),
             color = p.text2,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
         )
         GuestSegmentedRow(
             options = listOf(
-                GuestPermissionMode.VIEW_ONLY to PebbleI18n.t("desktop_view_only_mode", "View-only mode"),
-                GuestPermissionMode.FULL_CONTROL to PebbleI18n.t("desktop_take_over_control", "Take over"),
+                GuestPermissionMode.VIEW_ONLY to PebbleI18n.t("guest_perm_view_only", "View Only"),
+                GuestPermissionMode.FULL_CONTROL to PebbleI18n.t("guest_perm_full_control", "Allow Control"),
             ),
             selected = selectedPermission,
             onSelect = onSelectPermission,
@@ -412,7 +412,7 @@ private fun HostCreateSection(
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.eye)
                 } else {
                     Text(
-                        text = PebbleI18n.t("guest_share_code_title", "One-Time Assistance Code"),
+                        text = PebbleI18n.t("guest_create_code", "Create Code"),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         fontWeight = FontWeight.SemiBold,
@@ -523,7 +523,15 @@ private fun HostActiveCodeSection(
                     size = 15.dp,
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(PebbleI18n.t("action_copy", "Copy"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (copiedKey == "code") {
+                        PebbleI18n.t("action_copied", "Copied")
+                    } else {
+                        PebbleI18n.t("action_copy", "Copy")
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
             if (session.inviteUrl.isNotBlank()) {
                 OutlinedButton(
@@ -538,7 +546,15 @@ private fun HostActiveCodeSection(
                         size = 15.dp,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(PebbleI18n.t("action_copy", "Copy"), color = p.text, fontSize = 13.sp)
+                    Text(
+                        text = if (copiedKey == "link") {
+                            PebbleI18n.t("action_copied", "Copied")
+                        } else {
+                            PebbleI18n.t("guest_copy_link", "Copy Link")
+                        },
+                        color = p.text,
+                        fontSize = 13.sp,
+                    )
                 }
             }
         }
@@ -613,8 +629,8 @@ private fun HostApprovalSection(
 
         GuestSegmentedRow(
             options = listOf(
-                GuestPermissionMode.VIEW_ONLY to PebbleI18n.t("desktop_view_only_mode", "View-only mode"),
-                GuestPermissionMode.FULL_CONTROL to PebbleI18n.t("desktop_take_over_control", "Take over"),
+                GuestPermissionMode.VIEW_ONLY to PebbleI18n.t("guest_perm_view_only", "View Only"),
+                GuestPermissionMode.FULL_CONTROL to PebbleI18n.t("guest_perm_full_control", "Allow Control"),
             ),
             selected = approvalPermission,
             onSelect = onApprovalPermissionChange,

@@ -194,6 +194,7 @@ struct AutofillSheetView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
 
             Toggle(isOn: $autoSubmit) {
                 HStack(spacing: 8) {

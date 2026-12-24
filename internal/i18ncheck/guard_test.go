@@ -425,7 +425,8 @@ var (
 	infoPlistEntryRE = regexp.MustCompile(`(?m)^\s*"([^"]+)"\s*=\s*"((?:\\.|[^"])*)"\s*;`)
 	plistUsageKeyRE  = regexp.MustCompile(`<key>([A-Za-z0-9_]+UsageDescription)</key>`)
 	placeholderRE    = regexp.MustCompile(`\{\{?[A-Za-z0-9_]+\}?\}|%[0-9]*\$?[@dfs]`)
-	appleDiagCallRE  = regexp.MustCompile(`diagLocalized\(\s*"([^"]+)"`)
+	appleDiagCallRE  = regexp.MustCompile(`(?:diagLocalized|PebbleI18n\.t)\(\s*"([^"]+)"`)
+	webGuestCallRE   = regexp.MustCompile(`\b(?:gt|guestText)\(\s*(?:'([A-Za-z0-9_.-]+)'|"([A-Za-z0-9_.-]+)")`)
 	androidI18nRE    = regexp.MustCompile(`PebbleI18n\.t\(\s*"([^"]+)"`)
 	ktMapKeyRE       = regexp.MustCompile(`"([^"]+)"\s+to\s+"`)
 )
@@ -565,6 +566,96 @@ func TestClientReferencedI18nKeysExist(t *testing.T) {
 	}
 	if len(missing) > 0 {
 		t.Fatalf("missing client i18n references:\n%s", strings.Join(missing, "\n"))
+	}
+}
+
+func TestWebGuestReferencedI18nKeysExist(t *testing.T) {
+	root := repoRoot(t)
+	enPath := filepath.Join(root, "web", "src", "lib", "i18n", "en.ts")
+	zhPath := filepath.Join(root, "web", "src", "lib", "i18n", "zh-CN.ts")
+	if _, err := os.Stat(enPath); os.IsNotExist(err) {
+		t.Skip("web/src/lib/i18n/en.ts not present")
+	}
+	readTSKeys := func(path string) map[string]bool {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		out := map[string]bool{}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if m := tsBlockKeyValRE.FindStringSubmatch(line); m != nil {
+				k := m[1]
+				if k == "" {
+					k = m[2]
+				}
+				if k == "" {
+					k = m[3]
+				}
+				if k != "" {
+					out[k] = true
+				}
+			}
+		}
+		return out
+	}
+	enKeys := readTSKeys(enPath)
+	zhKeys := readTSKeys(zhPath)
+	var missing []string
+	err := filepath.WalkDir(filepath.Join(root, "web", "src"), func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if (ext != ".ts" && ext != ".tsx") || strings.HasSuffix(d.Name(), ".test.ts") || strings.HasSuffix(d.Name(), ".test.tsx") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for idx, line := range strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n") {
+			for _, m := range webGuestCallRE.FindAllStringSubmatch(line, -1) {
+				key := m[1]
+				if key == "" {
+					key = m[2]
+				}
+				if !enKeys[key] {
+					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing web en key "+key)
+				} else if !zhKeys[key] {
+					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing web zh-CN key "+key)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk web/src: %v", err)
+	}
+	if len(missing) > 0 {
+		t.Fatalf("missing web gt()/guestText() i18n references:\n%s", strings.Join(missing, "\n"))
+	}
+}
+
+func TestAppleXcodeBundlesI18nResources(t *testing.T) {
+	root := repoRoot(t)
+	pbxPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop.xcodeproj", "project.pbxproj")
+	raw, err := os.ReadFile(pbxPath)
+	if err != nil {
+		t.Fatalf("read project.pbxproj: %v", err)
+	}
+	src := string(raw)
+	for _, res := range []string{"strings-en.json", "strings-zh.json"} {
+		filePath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Resources", res)
+		if _, err := os.Stat(filePath); err != nil {
+			t.Fatalf("missing Apple i18n resource %s: %v", res, err)
+		}
+		if !strings.Contains(src, "path = \"Resources/"+res+"\"") && !strings.Contains(src, "path = Resources/"+res) {
+			t.Errorf("project.pbxproj missing PBXFileReference for Resources/%s", res)
+		}
+		if got := strings.Count(src, "/* "+res+" in Resources */,"); got < 2 {
+			t.Errorf("project.pbxproj expected %s in Resources build phase for both iOS and macOS targets (>=2 refs), got %d", res, got)
+		}
 	}
 }
 

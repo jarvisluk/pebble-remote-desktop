@@ -361,7 +361,20 @@
     "perm_enable_short_desc": "请启用屏幕录制和辅助功能权限，以便远程设备查看并控制此 Mac。",
     "settings_perm_input_monitoring": "输入监控",
     "settings_perm_automation": "自动化（系统事件）",
-    "settings_perm_full_disk_access": "完全磁盘访问权限"
+    "settings_perm_full_disk_access": "完全磁盘访问权限",
+    "action_copied": "已复制",
+    "guest_approve_btn": "允许",
+    "guest_approve_code_label": "安全验证码",
+    "guest_approve_subtitle": "请核对 6 位安全码是否与协助方设备一致。",
+    "guest_copy_link": "复制链接",
+    "guest_create_code": "生成协助码",
+    "guest_mode_label": "协助模式",
+    "guest_perm_full_control": "允许控制",
+    "guest_perm_view_only": "仅观看",
+    "guest_permission_label": "操作权限",
+    "guest_reject_btn": "拒绝",
+    "guest_tab_host": "共享协助码",
+    "guest_tab_join": "输入协助码"
   },
   "web": {
     "web_open_in_window": "打开桌面窗口",
