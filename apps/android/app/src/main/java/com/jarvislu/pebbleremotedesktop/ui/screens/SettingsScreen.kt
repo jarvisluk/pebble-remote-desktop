@@ -445,11 +445,17 @@ fun SettingsScreen(
                                         authenticate = { onSuccess, onError ->
                                             BiometricAuthHelper.authenticate(
                                                 context = context,
-                                                title = "Confirm Biometric Lock",
+                                                title = PebbleI18n.t("android_biometric_toggle_title", "Confirm Biometric Lock"),
                                                 subtitle = if (nextEnabled) {
-                                                    "Verify your identity to enable Vault lock."
+                                                    PebbleI18n.t(
+                                                        "android_biometric_toggle_enable_subtitle",
+                                                        "Verify your identity to enable Vault lock.",
+                                                    )
                                                 } else {
-                                                    "Verify your identity to disable Vault lock."
+                                                    PebbleI18n.t(
+                                                        "android_biometric_toggle_disable_subtitle",
+                                                        "Verify your identity to disable Vault lock.",
+                                                    )
                                                 },
                                                 onSuccess = onSuccess,
                                                 onError = onError,

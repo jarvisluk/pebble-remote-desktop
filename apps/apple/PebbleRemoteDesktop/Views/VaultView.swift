@@ -392,13 +392,11 @@ struct VaultView: View {
     }
 
     private func autoUnlockVaultAccessIfNeeded() async {
-        let biometry = BiometricGuard.availableBiometry
-        let tapWord = platformIsTouch ? "Tap" : "Click"
         let result = await vaultGate.autoUnlockIfNeeded(
-            reason: PebbleI18n.t("apple_biometric_reason", fallback: "Authenticate to unlock Vault credentials."),
+            reason: PebbleI18n.t("apple_biometric_reason", fallback: "unlock Vault credentials"),
             lockEnabled: client.biometricLockEnabled,
             isSessionUnlocked: BiometricGuard.isSessionUnlocked,
-            cancelledMessage: "\(biometry.displayName) \(PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "verification cancelled. \(tapWord) below to try again."))",
+            cancelledMessage: PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "Biometric verification cancelled."),
             authenticate: { reason in
                 await BiometricGuard.authenticate(reason: reason)
             }
@@ -410,13 +408,11 @@ struct VaultView: View {
     }
 
     private func unlockVaultAccess() async {
-        let biometry = BiometricGuard.availableBiometry
-        let tapWord = platformIsTouch ? "Tap" : "Click"
         let result = await vaultGate.unlock(
-            reason: PebbleI18n.t("apple_biometric_reason", fallback: "Authenticate to unlock Vault credentials."),
+            reason: PebbleI18n.t("apple_biometric_reason", fallback: "unlock Vault credentials"),
             lockEnabled: client.biometricLockEnabled,
             isSessionUnlocked: BiometricGuard.isSessionUnlocked,
-            cancelledMessage: "\(biometry.displayName) \(PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "verification cancelled. \(tapWord) below to try again."))",
+            cancelledMessage: PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "Biometric verification cancelled."),
             authenticate: { reason in
                 await BiometricGuard.authenticate(reason: reason)
             }
@@ -1733,9 +1729,13 @@ struct VaultItemDetailView: View {
     private func unlockAndReveal() async {
         errorMessage = nil
         if client.biometricLockEnabled && !BiometricGuard.isSessionUnlocked {
-            let ok = await BiometricGuard.authenticate(reason: "Unlock Vault secrets for \(displayTitle)")
+            let reason = PebbleI18n.t(
+                "apple_biometric_reveal_item_reason",
+                fallback: "reveal Vault secrets for {name}"
+            ).replacingOccurrences(of: "{name}", with: displayTitle)
+            let ok = await BiometricGuard.authenticate(reason: reason)
             guard ok else {
-                errorMessage = "\(BiometricGuard.availableBiometry.displayName) verification cancelled."
+                errorMessage = PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "Biometric verification cancelled.")
                 return
             }
         }

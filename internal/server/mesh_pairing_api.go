@@ -1127,11 +1127,18 @@ func (s *Server) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http.Req
 	s.meshPairing.mu.Unlock()
 
 	// Mandatory host OS owner authentication (Touch ID / macOS login password / host PIN).
-	reason := fmt.Sprintf("Approve pairing request from %s (code %s)", deviceName, sasCode)
-	if reqDirection == "pull" && reqTargetMeshName != "" {
-		reason = fmt.Sprintf("Join %s requested by %s (code %s)", reqTargetMeshName, deviceName, sasCode)
+	authPrompt := ownerAuthPrompt{
+		Action:     ownerAuthActionApprovePairing,
+		DeviceName: deviceName,
+		SASCode:    sasCode,
+		Reason:     fmt.Sprintf("approve pairing request from %s (code %s)", deviceName, sasCode),
 	}
-	if !s.requireHostOwnerAuth(w, r, reason) {
+	if reqDirection == "pull" && reqTargetMeshName != "" {
+		authPrompt.Action = ownerAuthActionPullEnroll
+		authPrompt.TargetName = reqTargetMeshName
+		authPrompt.Reason = fmt.Sprintf("join %s requested by %s (code %s)", reqTargetMeshName, deviceName, sasCode)
+	}
+	if !s.requireHostOwnerAuthPrompt(w, r, authPrompt) {
 		return
 	}
 

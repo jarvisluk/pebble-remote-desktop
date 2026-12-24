@@ -292,7 +292,7 @@ final class RemoteClient: ObservableObject {
     init() {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 30
+        config.timeoutIntervalForResource = 90
         config.httpMaximumConnectionsPerHost = 12
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.waitsForConnectivity = false
@@ -1036,7 +1036,12 @@ final class RemoteClient: ObservableObject {
 
         guard hasConfiguredHost else { return }
         do {
-            let confirmed: RemoteSettings = try await requestJSON(method: "PATCH", path: "/api/settings", body: updated)
+            let confirmed: RemoteSettings = try await requestJSON(
+                method: "PATCH",
+                path: "/api/settings",
+                body: updated,
+                timeout: 75
+            )
             remoteSettings = confirmed
             settingsSyncNotice = nil
             persistLocalSettings(confirmed)
@@ -1436,13 +1441,18 @@ final class RemoteClient: ObservableObject {
 
     func fetchTOTP(id: String) async throws -> TOTPCodeResponse {
         let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return try await requestJSON(method: "GET", path: "/api/vault/items/\(escaped)/totp")
+        return try await requestJSON(method: "GET", path: "/api/vault/items/\(escaped)/totp", timeout: 75)
     }
 
     func revealVaultItem(id: String) async throws -> VaultRevealedItem {
         struct EmptyBody: Encodable {}
         let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return try await requestJSON(method: "POST", path: "/api/vault/items/\(escaped)/reveal", body: EmptyBody())
+        return try await requestJSON(
+            method: "POST",
+            path: "/api/vault/items/\(escaped)/reveal",
+            body: EmptyBody(),
+            timeout: 75
+        )
     }
 
     // MARK: - Zero-Clipboard Autofill API
@@ -1515,7 +1525,12 @@ final class RemoteClient: ObservableObject {
             submit: submit,
             submitAfterFill: submit
         )
-        let wrapper: ExecuteWrapper = try await requestJSON(method: "POST", path: "/api/autofill/execute", body: body)
+        let wrapper: ExecuteWrapper = try await requestJSON(
+            method: "POST",
+            path: "/api/autofill/execute",
+            body: body,
+            timeout: 75
+        )
         Task { [weak self] in
             await self?.refreshAudit()
         }
@@ -2096,7 +2111,11 @@ final class RemoteClient: ObservableObject {
     func approveHostJoinRequest(_ requestID: String) async throws {
         let escaped = requestID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestID
         do {
-            let _: JoinRequestActionResponse = try await requestJSON(method: "POST", path: "/api/mesh/join-requests/\(escaped)/approve")
+            let _: JoinRequestActionResponse = try await requestJSON(
+                method: "POST",
+                path: "/api/mesh/join-requests/\(escaped)/approve",
+                timeout: 75
+            )
             pendingHostJoinRequests.removeAll { $0.id == requestID }
             await refreshMeshPeers()
         } catch {
@@ -2420,7 +2439,11 @@ final class RemoteClient: ObservableObject {
             var ok: Bool?
         }
         let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        let _: RevokeResponse = try await requestJSON(method: "DELETE", path: "/api/mesh/peers/\(escaped)")
+        let _: RevokeResponse = try await requestJSON(
+            method: "DELETE",
+            path: "/api/mesh/peers/\(escaped)",
+            timeout: 75
+        )
         let remaining = pairedPeers.filter { $0.id != id }
         applyPairedPeers(remaining)
     }
@@ -2762,13 +2785,17 @@ final class RemoteClient: ObservableObject {
 
     private func requestJSON<Response: Decodable>(
         method: String,
-        path: String
+        path: String,
+        timeout: TimeInterval? = nil
     ) async throws -> Response {
         guard let url = makeHTTPURL(path: path) else {
             throw hasConfiguredHost ? RemoteClientError.invalidURL(hostURLString) : RemoteClientError.noHostConfigured
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        if let timeout {
+            req.timeoutInterval = timeout
+        }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         applyAuthHeader(to: &req)
         return try await executeRequest(req)
@@ -2777,13 +2804,17 @@ final class RemoteClient: ObservableObject {
     private func requestJSON<Body: Encodable, Response: Decodable>(
         method: String,
         path: String,
-        body: Body
+        body: Body,
+        timeout: TimeInterval? = nil
     ) async throws -> Response {
         guard let url = makeHTTPURL(path: path) else {
             throw hasConfiguredHost ? RemoteClientError.invalidURL(hostURLString) : RemoteClientError.noHostConfigured
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        if let timeout {
+            req.timeoutInterval = timeout
+        }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         applyAuthHeader(to: &req)

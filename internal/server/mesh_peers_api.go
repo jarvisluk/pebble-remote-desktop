@@ -188,7 +188,33 @@ func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.requireHostOwnerAuth(w, r, "Revoke paired device "+id) {
+	// Resolve human-readable device name before prompting owner authentication so the OS
+	// dialog displays e.g. "revoke paired device iPhone" rather than a raw internal peer ID.
+	peerDisplayName := id
+	s.meshPairing.mu.RLock()
+	var previewPeer *MeshPeer
+	if p, ok := s.meshPairing.peers[id]; ok {
+		previewPeer = p
+	} else if mappedID, ok := s.meshPairing.peerIDIndex[id]; ok {
+		previewPeer = s.meshPairing.peers[mappedID]
+	} else {
+		for _, p := range s.meshPairing.peers {
+			if p.PeerID == id {
+				previewPeer = p
+				break
+			}
+		}
+	}
+	if previewPeer != nil && strings.TrimSpace(previewPeer.DeviceName) != "" {
+		peerDisplayName = strings.TrimSpace(previewPeer.DeviceName)
+	}
+	s.meshPairing.mu.RUnlock()
+
+	if !s.requireHostOwnerAuthPrompt(w, r, ownerAuthPrompt{
+		Action:     ownerAuthActionRevokeDevice,
+		DeviceName: peerDisplayName,
+		Reason:     "revoke paired device " + peerDisplayName,
+	}) {
 		return
 	}
 
