@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.13] - 2026-12-25
+
+### Features
+- **mobile-remote**: Scheme A top micro-pill, 3-finger tap & free-pan viewport (`b13ff4b`)
+- **mesh**: upgrade pebble-kit to v0.8.0 with circuit breaker, two-phase profile switch, and control-plane failover (`bc969d1`)
+- **guest**: native grouped form refactor, instant code/QR, deep links, and rendezvous wiring (`6e66c28`)
+- **vault**: auto-trigger biometric unlock on Vault entry for Apple and Android (`59afed6`)
+
+### Bug Fixes
+- **mobile-remote**: preserve 1x free-pan, reclamp keyboard inset & guard revoked SSE peers (`372df8f`)
+- **server**: register SSE peer session before flushing connected header (`f7e9d11`)
+- **bridge**: write 502 on ProxyDesktopRequest early returns and optimize guest API (`cdcc5ed`)
+- **auth**: delegate macOS owner auth to native app and polish cross-platform prompts (`7b5dcc0`)
+- **test**: scrub inherited PEBBLE_*/PRD_*/proxy host env in Go tests (`405b52d`)
+- **vault**: collapse title, tabs, search, and filters on iOS and Android scroll (`510282d`)
+- **apple**: use rounded glass panel and narrow-viewport guards for StageConnectingBanner (`a24bf6a`)
+- **server**: prevent mesh punch double-write on proxy error and avoid WS query allocs (`247c5e8`)
+
+### Performance
+- **deps**: upgrade pebble-kit to v0.10.0 for isolated Linux NVENC subprocess (`0661a6f`)
+- **wails**: lazy-create and destroy WebView window in tray to eliminate idle WebView2 memory (`3fb3e3c`)
+- **memory**: upgrade pebble-kit to v0.9.0 and wire idle cache & stage animation hooks (`5863c56`)
+- **memory**: slash background memory across macOS, Wails, Go sidecar, iOS, and Android (`342c5ec`)
+
+### Maintenance
+- **deps**: bump pebble-kit to v0.7.3 (418822c) and version to 1.2.7 (`cca3b63`)
+- **deps**: bump pebble-kit to 155d00b (Windows MF 0x8000FFFF fix & FFmpeg fallback, v1.2.6) (`4d04f42`)
+- **apple**: bump PebbleDesktopKit pin to d2e1c0c for autoUnlockIfNeeded (`8d1c981`)
+
 ## [v1.2.10] - 2026-12-25
 
 ### Performance
