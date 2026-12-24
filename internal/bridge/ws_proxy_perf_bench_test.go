@@ -90,3 +90,69 @@ func BenchmarkWSProxyQueue_VideoKeyAndDelta(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkWSProxyQueue_Video64KB_Buf(b *testing.B) {
+	q := newWSProxyQueue(wsProxyKindVideo)
+	keyHdr := make([]byte, 64<<10)
+	keyHdr[0] = v2.WireVersion
+	keyHdr[1] = v2.MsgVideoFrame
+	keyHdr[3] = v2.FlagKey
+
+	deltaHdr := make([]byte, 16<<10)
+	deltaHdr[0] = v2.WireVersion
+	deltaHdr[1] = v2.MsgVideoFrame
+	deltaHdr[3] = 0
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		kb := acquireWSFrameBuf()
+		kb.Write(keyHdr)
+		q.Enqueue(websocket.MessageBinary, kb)
+		for j := 0; j < 2; j++ {
+			db := acquireWSFrameBuf()
+			db.Write(deltaHdr)
+			q.Enqueue(websocket.MessageBinary, db)
+		}
+		for j := 0; j < 3; j++ {
+			item, ok := q.PopNext()
+			if !ok {
+				b.Fatal("expected video frame")
+			}
+			releaseWSQueuedFrame(item)
+		}
+	}
+}
+
+func BenchmarkWSProxyQueue_Video64KB_Raw(b *testing.B) {
+	q := newWSProxyQueue(wsProxyKindVideo)
+	keyHdr := make([]byte, 64<<10)
+	keyHdr[0] = v2.WireVersion
+	keyHdr[1] = v2.MsgVideoFrame
+	keyHdr[3] = v2.FlagKey
+
+	deltaHdr := make([]byte, 16<<10)
+	deltaHdr[0] = v2.WireVersion
+	deltaHdr[1] = v2.MsgVideoFrame
+	deltaHdr[3] = 0
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		kr := acquireWSVideoRaw()
+		kr = append(kr, keyHdr...)
+		q.EnqueueVideoRaw(websocket.MessageBinary, kr)
+		for j := 0; j < 2; j++ {
+			dr := acquireWSVideoRaw()
+			dr = append(dr, deltaHdr...)
+			q.EnqueueVideoRaw(websocket.MessageBinary, dr)
+		}
+		for j := 0; j < 3; j++ {
+			item, ok := q.PopNext()
+			if !ok {
+				b.Fatal("expected video frame")
+			}
+			releaseWSQueuedFrame(item)
+		}
+	}
+}

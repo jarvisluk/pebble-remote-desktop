@@ -49,7 +49,12 @@ const (
 var (
 	wsVideoFrameBufPool = sync.Pool{
 		New: func() any {
-			return bytes.NewBuffer(make([]byte, 0, wsProxyInitBufBytes))
+			select {
+			case raw := <-wsVideoRawChan:
+				return bytes.NewBuffer(raw[:0])
+			default:
+				return bytes.NewBuffer(make([]byte, 0, wsProxyInitBufBytes))
+			}
 		},
 	}
 
@@ -58,6 +63,11 @@ var (
 			return bytes.NewBuffer(make([]byte, 0, wsProxySmallInitBufBytes))
 		},
 	}
+
+	// wsVideoRawChan recycles video frame backing slices inline in the channel
+	// buffer (zero heap allocation on send/receive, avoiding per-frame
+	// bytes.NewBuffer wrapper allocations on forwarded >=2 KiB video frames).
+	wsVideoRawChan = make(chan []byte, 64)
 
 	pliRequestPayload = v2wire.PLIRequestJSON
 )
@@ -133,16 +143,30 @@ func wsVideoPayloadForQueue(buf *bytes.Buffer, data []byte) (payload []byte, tra
 	return payload, false
 }
 
+func acquireWSVideoRaw() []byte {
+	select {
+	case raw := <-wsVideoRawChan:
+		return raw[:0]
+	default:
+		return make([]byte, 0, wsProxyInitBufBytes)
+	}
+}
+
 // releaseWSFrameRaw returns a detached pooled backing slice (previously owned
-// by videoQ) back to wsVideoFrameBufPool for reuse, eliminating per-frame
-// make([]byte) + copy on video keyframe and delta forwarding.
+// by videoQ) back to wsVideoRawChan with zero heap allocations, falling back
+// to wsVideoFrameBufPool only when the bounded channel is full.
 func releaseWSFrameRaw(raw []byte) {
 	if raw == nil {
 		return
 	}
 	capBytes := cap(raw)
 	if capBytes > wsProxySmallMaxPooledBytes && capBytes <= wsProxyMaxPooledBytes {
-		wsVideoFrameBufPool.Put(bytes.NewBuffer(raw[:0]))
+		select {
+		case wsVideoRawChan <- raw[:0]:
+			return
+		default:
+			wsVideoFrameBufPool.Put(bytes.NewBuffer(raw[:0]))
+		}
 	}
 }
 
@@ -153,6 +177,53 @@ func releaseWSQueuedFrame(f wsQueuedFrame) {
 	}
 	if f.raw != nil {
 		releaseWSFrameRaw(f.raw)
+	}
+}
+
+func readWSVideoRaw(ctx context.Context, conn *websocket.Conn) (websocket.MessageType, []byte, error) {
+	msgType, reader, err := conn.Reader(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	raw := acquireWSVideoRaw()
+	for {
+		if len(raw) == cap(raw) {
+			nextCap := cap(raw) * 2
+			if nextCap < wsProxyInitBufBytes {
+				nextCap = wsProxyInitBufBytes
+			}
+			if nextCap > wsProxyReadLimitBytes+1 {
+				nextCap = wsProxyReadLimitBytes + 1
+			}
+			if nextCap <= cap(raw) {
+				var one [1]byte
+				n, rErr := reader.Read(one[:])
+				if n > 0 {
+					raw = append(raw, one[0])
+				}
+				if rErr == io.EOF {
+					return msgType, raw, nil
+				}
+				if rErr != nil {
+					releaseWSFrameRaw(raw)
+					return 0, nil, rErr
+				}
+				continue
+			}
+			grown := make([]byte, len(raw), nextCap)
+			copy(grown, raw)
+			releaseWSFrameRaw(raw)
+			raw = grown
+		}
+		n, rErr := reader.Read(raw[len(raw):cap(raw)])
+		raw = raw[:len(raw)+n]
+		if rErr == io.EOF {
+			return msgType, raw, nil
+		}
+		if rErr != nil {
+			releaseWSFrameRaw(raw)
+			return 0, nil, rErr
+		}
 	}
 }
 
@@ -424,6 +495,17 @@ func (q *wsProxyQueue) Notify() <-chan struct{} {
 // triggers a PLI request via pebble-kit/desktop/mediaqueue (emitting canonical
 // v2wire.PLIRequestJSON = {"type":"keyframe"} and optional congestion callbacks).
 func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer) (needPLI bool) {
+	return q.enqueueInternal(msgType, buf, nil)
+}
+
+// EnqueueVideoRaw enqueues a pooled video backing slice directly without a
+// *bytes.Buffer wrapper, eliminating per-frame wrapper allocations on the
+// proxy hot path.
+func (q *wsProxyQueue) EnqueueVideoRaw(msgType websocket.MessageType, raw []byte) (needPLI bool) {
+	return q.enqueueInternal(msgType, nil, raw)
+}
+
+func (q *wsProxyQueue) enqueueInternal(msgType websocket.MessageType, buf *bytes.Buffer, raw []byte) (needPLI bool) {
 	var (
 		pliReason      string
 		onPLI          func(string)
@@ -435,25 +517,29 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
-		releaseWSFrameBuf(buf)
+		if buf != nil {
+			releaseWSFrameBuf(buf)
+		} else {
+			releaseWSFrameRaw(raw)
+		}
 		return false
 	}
 
 	// Control stream or any Text frame -> strict priority lane (never blocked by video).
 	if q.kind == wsProxyKindControl || msgType == websocket.MessageText {
-		q.enqueuePriorityLocked(msgType, buf)
+		q.enqueuePriorityLocked(msgType, buf, raw)
 		q.mu.Unlock()
 		return false
 	}
 
 	// Audio stream binary packets -> bounded drop-oldest ring so audio stays live.
 	if q.kind == wsProxyKindAudio {
-		if oldest, dropped := q.deltas.pushDropOldest(wsQueuedFrame{msgType: msgType, buf: buf}); dropped {
+		if oldest, dropped := q.deltas.pushDropOldest(wsQueuedFrame{msgType: msgType, buf: buf, raw: raw}); dropped {
 			q.deltasDropped.Add(1)
-			if oldest.buf != nil {
-				q.orphanBytesSaved.Add(uint64(oldest.buf.Len()))
-				releaseWSFrameBuf(oldest.buf)
+			if ob := oldest.bytes(); len(ob) > 0 {
+				q.orphanBytesSaved.Add(uint64(len(ob)))
 			}
+			releaseWSQueuedFrame(oldest)
 		}
 		q.signalLocked()
 		q.mu.Unlock()
@@ -461,10 +547,15 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 	}
 
 	// Video stream binary frame: inspect Desktop V2 header.
-	data := buf.Bytes()
+	var data []byte
+	if buf != nil {
+		data = buf.Bytes()
+	} else {
+		data = raw
+	}
 	if len(data) < v2wire.FrameHeaderLen || data[0] != v2wire.WireVersion || q.videoQ == nil {
 		// Non-V2 binary payload: preserve in priority lane.
-		q.enqueuePriorityLocked(msgType, buf)
+		q.enqueuePriorityLocked(msgType, buf, raw)
 		q.mu.Unlock()
 		return false
 	}
@@ -474,15 +565,24 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 	switch {
 	case v2Type == v2wire.MsgCodecConfig:
 		if q.hasPendingConfig {
-			releaseWSFrameBuf(q.pendingConfig.buf)
+			releaseWSQueuedFrame(q.pendingConfig)
 		}
-		q.pendingConfig = wsQueuedFrame{msgType: msgType, buf: buf}
+		q.pendingConfig = wsQueuedFrame{msgType: msgType, buf: buf, raw: raw}
 		q.hasPendingConfig = true
 		q.keyframes.Add(1)
 		q.signalLocked()
 
 	case (v2Type == v2wire.MsgVideoFrame && (flags&v2wire.FlagKey) != 0) || v2Type == v2wire.MsgStillJPEG:
-		payload, _ := wsVideoPayloadForQueue(buf, data)
+		var payload []byte
+		if buf != nil {
+			payload, _ = wsVideoPayloadForQueue(buf, data)
+		} else if len(data) >= wsProxyZeroCopyMinBytes {
+			payload = data
+		} else {
+			payload = make([]byte, len(data))
+			copy(payload, data)
+			releaseWSFrameRaw(raw)
+		}
 		if q.queuedDeltaBytes > 0 {
 			q.orphanBytesSaved.Add(q.queuedDeltaBytes)
 			q.queuedDeltaBytes = 0
@@ -502,7 +602,18 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 			beforeShed = q.videoQ.Stats().ShedFrames
 		}
 		seq := binary.BigEndian.Uint32(data[16:20])
-		payload, transferred := wsVideoPayloadForQueue(buf, data)
+		var payload []byte
+		var transferred bool
+		if buf != nil {
+			payload, transferred = wsVideoPayloadForQueue(buf, data)
+		} else if len(data) >= wsProxyZeroCopyMinBytes {
+			payload = data
+			transferred = true
+		} else {
+			payload = make([]byte, len(data))
+			copy(payload, data)
+			releaseWSFrameRaw(raw)
+		}
 		if q.videoQ.Enqueue(mediaqueue.VideoFrame{
 			Data:       payload,
 			IsKeyFrame: false,
@@ -513,7 +624,11 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 		} else {
 			saved := uint64(len(payload))
 			if transferred {
-				releaseWSFrameBuf(buf)
+				if buf != nil {
+					releaseWSFrameBuf(buf)
+				} else {
+					releaseWSFrameRaw(raw)
+				}
 			}
 			if q.queuedDeltaBytes > 0 {
 				saved += q.queuedDeltaBytes
@@ -544,7 +659,7 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 		onPLIBytes = q.onPLIBytes
 
 	default:
-		q.enqueuePriorityLocked(msgType, buf)
+		q.enqueuePriorityLocked(msgType, buf, raw)
 	}
 
 	q.mu.Unlock()
@@ -562,11 +677,9 @@ func (q *wsProxyQueue) Enqueue(msgType websocket.MessageType, buf *bytes.Buffer)
 	return pliReason != ""
 }
 
-func (q *wsProxyQueue) enqueuePriorityLocked(msgType websocket.MessageType, buf *bytes.Buffer) {
-	if oldest, dropped := q.priority.pushDropOldest(wsQueuedFrame{msgType: msgType, buf: buf}); dropped {
-		if oldest.buf != nil {
-			releaseWSFrameBuf(oldest.buf)
-		}
+func (q *wsProxyQueue) enqueuePriorityLocked(msgType websocket.MessageType, buf *bytes.Buffer, raw []byte) {
+	if oldest, dropped := q.priority.pushDropOldest(wsQueuedFrame{msgType: msgType, buf: buf, raw: raw}); dropped {
+		releaseWSQueuedFrame(oldest)
 	}
 	q.priorityFrames.Add(1)
 	q.signalLocked()
@@ -678,10 +791,10 @@ func (q *wsProxyQueue) Close() {
 	q.mu.Lock()
 	q.closed = true
 	q.priority.drain(func(f wsQueuedFrame) {
-		releaseWSFrameBuf(f.buf)
+		releaseWSQueuedFrame(f)
 	})
 	if q.hasPendingConfig {
-		releaseWSFrameBuf(q.pendingConfig.buf)
+		releaseWSQueuedFrame(q.pendingConfig)
 		q.pendingConfig = wsQueuedFrame{}
 		q.hasPendingConfig = false
 	}
@@ -690,7 +803,7 @@ func (q *wsProxyQueue) Close() {
 		q.queuedDeltaBytes = 0
 	} else {
 		q.deltas.drain(func(f wsQueuedFrame) {
-			releaseWSFrameBuf(f.buf)
+			releaseWSQueuedFrame(f)
 		})
 	}
 	q.signalLocked()
@@ -1168,6 +1281,15 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	go func() {
 		defer wg.Done()
 		defer downQ.MarkEOF()
+		if kind == wsProxyKindVideo {
+			for {
+				msgType, raw, err := readWSVideoRaw(sessionCtx, upstreamConn)
+				if err != nil {
+					return
+				}
+				downQ.EnqueueVideoRaw(msgType, raw)
+			}
+		}
 		for {
 			msgType, buf, err := readWSMessagePooledForKind(sessionCtx, upstreamConn, kind)
 			if err != nil {
