@@ -151,7 +151,9 @@ enum MobileTunnelBridge {
         defaultToken: String = "",
         directTimeoutMs: Int = 1500,
         staggerMs: Int = 150,
-        probePath: String? = "/api/info"
+        directOnly: Bool = false,
+        onCellular: Bool = false,
+        probePath: String? = "/api/health"
     ) async throws -> TunnelEndpoint {
         guard !candidates.isEmpty else {
             throw TunnelError.invalidCandidates
@@ -160,7 +162,9 @@ enum MobileTunnelBridge {
         var payload: [String: Any] = [
             "candidates": candidates.map { ["link": $0.link, "token": $0.token] },
             "directTimeoutMs": directTimeoutMs,
-            "staggerMs": staggerMs
+            "staggerMs": staggerMs,
+            "directOnly": directOnly,
+            "onCellular": onCellular
         ]
         if let probePath, !probePath.isEmpty {
             payload["probePath"] = probePath

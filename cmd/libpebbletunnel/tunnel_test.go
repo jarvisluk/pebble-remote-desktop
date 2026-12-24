@@ -134,3 +134,50 @@ func TestStartTunnelRejectsUnsupportedScheme(t *testing.T) {
 		t.Fatalf("expected error for unsupported scheme, got %+v", resp)
 	}
 }
+
+func TestStartTunnelRaceConcurrentWinner(t *testing.T) {
+	orig := meshConnectFn
+	defer func() {
+		meshConnectFn = orig
+		stopTunnelInternal()
+	}()
+
+	slowLink := "pebble://mesh/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@192.0.2.1:9999"
+	fastLink := "pebble://mesh/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef?relay=wss%3A%2F%2Frelay.example.com%2Fws"
+
+	meshConnectFn = func(ctx context.Context, rawLink string, directTimeout time.Duration) (dialerFunc, func() error, error) {
+		if strings.Contains(rawLink, "192.0.2.1") {
+			select {
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			case <-time.After(1500 * time.Millisecond):
+				return func(context.Context) (net.Conn, error) { return nil, context.DeadlineExceeded }, func() error { return nil }, nil
+			}
+		}
+		return func(context.Context) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}, func() error { return nil }, nil
+	}
+
+	start := time.Now()
+	localURL, tok, matched, err := startTunnelRaceInternal(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: slowLink, Token: "t1"},
+			{Link: fastLink, Token: "t2"},
+		},
+		DirectTimeoutMs: 2000,
+		StaggerMs:       25,
+	}, "")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("expected concurrent race winner, got err=%v", err)
+	}
+	if localURL == "" || tok != "t2" || matched != fastLink {
+		t.Fatalf("unexpected winner: url=%q tok=%q matched=%q", localURL, tok, matched)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("expected fast second candidate to win concurrently (<500ms), took %v", elapsed)
+	}
+}

@@ -167,6 +167,13 @@ final class RemoteClient: ObservableObject {
     private var activeTunnelLoopbackURL: String? = nil
     private var activeTunnelSourceURL: String? = nil
     private var tunnelStartTask: Task<Void, Never>? = nil
+    private var isRefreshingThumbnails: Bool = false
+
+    /// True when the configured host has failed to respond (timeout/network error) and no live session exists.
+    var isHostUnreachable: Bool {
+        guard hasConfiguredHost, !isConnected, hostInfo == nil, !isUnauthorized else { return false }
+        return meshPeersSyncError != nil || (connectionError?.isEmpty == false)
+    }
 
     private var effectiveBaseURLString: String {
         let normalized = Self.normalizeBaseURL(hostURLString)
@@ -268,7 +275,7 @@ final class RemoteClient: ObservableObject {
 
         if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
            let cached = try? Self.sharedJSONDecoder.decode([MeshPeer].self, from: data) {
-            self.meshPeers = Self.deduplicatedComputerPeers(cached)
+            self.meshPeers = Self.markPeersOffline(Self.deduplicatedComputerPeers(cached))
         }
 
         self.desktopSession.trackpadSensitivity = min(max(self.trackpadSensitivity, 0.5), 2.5)
@@ -2116,6 +2123,10 @@ final class RemoteClient: ObservableObject {
                 await self?.probeMeshComputerReachability()
                 await self?.refreshMeshThumbnails()
             }
+        } else if !primarySucceeded && !fallbackSucceeded && !meshPeers.isEmpty {
+            // Host is unreachable: retain paired list for continuity, but clear stale online flags
+            // so the UI never displays cached devices as live "ONLINE".
+            meshPeers = Self.markPeersOffline(meshPeers)
         }
     }
 
@@ -2417,14 +2428,20 @@ final class RemoteClient: ObservableObject {
     /// Concurrently fetches live 16:9 screen thumbnails for all online Mesh computers (self + remote peers)
     /// and stores them in `peerThumbnails` keyed by peer ID.
     func refreshMeshThumbnails(quality: Int = 65) async {
-        guard hasConfiguredHost else { return }
+        guard hasConfiguredHost, !isRefreshingThumbnails else { return }
+        // Avoid futile 8s frame timeouts when the configured host is known unreachable.
+        if !isConnected && hostInfo == nil && meshPeersSyncError != nil {
+            return
+        }
+        isRefreshingThumbnails = true
+        defer { isRefreshingThumbnails = false }
         var targets: [(peerID: String, desktopTarget: String)] = []
         var seenPeerIDs = Set<String>()
 
         let selfPeer = meshPeers.first { $0.isSelf == true }
         let localID = (selfPeer?.id.isEmpty == false) ? selfPeer!.id : "local"
         if !(platformHasLocalHostDaemon && isLocalHostLoopback),
-           (hostInfo != nil || isConnected || (selfPeer?.online ?? false)) {
+           (hostInfo != nil || isConnected) {
             targets.append((peerID: localID, desktopTarget: "local"))
             seenPeerIDs.insert(localID)
         }
@@ -2543,6 +2560,14 @@ final class RemoteClient: ObservableObject {
             if let encoded = try? Self.sharedJSONEncoder.encode(computers) {
                 UserDefaults.standard.set(encoded, forKey: Self.cachedMeshPeersDefaultsKey)
             }
+        }
+    }
+
+    static func markPeersOffline(_ peers: [MeshPeer]) -> [MeshPeer] {
+        peers.map { peer in
+            var copy = peer
+            copy.online = false
+            return copy
         }
     }
 

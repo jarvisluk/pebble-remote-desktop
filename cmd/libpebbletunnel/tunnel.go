@@ -40,6 +40,8 @@ type tunnelRaceSpec struct {
 	Candidates      []tunnelRaceCandidate `json:"candidates"`
 	DirectTimeoutMs int                   `json:"directTimeoutMs,omitempty"`
 	StaggerMs       int                   `json:"staggerMs,omitempty"`
+	DirectOnly      bool                  `json:"directOnly,omitempty"`
+	OnCellular      bool                  `json:"onCellular,omitempty"`
 	ProbePath       string                `json:"probePath,omitempty"`
 }
 
@@ -386,23 +388,21 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, defaultToken string) (string, 
 		directTimeout = 5 * time.Second
 	}
 
-	type raceResult struct {
-		url         string
-		token       string
-		matchedLink string
-		err         error
+	type preparedCandidate struct {
+		cleanLink string
+		rawLink   string
+		token     string
 	}
-
-	var lastErr error
-	for i, cand := range spec.Candidates {
+	prepared := make([]preparedCandidate, 0, len(spec.Candidates))
+	for _, cand := range spec.Candidates {
 		cleanLink, fragTok := extractTokenFromLink(cand.Link)
 		if cleanLink == "" {
 			continue
 		}
-		tok := cmp.Or(strings.TrimSpace(cand.Token), fragTok, strings.TrimSpace(defaultToken))
-		if i > 0 {
-			time.Sleep(stagger)
+		if spec.DirectOnly && strings.Contains(strings.ToLower(cleanLink), "relay=") && !strings.Contains(cleanLink, "@") {
+			continue
 		}
+		tok := cmp.Or(strings.TrimSpace(cand.Token), fragTok, strings.TrimSpace(defaultToken))
 		if directTimeout > 0 && !strings.Contains(cleanLink, "directTimeoutMs=") {
 			sep := "?"
 			if strings.Contains(cleanLink, "?") {
@@ -410,17 +410,152 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, defaultToken string) (string, 
 			}
 			cleanLink = fmt.Sprintf("%s%sdirectTimeoutMs=%d", cleanLink, sep, directTimeout.Milliseconds())
 		}
-		resCh := make(chan raceResult, 1)
-		go func(link, token string) {
-			u, t, err := startTunnelInternal(link, token)
-			resCh <- raceResult{url: u, token: t, matchedLink: cand.Link, err: err}
-		}(cleanLink, tok)
-		res := <-resCh
-		if res.err == nil && res.url != "" {
-			return res.url, res.token, res.matchedLink, nil
-		}
-		lastErr = res.err
+		prepared = append(prepared, preparedCandidate{
+			cleanLink: cleanLink,
+			rawLink:   cand.Link,
+			token:     tok,
+		})
 	}
+	if len(prepared) == 0 {
+		return "", "", "", errors.New("no valid tunnel candidate succeeded")
+	}
+
+	type raceResult struct {
+		url         string
+		token       string
+		matchedLink string
+		dial        dialerFunc
+		closeClient func() error
+		peerID      string
+		err         error
+	}
+
+	raceCtx, raceCancel := context.WithCancel(context.Background())
+	defer raceCancel()
+
+	resCh := make(chan raceResult, len(prepared))
+	var launched int
+	var lastErr error
+	pending := 0
+
+	launch := func(idx int) {
+		cand := prepared[idx]
+		pending++
+		launched++
+		go func() {
+			dialCtx := raceCtx
+			var dialCancel context.CancelFunc
+			if directTimeout > 0 {
+				dialCtx, dialCancel = context.WithTimeout(raceCtx, directTimeout)
+			}
+			cleanLink, _ := extractMeshDirectTimeout(cand.cleanLink)
+			if mesh.IsLegacyMeshURL(cleanLink) && !mesh.IsMeshURL(cleanLink) {
+				if canon := mesh.CanonicalizeMeshURL(cleanLink); canon != "" {
+					cleanLink = canon
+				}
+			}
+			if !mesh.IsMeshURL(cleanLink) {
+				if dialCancel != nil {
+					dialCancel()
+				}
+				resCh <- raceResult{matchedLink: cand.rawLink, err: fmt.Errorf("unsupported tunnel link scheme: %s", cleanLink)}
+				return
+			}
+			pid, _, perr := mesh.ParsePeerTarget(cleanLink)
+			if perr != nil {
+				if dialCancel != nil {
+					dialCancel()
+				}
+				resCh <- raceResult{matchedLink: cand.rawLink, err: perr}
+				return
+			}
+			dial, closeClient, err := meshConnectFn(dialCtx, cleanLink, directTimeout)
+			if dialCancel != nil {
+				dialCancel()
+			}
+			if err != nil {
+				if closeClient != nil {
+					_ = closeClient()
+				}
+				resCh <- raceResult{matchedLink: cand.rawLink, err: err}
+				return
+			}
+			if raceCtx.Err() != nil {
+				if closeClient != nil {
+					_ = closeClient()
+				}
+				resCh <- raceResult{matchedLink: cand.rawLink, err: raceCtx.Err()}
+				return
+			}
+			targetPeerID := ""
+			if pid != nil && !pid.IsZero() {
+				targetPeerID = pid.String()
+			}
+			resCh <- raceResult{
+				token:       cand.token,
+				matchedLink: cand.rawLink,
+				dial:        dial,
+				closeClient: closeClient,
+				peerID:      targetPeerID,
+			}
+		}()
+	}
+
+	launch(0)
+	timer := time.NewTimer(stagger)
+	defer timer.Stop()
+
+	for pending > 0 {
+		if launched < len(prepared) {
+			select {
+			case res := <-resCh:
+				pending--
+				if res.err == nil && res.dial != nil {
+					raceCancel()
+					tunnelMu.Lock()
+					tunnelGen++
+					myGen := tunnelGen
+					tunnelMu.Unlock()
+					ctx, cancel := context.WithCancel(context.Background())
+					tunnelOpMu.Lock()
+					localURL, tok, serr := startTunnelServerForGenLocked(myGen, ctx, cancel, res.dial, res.closeClient, res.token, res.peerID, res.matchedLink)
+					tunnelOpMu.Unlock()
+					if serr == nil && localURL != "" {
+						return localURL, tok, res.matchedLink, nil
+					}
+					lastErr = serr
+				} else if res.err != nil {
+					lastErr = res.err
+				}
+			case <-timer.C:
+				launch(launched)
+				if launched < len(prepared) {
+					timer.Reset(stagger)
+				}
+			}
+		} else {
+			res := <-resCh
+			pending--
+			if res.err == nil && res.dial != nil {
+				raceCancel()
+				tunnelMu.Lock()
+				tunnelGen++
+				myGen := tunnelGen
+				tunnelMu.Unlock()
+				ctx, cancel := context.WithCancel(context.Background())
+				tunnelOpMu.Lock()
+				localURL, tok, serr := startTunnelServerForGenLocked(myGen, ctx, cancel, res.dial, res.closeClient, res.token, res.peerID, res.matchedLink)
+				tunnelOpMu.Unlock()
+				if serr == nil && localURL != "" {
+					return localURL, tok, res.matchedLink, nil
+				}
+				lastErr = serr
+			} else if res.err != nil {
+				lastErr = res.err
+			}
+		}
+	}
+
 	if lastErr == nil {
 		lastErr = errors.New("no valid tunnel candidate succeeded")
 	}

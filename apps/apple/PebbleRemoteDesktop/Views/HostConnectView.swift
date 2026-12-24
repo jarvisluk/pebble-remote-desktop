@@ -47,7 +47,8 @@ struct HostConnectView: View {
             isConnected: client.isConnected,
             meshPeers: client.meshPeers,
             reachableHostURLs: client.reachableHostURLs,
-            excludeLocalHostSelf: isLocalHostSelf
+            excludeLocalHostSelf: isLocalHostSelf,
+            isHostSyncFailed: client.isHostUnreachable
         )
     }
 
@@ -57,7 +58,8 @@ struct HostConnectView: View {
         isConnected: Bool,
         meshPeers: [MeshPeer],
         reachableHostURLs: Set<String>,
-        excludeLocalHostSelf: Bool
+        excludeLocalHostSelf: Bool,
+        isHostSyncFailed: Bool = false
     ) -> [ComputerTileItem] {
         // L1 Computers Home shows your remote configured host (when not the local machine itself)
         // plus all paired/synced remote Pebble Mesh computers.
@@ -118,7 +120,7 @@ struct HostConnectView: View {
             }()
             let configuredPlatformHelper = MeshPeer(os: configuredOS)
             let configuredReachable = hostInfo != nil || isConnected
-            let configuredOnline = configuredReachable || (matchingSelfPeer?.online ?? false)
+            let configuredOnline = configuredReachable || (!isHostSyncFailed && (matchingSelfPeer?.online ?? false))
 
             let configuredPeerID = (matchingSelfPeer?.id.isEmpty == false) ? matchingSelfPeer!.id : "local"
             items.append(
@@ -186,7 +188,7 @@ struct HostConnectView: View {
             if !peerURLKey.isEmpty { seenURLs.insert(peerURLKey) }
 
             let desktopReachable = !peerURLKey.isEmpty && reachableHostURLs.contains(peerURLKey)
-            let isOnline = (peer.online ?? false) || desktopReachable
+            let isOnline = desktopReachable || (!isHostSyncFailed && (peer.online ?? false))
 
             items.append(
                 ComputerTileItem(
@@ -243,6 +245,10 @@ struct HostConnectView: View {
 
                 if let banner = tileStatusBanner, !banner.isEmpty {
                     hostStatusBanner(banner)
+                }
+
+                if client.isHostUnreachable {
+                    hostUnreachableBanner
                 }
 
                 if let info = client.hostInfo, info.isLegacyOrProtocolDegraded {
@@ -362,9 +368,10 @@ struct HostConnectView: View {
             if AppShowcaseFixtures.isActive { return }
             #endif
             if !(client.isLocalHostLoopback && platformIsLocalDaemonStarting()) {
-                await client.refreshInfo()
-                await client.refreshMeshPeers()
-                if !client.isConnected && client.connectionState == .disconnected {
+                async let infoTask: Void = client.refreshInfo()
+                async let peersTask: Void = client.refreshMeshPeers()
+                _ = await (infoTask, peersTask)
+                if !client.isConnected && client.connectionState == .disconnected && !client.isHostUnreachable {
                     await client.refreshMeshThumbnails()
                 }
             }
@@ -374,10 +381,15 @@ struct HostConnectView: View {
                 guard !Task.isCancelled else { break }
                 guard !client.isConnected && client.connectionState == .disconnected else { continue }
                 if client.hostInfo == nil || client.isUnauthorized {
-                    await client.refreshInfo()
+                    async let infoTask: Void = client.refreshInfo()
+                    async let peersTask: Void = client.refreshMeshPeers()
+                    _ = await (infoTask, peersTask)
+                } else {
+                    await client.refreshMeshPeers()
                 }
-                await client.refreshMeshPeers()
-                await client.refreshMeshThumbnails()
+                if !client.isHostUnreachable {
+                    await client.refreshMeshThumbnails()
+                }
             }
         }
     }
@@ -540,6 +552,47 @@ struct HostConnectView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+        )
+    }
+
+    private var hostUnreachableBanner: some View {
+        let hostLabel = URL(string: RemoteClient.normalizeBaseURL(client.hostURLString))?.host ?? client.hostURLString
+        let detail = client.meshPeersSyncError ?? client.connectionError ?? ""
+        return HStack(spacing: 12) {
+            Image(systemName: "wifi.exclamationmark")
+                .foregroundStyle(PebbleTheme.warning)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(PebbleI18n.t("desktop_overlay_host_unreachable", fallback: "Host Unreachable"))
+                    .font(PebbleTheme.headlineFont(.semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                Text(detail.isEmpty ? "\(hostLabel) is not responding. Showing saved devices offline." : "\(hostLabel) · \(detail)")
+                    .font(PebbleTheme.captionFont())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task {
+                    async let infoTask: Void = client.refreshInfo()
+                    async let peersTask: Void = client.refreshMeshPeers()
+                    _ = await (infoTask, peersTask)
+                    if !client.isHostUnreachable {
+                        await client.refreshMeshThumbnails()
+                    }
+                }
+            } label: {
+                Label(PebbleI18n.t("retry", fallback: "Retry"), systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PebbleTheme.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(PebbleTheme.warning.opacity(0.35), lineWidth: 1)
         )
     }
 
