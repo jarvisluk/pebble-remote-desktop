@@ -875,7 +875,7 @@ func (m *Manager) finishApplyFromStage(
 			return
 		}
 	} else if runtime.GOOS == "windows" {
-		backupPath, err = ScheduleWindowsBinarySwap(targetPath, stagePath, os.Getpid())
+		backupPath, err = scheduleWindowsBinarySwapFn(targetPath, stagePath, os.Getpid())
 		if err != nil {
 			fail(err)
 			return
@@ -909,6 +909,10 @@ func (m *Manager) finishApplyFromStage(
 		})
 	}
 }
+
+// scheduleWindowsBinarySwapFn is overridden in unit tests on Windows so tests can verify
+// swap semantics without spawning a detached cmd.exe waiting on the test runner PID.
+var scheduleWindowsBinarySwapFn = ScheduleWindowsBinarySwap
 
 // CancelApply cancels any in-flight download or drain waiting phase.
 func (m *Manager) CancelApply() (Status, error) {

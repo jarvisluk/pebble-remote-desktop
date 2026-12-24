@@ -264,6 +264,13 @@ func TestHandlePeerOfferRelayFallback(t *testing.T) {
 	})
 	defer mgr.Close()
 
+	if runtime.GOOS == "windows" {
+		origSwap := scheduleWindowsBinarySwapFn
+		scheduleWindowsBinarySwapFn = func(targetPath, stagedPath string, _ int) (string, error) {
+			return AtomicSwapBinary(targetPath, stagedPath)
+		}
+		t.Cleanup(func() { scheduleWindowsBinarySwapFn = origSwap })
+	}
 	res := mgr.HandlePeerOffer(context.Background(), PeerOffer{
 		PeerID:  "peer-1",
 		Version: "2.0.0",

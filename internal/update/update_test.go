@@ -249,6 +249,13 @@ func TestManagerCheckApplyWithSessionDrainAndSignature(t *testing.T) {
 		t.Fatalf("expected update available, got %+v", st)
 	}
 
+	if runtime.GOOS == "windows" {
+		origSwap := scheduleWindowsBinarySwapFn
+		scheduleWindowsBinarySwapFn = func(targetPath, stagedPath string, _ int) (string, error) {
+			return AtomicSwapBinary(targetPath, stagedPath)
+		}
+		t.Cleanup(func() { scheduleWindowsBinarySwapFn = origSwap })
+	}
 	st, err = mgr.StartApply(context.Background(), ApplyOptions{DrainTimeoutSec: 5})
 	if err != nil {
 		t.Fatalf("StartApply failed: %v", err)
