@@ -62,12 +62,17 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import com.jarvislu.pebbleremotedesktop.data.AuditEvent
 import com.jarvislu.pebbleremotedesktop.data.BiometricAuthHelper
 import com.jarvislu.pebbleremotedesktop.data.BiometricSessionCache
+import com.jarvislu.pebbleremotedesktop.data.VaultAccessGate
 import com.jarvislu.pebbleremotedesktop.data.CreateVaultItemRequest
 import com.jarvislu.pebbleremotedesktop.data.FillModeOption
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
@@ -157,12 +163,69 @@ fun VaultScreen(state: RemoteAppState) {
     var editingItem by remember { mutableStateOf<VaultItem?>(null) }
     var pendingDelete by remember { mutableStateOf<VaultItem?>(null) }
     val vaultContext = LocalContext.current
-    var isVaultAccessUnlocked by remember(state.requireBiometricLock) {
-        mutableStateOf(!state.requireBiometricLock || BiometricSessionCache.isUnlocked())
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val vaultAccessGate = remember {
+        VaultAccessGate(
+            lockEnabled = state.requireBiometricLock,
+            isSessionUnlocked = BiometricSessionCache.isUnlocked(),
+        )
     }
-    var vaultUnlockAttempted by remember { mutableStateOf(false) }
-    var vaultUnlockError by remember { mutableStateOf<String?>(null) }
-    val isVaultAccessLocked = state.requireBiometricLock && !isVaultAccessUnlocked
+    var vaultGateTick by remember { mutableIntStateOf(0) }
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    LaunchedEffect(state.requireBiometricLock) {
+        vaultAccessGate.syncLockState(
+            lockEnabled = state.requireBiometricLock,
+            isSessionUnlocked = BiometricSessionCache.isUnlocked(),
+        )
+        vaultGateTick += 1
+    }
+    DisposableEffect(lifecycleOwner, state.requireBiometricLock) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleResumed = true
+                    vaultAccessGate.syncLockState(
+                        lockEnabled = state.requireBiometricLock,
+                        isSessionUnlocked = BiometricSessionCache.isUnlocked(),
+                    )
+                    vaultGateTick += 1
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isLifecycleResumed = false
+                    if (state.requireBiometricLock && !vaultAccessGate.isAuthenticating) {
+                        vaultAccessGate.handleAppBackgrounded()
+                        vaultGateTick += 1
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val gateSnapshot = vaultGateTick
+    val isVaultAccessLocked = remember(state.requireBiometricLock, gateSnapshot) {
+        state.requireBiometricLock && !vaultAccessGate.isUnlocked
+    }
+    LaunchedEffect(state.requireBiometricLock, isVaultAccessLocked, isLifecycleResumed) {
+        if (!state.requireBiometricLock || !isVaultAccessLocked || !isLifecycleResumed) return@LaunchedEffect
+        vaultAccessGate.requestAutoUnlock(
+            lockEnabled = state.requireBiometricLock,
+            isSessionUnlocked = BiometricSessionCache.isUnlocked(),
+            authenticate = { onSuccess, onErr ->
+                BiometricAuthHelper.authenticate(
+                    context = vaultContext,
+                    title = "Unlock Vault",
+                    subtitle = "Authenticate to access Vault credentials",
+                    onSuccess = onSuccess,
+                    onError = { err -> onErr(err.ifBlank { "Authentication cancelled." }) },
+                )
+            },
+            onStateChanged = { vaultGateTick += 1 },
+        )
+    }
 
     val filteredItems = remember(state.vaultItems, searchQuery, category) {
         val q = searchQuery.trim().lowercase()
@@ -297,34 +360,33 @@ fun VaultScreen(state: RemoteAppState) {
                             style = MaterialTheme.typography.bodySmall,
                             color = p.text2,
                         )
-                        if (!vaultUnlockError.isNullOrBlank()) {
+                        if (!vaultAccessGate.authError.isNullOrBlank()) {
                             Text(
-                                text = vaultUnlockError.orEmpty(),
+                                text = vaultAccessGate.authError.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = p.danger,
                             )
                         }
                         Button(
+                            enabled = !vaultAccessGate.isAuthenticating,
                             onClick = {
-                                vaultUnlockError = null
-                                BiometricAuthHelper.authenticate(
-                                    context = vaultContext,
-                                    title = "Unlock Vault",
-                                    subtitle = "Authenticate to access Vault credentials",
-                                    onSuccess = {
-                                        vaultUnlockAttempted = true
-                                        isVaultAccessUnlocked = true
-                                        vaultUnlockError = null
+                                vaultAccessGate.requestManualUnlock(
+                                    lockEnabled = state.requireBiometricLock,
+                                    isSessionUnlocked = BiometricSessionCache.isUnlocked(),
+                                    authenticate = { onSuccess, onErr ->
+                                        BiometricAuthHelper.authenticate(
+                                            context = vaultContext,
+                                            title = "Unlock Vault",
+                                            subtitle = "Authenticate to access Vault credentials",
+                                            onSuccess = onSuccess,
+                                            onError = { err -> onErr(err.ifBlank { "Authentication cancelled." }) },
+                                        )
                                     },
-                                    onError = { err ->
-                                        vaultUnlockAttempted = true
-                                        isVaultAccessUnlocked = false
-                                        vaultUnlockError = err.ifBlank { "Authentication cancelled." }
-                                    },
+                                    onStateChanged = { vaultGateTick += 1 },
                                 )
                             },
                         ) {
-                            Text(if (vaultUnlockAttempted) "Retry Unlock" else "Unlock Vault")
+                            Text(if (vaultAccessGate.hasAttemptedVerification) "Retry Unlock" else "Unlock Vault")
                         }
                     }
                     Spacer(Modifier.weight(1f))

@@ -88,6 +88,7 @@ struct VaultView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var segment: VaultSegment
     @State private var searchText: String = ""
@@ -100,6 +101,7 @@ struct VaultView: View {
     @State private var totpByItemID: [String: TOTPCodeResponse] = [:]
     @State private var loadingTOTPIDs: Set<String> = []
     @State private var vaultGate = PebbleVaultAccessGate()
+    @State private var isAppActive: Bool = true
 
     private let totpTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -318,8 +320,20 @@ struct VaultView: View {
             guard client.biometricLockEnabled,
                   !vaultGate.isAuthenticating,
                   !BiometricGuard.isAuthenticating else { return }
+            isAppActive = false
             BiometricGuard.invalidateSession()
             vaultGate.handleWillResignActive()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in
+            isAppActive = true
+            syncVaultLockState()
+        }
+        .task(id: "\(isVaultAccessLocked)|\(scenePhase == .active)|\(isAppActive)") {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive { return }
+            #endif
+            guard isVaultAccessLocked, scenePhase == .active, isAppActive else { return }
+            await autoUnlockVaultAccessIfNeeded()
         }
         .onReceive(client.$connectionState.removeDuplicates()) { state in
             if state == .connected && !isVaultAccessLocked {
@@ -375,6 +389,24 @@ struct VaultView: View {
             return
         }
         selectedItemID = filteredItems.first?.id
+    }
+
+    private func autoUnlockVaultAccessIfNeeded() async {
+        let biometry = BiometricGuard.availableBiometry
+        let tapWord = platformIsTouch ? "Tap" : "Click"
+        let result = await vaultGate.autoUnlockIfNeeded(
+            reason: PebbleI18n.t("apple_biometric_reason", fallback: "Authenticate to unlock Vault credentials."),
+            lockEnabled: client.biometricLockEnabled,
+            isSessionUnlocked: BiometricGuard.isSessionUnlocked,
+            cancelledMessage: "\(biometry.displayName) \(PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "verification cancelled. \(tapWord) below to try again."))",
+            authenticate: { reason in
+                await BiometricGuard.authenticate(reason: reason)
+            }
+        )
+        if result == .unlocked {
+            await reloadVault()
+            ensureValidSelection()
+        }
     }
 
     private func unlockVaultAccess() async {
