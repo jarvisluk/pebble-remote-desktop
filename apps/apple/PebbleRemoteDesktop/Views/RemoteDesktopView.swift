@@ -81,6 +81,7 @@ private struct StageResolution: Equatable {
 private struct RemoteDesktopStageContent: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pebbleAnimationsActive) private var animationsActive
 
     let session: SmoothDesktopSession
     let hostKey: String
@@ -360,6 +361,7 @@ private struct RemoteDesktopStageContent: View {
                     )
                 }
             )
+            .environment(\.pebbleStageAnimationsActive, animationsActive)
         }
         .pebbleHideSystemOverlays()
         .pebbleDesktopWindowFit(

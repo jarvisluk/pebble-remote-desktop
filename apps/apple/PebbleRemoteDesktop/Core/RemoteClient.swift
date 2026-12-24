@@ -177,6 +177,7 @@ final class RemoteClient: ObservableObject {
     private var activeTunnelSourceURL: String? = nil
     private var tunnelStartTask: Task<Void, Never>? = nil
     private var isRefreshingThumbnails: Bool = false
+    private var memoryPressureSource: DispatchSourceMemoryPressure? = nil
 
     /// True when the configured host has failed to respond (timeout/network error) and no live session exists.
     var isHostUnreachable: Bool {
@@ -370,16 +371,37 @@ final class RemoteClient: ObservableObject {
         applyLocalPreferencesToSession()
         bindDesktopSession()
         configurePermissionsCoordinator()
+        installMemoryPressureMonitor()
         ClientDiagnosticsLogger.shared.attach(client: self)
     }
 
-    /// Releases transient thumbnail/cache/idle-media memory when the UI enters the background
-    /// or the macOS main window closes to the menu bar.
+    deinit {
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
+    }
+
+    private func installMemoryPressureMonitor() {
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: .main
+        )
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.trimIdleMemory(aggressive: true)
+            }
+        }
+        source.resume()
+        memoryPressureSource = source
+    }
+
+    /// Releases transient thumbnail/cache/idle-media memory when the UI enters the background,
+    /// the macOS main window closes to the menu bar, or the system signals memory pressure.
     func trimIdleMemory(aggressive: Bool = false) {
         lanBrowser.stop()
         if !peerThumbnails.isEmpty {
             peerThumbnails.removeAll(keepingCapacity: false)
         }
+        PebbleDesktopPreviewCache.shared.clearMemoryCache()
         URLCache.shared.removeAllCachedResponses()
         if !isConnected && connectionState == .disconnected {
             desktopSession.releaseIdleResources()

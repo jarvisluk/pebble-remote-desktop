@@ -139,9 +139,20 @@ assertEq(platformSource.contains("enum PebbleVisibilityPolicy"), true, "Platform
 assertEq(platformSource.contains("var pebbleAnimationsActive: Bool"), true, "Platform.swift defines pebbleAnimationsActive")
 assertEq(platformSource.contains("var pebbleMainContentVisible: Bool"), true, "Platform.swift defines pebbleMainContentVisible")
 
-// 7. Verify SmoothDesktopSession releases AVSampleBufferDisplayLayer on disconnect & idle trim.
+// 7. Verify SmoothDesktopSession releases AVSampleBufferDisplayLayer & PebbleVideoDecoderWorker on disconnect & idle trim.
 let sessionSource = try String(contentsOfFile: "apps/apple/PebbleRemoteDesktop/Core/SmoothDesktopSession.swift", encoding: .utf8)
 assertEq(sessionSource.contains("func releaseIdleResources()"), true, "SmoothDesktopSession defines releaseIdleResources")
+assertEq(sessionSource.contains("decoderWorker?.releaseIdleResources()"), true, "SmoothDesktopSession calls decoderWorker.releaseIdleResources()")
 assertEq(sessionSource.contains("displayLayer = nil"), true, "SmoothDesktopSession releases displayLayer on disconnect")
 
-print("PASS: BackgroundMemoryLifecycleTests (7/7 assertions passed)")
+// 8. Verify RemoteClient clears PebbleDesktopPreviewCache memory cache & monitors memory pressure.
+let clientSource = try String(contentsOfFile: "apps/apple/PebbleRemoteDesktop/Core/RemoteClient.swift", encoding: .utf8)
+assertEq(clientSource.contains("PebbleDesktopPreviewCache.shared.clearMemoryCache()"), true, "RemoteClient clears PebbleDesktopPreviewCache memory cache on trimIdleMemory")
+assertEq(clientSource.contains("makeMemoryPressureSource"), true, "RemoteClient installs memory pressure monitor")
+
+// 9. Verify PebbleRemoteDesktopApp forwards pebbleAnimationsActive into pebbleStageAnimationsActive & handles UIKit memory warnings.
+let appSource = try String(contentsOfFile: "apps/apple/PebbleRemoteDesktop/PebbleRemoteDesktopApp.swift", encoding: .utf8)
+assertEq(appSource.contains("\\.pebbleStageAnimationsActive"), true, "PebbleRemoteDesktopApp forwards pebbleStageAnimationsActive")
+assertEq(appSource.contains("didReceiveMemoryWarningNotification"), true, "PebbleRemoteDesktopApp handles UIApplication.didReceiveMemoryWarningNotification")
+
+print("PASS: BackgroundMemoryLifecycleTests (9/9 assertions passed)")

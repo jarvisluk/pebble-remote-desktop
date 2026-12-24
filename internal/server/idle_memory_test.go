@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/desktop"
 )
 
 func TestConfigureMemoryTuningRespectsEnvOverrides(t *testing.T) {
@@ -118,5 +120,50 @@ func TestServerPostStreamIdleTrimRunsAfterLastStreamDisconnects(t *testing.T) {
 	case <-trimmed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for post-stream idle memory trim")
+	}
+}
+
+func TestServerTrimIdleMemoryPurgesDesktopEngineCaches(t *testing.T) {
+	s := New(Config{
+		DataDir: t.TempDir(),
+		Desktop: desktop.NewEngine(),
+	})
+	defer s.Close()
+
+	var freeCalls atomic.Int32
+	s.freeOSMemoryFn = func() { freeCalls.Add(1) }
+
+	// Active stream skips engine cache purge.
+	_, cancel := context.WithCancel(context.Background())
+	sid := s.registerActiveStreamForTarget("local", "video", cancel)
+	activeStats := s.TrimIdleMemory(true)
+	if !activeStats.SkippedDueToActiveStream || activeStats.DesktopEnginePurged {
+		t.Fatalf("expected active stream to skip engine purge, got %+v", activeStats)
+	}
+
+	// Idle periodic sweep purges desktop.Engine caches without forcing gratuitous GC.
+	s.unregisterActiveStream(sid)
+	s.cancelIdleMemoryTrim()
+	sweepStats := s.TrimIdleMemory(false)
+	if sweepStats.SkippedDueToActiveStream || !sweepStats.DesktopEnginePurged {
+		t.Fatalf("expected idle sweep to purge desktop.Engine caches, got %+v", sweepStats)
+	}
+	if sweepStats.OSMemoryReclaimed || freeCalls.Load() != 0 {
+		t.Fatalf("expected no gratuitous OS memory reclaim on empty periodic sweep, got stats=%+v calls=%d", sweepStats, freeCalls.Load())
+	}
+
+	// Forced post-stream/hibernate trim purges desktop.Engine caches and reclaims OS memory.
+	forcedStats := s.TrimIdleMemory(true)
+	if !forcedStats.DesktopEnginePurged || !forcedStats.OSMemoryReclaimed || freeCalls.Load() != 1 {
+		t.Fatalf("expected forced idle trim to purge engine and reclaim OS memory, got stats=%+v calls=%d", forcedStats, freeCalls.Load())
+	}
+
+	// Nil desktop engine remains safe and reports DesktopEnginePurged=false.
+	sNoDesktop := New(Config{DataDir: t.TempDir()})
+	defer sNoDesktop.Close()
+	sNoDesktop.freeOSMemoryFn = func() {}
+	noDesktopStats := sNoDesktop.TrimIdleMemory(true)
+	if noDesktopStats.DesktopEnginePurged {
+		t.Fatalf("expected DesktopEnginePurged=false when Desktop is nil, got %+v", noDesktopStats)
 	}
 }

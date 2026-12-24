@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -41,6 +42,11 @@ func loadGoldenVectorsForMatrix(t *testing.T) []crossRepoGoldenVector {
 	)
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 		candidates = append(candidates, filepath.Join(home, "codespace", "pebble-kit", "pairing", "testdata", "golden_qr_vectors.json"))
+	}
+	if out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/jarvisluk/pebble-kit").Output(); err == nil {
+		if modDir := strings.TrimSpace(string(out)); modDir != "" {
+			candidates = append(candidates, filepath.Join(modDir, "pairing", "testdata", "golden_qr_vectors.json"))
+		}
 	}
 	for _, p := range candidates {
 		raw, err := os.ReadFile(p)

@@ -1,5 +1,8 @@
 import PebbleDesktopKit
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 extension Notification.Name {
     static let pebbleOpenAutofill = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openAutofill")
@@ -129,6 +132,7 @@ struct PebbleRemoteDesktopApp: App {
                 .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .environmentObject(client)
                 .environment(\.pebbleAnimationsActive, scenePhase == .active)
+                .environment(\.pebbleStageAnimationsActive, scenePhase == .active)
                 .environment(\.pebbleMainContentVisible, scenePhase == .active)
                 .tint(PebbleTheme.accent)
                 .pebbleApplyAppearance(client.appAppearance)
@@ -142,6 +146,9 @@ struct PebbleRemoteDesktopApp: App {
                 }
                 .onOpenURL { url in
                     handleIncomingURL(url)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    client.trimIdleMemory(aggressive: true)
                 }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
@@ -180,6 +187,7 @@ struct PebbleRemoteDesktopApp: App {
 private struct RemoteDesktopWindowSceneView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.pebbleAnimationsActive) private var animationsActive
     let hostKey: String
     @State private var isFullscreen = false
     @State private var showAutofillSheet = false
@@ -200,6 +208,7 @@ private struct RemoteDesktopWindowSceneView: View {
             }
         )
         .environmentObject(client)
+        .environment(\.pebbleStageAnimationsActive, animationsActive)
         .sheet(isPresented: $showAutofillSheet) {
             AutofillSheetView()
                 .environmentObject(client)
@@ -223,6 +232,7 @@ private struct MacWindowHostView: View {
             if visibility.snapshot.isMainWindowOpen {
                 RootView()
                     .environment(\.pebbleAnimationsActive, visibility.snapshot.isAnimationsActive)
+                    .environment(\.pebbleStageAnimationsActive, visibility.snapshot.isAnimationsActive)
                     .environment(\.pebbleMainContentVisible, visibility.snapshot.isMainContentVisible)
             } else {
                 // Main window is closed to the menu bar or launched windowless:

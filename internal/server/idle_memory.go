@@ -57,6 +57,7 @@ type TrimIdleMemoryStats struct {
 	ProxyPermsEvicted        int
 	ResponseCachesEvicted    int
 	DaemonClientCachesEvict  int
+	DesktopEnginePurged      bool
 	OSMemoryReclaimed        bool
 	SkippedDueToActiveStream bool
 }
@@ -174,7 +175,13 @@ func (s *Server) trimIdleMemoryAt(nowNano int64, forceGC bool) TrimIdleMemorySta
 		stats.DaemonClientCachesEvict = s.pebbleClient.PruneExpiredCachesAt(nowNano)
 	}
 
-	// 5. Reclaim Go sync.Pool frame buffers and return unused pages to the OS when idle.
+	// 5. Evict expired capture frame caches and cold stream snapshots inside pebble-kit desktop.Engine.
+	if s.desktop != nil {
+		s.desktop.PurgeIdleCaches()
+		stats.DesktopEnginePurged = true
+	}
+
+	// 6. Reclaim Go sync.Pool frame buffers and return unused pages to the OS when idle.
 	evictedTotal := stats.FrameEntriesEvicted + stats.ProxyPermsEvicted + stats.ResponseCachesEvicted + stats.DaemonClientCachesEvict
 	if !forceGC && evictedTotal == 0 {
 		return stats

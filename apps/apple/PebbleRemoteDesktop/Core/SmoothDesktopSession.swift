@@ -202,7 +202,7 @@ final class SmoothDesktopSession: ObservableObject {
     /// Releases hardware video layer, decoder worker, and cached preview bitmaps when idle.
     func releaseIdleResources() {
         guard !isConnected, videoTask == nil, pollingTask == nil else { return }
-        decoderWorker?.reset(removeImage: true)
+        decoderWorker?.releaseIdleResources()
         decoderWorker = nil
         displayLayer?.removeFromSuperlayer()
         displayLayer = nil
@@ -363,9 +363,8 @@ final class SmoothDesktopSession: ObservableObject {
             audioClient.stop()
             audioEnabled = false
         }
-        decoderWorker?.reset(removeImage: resetState)
-
         if resetState {
+            decoderWorker?.releaseIdleResources()
             decoderWorker = nil
             displayLayer?.removeFromSuperlayer()
             displayLayer = nil
@@ -390,6 +389,8 @@ final class SmoothDesktopSession: ObservableObject {
             lastFreezeMs = 0
             errorMessage = nil
             clearConnectDiagnostics()
+        } else {
+            decoderWorker?.reset(removeImage: false)
         }
     }
 
