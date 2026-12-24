@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/jarvisluk/pebble-kit/guest"
+	"github.com/jarvisluk/pebble-kit/rendezvous"
 )
 
 func newGuestTestServer(t *testing.T) (*Server, http.Handler, string) {
@@ -321,5 +323,73 @@ func TestGuestAPINoChineseHardcoded(t *testing.T) {
 		if unicode.Is(unicode.Han, r) {
 			t.Fatalf("guest_api.go contains hardcoded Chinese character %q", r)
 		}
+	}
+}
+
+func TestGuestAPIRendezvousCreateAndJoin(t *testing.T) {
+	rvSrv := rendezvous.NewServer(rendezvous.Config{
+		DisableRateLimit: true,
+		SweepInterval:    -1,
+	})
+	t.Cleanup(func() { _ = rvSrv.Close() })
+	rvHTTP := httptest.NewServer(rvSrv)
+	t.Cleanup(rvHTTP.Close)
+
+	hostSrv := New(Config{
+		Version:       "0.1.0",
+		NodeID:        "node-rv-host",
+		Hostname:      "host-rv.local",
+		DataDir:       t.TempDir(),
+		OwnerAuthFn:   allowTestOwnerAuth,
+		RendezvousURL: rvHTTP.URL,
+	})
+	t.Cleanup(hostSrv.Close)
+
+	guestSrv := New(Config{
+		Version:       "0.1.0",
+		NodeID:        "node-rv-guest",
+		Hostname:      "guest-rv.local",
+		DataDir:       t.TempDir(),
+		OwnerAuthFn:   allowTestOwnerAuth,
+		RendezvousURL: rvHTTP.URL,
+	})
+	t.Cleanup(guestSrv.Close)
+
+	const addr = "127.0.0.1:54321"
+	crec := doRemoteJSON(t, hostSrv.Handler(), http.MethodPost, "/api/guest/session", addr, hostSrv.LocalSessionToken(), map[string]any{
+		"ttl_sec": 600,
+	})
+	if crec.Code != http.StatusCreated {
+		t.Fatalf("host create status = %d, want 201 (body=%s)", crec.Code, crec.Body.String())
+	}
+	created := decodeGuestResp(t, crec.Body.Bytes())
+	if !created.RendezvousConfigured {
+		t.Fatalf("expected rendezvous_configured = true")
+	}
+	if created.AssistCode == "" || created.SessionID == "" {
+		t.Fatalf("expected non-empty assist_code and session_id, got %+v", created)
+	}
+
+	// Second independent server (acting as Guest) joins via Rendezvous using only the short assist code.
+	jrec := doRemoteJSON(t, guestSrv.Handler(), http.MethodPost, "/api/guest/session/join", addr, guestSrv.LocalSessionToken(), map[string]any{
+		"assist_code": created.FormattedCode,
+	})
+	if jrec.Code != http.StatusOK {
+		t.Fatalf("guest join via rendezvous status = %d, want 200 (body=%s)", jrec.Code, jrec.Body.String())
+	}
+	joined := decodeGuestResp(t, jrec.Body.Bytes())
+	if joined.SessionID != created.SessionID {
+		t.Fatalf("joined session_id = %q, want %q", joined.SessionID, created.SessionID)
+	}
+	if !joined.RendezvousConfigured {
+		t.Fatalf("expected joined rendezvous_configured = true")
+	}
+
+	// Second join with same single-use assist code should be rejected as session full / already used.
+	jrec2 := doRemoteJSON(t, guestSrv.Handler(), http.MethodPost, "/api/guest/session/join", addr, guestSrv.LocalSessionToken(), map[string]any{
+		"assist_code": created.AssistCode,
+	})
+	if jrec2.Code != http.StatusConflict {
+		t.Fatalf("duplicate rendezvous join status = %d, want 409 (body=%s)", jrec2.Code, jrec2.Body.String())
 	}
 }

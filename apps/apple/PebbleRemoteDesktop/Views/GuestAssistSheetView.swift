@@ -14,12 +14,15 @@ struct GuestAssistSheetView: View {
     @State private var selectedTTL: Int = 1800
     @State private var defaultPermissionMode: GuestPermissionMode = .viewOnly
     @State private var approvalPermissionMode: GuestPermissionMode = .viewOnly
-    @State private var codeInput: String = ""
+    @State private var codeInput: String
     @State private var busyAction: String? = nil
     @State private var errorCode: String? = nil
     @State private var errorMessage: String? = nil
     @State private var copiedKind: CopiedKind? = nil
     @State private var remainingSec: Int = 0
+    @State private var cachedQRImage: CGImage? = nil
+    @State private var cachedQRPayload: String = ""
+    @State private var didAttemptAutoCreate: Bool = false
 
     var onJoined: ((GuestSessionResponse) -> Void)? = nil
 
@@ -34,8 +37,13 @@ struct GuestAssistSheetView: View {
         (3600, "60m"),
     ]
 
-    init(initialTab: Tab = .host, onJoined: ((GuestSessionResponse) -> Void)? = nil) {
+    init(
+        initialTab: Tab = .host,
+        initialCode: String = "",
+        onJoined: ((GuestSessionResponse) -> Void)? = nil
+    ) {
         self._selectedTab = State(initialValue: initialTab)
+        self._codeInput = State(initialValue: initialCode)
         self.onJoined = onJoined
     }
 
@@ -44,45 +52,83 @@ struct GuestAssistSheetView: View {
         return session
     }
 
+    private func qrPayload(for session: GuestSessionResponse) -> String {
+        if !session.inviteUrl.isEmpty {
+            return session.inviteUrl
+        }
+        if !session.assistCode.isEmpty {
+            return "pebble-remote://guest?code=\(session.assistCode)"
+        }
+        return ""
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+            Form {
+                Section {
                     Picker(PebbleI18n.t("guest_mode_label"), selection: $selectedTab) {
                         Text(PebbleI18n.t("guest_tab_host")).tag(Tab.host)
                         Text(PebbleI18n.t("guest_tab_join")).tag(Tab.join)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .onChange(of: selectedTab) { _, _ in
+                    .onChange(of: selectedTab) { _, nextTab in
                         clearError()
-                    }
-
-                    if selectedTab == .host {
-                        hostTabContent
-                    } else {
-                        joinTabContent
+                        if nextTab == .host && activeSession == nil && busyAction == nil {
+                            Task { await handleCreateSession() }
+                        }
                     }
                 }
-                .padding(20)
+
+                if selectedTab == .host {
+                    hostTabSections
+                } else {
+                    joinTabSections
+                }
+
+                if let message = errorMessage, !message.isEmpty {
+                    Section {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(PebbleTheme.danger)
+                            VStack(alignment: .leading, spacing: 2) {
+                                if let code = errorCode, !code.isEmpty {
+                                    Text(code)
+                                        .font(AppFont.mono(.caption, weight: .semibold))
+                                        .foregroundStyle(PebbleTheme.danger)
+                                }
+                                Text(message)
+                                    .font(PebbleTheme.captionFont())
+                                    .foregroundStyle(PebbleTheme.textPrimary)
+                            }
+                        }
+                    }
+                }
             }
-            .background(PebbleTheme.bgPrimary)
+            .formStyle(.grouped)
             .navigationTitle(PebbleI18n.t("guest_title"))
             .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(PebbleI18n.t("action_close", fallback: "Close")) {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(PebbleI18n.t("action_close", fallback: "Done")) {
                         dismiss()
                     }
                 }
             }
         }
-        .pebbleModalSheetFrame(minWidth: 440, idealWidth: 460, minHeight: 420)
+        .pebbleModalSheetFrame(minWidth: 440, idealWidth: 460, minHeight: 520)
+        .pebblePresentationDragIndicatorVisible()
         .task {
-            await syncRemainingAndPoll()
+            await initializeAndPoll()
         }
         .onChange(of: client.guestSession?.expiresAt) { _, _ in
             updateRemainingCountdown()
+        }
+        .onChange(of: client.guestSession?.inviteUrl) { _, _ in
+            refreshCachedQRIfNeeded()
+        }
+        .onChange(of: client.guestSession?.assistCode) { _, _ in
+            refreshCachedQRIfNeeded()
         }
         .onChange(of: client.guestSession?.state) { _, nextState in
             if nextState == .pendingApproval || nextState == .handshaking {
@@ -94,177 +140,211 @@ struct GuestAssistSheetView: View {
     // MARK: - Host Tab
 
     @ViewBuilder
-    private var hostTabContent: some View {
+    private var hostTabSections: some View {
         if let session = activeSession {
             if session.isPendingApproval {
-                approvalCard(session)
+                approvalSections(session)
             } else {
-                waitingOrActiveCard(session)
+                waitingOrActiveSections(session)
+            }
+        } else if busyAction == "create" {
+            Section {
+                HStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(PebbleI18n.t("guest_create_code"))
+                        .font(PebbleTheme.bodyFont())
+                        .foregroundStyle(PebbleTheme.textSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 24)
             }
         } else {
-            createSessionCard
-        }
-    }
-
-    private var createSessionCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(PebbleI18n.t("pairing_expires_in", fallback: "Expires in"))
-                    .font(PebbleTheme.captionFont(.semibold))
-                    .foregroundStyle(PebbleTheme.textSecondary)
-
-                Picker(PebbleI18n.t("pairing_expires_in", fallback: "Expires in"), selection: $selectedTTL) {
-                    ForEach(ttlOptions, id: \.value) { option in
-                        Text(option.label).tag(option.value)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(PebbleI18n.t("guest_permission_label"))
-                    .font(PebbleTheme.captionFont(.semibold))
-                    .foregroundStyle(PebbleTheme.textSecondary)
-
-                Picker(PebbleI18n.t("guest_permission_label"), selection: $defaultPermissionMode) {
-                    Text(PebbleI18n.t("guest_perm_view_only", fallback: "View Only")).tag(GuestPermissionMode.viewOnly)
-                    Text(PebbleI18n.t("guest_perm_full_control", fallback: "Allow Control")).tag(GuestPermissionMode.fullControl)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-
-            hintLines(includeShareHint: true)
-
-            errorBanner
-
-            HStack(spacing: 10) {
-                Button(PebbleI18n.t("action_cancel", fallback: "Cancel")) {
-                    dismiss()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-
-                Spacer()
-
-                Button {
-                    Task { await handleCreateSession() }
-                } label: {
-                    if busyAction == "create" {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Text(PebbleI18n.t("guest_create_code"))
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(PebbleTheme.accent)
-                .pebbleProminentForeground(disabled: busyAction != nil)
-                .controlSize(platformControlSize)
-                .disabled(busyAction != nil)
-            }
-        }
-    }
-
-    private func waitingOrActiveCard(_ session: GuestSessionResponse) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(PebbleI18n.t("guest_share_code_title"))
-                        .font(PebbleTheme.captionFont(.semibold))
+            Section {
+                VStack(spacing: 12) {
+                    Text(PebbleI18n.t("guest_share_code_hint"))
+                        .font(PebbleTheme.captionFont())
                         .foregroundStyle(PebbleTheme.textSecondary)
+                        .multilineTextAlignment(.center)
+
+                    Button {
+                        Task { await handleCreateSession() }
+                    } label: {
+                        Text(PebbleI18n.t("guest_create_code"))
+                            .pebbleProminentForeground(disabled: busyAction != nil)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(PebbleTheme.accent)
+                    .controlSize(platformControlSize)
+                    .disabled(busyAction != nil)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func waitingOrActiveSections(_ session: GuestSessionResponse) -> some View {
+        let payload = qrPayload(for: session)
+        let shareURL = URL(string: payload)
+
+        Section {
+            VStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    Label(
+                        session.rendezvousConfigured
+                            ? PebbleI18n.t("guest_rendezvous_ready", fallback: "Cross-network ready")
+                            : PebbleI18n.t("guest_lan_only_ready", fallback: "Local network"),
+                        systemImage: session.rendezvousConfigured ? "globe" : "wifi"
+                    )
+                    .font(PebbleTheme.captionFont(.semibold))
+                    .foregroundStyle(session.rendezvousConfigured ? PebbleTheme.success : PebbleTheme.textSecondary)
+
                     Spacer()
+
                     Text(GuestCodeFormatter.formatCountdownMMSS(remainingSec))
                         .font(AppFont.mono(.caption, weight: .semibold))
-                        .foregroundStyle(PebbleTheme.textPrimary)
+                        .foregroundStyle(remainingSec <= 60 ? PebbleTheme.danger : PebbleTheme.textPrimary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(PebbleTheme.surfaceElevated, in: Capsule())
                 }
 
-                Text(session.displayCode.isEmpty ? "---------" : session.displayCode)
-                    .font(AppFont.mono(.hero, weight: .bold))
-                    .foregroundStyle(PebbleTheme.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 8)
-                    .textSelection(.enabled)
-            }
-            .padding(14)
-            .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-            )
+                if !payload.isEmpty {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.white)
+                            .frame(width: 176, height: 176)
+                            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
 
-            if !session.inviteUrl.isEmpty {
-                Text(session.inviteUrl)
-                    .font(AppFont.mono(.caption))
-                    .foregroundStyle(PebbleTheme.textSecondary)
-                    .lineLimit(2)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    copyValue(session.displayCode, kind: .code)
-                } label: {
-                    Label(
-                        copiedKind == .code
-                            ? PebbleI18n.t("action_copied", fallback: "Copied")
-                            : PebbleI18n.t("action_copy", fallback: "Copy"),
-                        systemImage: copiedKind == .code ? "checkmark" : "doc.on.doc"
-                    )
+                        if let cgImage = (cachedQRPayload == payload ? cachedQRImage : nil) {
+                            Image(decorative: cgImage, scale: 1.0)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 152, height: 152)
+                        } else {
+                            Image(systemName: "qrcode")
+                                .font(AppFont.font(.hero))
+                                .foregroundStyle(Color.black.opacity(0.55))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(PebbleTheme.accent)
-                .pebbleProminentForeground(disabled: session.displayCode.isEmpty)
-                .controlSize(platformControlSize)
-                .disabled(session.displayCode.isEmpty)
 
-                if !session.inviteUrl.isEmpty {
+                HStack(spacing: 8) {
+                    Text(session.displayCode.isEmpty ? "---------" : session.displayCode)
+                        .font(AppFont.mono(.title, weight: .bold))
+                        .foregroundStyle(PebbleTheme.textPrimary)
+                        .textSelection(.enabled)
+
                     Button {
-                        copyValue(session.inviteUrl, kind: .link)
+                        copyValue(session.displayCode, kind: .code)
                     } label: {
-                        Label(
-                            copiedKind == .link
-                                ? PebbleI18n.t("action_copied", fallback: "Copied")
-                                : PebbleI18n.t("guest_copy_link", fallback: "Copy Link"),
-                            systemImage: copiedKind == .link ? "checkmark" : "link"
-                        )
+                        Image(systemName: copiedKind == .code ? "checkmark" : "doc.on.doc")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
+                    .accessibilityLabel(PebbleI18n.t("action_copy", fallback: "Copy"))
+                    .disabled(session.displayCode.isEmpty)
+                }
+
+                Text(PebbleI18n.t("guest_scan_or_type_hint", fallback: "Scan with your camera or enter the code on another computer."))
+                    .font(PebbleTheme.captionFont())
+                    .foregroundStyle(PebbleTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+
+                HStack(spacing: 10) {
+                    if !payload.isEmpty {
+                        Button {
+                            copyValue(payload, kind: .link)
+                        } label: {
+                            Label(
+                                copiedKind == .link
+                                    ? PebbleI18n.t("action_copied", fallback: "Copied")
+                                    : PebbleI18n.t("guest_copy_link", fallback: "Copy Link"),
+                                systemImage: copiedKind == .link ? "checkmark" : "link"
+                            )
+                            .pebbleProminentForeground(disabled: false)
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(PebbleTheme.accent)
+                        .controlSize(platformControlSize)
+                    }
+
+                    if let shareURL {
+                        ShareLink(item: shareURL) {
+                            Label(
+                                PebbleI18n.t("guest_share_link", fallback: "Share"),
+                                systemImage: "square.and.arrow.up"
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    }
+                }
+            }
+            .padding(.vertical, 6)
+        }
+
+        Section {
+            Picker(PebbleI18n.t("guest_permission_label"), selection: $defaultPermissionMode) {
+                Text(PebbleI18n.t("guest_perm_view_only", fallback: "View Only")).tag(GuestPermissionMode.viewOnly)
+                Text(PebbleI18n.t("guest_perm_full_control", fallback: "Allow Control")).tag(GuestPermissionMode.fullControl)
+            }
+            .onChange(of: defaultPermissionMode) { _, _ in
+                if activeSession?.state == .waiting && busyAction == nil {
+                    Task { await handleCreateSession() }
                 }
             }
 
-            hintLines(includeShareHint: true)
-
-            errorBanner
-
-            HStack {
-                Spacer()
-                Button(role: .destructive) {
-                    Task { await handleEndSession() }
-                } label: {
-                    Text(PebbleI18n.t("guest_end_session"))
+            Picker(PebbleI18n.t("pairing_expires_in", fallback: "Expires in"), selection: $selectedTTL) {
+                ForEach(ttlOptions, id: \.value) { option in
+                    Text(option.label).tag(option.value)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .disabled(busyAction != nil)
             }
+            .onChange(of: selectedTTL) { _, _ in
+                if activeSession?.state == .waiting && busyAction == nil {
+                    Task { await handleCreateSession() }
+                }
+            }
+
+            LabeledContent(PebbleI18n.t("guest_clipboard_guest_to_host")) {
+                Image(systemName: "checkmark.shield")
+                    .foregroundStyle(PebbleTheme.textSecondary)
+            }
+        } header: {
+            Text(PebbleI18n.t("guest_section_access", fallback: "Access"))
+        } footer: {
+            Text(PebbleI18n.t("guest_share_code_hint"))
+        }
+
+        Section(PebbleI18n.t("guest_section_session", fallback: "Session")) {
+            Button {
+                Task { await handleCreateSession() }
+            } label: {
+                Label(
+                    PebbleI18n.t("guest_refresh_code", fallback: "Refresh Code"),
+                    systemImage: "arrow.clockwise"
+                )
+            }
+            .disabled(busyAction != nil)
+
+            Button(role: .destructive) {
+                Task { await handleEndSession() }
+            } label: {
+                Label(PebbleI18n.t("guest_end_session"), systemImage: "xmark.circle")
+            }
+            .disabled(busyAction != nil)
         }
     }
 
-    private func approvalCard(_ session: GuestSessionResponse) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(PebbleI18n.t("guest_approve_subtitle", fallback: "Verify that the 6-digit security code matches the guest device."))
-                .font(PebbleTheme.captionFont())
-                .foregroundStyle(PebbleTheme.textSecondary)
-
+    @ViewBuilder
+    private func approvalSections(_ session: GuestSessionResponse) -> some View {
+        Section {
             VStack(spacing: 8) {
                 Text(PebbleI18n.t("guest_approve_code_label", fallback: "Security Verification Code"))
                     .font(PebbleTheme.captionFont(.semibold))
@@ -273,159 +353,98 @@ struct GuestAssistSheetView: View {
                 Text(session.displaySAS)
                     .font(AppFont.mono(.hero, weight: .bold))
                     .foregroundStyle(PebbleTheme.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .center)
                     .textSelection(.enabled)
             }
-            .padding(16)
-            .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(PebbleTheme.accent.opacity(0.28), lineWidth: 1)
-            )
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+        } footer: {
+            Text(PebbleI18n.t("guest_approve_subtitle", fallback: "Verify that the 6-digit security code matches the guest device."))
+        }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text(PebbleI18n.t("guest_permission_label"))
-                    .font(PebbleTheme.captionFont(.semibold))
-                    .foregroundStyle(PebbleTheme.textSecondary)
-
-                Picker(PebbleI18n.t("guest_permission_label"), selection: $approvalPermissionMode) {
-                    Text(PebbleI18n.t("guest_perm_view_only", fallback: "View Only")).tag(GuestPermissionMode.viewOnly)
-                    Text(PebbleI18n.t("guest_perm_full_control", fallback: "Allow Control")).tag(GuestPermissionMode.fullControl)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+        Section(PebbleI18n.t("guest_section_access", fallback: "Access")) {
+            Picker(PebbleI18n.t("guest_permission_label"), selection: $approvalPermissionMode) {
+                Text(PebbleI18n.t("guest_perm_view_only", fallback: "View Only")).tag(GuestPermissionMode.viewOnly)
+                Text(PebbleI18n.t("guest_perm_full_control", fallback: "Allow Control")).tag(GuestPermissionMode.fullControl)
             }
+        }
 
-            hintLines(includeShareHint: false)
-
-            errorBanner
-
-            HStack(spacing: 10) {
-                Button {
-                    Task { await handleReject() }
-                } label: {
-                    Text(PebbleI18n.t("guest_reject_btn", fallback: "Decline"))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .disabled(busyAction != nil)
-
-                Spacer()
-
-                Button {
-                    Task { await handleApprove() }
-                } label: {
+        Section {
+            Button {
+                Task { await handleApprove() }
+            } label: {
+                HStack {
+                    Spacer()
                     if busyAction == "approve" {
                         ProgressView()
                             .controlSize(.small)
                     } else {
                         Text(PebbleI18n.t("guest_approve_btn", fallback: "Approve"))
+                            .fontWeight(.semibold)
                     }
+                    Spacer()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(PebbleTheme.accent)
                 .pebbleProminentForeground(disabled: busyAction != nil)
-                .controlSize(platformControlSize)
-                .disabled(busyAction != nil)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(PebbleTheme.accent)
+            .controlSize(platformControlSize)
+            .disabled(busyAction != nil)
+
+            Button(role: .destructive) {
+                Task { await handleReject() }
+            } label: {
+                HStack {
+                    Spacer()
+                    Text(PebbleI18n.t("guest_reject_btn", fallback: "Decline"))
+                    Spacer()
+                }
+            }
+            .disabled(busyAction != nil)
         }
     }
 
     // MARK: - Guest Join Tab
 
-    private var joinTabContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(PebbleI18n.t("guest_share_code_title"))
-                    .font(PebbleTheme.captionFont(.semibold))
-                    .foregroundStyle(PebbleTheme.textSecondary)
-
-                TextField("XXX XXX XXX", text: $codeInput)
-                    .font(AppFont.mono(.title, weight: .semibold))
-                    .padding(12)
-                    .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(errorMessage != nil ? PebbleTheme.danger : PebbleTheme.borderSubtle, lineWidth: 1)
-                    )
-                    .pebbleUppercaseCodeTextInput()
-                    .onSubmit {
-                        Task { await handleJoin() }
-                    }
+    @ViewBuilder
+    private var joinTabSections: some View {
+        Section {
+            TextField(
+                PebbleI18n.t("guest_join_placeholder", fallback: "Code or invite link"),
+                text: $codeInput
+            )
+            .font(AppFont.mono(.body, weight: .semibold))
+            .pebbleUppercaseCodeTextInput()
+            .onSubmit {
+                Task { await handleJoin() }
             }
+        } header: {
+            Text(PebbleI18n.t("guest_share_code_title"))
+        } footer: {
+            Text(PebbleI18n.t("guest_clipboard_guest_to_host"))
+        }
 
-            hintLines(includeShareHint: false)
-
-            errorBanner
-
-            HStack(spacing: 10) {
-                Button(PebbleI18n.t("action_cancel", fallback: "Cancel")) {
-                    dismiss()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-
-                Spacer()
-
-                Button {
-                    Task { await handleJoin() }
-                } label: {
+        Section {
+            let joinDisabled = busyAction != nil || GuestCodeFormatter.extractJoinCode(from: codeInput).isEmpty
+            Button {
+                Task { await handleJoin() }
+            } label: {
+                HStack {
+                    Spacer()
                     if busyAction == "join" {
                         ProgressView()
                             .controlSize(.small)
                     } else {
                         Text(PebbleI18n.t("action_connect", fallback: "Connect"))
+                            .fontWeight(.semibold)
                     }
+                    Spacer()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(PebbleTheme.accent)
-                .pebbleProminentForeground(disabled: busyAction != nil)
-                .controlSize(platformControlSize)
-                .disabled(busyAction != nil)
+                .pebbleProminentForeground(disabled: joinDisabled)
             }
-        }
-    }
-
-    // MARK: - Shared Pieces
-
-    private func hintLines(includeShareHint: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if includeShareHint {
-                Text(PebbleI18n.t("guest_share_code_hint"))
-                    .font(PebbleTheme.captionFont())
-                    .foregroundStyle(PebbleTheme.textMuted)
-            }
-            Text(PebbleI18n.t("guest_clipboard_guest_to_host"))
-                .font(PebbleTheme.captionFont())
-                .foregroundStyle(PebbleTheme.textMuted)
-        }
-    }
-
-    @ViewBuilder
-    private var errorBanner: some View {
-        if let message = errorMessage, !message.isEmpty {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(PebbleTheme.danger)
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: 2) {
-                    if let code = errorCode, !code.isEmpty {
-                        Text(code)
-                            .font(AppFont.mono(.caption, weight: .semibold))
-                            .foregroundStyle(PebbleTheme.danger)
-                    }
-                    Text(message)
-                        .font(PebbleTheme.captionFont())
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(10)
-            .background(PebbleTheme.danger.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(PebbleTheme.danger.opacity(0.32), lineWidth: 1)
-            )
+            .buttonStyle(.borderedProminent)
+            .tint(PebbleTheme.accent)
+            .controlSize(platformControlSize)
+            .disabled(joinDisabled)
         }
     }
 
@@ -454,6 +473,18 @@ struct GuestAssistSheetView: View {
         }
     }
 
+    private func refreshCachedQRIfNeeded() {
+        guard let session = activeSession else {
+            cachedQRImage = nil
+            cachedQRPayload = ""
+            return
+        }
+        let payload = qrPayload(for: session)
+        guard !payload.isEmpty, payload != cachedQRPayload else { return }
+        cachedQRPayload = payload
+        cachedQRImage = PebbleQRCodeRenderer.makeCGImage(from: payload)
+    }
+
     private func updateRemainingCountdown() {
         guard let session = activeSession else {
             remainingSec = 0
@@ -465,13 +496,22 @@ struct GuestAssistSheetView: View {
         )
     }
 
-    private func syncRemainingAndPoll() async {
-        updateRemainingCountdown()
+    private func initializeAndPoll() async {
+        if selectedTab == .host {
+            _ = try? await client.fetchGuestSession()
+            updateRemainingCountdown()
+            refreshCachedQRIfNeeded()
+            if activeSession == nil && !didAttemptAutoCreate {
+                didAttemptAutoCreate = true
+                await handleCreateSession()
+            }
+        }
         while !Task.isCancelled {
             updateRemainingCountdown()
             if selectedTab == .host {
                 _ = try? await client.fetchGuestSession()
                 updateRemainingCountdown()
+                refreshCachedQRIfNeeded()
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
@@ -491,6 +531,7 @@ struct GuestAssistSheetView: View {
                 expiresAt: created.expiresAt,
                 fallback: created.remainingSec > 0 ? created.remainingSec : selectedTTL
             )
+            refreshCachedQRIfNeeded()
         } catch {
             showError(error)
         }
@@ -504,6 +545,8 @@ struct GuestAssistSheetView: View {
         do {
             _ = try await client.deleteGuestSession()
             remainingSec = 0
+            cachedQRImage = nil
+            cachedQRPayload = ""
         } catch {
             showError(error)
         }
@@ -537,7 +580,7 @@ struct GuestAssistSheetView: View {
 
     private func handleJoin() async {
         guard busyAction == nil else { return }
-        let normalized = GuestCodeFormatter.normalizeAssistCode(codeInput)
+        let normalized = GuestCodeFormatter.extractJoinCode(from: codeInput)
         guard normalized.count == 9 else {
             errorCode = GuestErrorCode.codeInvalid.rawValue
             errorMessage = PebbleI18n.t(GuestErrorCode.codeInvalid.rawValue)
@@ -551,7 +594,6 @@ struct GuestAssistSheetView: View {
             onJoined?(joined)
             dismiss()
         } catch {
-            // Preserve user input on error so they can inspect and retry.
             showError(error)
         }
     }

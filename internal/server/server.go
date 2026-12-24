@@ -30,6 +30,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/mesh/pathmgr"
 	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
+	"github.com/jarvisluk/pebble-kit/rendezvous"
 	"github.com/jarvisluk/pebble-kit/terminal"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
@@ -399,6 +400,8 @@ type Config struct {
 	UpdateManifestURL string
 	UpdatePublicKey   string
 	OnRestart         func(update.RestartRequest)
+	RendezvousURL     string
+	RendezvousClient  *rendezvous.Client
 }
 
 // Server serves the pebble-remote-desktop REST API, desktop WebSocket stream, and embedded UI.
@@ -623,6 +626,19 @@ func New(cfg Config) *Server {
 		healthJSON:             healthJSON,
 		closeCtx:               closeCtx,
 		closeCancel:            closeCancel,
+	}
+	if cfg.RendezvousClient != nil {
+		s.guestState.setRendezvousClient(cfg.RendezvousClient)
+	} else {
+		rvURL := strings.TrimSpace(cfg.RendezvousURL)
+		if rvURL == "" {
+			rvURL = strings.TrimSpace(os.Getenv("PEBBLE_RENDEZVOUS_URL"))
+		}
+		if rvURL != "" {
+			if rvClient, err := rendezvous.NewClient(rvURL); err == nil {
+				s.guestState.setRendezvousClient(rvClient)
+			}
+		}
 	}
 	desktopSessionCoord := desktop.NewSessionCoordinator(nil, nil)
 	s.desktopSessionCoord = desktopSessionCoord

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -39,9 +40,10 @@ type guestHostState struct {
 	requestedCaps guest.CapabilityMask
 	mode          guest.ModeFlag
 	expiresAt     time.Time
-	startedAt     time.Time
-	killed        bool
-	lastTicketID  string
+	startedAt           time.Time
+	killed              bool
+	lastTicketID        string
+	rendezvousHostToken string
 }
 
 func newGuestHostState() *guestHostState {
@@ -87,12 +89,20 @@ func (g *guestHostState) zeroizeLocalSecretsLocked() {
 	g.assistCode = ""
 	g.formattedCode = ""
 	g.inviteURL = ""
+	g.rendezvousHostToken = ""
 }
 
 func (g *guestHostState) setRendezvousClient(c *rendezvous.Client) {
 	g.mu.Lock()
 	g.rendezvousClient = c
 	g.mu.Unlock()
+}
+
+func (g *guestHostState) getRendezvousClient() *rendezvous.Client {
+	g.mu.Lock()
+	c := g.rendezvousClient
+	g.mu.Unlock()
+	return c
 }
 
 func (g *guestHostState) setOnReleaseModifiers(fn func()) {
@@ -315,10 +325,30 @@ func (s *Server) handleGuestSessionCreate(w http.ResponseWriter, r *http.Request
 		caps |= guest.CapRelayOnly
 	}
 
-	assistCode, err := guest.GenerateAssistCode()
-	if err != nil {
-		writeGuestError(w, http.StatusInternalServerError, guest.CodeInvalid, "failed to generate assist code")
-		return
+	var (
+		assistCode          string
+		sessionID           string
+		rendezvousHostToken string
+	)
+	if rvClient := s.guestState.getRendezvousClient(); rvClient != nil {
+		rvCtx, rvCancel := context.WithTimeout(r.Context(), 3*time.Second)
+		rvResp, rvErr := rvClient.CreateSession(rvCtx, rendezvous.CreateSessionRequest{
+			TTLSec: ttlSec,
+		})
+		rvCancel()
+		if rvErr == nil && rvResp != nil && strings.TrimSpace(rvResp.AssistCode) != "" && strings.TrimSpace(rvResp.SessionID) != "" {
+			assistCode = strings.TrimSpace(rvResp.AssistCode)
+			sessionID = strings.TrimSpace(rvResp.SessionID)
+			rendezvousHostToken = strings.TrimSpace(rvResp.HostToken)
+		}
+	}
+	if assistCode == "" {
+		var err error
+		assistCode, err = guest.GenerateAssistCode()
+		if err != nil {
+			writeGuestError(w, http.StatusInternalServerError, guest.CodeInvalid, "failed to generate assist code")
+			return
+		}
 	}
 	formattedCode, err := guest.FormatAssistCode(assistCode)
 	if err != nil {
@@ -330,10 +360,12 @@ func (s *Server) handleGuestSessionCreate(w http.ResponseWriter, r *http.Request
 		writeGuestError(w, http.StatusInternalServerError, guest.CodeInvalid, "failed to generate invite secret")
 		return
 	}
-	sessionID, err := generateGuestSessionID()
-	if err != nil {
-		writeGuestError(w, http.StatusInternalServerError, guest.CodeInvalid, "failed to generate session id")
-		return
+	if sessionID == "" {
+		sessionID, err = generateGuestSessionID()
+		if err != nil {
+			writeGuestError(w, http.StatusInternalServerError, guest.CodeInvalid, "failed to generate session id")
+			return
+		}
 	}
 	inviteURL, err := guest.BuildInviteURL(s.guestBaseURL(r), sessionID, secret, mode)
 	if err != nil {
@@ -363,6 +395,7 @@ func (s *Server) handleGuestSessionCreate(w http.ResponseWriter, r *http.Request
 	g.formattedCode = formattedCode
 	g.inviteURL = inviteURL
 	g.inviteSecret = secret
+	g.rendezvousHostToken = rendezvousHostToken
 	g.sasCode = sasCode
 	g.formattedSAS = guest.FormatSAS(sasCode)
 	g.requestedCaps = caps
@@ -402,6 +435,48 @@ func (s *Server) handleGuestSessionJoin(w http.ResponseWriter, r *http.Request) 
 	}
 
 	g := s.guestState
+	localState := g.session.State()
+	if (localState == guest.StateIdle || localState == guest.StateClosed) && g.getRendezvousClient() != nil {
+		rvClient := g.getRendezvousClient()
+		rvCtx, rvCancel := context.WithTimeout(r.Context(), 5*time.Second)
+		rvResp, rvErr := rvClient.JoinSession(rvCtx, rendezvous.JoinSessionRequest{
+			AssistCode: normalizeAssistCodeDigits(body.AssistCode),
+		})
+		rvCancel()
+		if rvErr != nil {
+			var apiErr *rendezvous.APIError
+			if errors.As(rvErr, &apiErr) {
+				switch apiErr.Code {
+				case rendezvous.ErrCodeCodeExpired:
+					writeGuestError(w, http.StatusGone, guest.CodeExpired, apiErr.Message)
+				case rendezvous.ErrCodeRateLimited:
+					writeGuestError(w, http.StatusTooManyRequests, guest.CodeRateLimited, apiErr.Message)
+				case rendezvous.ErrCodeCodeAlreadyUsed:
+					writeGuestError(w, http.StatusConflict, guest.CodeSessionFull, apiErr.Message)
+				default:
+					writeGuestError(w, http.StatusBadRequest, guest.CodeInvalid, apiErr.Message)
+				}
+				return
+			}
+			writeGuestError(w, http.StatusBadGateway, guest.CodeConnTimeout, rvErr.Error())
+			return
+		}
+		rem := int(time.Until(rvResp.ExpiresAt).Seconds())
+		if rem < 0 {
+			rem = 0
+		}
+		writeJSON(w, http.StatusOK, guestSessionResponse{
+			SessionID:            rvResp.SessionID,
+			State:                guest.StateHandshaking.String(),
+			Capabilities:         capabilitiesFromMask(guest.DefaultCapabilities()),
+			ExpiresAt:            rvResp.ExpiresAt.UTC().Format(time.RFC3339),
+			RemainingSec:         rem,
+			MaxFailedAttempts:    guest.MaxFailedAttempts,
+			RendezvousConfigured: true,
+		})
+		return
+	}
+
 	if err := g.session.VerifyAssistCode(body.AssistCode); err != nil {
 		var ge *guest.GuestError
 		if errors.As(err, &ge) {
@@ -639,4 +714,15 @@ func (s *Server) handleGuestSessionKill(w http.ResponseWriter, r *http.Request) 
 	g.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func normalizeAssistCodeDigits(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			b.WriteRune(r)
+		}
+	}
+	return strings.ToUpper(b.String())
 }

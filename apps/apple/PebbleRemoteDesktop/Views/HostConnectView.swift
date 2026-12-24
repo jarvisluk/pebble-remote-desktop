@@ -35,6 +35,8 @@ struct HostConnectView: View {
     @State private var decodedThumbnailData: [String: Data] = [:]
     @State private var startedPermissionsMonitor: Bool = false
     @State private var showGuestAssistSheet: Bool = false
+    @State private var guestAssistInitialTab: GuestAssistSheetView.Tab = .host
+    @State private var guestAssistInitialCode: String = ""
 
     private var isLocalHostSelf: Bool {
         platformHasLocalHostDaemon && client.isLocalHostLoopback
@@ -221,6 +223,8 @@ struct HostConnectView: View {
                 HStack(spacing: 10) {
                     Spacer()
                     Button {
+                        guestAssistInitialTab = .host
+                        guestAssistInitialCode = ""
                         showGuestAssistSheet = true
                     } label: {
                         Label(PebbleI18n.t("guest_title"), systemImage: "shield.checkmark")
@@ -303,12 +307,22 @@ struct HostConnectView: View {
                 .padding(.bottom, 12)
         }
         .sheet(isPresented: $showGuestAssistSheet) {
-            GuestAssistSheetView { _ in
+            GuestAssistSheetView(
+                initialTab: guestAssistInitialTab,
+                initialCode: guestAssistInitialCode
+            ) { _ in
                 if let onOpenDesktop {
                     onOpenDesktop()
                 }
             }
             .environmentObject(client)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pebbleOpenGuestAssist)) { note in
+            let incoming = (note.object as? String) ?? client.pendingGuestAssistInput ?? ""
+            client.pendingGuestAssistInput = nil
+            guestAssistInitialTab = .join
+            guestAssistInitialCode = incoming
+            showGuestAssistSheet = true
         }
         .refreshable {
             await client.refreshInfo()
@@ -316,6 +330,12 @@ struct HostConnectView: View {
             await client.refreshMeshThumbnails()
         }
         .onAppear {
+            if let pending = client.pendingGuestAssistInput, !pending.isEmpty {
+                client.pendingGuestAssistInput = nil
+                guestAssistInitialTab = .join
+                guestAssistInitialCode = pending
+                showGuestAssistSheet = true
+            }
             #if DEBUG
             if AppShowcaseFixtures.isActive {
                 for (key, data) in client.peerThumbnails {

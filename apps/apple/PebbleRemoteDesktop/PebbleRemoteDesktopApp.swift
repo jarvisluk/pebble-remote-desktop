@@ -9,6 +9,7 @@ extension Notification.Name {
     static let pebbleOpenAddComputer = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openAddComputer")
     static let pebbleLocalDaemonReady = Notification.Name("com.jarvislu.pebbleRemoteDesktop.localDaemonReady")
     static let pebbleUITestInjectQR = Notification.Name("com.jarvislu.pebbleRemoteDesktop.uiTestInjectQR")
+    static let pebbleOpenGuestAssist = Notification.Name("com.jarvislu.pebbleRemoteDesktop.openGuestAssist")
 }
 
 /// Parses `-UITestInjectQR <uri>` from launch arguments for headless simulator/macOS UI testing.
@@ -92,6 +93,9 @@ struct PebbleRemoteDesktopApp: App {
                         NotificationCenter.default.post(name: .pebbleUITestInjectQR, object: injectedURI)
                     }
                 }
+                .onOpenURL { url in
+                    handleIncomingURL(url)
+                }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
@@ -104,6 +108,7 @@ struct PebbleRemoteDesktopApp: App {
                 }
         }
         .defaultSize(width: 1120, height: 740)
+        .handlesExternalEvents(matching: Set(arrayLiteral: "*"))
         .commands {
             PebbleRemoteCommands()
         }
@@ -133,6 +138,9 @@ struct PebbleRemoteDesktopApp: App {
                         NotificationCenter.default.post(name: .pebbleUITestInjectQR, object: injectedURI)
                     }
                 }
+                .onOpenURL { url in
+                    handleIncomingURL(url)
+                }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
@@ -148,6 +156,20 @@ struct PebbleRemoteDesktopApp: App {
             PebbleRemoteCommands()
         }
         #endif
+    }
+
+    @MainActor
+    private func handleIncomingURL(_ url: URL) {
+        guard let target = GuestDeepLinkParser.parse(url) else { return }
+        switch target {
+        case .guestAssist(let code, _, let inviteURL):
+            let payload = code ?? inviteURL
+            client.pendingGuestAssistInput = payload
+            NotificationCenter.default.post(name: .pebbleOpenGuestAssist, object: payload)
+        case .meshPair(let uri):
+            client.pendingUITestQRURI = uri
+            NotificationCenter.default.post(name: .pebbleUITestInjectQR, object: uri)
+        }
     }
 }
 

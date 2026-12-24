@@ -126,6 +126,7 @@ func main() {
 	dataDir := flag.String("data-dir", paths.PebbleRemoteDesktopDataDir(), "Directory for encrypted vault and mesh identity")
 	pebbleDir := flag.String("pebble-dir", "", "Optional path to local Pebble-Bot state directory for shared Mesh identity and Vault sync")
 	pebbleURL := flag.String("pebble-url", "", "Optional local Pebble host-daemon URL (default "+paths.DefaultLocalPebbleURL+" or PEBBLE_URL)")
+	rendezvousURL := flag.String("rendezvous-url", strings.TrimSpace(os.Getenv("PEBBLE_RENDEZVOUS_URL")), "Optional Rendezvous server URL for cross-network Temporary Assistance pairing")
 	linkPebble := flag.Bool("link-pebble", false, "Auto-detect local ~/.pebble or Pebble-Bot state for shared Mesh identity and Vault sync")
 	openUI := flag.Bool("open", false, "Open the Pebble Remote Desktop web UI in the default browser")
 	showVersion := flag.Bool("version", false, "Print version and exit")
@@ -244,8 +245,9 @@ func main() {
 		Prober:       prober,
 		Audit:        auditSink,
 		PebbleClient: pebbleClient,
-		MeshIdentity: meshID,
-		UI:           ui.Assets,
+		MeshIdentity:  meshID,
+		UI:            ui.Assets,
+		RendezvousURL: strings.TrimSpace(*rendezvousURL),
 	})
 	defer srv.Close()
 	defaultAddr := strings.TrimPrefix(paths.DefaultLocalRemoteDesktopURL, "http://")

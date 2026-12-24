@@ -454,4 +454,86 @@ enum GuestCodeFormatter {
         let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         return (nil, message.isEmpty ? PebbleI18n.t("error_unknown") : message)
     }
+
+    static func extractJoinCode(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let parsed = GuestDeepLinkParser.parse(trimmed) {
+            switch parsed {
+            case .guestAssist(let code, _, _):
+                if let code, !code.isEmpty {
+                    return normalizeAssistCode(code)
+                }
+            case .meshPair:
+                break
+            }
+        }
+        return normalizeAssistCode(trimmed)
+    }
+}
+
+// MARK: - Deep Link & Universal Link Parser
+
+enum GuestDeepLinkTarget: Equatable, Sendable {
+    case guestAssist(code: String?, sessionID: String?, inviteURL: String)
+    case meshPair(uri: String)
+}
+
+enum GuestDeepLinkParser {
+    static func parse(_ url: URL) -> GuestDeepLinkTarget? {
+        parse(url.absoluteString)
+    }
+
+    static func parse(_ raw: String) -> GuestDeepLinkTarget? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let components = URLComponents(string: trimmed) else {
+            return nil
+        }
+        let scheme = (components.scheme ?? "").lowercased()
+        let host = (components.host ?? "").lowercased()
+        let path = components.path.lowercased()
+        let queryItems = components.queryItems ?? []
+        let queryValue: (String) -> String? = { name in
+            queryItems.first(where: { $0.name.lowercased() == name })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // Custom URL schemes: pebble-remote://, pebble://, mesh://, tailcat://
+        if scheme == "pebble-remote" || scheme == "pebble" {
+            if host == "guest" || host == "assist" || path.hasPrefix("/guest") || path.hasPrefix("/j/") {
+                let rawCode = queryValue("code") ?? queryValue("assist_code")
+                let normalizedCode = rawCode.map { GuestCodeFormatter.normalizeAssistCode($0) }.flatMap { $0.isEmpty ? nil : $0 }
+                let sessionID = queryValue("session") ?? extractShortJoinRef(from: components.path)
+                return .guestAssist(code: normalizedCode, sessionID: sessionID, inviteURL: trimmed)
+            }
+            return .meshPair(uri: trimmed)
+        }
+        if scheme == "mesh" || scheme == "tailcat" {
+            return .meshPair(uri: trimmed)
+        }
+
+        // HTTPS / HTTP Universal Links: https://<domain>/guest?... or https://<domain>/j/<ref>#k=...
+        if scheme == "https" || scheme == "http" {
+            if path == "/guest" || path.hasPrefix("/guest/") || path.hasPrefix("/j/") {
+                let rawCode = queryValue("code") ?? queryValue("assist_code")
+                let normalizedCode = rawCode.map { GuestCodeFormatter.normalizeAssistCode($0) }.flatMap { $0.isEmpty ? nil : $0 }
+                let sessionID = queryValue("session") ?? extractShortJoinRef(from: components.path)
+                if normalizedCode != nil || (sessionID != nil && !(sessionID ?? "").isEmpty) {
+                    return .guestAssist(code: normalizedCode, sessionID: sessionID, inviteURL: trimmed)
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private static func extractShortJoinRef(from path: String) -> String? {
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count >= 2 else { return nil }
+        if parts[0].lowercased() == "j" || parts[0].lowercased() == "guest" {
+            let ref = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            return ref.isEmpty ? nil : ref
+        }
+        return nil
+    }
 }

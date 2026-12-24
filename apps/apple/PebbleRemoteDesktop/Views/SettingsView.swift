@@ -879,25 +879,8 @@ private struct SettingsDevicesNetworkView: View {
             await client.refreshMeshPeers()
         }
         .sheet(isPresented: $showPairQRSheet) {
-            NavigationStack {
-                ScrollView {
-                    PebbleQRCodeView()
-                        .padding(16)
-                }
-                .background(PebbleTheme.bgPrimary)
-                .navigationTitle(PebbleI18n.t("pairing_title", fallback: "Pair Device"))
-                .pebbleNavTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") {
-                            showPairQRSheet = false
-                        }
-                    }
-                }
-            }
-            .environmentObject(client)
-            .frame(minWidth: 360, minHeight: 440)
-            .pebblePresentationDragIndicatorVisible()
+            PairDeviceQRSheetView()
+                .environmentObject(client)
         }
         .sheet(isPresented: $showAddHostSheet) {
             PairingOnboardingView(isGate: false)

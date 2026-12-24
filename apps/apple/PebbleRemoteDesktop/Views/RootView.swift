@@ -153,25 +153,8 @@ struct RootView: View {
             .pebblePresentationDragIndicatorVisible()
         }
         .sheet(isPresented: $showPairQRSheet) {
-            NavigationStack {
-                ScrollView {
-                    PebbleQRCodeView()
-                        .padding(16)
-                }
-                .background(PebbleTheme.bgPrimary)
-                .navigationTitle("Pair Device")
-                .pebbleNavTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") {
-                            showPairQRSheet = false
-                        }
-                    }
-                }
-            }
-            .environmentObject(client)
-            .frame(minWidth: 360, minHeight: 440)
-            .pebblePresentationDragIndicatorVisible()
+            PairDeviceQRSheetView()
+                .environmentObject(client)
         }
         .sheet(
             item: Binding(
@@ -316,94 +299,94 @@ struct RootView: View {
     // MARK: - Native Host Pairing Approval Sheet (Mandatory Host Confirmation + OS Auth)
 
     private func hostPairingApprovalSheet(_ req: PendingHostJoinRequest) -> some View {
-        VStack(spacing: 16) {
-            PebbleMascotView(size: 56, mood: .idle)
-                .frame(width: 56, height: 56)
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(spacing: 12) {
+                        PebbleMascotView(size: 56, mood: .idle)
+                            .frame(width: 56, height: 56)
 
-            VStack(spacing: 4) {
-                Text(req.direction == "pull" ? "Join Mesh Request" : "Pairing Request")
-                    .font(AppFont.font(.title, weight: .bold))
-                    .foregroundStyle(PebbleTheme.textPrimary)
-                Text(
-                    req.direction == "pull" && !req.targetMeshName.isEmpty
-                        ? "\"\(req.deviceName)\" wants to add this computer to \"\(req.targetMeshName)\"."
-                        : "\"\(req.deviceName)\" wants to join your Pebble Mesh."
-                )
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(PebbleTheme.textSecondary)
-                    .multilineTextAlignment(.center)
-            }
-
-            VStack(spacing: 4) {
-                Text("Verification Code")
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(PebbleTheme.textMuted)
-                Text(req.formattedSASCode)
-                    .font(.title.weight(.bold).monospaced())
-                    .tracking(4)
-                    .foregroundStyle(PebbleTheme.textPrimary)
-                if joinRequestRemainingSeconds > 0 {
-                    let timeText = joinRequestRemainingSeconds >= 60
-                        ? String(format: "%d:%02d", joinRequestRemainingSeconds / 60, joinRequestRemainingSeconds % 60)
-                        : "\(joinRequestRemainingSeconds)s"
-                    Text("Expires in \(timeText)")
-                        .font(AppFont.font(.caption, weight: joinRequestRemainingSeconds <= 15 ? .semibold : .regular))
-                        .monospacedDigit()
-                        .foregroundStyle(joinRequestRemainingSeconds <= 15 ? PebbleTheme.danger : PebbleTheme.textMuted)
+                        Text(
+                            req.direction == "pull" && !req.targetMeshName.isEmpty
+                                ? "\"\(req.deviceName)\" wants to add this computer to \"\(req.targetMeshName)\"."
+                                : "\"\(req.deviceName)\" wants to join your Pebble Mesh."
+                        )
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(PebbleTheme.textSecondary)
+                        .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
                 }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            if let joinApprovalError, !joinApprovalError.isEmpty {
-                Text(joinApprovalError)
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(PebbleTheme.danger)
-                    .multilineTextAlignment(.center)
-            }
-
-            HStack(spacing: 10) {
-                Button("Reject") {
-                    resolvingJoinRequestID = req.id
-                    joinApprovalError = nil
-                    Task {
-                        do {
-                            try await client.rejectHostJoinRequest(req.id)
-                        } catch {
-                            joinApprovalError = error.localizedDescription
+                Section {
+                    VStack(spacing: 4) {
+                        Text("Verification Code")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(PebbleTheme.textMuted)
+                        Text(req.formattedSASCode)
+                            .font(AppFont.mono(.hero, weight: .bold))
+                            .tracking(4)
+                            .foregroundStyle(PebbleTheme.textPrimary)
+                        if joinRequestRemainingSeconds > 0 {
+                            let timeText = joinRequestRemainingSeconds >= 60
+                                ? String(format: "%d:%02d", joinRequestRemainingSeconds / 60, joinRequestRemainingSeconds % 60)
+                                : "\(joinRequestRemainingSeconds)s"
+                            Text("Expires in \(timeText)")
+                                .font(AppFont.font(.caption, weight: joinRequestRemainingSeconds <= 15 ? .semibold : .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(joinRequestRemainingSeconds <= 15 ? PebbleTheme.danger : PebbleTheme.textMuted)
                         }
-                        resolvingJoinRequestID = nil
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+
+                if let joinApprovalError, !joinApprovalError.isEmpty {
+                    Section {
+                        Text(joinApprovalError)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(PebbleTheme.danger)
                     }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .disabled(resolvingJoinRequestID != nil)
-
-                Button {
-                    resolvingJoinRequestID = req.id
-                    joinApprovalError = nil
-                    Task {
-                        do {
-                            try await client.approveHostJoinRequest(req.id)
-                        } catch {
-                            joinApprovalError = error.localizedDescription
+            }
+            .formStyle(.grouped)
+            .navigationTitle(req.direction == "pull" ? "Join Mesh Request" : "Pairing Request")
+            .pebbleNavTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reject") {
+                        resolvingJoinRequestID = req.id
+                        joinApprovalError = nil
+                        Task {
+                            do {
+                                try await client.rejectHostJoinRequest(req.id)
+                            } catch {
+                                joinApprovalError = error.localizedDescription
+                            }
+                            resolvingJoinRequestID = nil
                         }
-                        resolvingJoinRequestID = nil
                     }
-                } label: {
-                    Text(resolvingJoinRequestID == req.id ? "Approving…" : "Approve")
+                    .disabled(resolvingJoinRequestID != nil)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(PebbleTheme.accent)
-                .pebbleProminentForeground(disabled: resolvingJoinRequestID != nil)
-                .controlSize(platformControlSize)
-                .disabled(resolvingJoinRequestID != nil)
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(resolvingJoinRequestID == req.id ? "Approving…" : "Approve") {
+                        resolvingJoinRequestID = req.id
+                        joinApprovalError = nil
+                        Task {
+                            do {
+                                try await client.approveHostJoinRequest(req.id)
+                            } catch {
+                                joinApprovalError = error.localizedDescription
+                            }
+                            resolvingJoinRequestID = nil
+                        }
+                    }
+                    .disabled(resolvingJoinRequestID != nil)
+                }
             }
         }
-        .padding(24)
-        .frame(minWidth: 340, maxWidth: 400)
-        .background(PebbleTheme.bgPrimary)
+        .pebbleModalSheetFrame(minWidth: 380, idealWidth: 420, minHeight: 360)
         .task(id: "\(req.id)|\(req.expiresAt)") {
             joinApprovalError = nil
             let deadline = PebbleMeshDateParser.parse(req.expiresAt)

@@ -447,7 +447,6 @@ struct PairingOnboardingView: View {
             NavigationStack {
                 freshHeroContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(PebbleTheme.bgPrimary.ignoresSafeArea())
                     .navigationTitle("Add Computer")
                     .pebbleNavTitleDisplayMode(.inline)
                     .toolbar {

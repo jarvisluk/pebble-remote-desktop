@@ -74,6 +74,7 @@ func main() {
 	dataDir := flag.String("data-dir", defaultDataDir(), "Directory for encrypted vault and mesh identity")
 	pebbleDir := flag.String("pebble-dir", "", "Optional path to local Pebble-Bot state directory")
 	pebbleURL := flag.String("pebble-url", "", "Optional local Pebble host-daemon URL")
+	rendezvousURL := flag.String("rendezvous-url", strings.TrimSpace(os.Getenv("PEBBLE_RENDEZVOUS_URL")), "Optional Rendezvous server URL for cross-network Temporary Assistance pairing")
 	linkPebble := flag.Bool("link-pebble", false, "Auto-detect local Pebble state for shared Mesh identity and Vault sync")
 	background := flag.Bool("background", false, "Start hidden in the system tray without opening the main window")
 	hidden := flag.Bool("hidden", false, "Alias for --background")
@@ -171,8 +172,9 @@ func main() {
 		Prober:       prober,
 		Audit:        auditSink,
 		PebbleClient: pebbleClient,
-		MeshIdentity: meshID,
-		UI:           ui.Assets,
+		MeshIdentity:  meshID,
+		UI:            ui.Assets,
+		RendezvousURL: strings.TrimSpace(*rendezvousURL),
 		OnRestart: func(req update.RestartRequest) {
 			log.Printf("auto-update ready (%s -> %s); quitting desktop shell for restart", version, req.Version)
 			if app != nil {

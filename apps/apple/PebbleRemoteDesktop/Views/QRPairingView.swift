@@ -23,6 +23,34 @@ enum PebbleQRCodeRenderer {
     }
 }
 
+// MARK: - Native Phase-2 Pair Device QR Sheet (Shared by RootView & SettingsView)
+
+struct PairDeviceQRSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    PebbleQRCodeView()
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(PebbleI18n.t("pairing_title", fallback: "Pair Device"))
+            .pebbleNavTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .pebbleModalSheetFrame(minWidth: 380, idealWidth: 420, minHeight: 460)
+        .pebblePresentationDragIndicatorVisible()
+    }
+}
+
 // MARK: - Pebble QR Code Generator Card (macOS & iOS)
 
 struct PebbleQRCodeView: View {
@@ -279,9 +307,8 @@ struct PebbleQRScannerSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                PebbleTheme.bgPrimary.ignoresSafeArea()
-
                 if canShowCamera {
+                    PebbleTheme.bgPrimary.ignoresSafeArea()
                     cameraScannerContent
                 } else {
                     manualFallbackContent
@@ -434,8 +461,8 @@ struct PebbleQRScannerSheet: View {
     // MARK: - Manual Paste Fallback (macOS & Simulator)
 
     private var manualFallbackContent: some View {
-        ScrollView {
-            VStack(spacing: 18) {
+        Form {
+            Section {
                 VStack(spacing: 10) {
                     PebbleMascotView(size: 56, mood: isJoining ? .connected : .idle)
                         .frame(width: 56, height: 56)
@@ -450,9 +477,12 @@ struct PebbleQRScannerSheet: View {
                         .foregroundStyle(PebbleTheme.textSecondary)
                         .multilineTextAlignment(.center)
                 }
-                .padding(.top, 12)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            }
 
-                if hasCameraHardware && authStatus != .authorized {
+            if hasCameraHardware && authStatus != .authorized {
+                Section {
                     Button {
                         if authStatus == .notDetermined {
                             requestCameraPermission()
@@ -470,72 +500,52 @@ struct PebbleQRScannerSheet: View {
                     .controlSize(platformControlSize)
                     .frame(minHeight: platformMinHitTarget)
                 }
+            }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("PAIRING URI")
-                        .font(AppFont.sectionHeader)
-                        .foregroundStyle(PebbleTheme.textMuted)
+            Section("Pairing URI") {
+                TextField("pebble://pair?host=...&token=...&invite=...", text: $manualURIDraft, axis: .vertical)
+                    .font(AppFont.mono(.secondary))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                    .pebbleURLInputSemantics()
+                    .lineLimit(3...6)
 
-                    TextField("pebble://pair?host=...&token=...&invite=...", text: $manualURIDraft, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(AppFont.mono(.secondary))
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                        .pebbleURLInputSemantics()
-                        .lineLimit(3...6)
-                        .padding(12)
-                        .background(PebbleTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-                        )
-
-                    HStack(spacing: 10) {
-                        Button {
-                            let clip = platformReadClipboardString().trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !clip.isEmpty {
-                                manualURIDraft = clip
-                                scannerError = nil
-                            } else {
-                                scannerError = "Clipboard is empty"
-                            }
-                        } label: {
-                            Label("Paste", systemImage: "doc.on.clipboard")
+                HStack(spacing: 10) {
+                    Button {
+                        let clip = platformReadClipboardString().trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !clip.isEmpty {
+                            manualURIDraft = clip
+                            scannerError = nil
+                        } else {
+                            scannerError = "Clipboard is empty"
                         }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(platformControlSize)
-                        .frame(minHeight: platformMinHitTarget)
-
-                        PebblePrimaryButton(
-                            "Join Mesh",
-                            systemImage: "qrcode.viewfinder",
-                            isLoading: isJoining,
-                            isDisabled: manualURIDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                            fullWidth: true
-                        ) {
-                            joinWithURI(manualURIDraft)
-                        }
+                    } label: {
+                        Label("Paste", systemImage: "doc.on.clipboard")
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
 
-                    if let err = scannerError, !err.isEmpty {
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                            Text(err)
-                        }
-                        .font(PebbleTheme.captionFont())
-                        .foregroundStyle(PebbleTheme.danger)
-                        .padding(.top, 4)
+                    PebblePrimaryButton(
+                        "Join Mesh",
+                        systemImage: "qrcode.viewfinder",
+                        isLoading: isJoining,
+                        isDisabled: manualURIDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        fullWidth: true
+                    ) {
+                        joinWithURI(manualURIDraft)
                     }
                 }
-                .padding(16)
-                .background(PebbleTheme.surfaceCard, in: RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
-                        .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
-                )
+
+                if let err = scannerError, !err.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text(err)
+                    }
+                    .font(PebbleTheme.captionFont())
+                    .foregroundStyle(PebbleTheme.danger)
+                }
             }
-            .padding(20)
         }
+        .formStyle(.grouped)
     }
 
     private var joiningSheetContent: some View {

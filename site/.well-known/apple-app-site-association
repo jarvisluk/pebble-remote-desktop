@@ -1,0 +1,21 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "com.jarvislu.pebble-remote-desktop"
+        ],
+        "components": [
+          {
+            "/": "/j/*",
+            "comment": "Pebble Desktop Temporary Assistance short join links"
+          },
+          {
+            "/": "/guest*",
+            "comment": "Pebble Desktop Temporary Assistance invite links"
+          }
+        ]
+      }
+    ]
+  }
+}

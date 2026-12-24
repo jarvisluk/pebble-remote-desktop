@@ -31,45 +31,59 @@ struct AutofillSheetView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
+            Form {
+                Section {
                     headerCard
+                }
 
-                    if let errorMessage, !errorMessage.isEmpty {
+                if let errorMessage, !errorMessage.isEmpty {
+                    Section {
                         errorBanner(errorMessage)
                     }
+                }
 
-                    if let result = executeResult, result.success {
+                if let result = executeResult, result.success {
+                    Section {
                         receiptSuccessCard(result)
                     }
+                }
 
-                    if let challenge = activeChallenge, let candidate = selectedCandidate {
+                if let challenge = activeChallenge, let candidate = selectedCandidate {
+                    Section {
                         confirmationCard(challenge: challenge, candidate: candidate)
-                    } else {
-                        if let focus {
+                    }
+                } else {
+                    if let focus {
+                        Section {
                             focusContextCard(focus)
                         }
+                    }
 
+                    Section {
                         fillOptionsCard
+                    }
 
-                        if let match = matchResult {
+                    if let match = matchResult {
+                        Section {
                             candidatesSection(match)
-                        } else if !isLoading {
+                        }
+                    } else if !isLoading {
+                        Section {
                             emptyProbeCard
                         }
                     }
                 }
-                .padding(16)
             }
-            .background(PebbleTheme.bgPrimary.ignoresSafeArea())
+            .formStyle(.grouped)
             .navigationTitle(PebbleI18n.t("autofill_title", fallback: "Smart Autofill"))
             .pebbleNavTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button(PebbleI18n.t("autofill_close", fallback: "Close")) { dismiss() }
                 }
             }
         }
+        .pebbleModalSheetFrame(minWidth: 460, idealWidth: 500, minHeight: 460)
         .task {
             await probeAndMatch()
         }

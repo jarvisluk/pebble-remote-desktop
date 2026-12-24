@@ -177,6 +177,31 @@ struct GuestAssistTests {
         let blackoutObj = try JSONSerialization.jsonObject(with: blackoutBody) as? [String: Any]
         expectEqual(blackoutObj?["blackout"] as? Bool, true, "blackout blackout key")
 
+        // 7. Deep link & Universal Link parser
+        let universalLink = GuestDeepLinkParser.parse("https://assist.pebbledesktop.app/j/a8x9Qp2k?code=123-456-789#k=secretKey")
+        expectEqual(
+            universalLink,
+            .guestAssist(
+                code: "123456789",
+                sessionID: "a8x9Qp2k",
+                inviteURL: "https://assist.pebbledesktop.app/j/a8x9Qp2k?code=123-456-789#k=secretKey"
+            ),
+            "parse universal link with code and short ref"
+        )
+        let schemeLink = GuestDeepLinkParser.parse("pebble-remote://guest?code=987654321")
+        expectEqual(
+            schemeLink,
+            .guestAssist(code: "987654321", sessionID: nil, inviteURL: "pebble-remote://guest?code=987654321"),
+            "parse custom scheme guest link"
+        )
+        let meshLink = GuestDeepLinkParser.parse("pebble://pair?host=192.168.1.10&invite=abc")
+        expectEqual(meshLink, .meshPair(uri: "pebble://pair?host=192.168.1.10&invite=abc"), "parse mesh pair link")
+        expectEqual(
+            GuestCodeFormatter.extractJoinCode(from: "pebble-remote://guest?code=123-456-789"),
+            "123456789",
+            "extractJoinCode from URL"
+        )
+
         print("PASS GuestAssistTests (all checks)")
     }
 }

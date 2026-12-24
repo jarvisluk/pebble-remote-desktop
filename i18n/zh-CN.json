@@ -374,7 +374,15 @@
     "guest_permission_label": "操作权限",
     "guest_reject_btn": "拒绝",
     "guest_tab_host": "共享协助码",
-    "guest_tab_join": "输入协助码"
+    "guest_tab_join": "输入协助码",
+    "guest_section_access": "访问控制",
+    "guest_section_session": "会话操作",
+    "guest_refresh_code": "刷新协助码",
+    "guest_share_link": "分享",
+    "guest_scan_or_type_hint": "使用系统相机扫码直达，或在另一台电脑输入协助码。",
+    "guest_join_placeholder": "输入协助码或粘贴邀请链接",
+    "guest_rendezvous_ready": "跨网直连就绪",
+    "guest_lan_only_ready": "局域网可用"
   },
   "web": {
     "web_open_in_window": "打开桌面窗口",

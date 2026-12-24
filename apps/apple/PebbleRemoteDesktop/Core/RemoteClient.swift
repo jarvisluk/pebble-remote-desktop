@@ -149,6 +149,8 @@ final class RemoteClient: ObservableObject {
     var pollJoinRetryDelayNanoseconds: UInt64 = 100_000_000
     /// Optional QR URI injected via `-UITestInjectQR <uri>` for headless UI testing.
     @Published var pendingUITestQRURI: String? = nil
+    /// Optional Temporary Assistance code or invite URL opened via `.onOpenURL` / Universal Link.
+    @Published var pendingGuestAssistInput: String? = nil
 
     private let session: URLSession
     private let keychain = AuthKeychainStore.shared

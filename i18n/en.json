@@ -374,7 +374,15 @@
     "guest_permission_label": "Permission",
     "guest_reject_btn": "Decline",
     "guest_tab_host": "Share Code",
-    "guest_tab_join": "Join with Code"
+    "guest_tab_join": "Join with Code",
+    "guest_section_access": "Access",
+    "guest_section_session": "Session",
+    "guest_refresh_code": "Refresh Code",
+    "guest_share_link": "Share",
+    "guest_scan_or_type_hint": "Scan with your camera or enter the code on another computer.",
+    "guest_join_placeholder": "Code or invite link",
+    "guest_rendezvous_ready": "Cross-network ready",
+    "guest_lan_only_ready": "Local network"
   },
   "web": {
     "web_open_in_window": "Open Desktop Window",
