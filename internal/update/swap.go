@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 const (
@@ -219,6 +221,7 @@ rm -f "$SELF"
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
 	}
 	cmd := exec.Command("/bin/sh", scriptPath)
+	procutil.HideWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(scriptPath)
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("launch swap helper: %v", err), Err: err}

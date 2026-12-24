@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
 )
 
 // ScheduleWindowsBinarySwap launches a detached cmd.exe helper that waits for pid to exit,
@@ -50,8 +52,9 @@ del /F /Q "%%~f0" >NUL 2>&1
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
 	}
 	cmd := exec.Command("cmd.exe", "/C", batPath)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,
+	procutil.HideWindowNoConsole(cmd)
+	if cmd.SysProcAttr != nil {
+		cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 	}
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(batPath)

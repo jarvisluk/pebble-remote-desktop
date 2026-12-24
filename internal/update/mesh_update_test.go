@@ -103,7 +103,7 @@ func TestPrepareReleaseArtifactRelayAndLRU(t *testing.T) {
 			_, _ = fmt.Fprintf(w, "%s  pebble-remote-desktop-windows-amd64.exe\n", winSum)
 		case "/v2.1.0/pebble-remote-desktop-android-arm64-v8a.apk":
 			apkHits.Add(1)
-			time.Sleep(30 * time.Millisecond)
+			time.Sleep(30 * time.Millisecond) // sleep:allow - widen singleflight overlap window in mock server
 			_, _ = w.Write(apkBytes)
 		case "/v2.1.0/pebble-remote-desktop-windows-amd64.exe":
 			_, _ = w.Write(winBytes)
