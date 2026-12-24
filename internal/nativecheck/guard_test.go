@@ -417,6 +417,27 @@ func TestAppleFatalErrorAndReconnectBannerGuards(t *testing.T) {
 	if !strings.Contains(bannerSrc, "diagnostics: diagnostics") {
 		t.Errorf("StageConnectingBanner must pass connectDiagnostics to PebbleConnectProgressView")
 	}
+	bannerCode := checkkit.StripCommentsLineByLine(bannerSrc)
+	for _, forbidden := range []string{
+		".pebbleStageGlassCapsule()",
+		".pebbleStageGlassCircle()",
+		"Capsule()",
+		"Circle()",
+	} {
+		if strings.Contains(bannerCode, forbidden) {
+			t.Errorf("StageConnectingBanner must not use %s (causes giant circular halo + rectangular diagnostic card overflow; use .pebbleStageGlassPanel(cornerRadius: 20))", forbidden)
+		}
+	}
+	if !strings.Contains(bannerCode, ".pebbleStageGlassPanel(cornerRadius:") {
+		t.Errorf("StageConnectingBanner must use .pebbleStageGlassPanel(cornerRadius: ...) to frame the expandable diagnostics card")
+	}
+	if !strings.Contains(bannerCode, "ScrollView(.vertical") {
+		t.Errorf("StageConnectingBanner must wrap its panel in ScrollView(.vertical, ...) for short-viewport protection")
+	}
+	stageCode := checkkit.StripCommentsLineByLine(remoteView[:idx])
+	if !strings.Contains(stageCode, "healthProvider: isConnected ?") && !strings.Contains(stageCode, "healthProvider: (isStageActive && !isConnected) ? nil :") {
+		t.Errorf("RemoteDesktopStageContent must suppress healthProvider while !isConnected so PebbleDesktopHealthDock autoAlertCapsule does not overlap StageConnectingBanner")
+	}
 
 	sessionPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Core", "SmoothDesktopSession.swift")
 	sessionRaw, err := os.ReadFile(sessionPath)

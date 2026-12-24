@@ -231,7 +231,7 @@ private struct RemoteDesktopStageContent: View {
                 statusTone: stageStatusTone,
                 accentColor: stageAccent,
                 inkColor: hudInk,
-                healthProvider: {
+                healthProvider: isConnected ? { () -> PebbleDesktopHealthMetrics in
                     let connState: String = {
                         switch session.state {
                         case .streaming: return "streaming"
@@ -252,7 +252,7 @@ private struct RemoteDesktopStageContent: View {
                         isIdleFrame: false,
                         isLowQuality: session.preset == .lowLatency
                     )
-                },
+                } : nil,
                 onLowerQuality: {
                     session.setPreset(.lowLatency)
                 },
@@ -1125,21 +1125,28 @@ private struct StageConnectingBanner: View {
 
     var body: some View {
         let canSwitchCompat = sessionState.activeTier != .degradedPolling
-        PebbleConnectProgressView(
-            phase: phase,
-            label: statusLabel,
-            accentColor: stageAccent,
-            inkColor: hudInk,
-            diagnostics: diagnostics,
-            onRetry: { session.manualRetry() },
-            onCompatMode: canSwitchCompat ? { session.switchCompatMode() } : nil,
-            onCopyDiagnostics: diagnostics.map { snap in
-                { session.copyConnectDiagnostics(snap) }
+        GeometryReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                PebbleConnectProgressView(
+                    phase: phase,
+                    label: statusLabel,
+                    accentColor: stageAccent,
+                    inkColor: hudInk,
+                    diagnostics: diagnostics,
+                    onRetry: { session.manualRetry() },
+                    onCompatMode: canSwitchCompat ? { session.switchCompatMode() } : nil,
+                    onCopyDiagnostics: diagnostics.map { snap in
+                        { session.copyConnectDiagnostics(snap) }
+                    }
+                )
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .pebbleStageGlassPanel(cornerRadius: 20)
+                .padding(16)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
-        )
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .pebbleStageGlassCapsule()
+            .scrollBounceBehavior(.basedOnSize)
+        }
         .onReceive(session.$codecLabel.removeDuplicates()) { codecLabel = $0 }
         .onReceive(session.$state.removeDuplicates()) { sessionState = $0 }
         .onReceive(session.$isWaitingFirstFrame.removeDuplicates()) { isWaitingFirstFrame = $0 }
