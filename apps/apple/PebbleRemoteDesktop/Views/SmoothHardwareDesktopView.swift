@@ -17,6 +17,8 @@ import UIKit
 /// SwiftUI body invalidations or `updateNSView` / `updateUIView` churn.
 struct SmoothHardwareDesktopView: View {
     let session: SmoothDesktopSession
+    let keyboardBottomInset: CGFloat
+    let onThreeFingerTap: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var displayLayer: AVSampleBufferDisplayLayer?
@@ -31,9 +33,15 @@ struct SmoothHardwareDesktopView: View {
     @State private var pointerMode: DesktopPointerMode
     #endif
 
-    init(session: SmoothDesktopSession) {
+    init(
+        session: SmoothDesktopSession,
+        keyboardBottomInset: CGFloat = 0,
+        onThreeFingerTap: (() -> Void)? = nil
+    ) {
         self.session = session
         self._displayLayer = State(initialValue: session.displayLayer)
+        self.keyboardBottomInset = keyboardBottomInset
+        self.onThreeFingerTap = onThreeFingerTap
         self._stillImage = State(initialValue: session.stillImage)
         self._previewImage = State(initialValue: session.previewImage)
         self._hasLiveVideoFrame = State(initialValue: session.hasLiveVideoFrame)
@@ -81,7 +89,9 @@ struct SmoothHardwareDesktopView: View {
                 remoteAspect: remoteAspect,
                 viewport: viewport,
                 pointerMode: pointerMode,
-                viewOnly: viewOnly
+                viewOnly: viewOnly,
+                keyboardBottomInset: keyboardBottomInset,
+                onThreeFingerTap: onThreeFingerTap
             )
             .opacity(hasLiveVideoFrame || stillImage != nil ? 1 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hasLiveVideoFrame)
@@ -956,12 +966,16 @@ private struct SmoothIOSDesktopRepresentable: UIViewRepresentable {
     let viewport: DesktopViewportState
     let pointerMode: DesktopPointerMode
     let viewOnly: Bool
+    let keyboardBottomInset: CGFloat
+    let onThreeFingerTap: (() -> Void)?
 
     func makeUIView(context: Context) -> SmoothSampleBufferCanvasUIView {
         let view = SmoothSampleBufferCanvasUIView(displayLayer: displayLayer, session: session)
         view.remoteAspect = remoteAspect
         view.pointerMode = pointerMode
         view.viewOnly = viewOnly
+        view.keyboardBottomInset = keyboardBottomInset
+        view.onThreeFingerTap = onThreeFingerTap
         view.updateStillImage(stillImage)
         view.applyViewport(viewport)
         return view
@@ -978,6 +992,8 @@ private struct SmoothIOSDesktopRepresentable: UIViewRepresentable {
         if uiView.viewOnly != viewOnly {
             uiView.viewOnly = viewOnly
         }
+        uiView.keyboardBottomInset = keyboardBottomInset
+        uiView.onThreeFingerTap = onThreeFingerTap
         uiView.updateStillImage(stillImage)
         uiView.applyViewport(viewport)
     }
@@ -992,6 +1008,8 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     var remoteAspect: CGFloat = 16.0 / 9.0
     var pointerMode: DesktopPointerMode = .directTouch
     var viewOnly: Bool = false
+    var keyboardBottomInset: CGFloat = 0
+    var onThreeFingerTap: (() -> Void)?
 
     private var currentViewport = DesktopViewportState()
     private var doubleTapTracker = DesktopDoubleTapTracker()
@@ -1158,6 +1176,9 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleRightClickTap(_:)))
         twoFingerTap.numberOfTouchesRequired = 2
 
+        let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerTap(_:)))
+        threeFingerTap.numberOfTouchesRequired = 3
+
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
@@ -1180,11 +1201,18 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
         addGestureRecognizer(singleTap)
         addGestureRecognizer(twoFingerTap)
+        addGestureRecognizer(threeFingerTap)
         addGestureRecognizer(pan)
         addGestureRecognizer(longPress)
         addGestureRecognizer(twoFingerPan)
         addGestureRecognizer(pinch)
         addGestureRecognizer(hover)
+    }
+
+    @objc private func handleThreeFingerTap(_ gr: UITapGestureRecognizer) {
+        guard gr.state == .ended else { return }
+        pebbleTriggerDesktopHaptic(.selection)
+        onThreeFingerTap?()
     }
 
     @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
@@ -1456,17 +1484,18 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             if viewOnly {
                 switch gr.state {
                 case .began:
-                    isViewportPanActive = currentViewport.isZoomed
+                    isViewportPanActive = true
                     lastPanPoint = pt
                 case .changed:
-                    guard isViewportPanActive, currentViewport.isZoomed else { return }
+                    guard isViewportPanActive else { return }
                     let delta = CGSize(width: pt.x - lastPanPoint.x, height: pt.y - lastPanPoint.y)
                     lastPanPoint = pt
                     let next = DesktopAnchoredZoomHelper.panned(
                         state: currentViewport,
                         by: delta,
                         containerSize: bounds.size,
-                        remoteAspect: remoteAspect
+                        remoteAspect: remoteAspect,
+                        bottomInset: keyboardBottomInset
                     )
                     applyViewport(next)
                     session.viewport = next
@@ -1574,7 +1603,8 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                     state: currentViewport,
                     by: delta,
                     containerSize: bounds.size,
-                    remoteAspect: remoteAspect
+                    remoteAspect: remoteAspect,
+                    bottomInset: keyboardBottomInset
                 )
                 applyViewport(next)
                 session.viewport = next
@@ -1624,12 +1654,13 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                 twoFingerGesture = .scroll
             }
         case .changed:
-            if twoFingerGesture == .zoomPan && currentViewport.isZoomed {
+            if twoFingerGesture == .zoomPan {
                 let next = DesktopAnchoredZoomHelper.panned(
                     state: currentViewport,
                     by: CGSize(width: trans.x, height: trans.y),
                     containerSize: bounds.size,
-                    remoteAspect: remoteAspect
+                    remoteAspect: remoteAspect,
+                    bottomInset: keyboardBottomInset
                 )
                 applyViewport(next)
                 session.viewport = next
@@ -1672,16 +1703,24 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                 toScale: pinchBaseScale * gr.scale,
                 anchor: anchor,
                 containerSize: bounds.size,
-                remoteAspect: remoteAspect
+                remoteAspect: remoteAspect,
+                bottomInset: keyboardBottomInset
             )
             applyViewport(next)
             session.viewport = next
         case .ended, .cancelled, .failed:
             if twoFingerGesture == .zoomPan && currentViewport.scale < 1.03 {
-                var resetVp = currentViewport
-                resetVp.reset()
-                applyViewport(resetVp)
-                session.viewport = resetVp
+                var settled = currentViewport
+                settled.scale = 1.0
+                settled.offset = DesktopAnchoredZoomHelper.clampedOffset(
+                    settled.offset,
+                    scale: 1.0,
+                    containerSize: bounds.size,
+                    remoteAspect: remoteAspect,
+                    bottomInset: keyboardBottomInset
+                )
+                applyViewport(settled)
+                session.viewport = settled
             }
             twoFingerGesture = .undetermined
         default:
