@@ -78,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -260,12 +261,17 @@ fun VaultScreen(state: RemoteAppState) {
             }
     }
 
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+
     Scaffold(
-        modifier = Modifier.statusBarsPadding(),
+        modifier = Modifier
+            .statusBarsPadding()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = p.page,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                scrollBehavior = scrollBehavior,
                 windowInsets = WindowInsets(0, 0, 0, 0),
                 title = {
                     Text(
@@ -300,6 +306,7 @@ fun VaultScreen(state: RemoteAppState) {
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = p.page,
+                    scrolledContainerColor = p.card,
                     titleContentColor = p.text,
                     actionIconContentColor = p.text2,
                 ),
@@ -336,13 +343,13 @@ fun VaultScreen(state: RemoteAppState) {
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (isVaultAccessLocked) {
+            if (isVaultAccessLocked) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Spacer(Modifier.weight(1f))
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(24.dp),
@@ -390,174 +397,188 @@ fun VaultScreen(state: RemoteAppState) {
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    return@Column
                 }
-                // Native Material 3 SingleChoiceSegmentedButtonRow
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier.fillMaxWidth(),
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 4.dp,
+                        bottom = if (subTab == VaultSubTab.Credentials) 96.dp else 24.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    VaultSubTab.entries.forEachIndexed { idx, tab ->
-                        val count = if (tab == VaultSubTab.Credentials) state.vaultItems.size else state.auditEvents.size
-                        val label = if (count > 0) "${tab.label} ($count)" else tab.label
-                        SegmentedButton(
-                            selected = subTab == tab,
-                            onClick = {
-                                subTab = tab
-                                if (tab == VaultSubTab.Audit) state.loadAuditEvents()
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(idx, VaultSubTab.entries.size),
-                            colors = SegmentedButtonDefaults.colors(
-                                activeContainerColor = p.s2,
-                                activeContentColor = p.text,
-                                activeBorderColor = p.s3,
-                                inactiveContainerColor = p.card,
-                                inactiveContentColor = p.mute,
-                                inactiveBorderColor = p.s2,
-                            ),
-                            label = {
-                                Text(
-                                    text = label,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            },
-                        )
-                    }
-                }
-
-                // Native Material 3 Pill Search Field
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    singleLine = true,
-                    shape = RoundedCornerShape(28.dp),
-                    placeholder = {
-                        Text(
-                            text = if (subTab == VaultSubTab.Credentials) {
-                                "Search credentials, hosts…"
-                            } else {
-                                "Search audit events…"
-                            },
-                            color = p.mute,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    },
-                    leadingIcon = {
-                        PebbleIcon(
-                            iconRes = PebbleIcons.Search,
-                            contentDescription = null,
-                            tint = p.mute,
-                            size = 20.dp,
-                        )
-                    },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                PebbleIcon(
-                                    iconRes = PebbleIcons.Close,
-                                    contentDescription = "Clear search",
-                                    tint = p.mute,
-                                    size = 18.dp,
+                    item(key = "vault-subtabs") {
+                        // Native Material 3 SingleChoiceSegmentedButtonRow
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            VaultSubTab.entries.forEachIndexed { idx, tab ->
+                                val count = if (tab == VaultSubTab.Credentials) state.vaultItems.size else state.auditEvents.size
+                                val label = if (count > 0) "${tab.label} ($count)" else tab.label
+                                SegmentedButton(
+                                    selected = subTab == tab,
+                                    onClick = {
+                                        subTab = tab
+                                        if (tab == VaultSubTab.Audit) state.loadAuditEvents()
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, VaultSubTab.entries.size),
+                                    colors = SegmentedButtonDefaults.colors(
+                                        activeContainerColor = p.s2,
+                                        activeContentColor = p.text,
+                                        activeBorderColor = p.s3,
+                                        inactiveContainerColor = p.card,
+                                        inactiveContentColor = p.mute,
+                                        inactiveBorderColor = p.s2,
+                                    ),
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    },
                                 )
                             }
                         }
-                    } else {
-                        null
-                    },
-                    textStyle = TextStyle(color = p.text, fontSize = 15.sp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = p.card,
-                        unfocusedContainerColor = p.card,
-                        focusedBorderColor = p.brand,
-                        unfocusedBorderColor = p.s2,
-                        cursorColor = p.brand,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (subTab == VaultSubTab.Credentials) {
-                    // Native Material 3 FilterChip Row
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        VaultCategoryFilter.entries.forEach { f ->
-                            val selected = f == category
-                            FilterChip(
-                                selected = selected,
-                                onClick = { category = f },
-                                label = {
-                                    Text(
-                                        text = f.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    )
-                                },
-                                leadingIcon = if (selected) {
-                                    {
-                                        PebbleIcon(
-                                            iconRes = PebbleIcons.Check,
-                                            contentDescription = null,
-                                            tint = p.eye,
-                                            size = 16.dp,
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = p.card,
-                                    labelColor = p.text2,
-                                    selectedContainerColor = p.brand,
-                                    selectedLabelColor = p.eye,
-                                    selectedLeadingIconColor = p.eye,
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selected,
-                                    borderColor = p.s2,
-                                    selectedBorderColor = p.brand,
-                                ),
-                            )
-                        }
                     }
 
-                    if (filteredItems.isEmpty()) {
-                        VaultEmptyStateCard(
-                            iconRes = if (state.vaultItems.isEmpty()) PebbleIcons.Lock else PebbleIcons.Search,
-                            title = when {
-                                state.isLoadingVault -> "Syncing Vault…"
-                                state.vaultError != null -> "Unable to Load Vault"
-                                state.vaultItems.isEmpty() -> "Vault is Empty"
-                                else -> "No Matching Credentials"
+                    item(key = "vault-search") {
+                        // Native Material 3 Pill Search Field
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            shape = RoundedCornerShape(28.dp),
+                            placeholder = {
+                                Text(
+                                    text = if (subTab == VaultSubTab.Credentials) {
+                                        "Search credentials, hosts…"
+                                    } else {
+                                        "Search audit events…"
+                                    },
+                                    color = p.mute,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
                             },
-                            description = when {
-                                state.vaultError != null -> state.vaultError!!
-                                state.vaultItems.isEmpty() -> "Secrets remain encrypted on the host and never touch the clipboard."
-                                else -> "Try a different search term or reset the category filter."
+                            leadingIcon = {
+                                PebbleIcon(
+                                    iconRes = PebbleIcons.Search,
+                                    contentDescription = null,
+                                    tint = p.mute,
+                                    size = 20.dp,
+                                )
                             },
-                            actionLabel = when {
-                                state.vaultItems.isEmpty() && !state.isLoadingVault -> "Add Credential"
-                                state.vaultItems.isNotEmpty() -> "Reset Filters"
-                                else -> null
-                            },
-                            onAction = {
-                                if (state.vaultItems.isEmpty()) {
-                                    showAddSheet = true
-                                } else {
-                                    searchQuery = ""
-                                    category = VaultCategoryFilter.All
+                            trailingIcon = if (searchQuery.isNotEmpty()) {
+                                {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        PebbleIcon(
+                                            iconRes = PebbleIcons.Close,
+                                            contentDescription = "Clear search",
+                                            tint = p.mute,
+                                            size = 18.dp,
+                                        )
+                                    }
                                 }
+                            } else {
+                                null
                             },
+                            textStyle = TextStyle(color = p.text, fontSize = 15.sp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = p.card,
+                                unfocusedContainerColor = p.card,
+                                focusedBorderColor = p.brand,
+                                unfocusedBorderColor = p.s2,
+                                cursorColor = p.brand,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                    } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(bottom = 96.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                    }
+
+                    if (subTab == VaultSubTab.Credentials) {
+                        item(key = "vault-filters") {
+                            // Native Material 3 FilterChip Row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                VaultCategoryFilter.entries.forEach { f ->
+                                    val selected = f == category
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { category = f },
+                                        label = {
+                                            Text(
+                                                text = f.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            )
+                                        },
+                                        leadingIcon = if (selected) {
+                                            {
+                                                PebbleIcon(
+                                                    iconRes = PebbleIcons.Check,
+                                                    contentDescription = null,
+                                                    tint = p.eye,
+                                                    size = 16.dp,
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = p.card,
+                                            labelColor = p.text2,
+                                            selectedContainerColor = p.brand,
+                                            selectedLabelColor = p.eye,
+                                            selectedLeadingIconColor = p.eye,
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = selected,
+                                            borderColor = p.s2,
+                                            selectedBorderColor = p.brand,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (filteredItems.isEmpty()) {
+                            item(key = "vault-empty") {
+                                VaultEmptyStateCard(
+                                    iconRes = if (state.vaultItems.isEmpty()) PebbleIcons.Lock else PebbleIcons.Search,
+                                    title = when {
+                                        state.isLoadingVault -> "Syncing Vault…"
+                                        state.vaultError != null -> "Unable to Load Vault"
+                                        state.vaultItems.isEmpty() -> "Vault is Empty"
+                                        else -> "No Matching Credentials"
+                                    },
+                                    description = when {
+                                        state.vaultError != null -> state.vaultError!!
+                                        state.vaultItems.isEmpty() -> "Secrets remain encrypted on the host and never touch the clipboard."
+                                        else -> "Try a different search term or reset the category filter."
+                                    },
+                                    actionLabel = when {
+                                        state.vaultItems.isEmpty() && !state.isLoadingVault -> "Add Credential"
+                                        state.vaultItems.isNotEmpty() -> "Reset Filters"
+                                        else -> null
+                                    },
+                                    onAction = {
+                                        if (state.vaultItems.isEmpty()) {
+                                            showAddSheet = true
+                                        } else {
+                                            searchQuery = ""
+                                            category = VaultCategoryFilter.All
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
                             items(
                                 items = filteredItems,
                                 key = { it.id },
@@ -587,25 +608,22 @@ fun VaultScreen(state: RemoteAppState) {
                                 )
                             }
                         }
-                    }
-                } else {
-                    if (sortedAudit.isEmpty()) {
-                        VaultEmptyStateCard(
-                            iconRes = PebbleIcons.CheckCircle,
-                            title = if (state.auditEvents.isEmpty()) "No Audit Events Yet" else "No Matching Events",
-                            description = if (state.auditEvents.isEmpty()) {
-                                "Every autofill challenge, completion, or security abort is recorded here."
-                            } else {
-                                "Try clearing your search query."
-                            },
-                            actionLabel = if (searchQuery.isNotEmpty()) "Clear Search" else null,
-                            onAction = { searchQuery = "" },
-                        )
                     } else {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp),
-                        ) {
+                        if (sortedAudit.isEmpty()) {
+                            item(key = "audit-empty") {
+                                VaultEmptyStateCard(
+                                    iconRes = PebbleIcons.CheckCircle,
+                                    title = if (state.auditEvents.isEmpty()) "No Audit Events Yet" else "No Matching Events",
+                                    description = if (state.auditEvents.isEmpty()) {
+                                        "Every autofill challenge, completion, or security abort is recorded here."
+                                    } else {
+                                        "Try clearing your search query."
+                                    },
+                                    actionLabel = if (searchQuery.isNotEmpty()) "Clear Search" else null,
+                                    onAction = { searchQuery = "" },
+                                )
+                            }
+                        } else {
                             itemsIndexed(
                                 items = sortedAudit,
                                 key = { idx, ev -> "${ev.id}-${ev.resolvedTimestamp}-$idx" },

@@ -151,74 +151,18 @@ struct VaultView: View {
         }
     }
 
+    private var usesToolbarSegmentPicker: Bool {
+        platformUsesUnifiedScopeToolbar || useWideSplitLayout
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             if isVaultAccessLocked {
                 vaultLockedGateView
+            } else if useWideSplitLayout {
+                wideContentView
             } else {
-                if !platformUsesUnifiedScopeToolbar {
-                    segmentPicker
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                }
-
-                if let errorMessage, !errorMessage.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(PebbleTheme.danger)
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(PebbleTheme.danger)
-                        Spacer()
-                        Button {
-                            self.errorMessage = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Dismiss error")
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                }
-
-                if segment == .credentials {
-                    if filteredItems.isEmpty {
-                        credentialsEmptyView
-                    } else if useWideSplitLayout {
-                        credentialsMasterDetailView
-                    } else {
-                        List {
-                            credentialsListSection
-                        }
-                        .pebbleGroupedListStyle()
-                        .refreshable {
-                            await reloadVault()
-                        }
-                    }
-                } else {
-                    if filteredAuditEvents.isEmpty {
-                        auditEmptyView
-                    } else if useWideSplitLayout {
-                        Form {
-                            auditListSection
-                        }
-                        .formStyle(.grouped)
-                        .refreshable {
-                            await reloadVault()
-                        }
-                    } else {
-                        List {
-                            auditListSection
-                        }
-                        .pebbleGroupedListStyle()
-                        .refreshable {
-                            await reloadVault()
-                        }
-                    }
-                }
+                compactListView
             }
         }
         .background((useWideSplitLayout ? platformPaneBackground : PebbleTheme.bgPrimary).ignoresSafeArea())
@@ -227,7 +171,7 @@ struct VaultView: View {
             prompt: segment == .credentials ? "Search credentials, hosts…" : "Search audit log…"
         )
         .toolbar {
-            if platformUsesUnifiedScopeToolbar && !isVaultAccessLocked {
+            if usesToolbarSegmentPicker && !isVaultAccessLocked {
                 ToolbarItem(placement: .principal) {
                     segmentPicker
                         .frame(minWidth: 220)
@@ -381,6 +325,105 @@ struct VaultView: View {
         .labelsHidden()
         .pickerStyle(.segmented)
         .accessibilityLabel("Vault section")
+    }
+
+    private func errorBannerRow(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(PebbleTheme.danger)
+            Text(message)
+                .font(.footnote)
+                .foregroundStyle(PebbleTheme.danger)
+            Spacer()
+            Button {
+                self.errorMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss error")
+        }
+    }
+
+    private var compactListView: some View {
+        List {
+            Section {
+                segmentPicker
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                Section {
+                    errorBannerRow(errorMessage)
+                        .listRowBackground(PebbleTheme.surfaceCard)
+                }
+            }
+
+            if segment == .credentials {
+                if filteredItems.isEmpty {
+                    Section {
+                        credentialsEmptyView
+                            .frame(minHeight: 280)
+                            .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } else {
+                    credentialsListSection
+                }
+            } else {
+                if filteredAuditEvents.isEmpty {
+                    Section {
+                        auditEmptyView
+                            .frame(minHeight: 280)
+                            .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } else {
+                    auditListSection
+                }
+            }
+        }
+        .pebbleGroupedListStyle()
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable {
+            await reloadVault()
+        }
+    }
+
+    private var wideContentView: some View {
+        VStack(spacing: 0) {
+            if let errorMessage, !errorMessage.isEmpty {
+                errorBannerRow(errorMessage)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
+
+            if segment == .credentials {
+                if filteredItems.isEmpty {
+                    credentialsEmptyView
+                } else {
+                    credentialsMasterDetailView
+                }
+            } else {
+                if filteredAuditEvents.isEmpty {
+                    auditEmptyView
+                } else {
+                    Form {
+                        auditListSection
+                    }
+                    .formStyle(.grouped)
+                    .refreshable {
+                        await reloadVault()
+                    }
+                }
+            }
+        }
     }
 
     private func ensureValidSelection() {
