@@ -284,6 +284,7 @@ type infoResponse struct {
 	Permissions       PermissionsSummary `json:"permissions"`
 	Displays          []DisplayInfo      `json:"displays"`
 	PebbleLinked      bool               `json:"pebbleLinked,omitempty"`
+	OwnerAuthBridgeID string             `json:"ownerAuthBridgeId,omitempty"`
 	Compat            *CompatInfo        `json:"compat,omitempty"`
 }
 
@@ -351,6 +352,10 @@ func appendInfoResponseJSON(dst []byte, resp *infoResponse) []byte {
 	}
 	if resp.PebbleLinked {
 		dst = append(dst, `,"pebbleLinked":true`...)
+	}
+	if resp.OwnerAuthBridgeID != "" {
+		dst = append(dst, `,"ownerAuthBridgeId":`...)
+		dst = appendJSONString(dst, resp.OwnerAuthBridgeID)
 	}
 	if resp.Compat != nil && resp.Compat.MinClientVersion != "" {
 		dst = append(dst, `,"compat":{"minClientVersion":`...)
@@ -425,6 +430,7 @@ type Server struct {
 	localSessionTokenBytes []byte
 	hostPIN                string
 	ownerAuthFn            OwnerAuthFunc
+	ownerAuthBridge        *ownerAuthBridge
 	ownerAuthMu            sync.Mutex
 	ownerAuthTokens        map[string]time.Time
 	peerSessions           *peerSessionTracker
@@ -602,6 +608,7 @@ func New(cfg Config) *Server {
 		localSessionTokenBytes: []byte(localToken),
 		hostPIN:                strings.TrimSpace(cfg.HostPIN),
 		ownerAuthFn:            cfg.OwnerAuthFn,
+		ownerAuthBridge:        loadOwnerAuthBridgeFromEnv(os.Getenv),
 		peerSessions:           newPeerSessionTracker(),
 		desktop:                cfg.Desktop,
 		terminals:              terminal.NewManager(nil),
@@ -1103,6 +1110,10 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		}()
 		wg.Wait()
 
+		ownerAuthBridgeID := ""
+		if s.ownerAuthBridge != nil {
+			ownerAuthBridgeID = s.ownerAuthBridge.bridgeID
+		}
 		resp := infoResponse{
 			Hostname:          s.hostname,
 			OS:                runtime.GOOS,
@@ -1115,6 +1126,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			Permissions:       perms,
 			Displays:          displays,
 			PebbleLinked:      s.pebbleClient != nil,
+			OwnerAuthBridgeID: ownerAuthBridgeID,
 			Compat:            &CompatInfo{MinClientVersion: DefaultMinClientVersion},
 		}
 		encoded := appendInfoResponseJSON(make([]byte, 0, 256+len(displays)*96), &resp)

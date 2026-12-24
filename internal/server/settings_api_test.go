@@ -176,7 +176,7 @@ func TestHostSettingsPatchRequireBiometricAutofillRequiresOwnerAuth(t *testing.T
 	if errResp["code"] != "owner_auth_cancelled" {
 		t.Fatalf("expected code=owner_auth_cancelled, got %+v", errResp)
 	}
-	if calls != 1 || lastReason != "Disable biometric autofill confirmation" {
+	if calls != 1 || lastReason != "disable biometric autofill confirmation" {
 		t.Fatalf("unexpected auth call: calls=%d reason=%q", calls, lastReason)
 	}
 	if !srv.settings.Get().RequireBiometricAutofill {
@@ -210,7 +210,7 @@ func TestHostSettingsPatchRequireBiometricAutofillRequiresOwnerAuth(t *testing.T
 	if recEnable.Code != http.StatusOK || !srv.settings.Get().RequireBiometricAutofill {
 		t.Fatalf("enable PATCH failed: status=%d val=%v", recEnable.Code, srv.settings.Get().RequireBiometricAutofill)
 	}
-	if lastReason != "Enable biometric autofill confirmation" {
+	if lastReason != "enable biometric autofill confirmation" {
 		t.Fatalf("expected enable reason, got %q", lastReason)
 	}
 }

@@ -36,7 +36,7 @@ export const zhCN: Record<string, string> = {
   autofill_clipboard_touched: '剪贴板：已写入',
   autofill_clipboard_untouched: '剪贴板：未触碰',
   autofill_close: '关闭',
-  autofill_confirm_biometric_reason: '确认执行零剪贴板自动填充',
+  autofill_confirm_biometric_reason: '执行零剪贴板自动填充',
   autofill_confirm_biometric_subtitle: '请验证身份以键入',
   autofill_confirm_biometric_title: '确认自动填充',
   autofill_confirm_header: '人工明确确认',

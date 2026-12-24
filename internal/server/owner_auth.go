@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 
@@ -29,15 +31,46 @@ var (
 type OwnerAuthFunc func(ctx context.Context, reason string) error
 
 func (s *Server) verifyHostOwnerAuth(ctx context.Context, reason string) error {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		reason = "Authorize sensitive host operation"
+	return s.verifyHostOwnerAuthPrompt(ctx, ownerAuthPrompt{
+		Action: ownerAuthActionSensitiveOperation,
+		Reason: reason,
+	})
+}
+
+func (s *Server) verifyHostOwnerAuthPrompt(ctx context.Context, prompt ownerAuthPrompt) error {
+	prompt.Reason = strings.TrimSpace(prompt.Reason)
+	if prompt.Reason == "" {
+		prompt.Reason = "authorize a sensitive Pebble Desktop action"
+	}
+	if prompt.Action == "" {
+		prompt.Action = ownerAuthActionSensitiveOperation
 	}
 	if s.ownerAuthFn != nil {
-		return s.ownerAuthFn(ctx, reason)
+		return s.ownerAuthFn(ctx, prompt.Reason)
+	}
+	if s.ownerAuthBridge != nil {
+		verified, shouldFallback, bridgeErr := s.ownerAuthBridge.Verify(ctx, prompt)
+		if verified {
+			return nil
+		}
+		if !shouldFallback {
+			if errors.Is(bridgeErr, pairing.ErrOwnerAuthUnavailable) {
+				if pinErr := pairing.VerifyEnvPIN(pairing.OwnerPINFromContext(ctx), pairing.EnvPINConfig{
+					ExplicitPIN: s.hostPIN,
+				}); pinErr == nil {
+					return nil
+				} else if !errors.Is(pinErr, pairing.ErrOwnerAuthUnavailable) {
+					return pinErr
+				}
+			}
+			return bridgeErr
+		}
 	}
 	_, err := pairing.VerifyOwnerWithEnvPINFallback(ctx, nil, pairing.OwnerAuthRequest{
-		Reason: reason,
+		Action:     prompt.Action,
+		DeviceName: prompt.DeviceName,
+		SASCode:    prompt.SASCode,
+		Reason:     formatFallbackOwnerAuthReason(prompt.Reason, runtime.GOOS),
 	}, pairing.EnvPINConfig{
 		ExplicitPIN: s.hostPIN,
 	})
@@ -45,8 +78,15 @@ func (s *Server) verifyHostOwnerAuth(ctx context.Context, reason string) error {
 }
 
 func (s *Server) requireHostOwnerAuth(w http.ResponseWriter, r *http.Request, reason string) bool {
+	return s.requireHostOwnerAuthPrompt(w, r, ownerAuthPrompt{
+		Action: ownerAuthActionSensitiveOperation,
+		Reason: reason,
+	})
+}
+
+func (s *Server) requireHostOwnerAuthPrompt(w http.ResponseWriter, r *http.Request, prompt ownerAuthPrompt) bool {
 	ctx := pairing.WithOwnerPINFromRequest(r.Context(), r)
-	if err := s.verifyHostOwnerAuth(ctx, reason); err != nil {
+	if err := s.verifyHostOwnerAuthPrompt(ctx, prompt); err != nil {
 		writeCodeError(w, http.StatusForbidden, pairing.OwnerAuthErrorCode(err), err.Error())
 		return false
 	}
@@ -58,6 +98,14 @@ func (s *Server) requireHostOwnerAuth(w http.ResponseWriter, r *http.Request, re
 // reveal / TOTP polling / OTP / Passkey flows do not repeatedly trigger Touch ID
 // prompts within a 5-minute window.
 func (s *Server) requireHostOwnerAuthCached(w http.ResponseWriter, r *http.Request, reason string) bool {
+	return s.requireHostOwnerAuthPromptCached(w, r, ownerAuthPrompt{
+		Action:            ownerAuthActionSensitiveOperation,
+		Reason:            reason,
+		AllowSessionCache: true,
+	})
+}
+
+func (s *Server) requireHostOwnerAuthPromptCached(w http.ResponseWriter, r *http.Request, prompt ownerAuthPrompt) bool {
 	if tok := strings.TrimSpace(r.Header.Get(ownerAuthTokenHeader)); tok != "" {
 		now := time.Now()
 		s.ownerAuthMu.Lock()
@@ -72,7 +120,8 @@ func (s *Server) requireHostOwnerAuthCached(w http.ResponseWriter, r *http.Reque
 		s.ownerAuthMu.Unlock()
 	}
 
-	if !s.requireHostOwnerAuth(w, r, reason) {
+	prompt.AllowSessionCache = true
+	if !s.requireHostOwnerAuthPrompt(w, r, prompt) {
 		return false
 	}
 

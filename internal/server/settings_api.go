@@ -283,11 +283,15 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if patch.RequireBiometricAutofill != nil {
 		current := s.settings.Get()
 		if *patch.RequireBiometricAutofill != current.RequireBiometricAutofill {
-			reason := "Enable biometric autofill confirmation"
-			if !*patch.RequireBiometricAutofill {
-				reason = "Disable biometric autofill confirmation"
+			prompt := ownerAuthPrompt{
+				Action: ownerAuthActionEnableBiometricAutofill,
+				Reason: "enable biometric autofill confirmation",
 			}
-			if !s.requireHostOwnerAuth(w, r, reason) {
+			if !*patch.RequireBiometricAutofill {
+				prompt.Action = ownerAuthActionDisableBiometricAutofill
+				prompt.Reason = "disable biometric autofill confirmation"
+			}
+			if !s.requireHostOwnerAuthPrompt(w, r, prompt) {
 				return
 			}
 		}

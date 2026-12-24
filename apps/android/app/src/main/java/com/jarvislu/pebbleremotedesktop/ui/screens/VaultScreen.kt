@@ -100,6 +100,7 @@ import com.jarvislu.pebbleremotedesktop.data.TotpLiveState
 import com.jarvislu.pebbleremotedesktop.data.UpdateVaultItemRequest
 import com.jarvislu.pebbleremotedesktop.data.VaultItem
 import com.jarvislu.pebbleremotedesktop.data.VaultRevealedItem
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -217,10 +218,12 @@ fun VaultScreen(state: RemoteAppState) {
             authenticate = { onSuccess, onErr ->
                 BiometricAuthHelper.authenticate(
                     context = vaultContext,
-                    title = "Unlock Vault",
-                    subtitle = "Authenticate to access Vault credentials",
+                    title = PebbleI18n.t("android_biometric_title", "Unlock Vault"),
+                    subtitle = PebbleI18n.t("android_biometric_subtitle", "Verify your identity to access saved credentials."),
                     onSuccess = onSuccess,
-                    onError = { err -> onErr(err.ifBlank { "Authentication cancelled." }) },
+                    onError = { err ->
+                        onErr(err.ifBlank { PebbleI18n.t("android_biometric_cancelled", "Authentication cancelled.") })
+                    },
                 )
             },
             onStateChanged = { vaultGateTick += 1 },
@@ -376,10 +379,12 @@ fun VaultScreen(state: RemoteAppState) {
                                     authenticate = { onSuccess, onErr ->
                                         BiometricAuthHelper.authenticate(
                                             context = vaultContext,
-                                            title = "Unlock Vault",
-                                            subtitle = "Authenticate to access Vault credentials",
+                                            title = PebbleI18n.t("android_biometric_title", "Unlock Vault"),
+                                            subtitle = PebbleI18n.t("android_biometric_subtitle", "Verify your identity to access saved credentials."),
                                             onSuccess = onSuccess,
-                                            onError = { err -> onErr(err.ifBlank { "Authentication cancelled." }) },
+                                            onError = { err ->
+                                                onErr(err.ifBlank { PebbleI18n.t("android_biometric_cancelled", "Authentication cancelled.") })
+                                            },
                                         )
                                     },
                                     onStateChanged = { vaultGateTick += 1 },
@@ -1321,8 +1326,11 @@ private fun VaultItemDetailBottomSheet(
         BiometricAuthHelper.authenticateIfNeeded(
             context = context,
             requireLock = state.requireBiometricLock,
-            title = "Unlock Credential",
-            subtitle = "Authenticate to reveal ${item.title.ifBlank { item.id }}",
+            title = PebbleI18n.t("android_biometric_reveal_title", "Unlock Credential"),
+            subtitle = PebbleI18n.t(
+                "android_biometric_reveal_subtitle",
+                "Verify your identity to reveal {name}.",
+            ).replace("{name}", item.title.ifBlank { item.id }),
             onSuccess = { loadReveal() },
             onError = { err ->
                 isLockedByBiometric = true

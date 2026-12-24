@@ -1,9 +1,332 @@
 #if os(macOS)
 import AppKit
 import Combine
+import CryptoKit
 import Foundation
+import Network
 import PebbleDesktopKit
+import Security
 import SwiftUI
+
+/// Loopback HTTP callback hosted inside `PebbleRemoteDesktop.app` so the bundled Go sidecar
+/// delegates macOS Touch ID / password verification to the native app bundle.
+///
+/// This ensures macOS LocalAuthentication presents the real Pebble Desktop icon, display name,
+/// and localized reason instead of the raw sidecar binary name with an EXEC icon, while proving
+/// verification with a per-launch HMAC-SHA256 challenge-response.
+final class MacOwnerAuthBridge: @unchecked Sendable {
+    static let shared = MacOwnerAuthBridge()
+
+    struct Config: Sendable {
+        let endpointURL: String
+        let token: String
+        let bridgeID: String
+    }
+
+    private struct BridgeRequest: Decodable, Sendable {
+        var nonce: String
+        var action: String
+        var deviceName: String?
+        var targetName: String?
+        var sasCode: String?
+        var reason: String?
+        var allowSessionCache: Bool?
+    }
+
+    private struct BridgeResponse: Encodable, Sendable {
+        var verified: Bool
+        var method: String?
+        var proof: String?
+        var code: String?
+        var message: String?
+    }
+
+    private static let proofPrefix = "pebble-owner-auth-v1:"
+    private static let maxRequestBytes = 16 * 1024
+
+    let bridgeID: String = UUID().uuidString
+    private let token: String
+    private let queue = DispatchQueue(label: "com.jarvislu.pebble-remote-desktop.owner-auth-bridge")
+    private var listener: NWListener?
+    private var activePort: UInt16 = 0
+    private var isReady: Bool = false
+
+    private init() {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let rc = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if rc == errSecSuccess {
+            token = bytes.map { String(format: "%02x", $0) }.joined()
+        } else {
+            token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+                + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        }
+    }
+
+    var isRunning: Bool {
+        queue.sync { isReady && activePort > 0 }
+    }
+
+    func currentConfig() -> Config? {
+        queue.sync {
+            guard isReady, activePort > 0 else { return nil }
+            return Config(
+                endpointURL: "http://127.0.0.1:\(activePort)/owner-auth",
+                token: token,
+                bridgeID: bridgeID
+            )
+        }
+    }
+
+    func ensureStarted() async -> Config? {
+        if let existing = currentConfig() {
+            return existing
+        }
+        return await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                if self.isReady, self.activePort > 0 {
+                    continuation.resume(returning: Config(
+                        endpointURL: "http://127.0.0.1:\(self.activePort)/owner-auth",
+                        token: self.token,
+                        bridgeID: self.bridgeID
+                    ))
+                    return
+                }
+
+                self.listener?.cancel()
+                self.listener = nil
+                self.activePort = 0
+                self.isReady = false
+
+                let params = NWParameters.tcp
+                params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+                guard let newListener = try? NWListener(using: params) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+
+                var resumed = false
+                let finishStart: (Config?) -> Void = { cfg in
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume(returning: cfg)
+                }
+
+                newListener.stateUpdateHandler = { [weak self] state in
+                    guard let self else {
+                        finishStart(nil)
+                        return
+                    }
+                    switch state {
+                    case .ready:
+                        if let port = newListener.port?.rawValue, port > 0 {
+                            self.activePort = port
+                            self.isReady = true
+                            finishStart(Config(
+                                endpointURL: "http://127.0.0.1:\(port)/owner-auth",
+                                token: self.token,
+                                bridgeID: self.bridgeID
+                            ))
+                        } else {
+                            self.isReady = false
+                            finishStart(nil)
+                        }
+                    case .failed, .cancelled:
+                        self.isReady = false
+                        self.activePort = 0
+                        finishStart(nil)
+                    default:
+                        break
+                    }
+                }
+
+                newListener.newConnectionHandler = { [weak self] conn in
+                    self?.handleConnection(conn)
+                }
+
+                self.listener = newListener
+                newListener.start(queue: self.queue)
+
+                self.queue.asyncAfter(deadline: .now() + 2.0) {
+                    finishStart(nil)
+                }
+            }
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            self?.listener?.cancel()
+            self?.listener = nil
+            self?.activePort = 0
+            self?.isReady = false
+        }
+    }
+
+    private func handleConnection(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        receiveHTTPRequest(on: conn, buffer: Data())
+    }
+
+    private func receiveHTTPRequest(on conn: NWConnection, buffer: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] chunk, _, isComplete, error in
+            guard let self else {
+                conn.cancel()
+                return
+            }
+            var accumulated = buffer
+            if let chunk, !chunk.isEmpty {
+                accumulated.append(chunk)
+            }
+            if accumulated.count > Self.maxRequestBytes {
+                self.sendHTTP(conn: conn, statusLine: "413 Payload Too Large", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
+                return
+            }
+            if let parsed = Self.tryParseHTTPRequest(accumulated) {
+                self.processRequest(parsed, on: conn)
+                return
+            }
+            if error != nil || isComplete {
+                self.sendHTTP(conn: conn, statusLine: "400 Bad Request", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
+                return
+            }
+            self.receiveHTTPRequest(on: conn, buffer: accumulated)
+        }
+    }
+
+    private struct ParsedHTTPRequest: Sendable {
+        let method: String
+        let path: String
+        let headers: [String: String]
+        let body: Data
+    }
+
+    private static func tryParseHTTPRequest(_ data: Data) -> ParsedHTTPRequest? {
+        let separator = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        guard let range = data.range(of: separator) else { return nil }
+        let headerData = data[..<range.lowerBound]
+        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let parts = requestLine.split(separator: " ", maxSplits: 2)
+        guard parts.count >= 2 else { return nil }
+        let method = String(parts[0]).uppercased()
+        let path = String(parts[1])
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            headers[key] = val
+        }
+
+        let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+        let bodyStart = range.upperBound
+        guard data.count - bodyStart >= contentLength else { return nil }
+        let body = Data(data[bodyStart..<(bodyStart + max(0, contentLength))])
+        return ParsedHTTPRequest(method: method, path: path, headers: headers, body: body)
+    }
+
+    private func processRequest(_ req: ParsedHTTPRequest, on conn: NWConnection) {
+        guard req.method == "POST", req.path == "/owner-auth" else {
+            sendHTTP(conn: conn, statusLine: "404 Not Found", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
+            return
+        }
+        let expectedAuth = "Bearer \(token)"
+        guard let providedAuth = req.headers["authorization"],
+              Self.constantTimeEquals(providedAuth, expectedAuth) else {
+            sendHTTP(conn: conn, statusLine: "401 Unauthorized", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
+            return
+        }
+        guard let decoded = try? JSONDecoder().decode(BridgeRequest.self, from: req.body) else {
+            sendHTTP(conn: conn, statusLine: "400 Bad Request", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
+            return
+        }
+        let nonce = decoded.nonce.trimmingCharacters(in: .whitespacesAndNewlines)
+        let action = decoded.action.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nonce.isEmpty, !action.isEmpty else {
+            sendHTTP(conn: conn, statusLine: "400 Bad Request", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
+            return
+        }
+
+        let tokenCopy = self.token
+        Task { @MainActor in
+            let localizedReason = BiometricGuard.formatOwnerAuthReason(
+                action: action,
+                deviceName: decoded.deviceName ?? "",
+                targetName: decoded.targetName ?? "",
+                sasCode: decoded.sasCode ?? "",
+                fallbackReason: decoded.reason ?? "",
+                forMacOS: true
+            )
+            let forcePrompt = !(decoded.allowSessionCache ?? false)
+            let outcome = await BiometricGuard.authenticateDetailed(
+                reason: localizedReason,
+                forcePrompt: forcePrompt
+            )
+            let resp: BridgeResponse
+            switch outcome {
+            case .verified(let method):
+                let proof = Self.computeProof(token: tokenCopy, nonce: nonce, action: action)
+                resp = BridgeResponse(verified: true, method: method, proof: proof)
+            case .cancelled:
+                resp = BridgeResponse(
+                    verified: false,
+                    code: "owner_auth_cancelled",
+                    message: "owner authentication cancelled"
+                )
+            case .unavailable(let msg):
+                resp = BridgeResponse(
+                    verified: false,
+                    code: "owner_auth_unavailable",
+                    message: msg
+                )
+            case .failed(let msg):
+                resp = BridgeResponse(
+                    verified: false,
+                    code: "owner_auth_failed",
+                    message: msg
+                )
+            }
+            let payload = (try? JSONEncoder().encode(resp))
+                ?? Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8)
+            self.queue.async {
+                self.sendHTTP(conn: conn, statusLine: "200 OK", body: payload)
+            }
+        }
+    }
+
+    private func sendHTTP(conn: NWConnection, statusLine: String, body: Data) {
+        let header = "HTTP/1.1 \(statusLine)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var wire = Data(header.utf8)
+        wire.append(body)
+        conn.send(content: wire, completion: .contentProcessed { _ in
+            conn.cancel()
+        })
+    }
+
+    static func computeProof(token: String, nonce: String, action: String) -> String {
+        let key = SymmetricKey(data: Data(token.utf8))
+        let msg = Data("\(proofPrefix)\(nonce):\(action)".utf8)
+        let mac = HMAC<SHA256>.authenticationCode(for: msg, using: key)
+        return mac.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<a.count {
+            diff |= a[i] ^ b[i]
+        }
+        return diff == 0
+    }
+}
 
 /// App-scoped launch-at-login coordinator preserving Pebble Remote Desktop's existing UserDefaults key.
 @MainActor
@@ -76,6 +399,10 @@ final class MacDaemonManager: ObservableObject {
         return nil
     }
 
+    var hasActiveOwnerAuthBridge: Bool {
+        isRunning && isManagedProcess && MacOwnerAuthBridge.shared.isRunning
+    }
+
     func startIfNeeded() {
         guard !ProcessInfo.processInfo.arguments.contains("--no-daemon") else {
             statusText = "Disabled (--no-daemon)"
@@ -87,13 +414,20 @@ final class MacDaemonManager: ObservableObject {
         statusText = "Checking local host…"
 
         Task { @MainActor in
+            let bridgeConfig = await MacOwnerAuthBridge.shared.ensureStarted()
+            let availableBinary = Self.resolveBinaryPath()
             if let runningVersion = await probeLocalHealthVersion() {
                 let bundledVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let versionMatches = bundledVersion.isEmpty || runningVersion == bundledVersion
+                let requiredBridgeID = availableBinary != nil ? bridgeConfig?.bridgeID : nil
                 let tokenValid: Bool
                 if versionMatches, let existingToken = Self.readLocalSessionToken() {
-                    tokenValid = await verifyLocalSessionToken(existingToken, requirePebbleLinked: isLinkedToPebble)
+                    tokenValid = await verifyLocalSessionToken(
+                        existingToken,
+                        requirePebbleLinked: isLinkedToPebble,
+                        expectedOwnerAuthBridgeID: requiredBridgeID
+                    )
                 } else {
                     tokenValid = false
                 }
@@ -105,15 +439,18 @@ final class MacDaemonManager: ObservableObject {
                     NotificationCenter.default.post(name: .pebbleLocalDaemonReady, object: nil)
                     return
                 }
-                // External daemon is outdated, has a mismatched local-session.token, or lacks --link-pebble; replace it.
-                terminateStaleLocalDaemons()
-                for _ in 0..<25 {
-                    if !(await probeLocalHealth()) { break }
-                    try? await Task.sleep(nanoseconds: 100_000_000)
+                // External daemon is outdated, has a mismatched local-session.token, lacks --link-pebble,
+                // or is not wired to this app's native owner-auth bridge; replace it when a binary is available.
+                if availableBinary != nil {
+                    terminateStaleLocalDaemons()
+                    for _ in 0..<25 {
+                        if !(await probeLocalHealth()) { break }
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                    }
                 }
             }
 
-            binaryPath = Self.resolveBinaryPath()
+            binaryPath = availableBinary ?? Self.resolveBinaryPath()
             guard let bin = binaryPath else {
                 isRunning = false
                 isManagedProcess = false
@@ -123,11 +460,11 @@ final class MacDaemonManager: ObservableObject {
                 return
             }
 
-            spawnProcess(binaryPath: bin)
+            spawnProcess(binaryPath: bin, bridgeConfig: bridgeConfig)
         }
     }
 
-    private func spawnProcess(binaryPath bin: String) {
+    private func spawnProcess(binaryPath bin: String, bridgeConfig: MacOwnerAuthBridge.Config?) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: bin)
         var args = ["--addr", "0.0.0.0:7890"]
@@ -135,7 +472,13 @@ final class MacDaemonManager: ObservableObject {
             args.append("--link-pebble")
         }
         proc.arguments = args
-        proc.environment = ProcessInfo.processInfo.environment
+        var env = ProcessInfo.processInfo.environment
+        if let bridgeConfig {
+            env["PEBBLE_OWNER_AUTH_URL"] = bridgeConfig.endpointURL
+            env["PEBBLE_OWNER_AUTH_TOKEN"] = bridgeConfig.token
+            env["PEBBLE_OWNER_AUTH_BRIDGE_ID"] = bridgeConfig.bridgeID
+        }
+        proc.environment = env
 
         let logHandle = Self.openLogHandle()
         proc.standardOutput = logHandle ?? FileHandle.nullDevice
@@ -415,7 +758,11 @@ final class MacDaemonManager: ObservableObject {
         return (await probeLocalHealthVersion()) != nil
     }
 
-    func verifyLocalSessionToken(_ token: String, requirePebbleLinked: Bool = false) async -> Bool {
+    func verifyLocalSessionToken(
+        _ token: String,
+        requirePebbleLinked: Bool = false,
+        expectedOwnerAuthBridgeID: String? = nil
+    ) async -> Bool {
         let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let url = URL(string: "\(listenAddress)/api/info") else { return false }
         var req = URLRequest(url: url)
@@ -425,12 +772,12 @@ final class MacDaemonManager: ObservableObject {
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
             if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                 if requirePebbleLinked {
-                    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let linked = obj["pebbleLinked"] as? Bool {
-                        return linked
-                    }
-                    return false
+                    guard (obj?["pebbleLinked"] as? Bool) == true else { return false }
+                }
+                if let expectedBridge = expectedOwnerAuthBridgeID, !expectedBridge.isEmpty {
+                    guard (obj?["ownerAuthBridgeId"] as? String) == expectedBridge else { return false }
                 }
                 return true
             }
@@ -828,6 +1175,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         MacStatusBarController.shared.teardown()
         MacDaemonManager.shared.stop()
+        MacOwnerAuthBridge.shared.stop()
     }
 }
 

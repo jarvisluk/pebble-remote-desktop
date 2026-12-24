@@ -93,6 +93,14 @@ var platformIsTouch: Bool {
     #endif
 }
 
+var platformIsMacOS: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
 var platformDefaultWideLayout: Bool {
     #if os(macOS)
     return true
@@ -278,6 +286,15 @@ func platformResolveLocalPebbleDirectEndpoint() -> (url: URL, token: String)? {
 func platformIsLocalDaemonStarting() -> Bool {
     #if os(macOS)
     return MacDaemonManager.shared.isStarting
+    #else
+    return false
+    #endif
+}
+
+@MainActor
+func platformUsesNativeOwnerAuthBridge() -> Bool {
+    #if os(macOS)
+    return MacDaemonManager.shared.hasActiveOwnerAuthBridge
     #else
     return false
     #endif

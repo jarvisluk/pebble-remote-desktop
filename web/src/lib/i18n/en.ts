@@ -36,7 +36,7 @@ export const en: Record<string, string> = {
   autofill_clipboard_touched: 'Clipboard: Touched',
   autofill_clipboard_untouched: 'Clipboard: Untouched',
   autofill_close: 'Close',
-  autofill_confirm_biometric_reason: 'Confirm zero-clipboard autofill injection',
+  autofill_confirm_biometric_reason: 'confirm zero-clipboard autofill injection',
   autofill_confirm_biometric_subtitle: 'Authenticate to inject',
   autofill_confirm_biometric_title: 'Confirm Autofill',
   autofill_confirm_header: 'Explicit Human Confirmation',

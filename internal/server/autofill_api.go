@@ -389,7 +389,10 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.settings.Get().RequireBiometricAutofill {
-		if !s.requireHostOwnerAuth(w, r, "Authorize credential autofill") {
+		if !s.requireHostOwnerAuthPrompt(w, r, ownerAuthPrompt{
+			Action: ownerAuthActionAutofillExecute,
+			Reason: "autofill a Vault credential",
+		}) {
 			return
 		}
 	}
