@@ -278,6 +278,15 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 		lastID = r.URL.Query().Get("since")
 	}
 
+	ctx := r.Context()
+	if peerID := requestPeerID(r); peerID != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		unreg := s.peerSessions.register(peerID, cancel)
+		defer unreg()
+	}
+
 	sub := s.events.broker.Subscribe(lastID)
 	s.events.subCount.Add(1)
 	defer func() {
@@ -318,15 +327,6 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-
-	ctx := r.Context()
-	if peerID := requestPeerID(r); peerID != "" {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		defer cancel()
-		unreg := s.peerSessions.register(peerID, cancel)
-		defer unreg()
-	}
 
 	eventsCh := sub.Events()
 	resyncCh := sub.ResyncNotify()
