@@ -158,9 +158,8 @@ func main() {
 
 	// Discover and optionally link same-device Pebble-Bot Mesh identity & Vault archive.
 	sharedPebbleDir := expandHome(*pebbleDir)
-	var discoveredPebble bridge.LocalPebbleInfo
+	discoveredPebble := bridge.DiscoverLocalPebble("")
 	if *linkPebble || sharedPebbleDir != "" {
-		discoveredPebble = bridge.DiscoverLocalPebble("")
 		if sharedPebbleDir == "" && *linkPebble {
 			sharedPebbleDir = discoveredPebble.PreferredStateDir
 		}
@@ -172,6 +171,11 @@ func main() {
 			discoveredPebble.HasAgentToken,
 			discoveredPebble.HasBotHubVaultDir,
 			discoveredPebble.HasSharedArchive,
+		)
+	} else if strings.TrimSpace(*pebbleURL) == "" && discoveredPebble.Detected {
+		log.Printf(
+			"pebble-link hint: detected local Pebble state (%q) while running standalone; restart with --link-pebble to share Pebble Mesh identity and Vault",
+			discoveredPebble.PreferredStateDir,
 		)
 	}
 
@@ -244,8 +248,9 @@ func main() {
 		Autofill:     autofillEngine,
 		Prober:       prober,
 		Audit:        auditSink,
-		PebbleClient: pebbleClient,
-		MeshIdentity:  meshID,
+		PebbleClient:        pebbleClient,
+		LocalPebbleDetected: discoveredPebble.Detected,
+		MeshIdentity:        meshID,
 		UI:            ui.Assets,
 		RendezvousURL: strings.TrimSpace(*rendezvousURL),
 	})

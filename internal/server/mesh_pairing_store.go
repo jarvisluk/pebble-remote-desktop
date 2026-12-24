@@ -121,11 +121,12 @@ type PendingJoinRequest struct {
 	Direction       string         `json:"direction,omitempty"`
 	Rebind          bool           `json:"rebind,omitempty"`
 	ExistingPeerID  string         `json:"existingPeerId,omitempty"`
-	TargetMeshID    string         `json:"targetMeshId,omitempty"`
-	TargetMeshName  string         `json:"targetMeshName,omitempty"`
-	TargetHostURL   string         `json:"targetHostUrl,omitempty"`
-	TargetInviteURI string         `json:"-"`
-	SASCode         string         `json:"sasCode"`
+	TargetMeshID             string         `json:"targetMeshId,omitempty"`
+	TargetMeshName           string         `json:"targetMeshName,omitempty"`
+	TargetHostURL            string         `json:"targetHostUrl,omitempty"`
+	TargetInviteURI          string         `json:"-"`
+	AllowReplaceNonEmptyMesh bool           `json:"allowReplaceNonEmptyMesh,omitempty"`
+	SASCode                  string         `json:"sasCode"`
 	Status          string         `json:"status"`
 	CreatedAt       string         `json:"createdAt"`
 	ExpiresAt       string         `json:"expiresAt"`
@@ -241,6 +242,34 @@ func newMeshPairingStore(dataDir string) *meshPairingStore {
 	st.tokenIndex.Store(&emptyIdx)
 	st.loadPeersBestEffort()
 	return st
+}
+
+func (st *meshPairingStore) localPeerCount() int {
+	if st == nil {
+		return 0
+	}
+	st.mu.RLock()
+	n := len(st.peers)
+	st.mu.RUnlock()
+	return n
+}
+
+func (st *meshPairingStore) snapshotTokenHashes() []string {
+	if st == nil {
+		return nil
+	}
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if len(st.peers) == 0 {
+		return nil
+	}
+	hashes := make([]string, 0, len(st.peers))
+	for _, p := range st.peers {
+		if p != nil && strings.TrimSpace(p.SessionTokenHash) != "" {
+			hashes = append(hashes, strings.TrimSpace(p.SessionTokenHash))
+		}
+	}
+	return hashes
 }
 
 func (st *meshPairingStore) putPeerLocked(p *MeshPeer) {

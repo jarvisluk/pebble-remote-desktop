@@ -613,7 +613,10 @@ func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVaultRevealItem(w http.ResponseWriter, r *http.Request) {
-	if !s.requireHostOwnerAuthCached(w, r, "Reveal vault credential") {
+	if !s.requireHostOwnerAuthPromptCached(w, r, ownerAuthPrompt{
+		Action: ownerAuthActionVaultReveal,
+		Reason: "reveal a Vault credential",
+	}) {
 		return
 	}
 	if s.proxyVaultToPebble(w, r) {
@@ -641,7 +644,10 @@ func (s *Server) handleVaultRevealItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVaultOTP(w http.ResponseWriter, r *http.Request) {
-	if !s.requireHostOwnerAuthCached(w, r, "Generate vault OTP code") {
+	if !s.requireHostOwnerAuthPromptCached(w, r, ownerAuthPrompt{
+		Action: ownerAuthActionVaultOTP,
+		Reason: "view a Vault verification code",
+	}) {
 		return
 	}
 	if s.proxyVaultToPebble(w, r) {
@@ -669,7 +675,10 @@ func (s *Server) handleVaultOTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVaultPasskeyAssert(w http.ResponseWriter, r *http.Request) {
-	if !s.requireHostOwnerAuthCached(w, r, "Assert vault passkey") {
+	if !s.requireHostOwnerAuthPromptCached(w, r, ownerAuthPrompt{
+		Action: ownerAuthActionVaultPasskey,
+		Reason: "use a Vault passkey",
+	}) {
 		return
 	}
 	if s.proxyVaultToPebble(w, r) {
@@ -720,7 +729,10 @@ func (s *Server) handleVaultStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVaultExport(w http.ResponseWriter, r *http.Request) {
-	if !s.requireHostOwnerAuth(w, r, "Export vault credentials") {
+	if !s.requireHostOwnerAuthPrompt(w, r, ownerAuthPrompt{
+		Action: ownerAuthActionVaultExport,
+		Reason: "export Vault credentials",
+	}) {
 		return
 	}
 	if s.proxyVaultToPebble(w, r) {
@@ -769,7 +781,10 @@ func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVaultItemTOTP(w http.ResponseWriter, r *http.Request) {
-	if !s.requireHostOwnerAuthCached(w, r, "View vault TOTP code") {
+	if !s.requireHostOwnerAuthPromptCached(w, r, ownerAuthPrompt{
+		Action: ownerAuthActionVaultOTP,
+		Reason: "view a Vault verification code",
+	}) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))

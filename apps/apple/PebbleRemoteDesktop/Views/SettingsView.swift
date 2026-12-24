@@ -718,8 +718,8 @@ private struct SettingsSecurityPrivacyView: View {
         biometricToggleError = nil
         isAuthenticatingBiometricLock = true
         let reason = nextValue
-            ? diagLocalized("apple_biometric_toggle_enable_reason", fallback: "Verify your identity to enable Vault lock.")
-            : diagLocalized("apple_biometric_toggle_disable_reason", fallback: "Verify your identity to disable Vault lock.")
+            ? diagLocalized("apple_biometric_toggle_enable_reason", fallback: "enable Vault lock")
+            : diagLocalized("apple_biometric_toggle_disable_reason", fallback: "disable Vault lock")
 
         Task { @MainActor in
             defer { isAuthenticatingBiometricLock = false }
@@ -737,7 +737,7 @@ private struct SettingsSecurityPrivacyView: View {
             if case .cancelled = result {
                 biometricToggleError = diagLocalized(
                     "apple_biometric_verification_cancelled",
-                    fallback: "\(BiometricGuard.availableBiometry.displayName) verification cancelled."
+                    fallback: "Biometric verification cancelled."
                 )
             }
         }

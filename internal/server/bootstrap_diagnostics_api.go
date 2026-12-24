@@ -260,19 +260,23 @@ func (s *Server) buildBootstrapPayload(baseCtx context.Context, r *http.Request,
 		}()
 		wg.Wait()
 
+		curMeshID := s.currentMeshID()
 		info := infoResponse{
-			Hostname:          s.hostname,
-			OS:                runtime.GOOS,
-			Arch:              runtime.GOARCH,
-			NodeID:            s.nodeID,
-			App:               compat.AppPebbleDesktop,
-			Version:           s.version,
-			ProtocolVersion:   compat.CurrentProtocol,
-			MinClientProtocol: 1,
-			Permissions:       perms,
-			Displays:          displays,
-			PebbleLinked:      pebbleLinked,
-			Compat:       &CompatInfo{MinClientVersion: DefaultMinClientVersion},
+			Hostname:            s.hostname,
+			OS:                  runtime.GOOS,
+			Arch:                runtime.GOARCH,
+			NodeID:              s.nodeID,
+			MeshID:              curMeshID,
+			MeshName:            s.currentMeshName(),
+			App:                 compat.AppPebbleDesktop,
+			Version:             s.version,
+			ProtocolVersion:     compat.CurrentProtocol,
+			MinClientProtocol:   1,
+			Permissions:         perms,
+			Displays:            displays,
+			PebbleLinked:        pebbleLinked,
+			LocalPebbleDetected: s.localPebbleDetected && !pebbleLinked,
+			Compat:              &CompatInfo{MinClientVersion: DefaultMinClientVersion},
 		}
 		settingsRaw := s.settings.JSON()
 		if len(settingsRaw) > 0 && settingsRaw[len(settingsRaw)-1] == '\n' {
@@ -300,6 +304,7 @@ func (s *Server) buildBootstrapPayload(baseCtx context.Context, r *http.Request,
 			lanIPsFnPtr:     lanIPsPtr,
 			hostPort:        hostPort,
 			pebbleLinked:    pebbleLinked,
+			meshID:          curMeshID,
 		})
 		return encoded, nil
 	})
@@ -314,6 +319,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	lanIPsPtr := s.lanIPsFnPtr()
 	hostPort := s.resolveHostPort(r)
 	pebbleLinked := s.pebbleClient != nil
+	curMeshID := s.currentMeshID()
 
 	now := time.Now().UnixNano()
 	if snap := s.bootstrapCache.Load(); snap != nil &&
@@ -324,7 +330,8 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		snap.displaysFnPtr == displaysPtr &&
 		snap.lanIPsFnPtr == lanIPsPtr &&
 		snap.hostPort == hostPort &&
-		snap.pebbleLinked == pebbleLinked {
+		snap.pebbleLinked == pebbleLinked &&
+		snap.meshID == curMeshID {
 		if now < snap.expiresAt {
 			writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
 			return

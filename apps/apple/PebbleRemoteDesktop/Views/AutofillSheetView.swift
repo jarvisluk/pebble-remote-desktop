@@ -552,12 +552,18 @@ struct AutofillSheetView: View {
         errorMessage = nil
         defer { isExecuting = false }
 
-        if client.biometricLockEnabled || client.remoteSettings.requireBiometricAutofill {
+        // When executing against the local macOS daemon with server-enforced biometric autofill
+        // and our native owner-auth bridge active, the server invokes our own MacOwnerAuthBridge
+        // (showing one native Pebble Desktop Touch ID prompt); avoid double-prompting here.
+        let delegatedToLocalHostBridge = client.isLocalHostLoopback
+            && client.remoteSettings.requireBiometricAutofill
+            && platformUsesNativeOwnerAuthBridge()
+        if !delegatedToLocalHostBridge && (client.biometricLockEnabled || client.remoteSettings.requireBiometricAutofill) {
             let authenticated = await BiometricGuard.authenticate(
-                reason: PebbleI18n.t("autofill_confirm_biometric_reason", fallback: "Confirm zero-clipboard autofill injection")
+                reason: PebbleI18n.t("autofill_confirm_biometric_reason", fallback: "confirm zero-clipboard autofill injection")
             )
             guard authenticated else {
-                errorMessage = "\(BiometricGuard.availableBiometry.displayName) \(PebbleI18n.t("autofill_biometric_cancelled", fallback: "verification cancelled."))"
+                errorMessage = PebbleI18n.t("apple_biometric_verification_cancelled", fallback: "Biometric verification cancelled.")
                 return
             }
         }

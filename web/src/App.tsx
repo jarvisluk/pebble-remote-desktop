@@ -32,12 +32,14 @@ import {
   buildEventSourceUrl,
   cleanPeerName,
   normalizeHostSettings,
+  setPeerUnauthorizedHandler,
   setSessionToken,
   setUnauthorizedHandler,
   shouldShowMacOSPermissions,
 } from './lib/api';
 import { APP_BOOT_PERF_MS, diagLogger } from './lib/diagnosticsLogger';
 import type {
+  AuthFailureDiagnostic,
   BootstrapResponse,
   DisplayInfo,
   HostCapabilities,
@@ -87,6 +89,8 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(detectInitialTheme);
   const [locale, setLocale] = useState<Locale>(detectInitialLocale);
   const [authRequired, setAuthRequired] = useState(false);
+  const [authDiagnostic, setAuthDiagnostic] = useState<AuthFailureDiagnostic | null>(null);
+  const [unauthorizedTargets, setUnauthorizedTargets] = useState<Record<string, AuthFailureDiagnostic>>({});
 
   const [info, setInfo] = useState<HostInfo | null>(null);
   const [capabilities, setCapabilities] = useState<HostCapabilities | null>(null);
@@ -182,13 +186,25 @@ export function App() {
     }
   }, [locale]);
 
-  // Register 401 handler
+  // Register 401 handler (distinguishing control-plane 401 vs single-peer proxy 401)
   useEffect(() => {
-    setUnauthorizedHandler(() => {
+    setUnauthorizedHandler((diag) => {
       diagLogger.setUploadEnabled(false);
+      setAuthDiagnostic(diag ?? null);
       setAuthRequired(true);
     });
-    return () => setUnauthorizedHandler(null);
+    setPeerUnauthorizedHandler((target, diag) => {
+      const key = target.trim().toLowerCase();
+      if (!key) return;
+      setUnauthorizedTargets((prev) => ({
+        ...prev,
+        [key]: diag ?? { code: 'invalid_token', error: 'Peer authentication expired' },
+      }));
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+      setPeerUnauthorizedHandler(null);
+    };
   }, []);
 
   const loadBootstrap = useCallback(async () => {
@@ -205,6 +221,7 @@ export function App() {
           const data = await apiJson<BootstrapResponse>('/api/bootstrap', { cache: 'no-store' });
           const durMs = Math.round(performance.now() - start);
           setAuthRequired(false);
+          setAuthDiagnostic(null);
           diagLogger.setUploadEnabled(true);
           if (data.info) {
             setInfo(data.info);
@@ -435,8 +452,10 @@ export function App() {
         <WinWindowControls />
         <AuthGate
           t={t}
+          diagnostic={authDiagnostic}
           onUnlocked={() => {
             setAuthRequired(false);
+            setAuthDiagnostic(null);
             loadBootstrap();
           }}
         />
@@ -556,6 +575,7 @@ export function App() {
             info={info}
             permissions={permissions}
             peers={peers}
+            unauthorizedTargets={unauthorizedTargets}
             onRefresh={loadBootstrap}
             onConnectPeer={handleConnectPeer}
             onOpenTerminal={handleOpenTerminal}

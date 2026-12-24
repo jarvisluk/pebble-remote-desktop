@@ -689,9 +689,16 @@ struct HostConnectView: View {
     // MARK: - Clean 16:9 Screen Tile (Pebble StageDesktopGridView Style)
 
     private func handleTileTap(_ item: ComputerTileItem) {
+        let reachability = client.hostReachability(for: item.url, peerOnline: item.isOnline)
+        if reachability == .authExpired {
+            tileStatusBanner = "\(item.title) session expired. Re-pair \(item.title) to reconnect without affecting your other computers."
+            onOpenAddDevice?()
+            return
+        }
+
         if item.isCurrentConfigured {
             tileStatusBanner = nil
-            if client.activeDesktopTarget != nil || !client.isConnected {
+            if client.activeDesktopTarget != nil || client.activeStreamHostURL != nil || !client.isConnected {
                 client.selectDesktopTarget(target: nil, name: item.title, os: item.rawOS)
             }
             onOpenDesktop?()
@@ -711,19 +718,31 @@ struct HostConnectView: View {
         }
 
         // Direct hostURL fallback for non-Pebble standalone peers without a Mesh desktopTarget.
+        // Keep control-plane anchored (e.g. macOS 127.0.0.1:7890) and stream directly from `item.url`.
         guard !item.url.isEmpty else {
             tileStatusBanner = "\(item.title) is on Pebble Mesh, but has no remote desktop target or address yet."
             return
         }
 
+        let openDirectStream = {
+            let shouldReplaceControlPlane = PebbleControlPlaneFailover.shouldOverrideControlPlane(
+                currentControlPlaneURL: client.controlPlaneHostURL,
+                tappedTargetURL: item.url,
+                platformHasLocalHostDaemon: platformHasLocalHostDaemon
+            )
+            if shouldReplaceControlPlane {
+                client.setHostURL(item.url, displayName: item.title)
+                client.connect()
+            } else {
+                client.selectDirectStreamHost(url: item.url, displayName: item.title, os: item.rawOS)
+            }
+            onOpenDesktop?()
+        }
+
         // If already known reachable, open immediately at 0ms without re-probing.
         if item.isDesktopReachable {
             tileStatusBanner = nil
-            if RemoteClient.normalizeBaseURL(client.hostURLString).lowercased() != item.url.lowercased() {
-                client.setHostURL(item.url, displayName: item.title)
-            }
-            client.connect()
-            onOpenDesktop?()
+            openDirectStream()
             return
         }
 
@@ -735,11 +754,7 @@ struct HostConnectView: View {
             let reachable = await client.probeRemoteDesktopHost(urlString: item.url, timeout: 1.5)
             probingTileID = nil
             if reachable {
-                if RemoteClient.normalizeBaseURL(client.hostURLString).lowercased() != item.url.lowercased() {
-                    client.setHostURL(item.url, displayName: item.title)
-                }
-                client.connect()
-                onOpenDesktop?()
+                openDirectStream()
             } else {
                 let port = URL(string: item.url)?.port ?? 7890
                 if item.isOnline {
@@ -761,16 +776,26 @@ struct HostConnectView: View {
         return nil
     }
 
-    private func statusLabel(for item: ComputerTileItem, hasLivePreview: Bool) -> String {
-        if hasLivePreview || (item.isCurrentConfigured && client.isConnected) {
+    private func statusLabel(for item: ComputerTileItem, reachability: PebbleHostReachabilityState, hasLivePreview: Bool) -> String {
+        if reachability == .authExpired {
+            return "AUTH EXPIRED"
+        }
+        if hasLivePreview || (item.isCurrentConfigured && client.isConnected && client.activeStreamHostURL == nil) {
             return "LIVE"
         }
-        return item.isOnline ? "ONLINE" : "OFFLINE"
+        return reachability == .online ? "ONLINE" : "OFFLINE"
     }
 
     private func computerScreenTile(_ item: ComputerTileItem) -> some View {
-        let liveImage = item.isOnline ? cachedThumbnailImage(for: item) : nil
-        let statusText = statusLabel(for: item, hasLivePreview: liveImage != nil)
+        let reachability = client.hostReachability(for: item.url, peerOnline: item.isOnline)
+        let isEffectiveOnline = (reachability == .online)
+        let liveImage = isEffectiveOnline ? cachedThumbnailImage(for: item) : nil
+        let statusText = statusLabel(for: item, reachability: reachability, hasLivePreview: liveImage != nil)
+        let statusDotColor: Color = switch reachability {
+        case .online: PebbleTheme.success
+        case .authExpired: PebbleTheme.warning
+        case .offline: Color(hex: "#948e88")
+        }
 
         return Button {
             handleTileTap(item)
@@ -785,7 +810,7 @@ struct HostConnectView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if !item.isOnline {
+                if !isEffectiveOnline {
                     PebbleStageOverlay(
                         cardID: item.id,
                         stageStore: stageStore,
@@ -804,7 +829,7 @@ struct HostConnectView: View {
 
                 VStack {
                     HStack {
-                        if item.isOnline, let onOpenTerminal {
+                        if isEffectiveOnline, let onOpenTerminal {
                             Button {
                                 let target = item.isCurrentConfigured
                                     ? "local"
@@ -836,11 +861,11 @@ struct HostConnectView: View {
                         #endif
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(item.isOnline ? PebbleTheme.success : Color(hex: "#948e88"))
+                                .fill(statusDotColor)
                                 .frame(width: 6, height: 6)
                             Text(statusText)
                                 .font(AppFont.mono(.caption, weight: .bold))
-                                .foregroundStyle(item.isOnline ? Color(hex: "#f3f1ee") : Color(hex: "#b5b0aa"))
+                                .foregroundStyle(isEffectiveOnline ? Color(hex: "#f3f1ee") : (reachability == .authExpired ? PebbleTheme.warning : Color(hex: "#b5b0aa")))
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)

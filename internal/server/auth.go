@@ -652,6 +652,12 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
+		if token != "" && s.graceTokens != nil {
+			if diag := s.graceTokens.DiagnoseAuthFailure(token); diag.MatchedGrace {
+				writeJSON(w, http.StatusUnauthorized, diag)
+				return
+			}
+		}
 		writePreEncodedJSON(w, http.StatusUnauthorized, unauthorizedJSON)
 	})
 }

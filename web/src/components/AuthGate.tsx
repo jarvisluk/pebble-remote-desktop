@@ -1,18 +1,19 @@
 import { useState, type FormEvent } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson, setSessionToken } from '../lib/api';
-import type { MeshBootstrap } from '../types/api';
+import type { AuthFailureDiagnostic, MeshBootstrap } from '../types/api';
 import { IconPebbleMark } from './Icons';
 import { PebbleButton, PebbleSegmented } from './PebblePrimitives';
 
 interface AuthGateProps {
   t: (k: MessageKey) => string;
+  diagnostic?: AuthFailureDiagnostic | null;
   onUnlocked: () => void;
   /** Optional initial retry backoff (ms) when a long-poll returns pending immediately. */
   pollBackoffMs?: number;
 }
 
-export function AuthGate({ t, onUnlocked, pollBackoffMs = 50 }: AuthGateProps) {
+export function AuthGate({ t, diagnostic, onUnlocked, pollBackoffMs = 50 }: AuthGateProps) {
   const [mode, setMode] = useState<'token' | 'pair'>('token');
   const [tokenInput, setTokenInput] = useState('');
   const [pairUri, setPairUri] = useState('');
@@ -196,6 +197,11 @@ export function AuthGate({ t, onUnlocked, pollBackoffMs = 50 }: AuthGateProps) {
           </>
         )}
 
+        {diagnostic?.code === 'mesh_profile_switched' && (
+          <div className="auth-error" role="status">
+            {diagnostic.error}
+          </div>
+        )}
         {pendingSAS && (
           <div className="pairing-sas-code" role="status" aria-live="polite" style={{ textAlign: 'center', padding: '10px', fontWeight: 600, fontSize: '1.25rem', letterSpacing: '0.12em' }}>
             {pendingSAS}

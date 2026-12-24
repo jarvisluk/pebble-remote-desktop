@@ -16,6 +16,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -241,11 +242,21 @@ object BiometricAuthHelper {
         onError: (String) -> Unit,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            onError("Device owner authentication is unavailable on this Android version")
+            onError(
+                PebbleI18n.t(
+                    "android_biometric_unavailable_version",
+                    "Device owner authentication is unavailable on this Android version.",
+                ),
+            )
             return
         }
         if (!isAvailable(context)) {
-            onError("Device lock screen or biometric authentication is not configured")
+            onError(
+                PebbleI18n.t(
+                    "android_biometric_not_configured",
+                    "Device lock screen or biometric authentication is not configured.",
+                ),
+            )
             return
         }
         val executor = context.mainExecutor
@@ -263,8 +274,11 @@ object BiometricAuthHelper {
             @Suppress("DEPRECATION")
             builder.setDeviceCredentialAllowed(true)
         } else {
-            builder.setNegativeButton("Cancel", executor) { _, _ ->
-                onError("Authentication cancelled")
+            builder.setNegativeButton(
+                PebbleI18n.t("android_biometric_cancel_btn", "Cancel"),
+                executor,
+            ) { _, _ ->
+                onError(PebbleI18n.t("android_biometric_cancelled", "Authentication cancelled."))
             }
         }
 
@@ -280,7 +294,11 @@ object BiometricAuthHelper {
                     }
 
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                        onError(errString.toString().ifBlank { "Biometric authentication failed" })
+                        onError(
+                            errString.toString().ifBlank {
+                                PebbleI18n.t("android_biometric_failed", "Biometric authentication failed.")
+                            },
+                        )
                     }
 
                     override fun onAuthenticationFailed() {
@@ -290,7 +308,10 @@ object BiometricAuthHelper {
             )
         }.onFailure { err ->
             // If device has no enrolled credentials/biometrics on API 28-29, report error clearly
-            onError(err.message ?: "Biometric authentication unavailable")
+            onError(
+                err.message?.takeIf { it.isNotBlank() }
+                    ?: PebbleI18n.t("android_biometric_unavailable", "Biometric authentication unavailable."),
+            )
         }
     }
 }

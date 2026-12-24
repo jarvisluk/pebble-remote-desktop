@@ -85,6 +85,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvislu.pebbleremotedesktop.data.DiscoveredLanHost
+import com.jarvislu.pebbleremotedesktop.data.HostReachabilityState
 import com.jarvislu.pebbleremotedesktop.data.MeshPeer
 import com.jarvislu.pebbleremotedesktop.data.ParsedPairingUri
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
@@ -979,14 +980,18 @@ fun HostsScreen(
                         val peerKey = peer.canonicalId.ifBlank { peer.normalizedHostUrl }
                         val cardId = "mesh-$peerKey"
                         val isConnecting = state.connectingPeerId == peerKey
+                        val reachability = state.hostReachability(peer.normalizedHostUrl, peer.online)
+                        val effectiveOnline = reachability == HostReachabilityState.ONLINE
                         val dotColor = when {
                             isConnecting -> p.busy
-                            peer.online -> p.brand
+                            reachability == HostReachabilityState.AUTH_EXPIRED -> p.busy
+                            effectiveOnline -> p.brand
                             else -> p.mute
                         }
                         val statusLabel = when {
                             isConnecting -> "Connecting"
-                            peer.online -> "Online"
+                            reachability == HostReachabilityState.AUTH_EXPIRED -> "Auth Expired"
+                            effectiveOnline -> "Online"
                             else -> "Offline"
                         }
                         ScreenTileCard(
@@ -995,15 +1000,19 @@ fun HostsScreen(
                             osLabel = peer.osBadge,
                             statusLabel = statusLabel,
                             dotColor = dotColor,
-                            previewBitmap = if (peer.online) state.previewFrames[cardId] else null,
+                            previewBitmap = if (effectiveOnline) state.previewFrames[cardId] else null,
                             stageActorsProvider = { stageActors.filter { it.cardId == cardId } },
                             isLoading = isConnecting,
                             showSparkProvider = { stageSparkCardId == cardId },
                             onBoundsChanged = updateCardBounds,
                             onClick = {
-                                state.connectToMeshPeer(peer, onOpenDesktop = onOpenDesktop)
+                                if (reachability == HostReachabilityState.AUTH_EXPIRED) {
+                                    state.openPairingModal()
+                                } else {
+                                    state.connectToMeshPeer(peer, onOpenDesktop = onOpenDesktop)
+                                }
                             },
-                            onOpenTerminal = if (peer.online) {
+                            onOpenTerminal = if (effectiveOnline) {
                                 {
                                     val target = peer.desktopTarget?.trim().takeIf { !it.isNullOrEmpty() } ?: peer.peerId
                                     onOpenTerminal(target, peer.displayName)

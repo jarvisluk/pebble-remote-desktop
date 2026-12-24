@@ -1,12 +1,20 @@
-import type { HostSettings, PermissionsSummary } from '../types/api';
+import type { AuthFailureDiagnostic, HostSettings, PermissionsSummary } from '../types/api';
+import { extractPeerProxyTarget, parseAuthFailureDiagnostic } from './controlPlaneFailover';
 
 const TOKEN_KEY = 'pebble.sessionToken';
 
-let unauthorizedHandler: (() => void) | null = null;
+let unauthorizedHandler: ((diag?: AuthFailureDiagnostic) => void) | null = null;
+let peerUnauthorizedHandler: ((target: string, diag?: AuthFailureDiagnostic) => void) | null = null;
 let apiErrorReporter: ((level: string, message: string, fields?: Record<string, string>) => void) | null = null;
 
-export function setUnauthorizedHandler(fn: (() => void) | null): void {
+export function setUnauthorizedHandler(fn: ((diag?: AuthFailureDiagnostic) => void) | null): void {
   unauthorizedHandler = fn;
+}
+
+export function setPeerUnauthorizedHandler(
+  fn: ((target: string, diag?: AuthFailureDiagnostic) => void) | null
+): void {
+  peerUnauthorizedHandler = fn;
 }
 
 export function setApiErrorReporter(
@@ -76,7 +84,7 @@ import { isLoopbackHostname } from './desktopV2WireCore';
 
 let inFlightLoopbackCookieRefresh: Promise<boolean> | null = null;
 
-function isLoopbackWindowOrigin(): boolean {
+export function isLoopbackWindowOrigin(): boolean {
   if (typeof window === 'undefined' || !window.location) {
     return false;
   }
@@ -163,8 +171,14 @@ export async function apiJson<T>(
     }
   }
 
-  if (res.status === 401 && !skipAuthTrigger && unauthorizedHandler) {
-    unauthorizedHandler();
+  if (res.status === 401 && !skipAuthTrigger) {
+    const diag = parseAuthFailureDiagnostic(parsed) ?? undefined;
+    const proxyTarget = extractPeerProxyTarget(path);
+    if (proxyTarget) {
+      peerUnauthorizedHandler?.(proxyTarget, diag);
+    } else if (unauthorizedHandler) {
+      unauthorizedHandler(diag);
+    }
   }
 
   if (!res.ok) {

@@ -656,26 +656,40 @@ func TestMeshPeersMergedWithPebbleDaemon(t *testing.T) {
 	}
 }
 
-func TestMeshInviteIncludesMeshIDAndSizeAndPullEnrollEndToEnd(t *testing.T) {
-	// Host 1: existing Mesh (Computer 1 + Phone).
-	srv1 := New(Config{
-		Version:     "0.1.0",
-		NodeID:      "node_host1",
-		Hostname:    "Mac Mini",
-		OwnerAuthFn: allowTestOwnerAuth,
+func newMockPebbleLinkClient(t *testing.T) *bridge.PebbleDaemonClient {
+	t.Helper()
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"peers":[]}`))
+	}))
+	t.Cleanup(daemon.Close)
+	return bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL: daemon.URL,
 	})
-	ts1 := httptest.NewServer(hostTestHandler(srv1))
+}
+
+func TestMeshInviteIncludesMeshIDAndSizeAndPullEnrollEndToEnd(t *testing.T) {
+	// Host 1: existing Pebble-linked Mesh (Computer 1 + Phone).
+	srv1 := New(Config{
+		Version:      "0.1.0",
+		NodeID:       "node_host1",
+		Hostname:     "Mac Mini",
+		PebbleClient: newMockPebbleLinkClient(t),
+		OwnerAuthFn:  allowTestOwnerAuth,
+	})
+	ts1 := httptest.NewServer(srv1.Handler())
 	defer ts1.Close()
 	srv1.listenAddr = strings.TrimPrefix(ts1.URL, "http://")
 
-	// Host 2: standalone brand-new computer.
+	// Host 2: brand-new Pebble-linked computer joining Host 1's Mesh.
 	srv2 := New(Config{
-		Version:     "0.1.0",
-		NodeID:      "node_host2",
-		Hostname:    "MacBook Air",
-		OwnerAuthFn: allowTestOwnerAuth,
+		Version:      "0.1.0",
+		NodeID:       "node_host2",
+		Hostname:     "MacBook Air",
+		PebbleClient: newMockPebbleLinkClient(t),
+		OwnerAuthFn:  allowTestOwnerAuth,
 	})
-	ts2 := httptest.NewServer(hostTestHandler(srv2))
+	ts2 := httptest.NewServer(srv2.Handler())
 	defer ts2.Close()
 	srv2.listenAddr = strings.TrimPrefix(ts2.URL, "http://")
 

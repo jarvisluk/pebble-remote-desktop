@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/pairing"
 )
 
 func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +190,33 @@ func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.requireHostOwnerAuth(w, r, "Revoke paired device "+id) {
+	// Resolve human-readable device name before prompting owner authentication so the OS
+	// dialog displays e.g. "revoke paired device iPhone" rather than a raw internal peer ID.
+	peerDisplayName := id
+	s.meshPairing.mu.RLock()
+	var previewPeer *MeshPeer
+	if p, ok := s.meshPairing.peers[id]; ok {
+		previewPeer = p
+	} else if mappedID, ok := s.meshPairing.peerIDIndex[id]; ok {
+		previewPeer = s.meshPairing.peers[mappedID]
+	} else {
+		for _, p := range s.meshPairing.peers {
+			if p.PeerID == id {
+				previewPeer = p
+				break
+			}
+		}
+	}
+	if previewPeer != nil && strings.TrimSpace(previewPeer.DeviceName) != "" {
+		peerDisplayName = strings.TrimSpace(previewPeer.DeviceName)
+	}
+	s.meshPairing.mu.RUnlock()
+
+	if !s.requireHostOwnerAuthPrompt(w, r, ownerAuthPrompt{
+		Action:     ownerAuthActionRevokeDevice,
+		DeviceName: peerDisplayName,
+		Reason:     "revoke paired device " + peerDisplayName,
+	}) {
 		return
 	}
 
@@ -393,8 +421,14 @@ func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Full mesh network teardown: back up current Mesh profile first, then clear all paired peers, active invites, and persisted membership state.
+	var clearedTokenHashes []string
+	var backedUp bool
+	prevMeshID := s.currentMeshID()
 	if s.meshPairing.hasPeers() {
-		_, _ = s.backupCurrentMeshProfile("", "")
+		clearedTokenHashes = s.meshPairing.snapshotTokenHashes()
+		if _, bErr := s.backupCurrentMeshProfile("", ""); bErr == nil {
+			backedUp = true
+		}
 	}
 	var clearedPeers, clearedInvites int
 	s.meshPairing.mu.Lock()
@@ -436,6 +470,14 @@ func (s *Server) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.meshPairing.mu.Unlock()
+
+	if len(clearedTokenHashes) > 0 && s.graceTokens != nil {
+		s.graceTokens.RecordSwitchedTokenHashes(clearedTokenHashes, pairing.GraceBatchMetadata{
+			Reason:           pairing.GraceReasonProfileSwitched,
+			PreviousMeshID:   prevMeshID,
+			CanRestoreBackup: backedUp,
+		})
+	}
 
 	s.clearFrameCache()
 	disconnectedStreams := s.disconnectActiveStreams()
