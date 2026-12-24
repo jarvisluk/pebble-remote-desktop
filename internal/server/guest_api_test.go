@@ -393,3 +393,28 @@ func TestGuestAPIRendezvousCreateAndJoin(t *testing.T) {
 		t.Fatalf("duplicate rendezvous join status = %d, want 409 (body=%s)", jrec2.Code, jrec2.Body.String())
 	}
 }
+
+func TestNormalizeAssistCodeDigits(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"ABC123DEF", "ABC123DEF"},
+		{"abc-123-def", "ABC123DEF"},
+		{"  7k9-m2p-4qx \n", "7K9M2P4QX"},
+		{"---", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeAssistCodeDigits(tc.in); got != tc.want {
+			t.Fatalf("normalizeAssistCodeDigits(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func BenchmarkNormalizeAssistCodeDigits(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		_ = normalizeAssistCodeDigits("7K9M2P4QX")
+		_ = normalizeAssistCodeDigits("7k9-m2p-4qx")
+	}
+}

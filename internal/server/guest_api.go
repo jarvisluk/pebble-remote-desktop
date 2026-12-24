@@ -436,8 +436,7 @@ func (s *Server) handleGuestSessionJoin(w http.ResponseWriter, r *http.Request) 
 
 	g := s.guestState
 	localState := g.session.State()
-	if (localState == guest.StateIdle || localState == guest.StateClosed) && g.getRendezvousClient() != nil {
-		rvClient := g.getRendezvousClient()
+	if rvClient := g.getRendezvousClient(); (localState == guest.StateIdle || localState == guest.StateClosed) && rvClient != nil {
 		rvCtx, rvCancel := context.WithTimeout(r.Context(), 5*time.Second)
 		rvResp, rvErr := rvClient.JoinSession(rvCtx, rendezvous.JoinSessionRequest{
 			AssistCode: normalizeAssistCodeDigits(body.AssistCode),
@@ -717,12 +716,26 @@ func (s *Server) handleGuestSessionKill(w http.ResponseWriter, r *http.Request) 
 }
 
 func normalizeAssistCodeDigits(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
-			b.WriteRune(r)
+	allClean := true
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z')) {
+			allClean = false
+			break
 		}
 	}
-	return strings.ToUpper(b.String())
+	if allClean {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if ch >= 'a' && ch <= 'z' {
+			b.WriteByte(ch - ('a' - 'A'))
+		} else if (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') {
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
 }

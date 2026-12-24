@@ -644,6 +644,30 @@ func TestPebbleDaemonClientProxyDesktopRequestHTTPAndWebSocket(t *testing.T) {
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("dead proxy status = %d, want 502", rec.Code)
 	}
+
+	// 4. Nil/empty baseURL and nil desktopProxy must write HTTP 502 (not silent 200 OK).
+	for _, tc := range []struct {
+		name   string
+		client *PebbleDaemonClient
+	}{
+		{name: "nil_client", client: nil},
+		{name: "empty_base_url", client: &PebbleDaemonClient{}},
+		{name: "nil_desktop_proxy", client: &PebbleDaemonClient{baseURL: "http://127.0.0.1:1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			earlyRec := httptest.NewRecorder()
+			earlyErr := tc.client.ProxyDesktopRequest(earlyRec, httptest.NewRequest(http.MethodPost, "/api/desktop/input", nil), "/api/desktop/input")
+			if !errors.Is(earlyErr, ErrPebbleDaemonUnreachable) {
+				t.Fatalf("%s: expected ErrPebbleDaemonUnreachable, got %v", tc.name, earlyErr)
+			}
+			if earlyRec.Code != http.StatusBadGateway {
+				t.Fatalf("%s: status = %d, want 502", tc.name, earlyRec.Code)
+			}
+			if !strings.Contains(earlyRec.Body.String(), "pebble daemon proxy error") {
+				t.Fatalf("%s: expected proxy error body, got %q", tc.name, earlyRec.Body.String())
+			}
+		})
+	}
 }
 
 func TestPebbleDaemonClientCachingAndInvalidation(t *testing.T) {

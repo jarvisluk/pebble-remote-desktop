@@ -2100,10 +2100,17 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 // for LAN/mobile clients, and uses FlushInterval: -1 for zero-latency streaming.
 func (c *PebbleDaemonClient) ProxyDesktopRequest(w http.ResponseWriter, r *http.Request, upstreamPath string) error {
 	if c == nil || c.baseURL == "" {
+		if w != nil {
+			http.Error(w, fmt.Sprintf("pebble daemon proxy error: %v", ErrPebbleDaemonUnreachable), http.StatusBadGateway)
+		}
 		return ErrPebbleDaemonUnreachable
 	}
 	if c.desktopProxy == nil {
-		return fmt.Errorf("%w: invalid pebble daemon base URL %q", ErrPebbleDaemonUnreachable, c.baseURL)
+		err := fmt.Errorf("%w: invalid pebble daemon base URL %q", ErrPebbleDaemonUnreachable, c.baseURL)
+		if w != nil {
+			http.Error(w, fmt.Sprintf("pebble daemon proxy error: %v", err), http.StatusBadGateway)
+		}
+		return err
 	}
 
 	path := strings.TrimSpace(upstreamPath)
