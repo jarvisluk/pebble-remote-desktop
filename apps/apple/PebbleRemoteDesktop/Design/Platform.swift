@@ -1808,14 +1808,7 @@ var platformClientDistribution: PlatformClientDistribution {
 
 var platformClientUpdateURL: URL {
     #if os(iOS)
-    switch platformClientDistribution {
-    case .testFlight:
-        return platformTestFlightURL
-    case .appStore:
-        return platformAppStoreURL
-    case .sideload, .macOSDirect:
-        return platformReleasesURL
-    }
+    return platformAppStoreURL
     #else
     return platformReleasesURL
     #endif
@@ -1823,14 +1816,7 @@ var platformClientUpdateURL: URL {
 
 var platformClientUpdateButtonKey: String {
     #if os(iOS)
-    switch platformClientDistribution {
-    case .testFlight:
-        return "clientUpdateTestFlightBtn"
-    case .appStore:
-        return "clientUpdateAppStoreBtn"
-    case .sideload, .macOSDirect:
-        return "clientUpdateDownloadBtn"
-    }
+    return "clientUpdateAppStoreBtn"
     #else
     return "clientUpdateDownloadBtn"
     #endif
