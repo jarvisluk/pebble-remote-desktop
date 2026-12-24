@@ -170,8 +170,7 @@ func appendJSONStringValue(dst []byte, s string) []byte {
 }
 
 func buildDaemonSourceJSON(key, val, sourceEvent string) []byte {
-	var stack [128]byte
-	buf := stack[:0]
+	buf := make([]byte, 0, len(key)+len(val)+len(sourceEvent)+24)
 	buf = append(buf, `{"`...)
 	buf = append(buf, key...)
 	buf = append(buf, `":"`...)
@@ -293,6 +292,10 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 		s.events.subCount.Add(-1)
 		sub.Close()
 	}()
+
+	if ctx.Err() != nil {
+		return
+	}
 
 	h := w.Header()
 	h["Content-Type"] = sseContentTypeHeader

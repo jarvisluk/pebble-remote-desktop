@@ -992,7 +992,10 @@ private struct SmoothIOSDesktopRepresentable: UIViewRepresentable {
         if uiView.viewOnly != viewOnly {
             uiView.viewOnly = viewOnly
         }
-        uiView.keyboardBottomInset = keyboardBottomInset
+        if abs(uiView.keyboardBottomInset - keyboardBottomInset) > 0.5 {
+            uiView.keyboardBottomInset = keyboardBottomInset
+            uiView.reclampViewportForCurrentInset()
+        }
         uiView.onThreeFingerTap = onThreeFingerTap
         uiView.updateStillImage(stillImage)
         uiView.applyViewport(viewport)
@@ -1166,6 +1169,23 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         } else {
             containerView.transform = CGAffineTransform(translationX: vp.offset.width, y: vp.offset.height)
                 .scaledBy(x: vp.scale, y: vp.scale)
+        }
+    }
+
+    func reclampViewportForCurrentInset() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let clamped = DesktopAnchoredZoomHelper.clampedOffset(
+            currentViewport.offset,
+            scale: currentViewport.scale,
+            containerSize: bounds.size,
+            remoteAspect: remoteAspect,
+            bottomInset: keyboardBottomInset
+        )
+        if clamped != currentViewport.offset {
+            var next = currentViewport
+            next.offset = clamped
+            applyViewport(next)
+            session?.viewport = next
         }
     }
 

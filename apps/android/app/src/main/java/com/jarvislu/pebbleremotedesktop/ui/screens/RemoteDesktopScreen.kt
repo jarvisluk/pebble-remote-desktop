@@ -234,6 +234,13 @@ fun RemoteDesktopScreen(
             bottomInsetPx = if (showKeyboardBar) containerSize.height * 0.38f else 0f,
         )
 
+    LaunchedEffect(showKeyboardBar, containerSize, state.frameWidth, state.frameHeight) {
+        val clamped = clampPan(panOffset, zoomScale)
+        if (clamped != panOffset) {
+            panOffset = clamped
+        }
+    }
+
     fun mapScreenOffsetToNormalized(screenOffset: Offset): Pair<Double, Double>? =
         RemoteDesktopZoomMath.screenOffsetToNormalized(
             screenOffset = screenOffset,
@@ -443,10 +450,10 @@ fun RemoteDesktopScreen(
                                     isDrawerOpen = !isDrawerOpen
                                     break
                                 }
-                                // Snap back near 1.0x
-                                if (zoomScale <= 1.03f && (zoomScale != 1f || panOffset != Offset.Zero)) {
+                                // Snap scale near 1.0x while preserving free-pan offset clamped for 1.0x
+                                if (zoomScale <= 1.03f && zoomScale != 1f) {
                                     zoomScale = 1f
-                                    panOffset = Offset.Zero
+                                    panOffset = clampPan(panOffset, 1f)
                                 }
                                 if (!isMultiTouch && !state.isReadOnly) {
                                     val upTime = System.currentTimeMillis()
