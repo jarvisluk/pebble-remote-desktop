@@ -4,9 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jarvisluk/pebble-remote-desktop/internal/testenv"
 )
 
 func TestMain(m *testing.M) {
+	testenv.ScrubHostEnv()
 	tmpHome, err := os.MkdirTemp("", "pebble-server-test-home-*")
 	if err != nil {
 		panic("create temp HOME for tests: " + err.Error())

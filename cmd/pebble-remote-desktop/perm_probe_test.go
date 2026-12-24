@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/jarvisluk/pebble-remote-desktop/internal/testenv"
 )
 
 func TestPermProbeSubcommandExitsWithoutTouchingStateDir(t *testing.T) {
@@ -25,7 +27,7 @@ func TestPermProbeSubcommandExitsWithoutTouchingStateDir(t *testing.T) {
 	}
 
 	cmd := exec.Command(bin, "__perm-probe")
-	cmd.Env = append(os.Environ(), "HOME="+stateDir, "PEBBLE_PERM_PROBE_CHILD=1")
+	cmd.Env = append(testenv.ScrubEnvSlice(os.Environ()), "HOME="+stateDir, "PEBBLE_PERM_PROBE_CHILD=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
