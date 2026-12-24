@@ -559,6 +559,15 @@ type Server struct {
 	localTokenPublished    atomic.Bool
 	lastPebblePermErrLogNs atomic.Int64
 
+	idleTrimMu             sync.Mutex
+	idleTrimClosed         bool
+	idleTrimTimer          *time.Timer
+	postStreamTrimDelay    time.Duration
+	idleSweepInterval      time.Duration
+	idleOSMemoryTrimGap    time.Duration
+	lastIdleOSMemoryTrimNs atomic.Int64
+	freeOSMemoryFn         func()
+
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
 	bgMu        sync.RWMutex
@@ -735,6 +744,7 @@ func New(cfg Config) *Server {
 	v2Opts.OnTelemetry = s.logDesktopDiag
 	s.desktopV2 = v2.NewHandler(v2Opts)
 	s.registerRoutes()
+	s.startIdleMemorySweeper()
 	return s
 }
 
@@ -795,6 +805,7 @@ func (s *Server) Close() {
 	s.bgMu.Lock()
 	s.closed = true
 	s.bgMu.Unlock()
+	s.closeIdleMemoryTrim()
 	if s.closeCancel != nil {
 		s.closeCancel()
 	}
@@ -1003,10 +1014,12 @@ func (s *Server) registerActiveStreamForTarget(target, mode string, cancel conte
 	}
 	s.activeStreamsCount.Store(int64(len(s.activeStreams)))
 	s.activeStreamsMu.Unlock()
+	s.cancelIdleMemoryTrim()
 	return id
 }
 
 func (s *Server) unregisterActiveStream(id uint64) {
+	becameIdle := false
 	s.activeStreamsMu.Lock()
 	if entry, ok := s.activeStreams[id]; ok {
 		delete(s.activeStreams, id)
@@ -1020,9 +1033,14 @@ func (s *Server) unregisterActiveStream(id uint64) {
 			}
 			s.activeVideoStreams.Add(-1)
 		}
-		s.activeStreamsCount.Store(int64(len(s.activeStreams)))
+		remaining := int64(len(s.activeStreams))
+		s.activeStreamsCount.Store(remaining)
+		becameIdle = remaining == 0
 	}
 	s.activeStreamsMu.Unlock()
+	if becameIdle {
+		s.schedulePostStreamIdleTrim()
+	}
 }
 
 func (s *Server) hasActiveVideoStreamForTarget(target string) bool {

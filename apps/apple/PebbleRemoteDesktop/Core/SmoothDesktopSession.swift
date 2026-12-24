@@ -127,17 +127,14 @@ final class SmoothDesktopSession: ObservableObject {
     @Published var screenState: PebbleDesktopScreenState = PebbleDesktopScreenState()
     @Published var tapRipples: [DesktopTapRipple] = []
 
-    /// Persistent hardware display layer owned by the session (never recreated on SwiftUI redraws).
-    let displayLayer: AVSampleBufferDisplayLayer = {
-        let layer = AVSampleBufferDisplayLayer()
-        layer.videoGravity = .resizeAspect
-        return layer
-    }()
+    /// On-demand hardware display layer owned by the session while streaming, and released
+    /// on disconnect so macOS/iOS reclaim CoreMedia `FigImageQueue` & VideoToolbox GPU buffers.
+    @Published private(set) var displayLayer: AVSampleBufferDisplayLayer? = nil
 
     let controlClient = PebbleDesktopKit.DesktopControlClient()
     let audioClient = DesktopAudioClient()
 
-    private let decoderWorker: SmoothVideoDecoderWorker
+    private var decoderWorker: SmoothVideoDecoderWorker? = nil
     private let networkPathMonitor = DesktopNetworkPathMonitor.shared
     private let stillCoalescer = LatestStillJPEGCoalescer()
     private var config: PebbleDesktopConnectionConfig?
@@ -186,10 +183,31 @@ final class SmoothDesktopSession: ObservableObject {
     }
 
     init() {
-        DesktopStreamPrewarmer.prewarm()
-        self.decoderWorker = SmoothVideoDecoderWorker(displayLayer: displayLayer)
-        bindDecoderCallbacks()
         bindControlCallbacks()
+    }
+
+    private func ensureMediaPipeline() -> SmoothVideoDecoderWorker {
+        if let worker = decoderWorker, displayLayer != nil {
+            return worker
+        }
+        let layer = AVSampleBufferDisplayLayer()
+        layer.videoGravity = .resizeAspect
+        let worker = SmoothVideoDecoderWorker(displayLayer: layer)
+        bindDecoderCallbacks(worker)
+        self.displayLayer = layer
+        self.decoderWorker = worker
+        return worker
+    }
+
+    /// Releases hardware video layer, decoder worker, and cached preview bitmaps when idle.
+    func releaseIdleResources() {
+        guard !isConnected, videoTask == nil, pollingTask == nil else { return }
+        decoderWorker?.reset(removeImage: true)
+        decoderWorker = nil
+        displayLayer?.removeFromSuperlayer()
+        displayLayer = nil
+        if previewImage != nil { previewImage = nil }
+        if stillImage != nil { stillImage = nil }
     }
 
     deinit {
@@ -345,9 +363,13 @@ final class SmoothDesktopSession: ObservableObject {
             audioClient.stop()
             audioEnabled = false
         }
-        decoderWorker.reset(removeImage: resetState)
+        decoderWorker?.reset(removeImage: resetState)
 
         if resetState {
+            decoderWorker = nil
+            displayLayer?.removeFromSuperlayer()
+            displayLayer = nil
+            previewImage = nil
             config = nil
             fallbackConfig = nil
             state = .idle
@@ -598,7 +620,8 @@ final class SmoothDesktopSession: ObservableObject {
             return
         }
 
-        decoderWorker.reset(removeImage: false)
+        let worker = ensureMediaPipeline()
+        worker.reset(removeImage: false)
         stillCoalescer.reset()
 
         let codecName: String
@@ -672,7 +695,6 @@ final class SmoothDesktopSession: ObservableObject {
         ws.resume()
 
         // Detached receive loop: decodes binary video packets strictly off the main thread!
-        let worker = decoderWorker
         let coalescer = stillCoalescer
         let isJPEGTier = (nextTier == .v2JPEG)
         let capturedCacheKey = activeCacheKey
@@ -1073,7 +1095,7 @@ final class SmoothDesktopSession: ObservableObject {
                         self.sendVideoRawString(qosJSON)
                     }
                 } else {
-                    let snap = self.decoderWorker.snapshotTelemetry()
+                    guard let snap = self.decoderWorker?.snapshotTelemetry() else { continue }
                     if abs(self.fps - snap.fps) >= 0.2 { self.fps = snap.fps }
                     if abs(self.effectiveFPS - snap.fps) >= 0.2 { self.effectiveFPS = snap.fps }
                     if self.liveBitrateKbps != snap.bitrateKbps { self.liveBitrateKbps = snap.bitrateKbps }
@@ -1116,8 +1138,8 @@ final class SmoothDesktopSession: ObservableObject {
 
     // MARK: - Internal Bindings
 
-    private func bindDecoderCallbacks() {
-        decoderWorker.onFirstFrameRendered = { [weak self] width, height, codec in
+    private func bindDecoderCallbacks(_ worker: SmoothVideoDecoderWorker) {
+        worker.onFirstFrameRendered = { [weak self] width, height, codec in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.firstFrameTimeoutTask?.cancel()
@@ -1145,7 +1167,7 @@ final class SmoothDesktopSession: ObservableObject {
             }
         }
 
-        decoderWorker.onDimensionsChanged = { [weak self] width, height in
+        worker.onDimensionsChanged = { [weak self] width, height in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if width > 0, height > 0 {
@@ -1155,7 +1177,7 @@ final class SmoothDesktopSession: ObservableObject {
             }
         }
 
-        decoderWorker.onRequestKeyframe = { [weak self] in
+        worker.onRequestKeyframe = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.connectKeyframeRequests += 1
@@ -1163,7 +1185,7 @@ final class SmoothDesktopSession: ObservableObject {
             }
         }
 
-        decoderWorker.onCodecDecodeFailureThreshold = { [weak self] failedCodec, _ in
+        worker.onCodecDecodeFailureThreshold = { [weak self] failedCodec, _ in
             Task { @MainActor [weak self] in
                 guard let self, let config = self.config else { return }
                 let gen = self.generation
@@ -1188,7 +1210,7 @@ final class SmoothDesktopSession: ObservableObject {
         }
         controlClient.onClockOffsetChanged = { [weak self] offsetMs in
             guard let self else { return }
-            self.decoderWorker.setClockOffsetMs(offsetMs)
+            self.decoderWorker?.setClockOffsetMs(offsetMs)
         }
         controlClient.onCursorShapeChanged = { [weak self] shape in
             guard let self else { return }

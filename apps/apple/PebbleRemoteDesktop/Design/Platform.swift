@@ -1940,3 +1940,55 @@ func isClientBelowMinimumVersion(current: String, minimum: String) -> Bool {
     guard !minTrim.isEmpty, !curTrim.isEmpty else { return false }
     return isSemVerNewer(minTrim, than: curTrim)
 }
+
+// MARK: - Cross-Platform Window Visibility & Background Memory Policy
+
+struct PebbleVisibilitySnapshot: Equatable, Sendable {
+    let isMainWindowOpen: Bool
+    let isMainContentVisible: Bool
+    let isAnimationsActive: Bool
+}
+
+enum PebbleVisibilityPolicy {
+    static func resolve(
+        isWindowlessSession: Bool,
+        hasVisibleWindow: Bool,
+        isMiniaturized: Bool,
+        isOccluded: Bool,
+        isAppHidden: Bool,
+        isAppActive: Bool
+    ) -> PebbleVisibilitySnapshot {
+        let open = !isWindowlessSession && hasVisibleWindow
+        let visible = open && !isMiniaturized && !isOccluded && !isAppHidden
+        let animate = visible && isAppActive
+        return PebbleVisibilitySnapshot(
+            isMainWindowOpen: open,
+            isMainContentVisible: visible,
+            isAnimationsActive: animate
+        )
+    }
+}
+
+private struct PebbleAnimationsActiveKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+private struct PebbleMainContentVisibleKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+extension EnvironmentValues {
+    /// False when the app/window is inactive, occluded, minimized, or closed to the menu bar
+    /// so `TimelineView` animations drop to 0 FPS and release GPU/CoreAnimation surfaces.
+    var pebbleAnimationsActive: Bool {
+        get { self[PebbleAnimationsActiveKey.self] }
+        set { self[PebbleAnimationsActiveKey.self] = newValue }
+    }
+
+    /// False when the main window is hidden, closed, minimized, or fully occluded so background
+    /// thumbnail/peer polling and decoded bitmap caches pause and release memory.
+    var pebbleMainContentVisible: Bool {
+        get { self[PebbleMainContentVisibleKey.self] }
+        set { self[PebbleMainContentVisibleKey.self] = newValue }
+    }
+}

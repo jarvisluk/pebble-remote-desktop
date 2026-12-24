@@ -119,6 +119,7 @@ export function App() {
   const bootstrapQueuedRef = useRef(false);
   const bootstrapLastRunRef = useRef(0);
   const bootstrapTimerRef = useRef<number | null>(null);
+  const hiddenBootstrapPendingRef = useRef(false);
 
   // Record cold start telemetry once on initial app mount
   useEffect(() => {
@@ -273,7 +274,12 @@ export function App() {
 
   // Leading-edge 0ms dispatch with trailing-edge burst coalescing (80ms window)
   // so SSE event bursts trigger one immediate refresh and at most one trailing refresh.
+  // When the tab/window is hidden, defer background refreshes until visibility returns.
   const scheduleBootstrap = useCallback(() => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      hiddenBootstrapPendingRef.current = true;
+      return;
+    }
     if (bootstrapInFlightRef.current) {
       bootstrapQueuedRef.current = true;
       return;
@@ -295,13 +301,21 @@ export function App() {
   }, [loadBootstrap]);
 
   useEffect(() => {
+    const onVisChange = () => {
+      if (!document.hidden && hiddenBootstrapPendingRef.current) {
+        hiddenBootstrapPendingRef.current = false;
+        void loadBootstrap();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
     return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
       if (bootstrapTimerRef.current !== null) {
         window.clearTimeout(bootstrapTimerRef.current);
         bootstrapTimerRef.current = null;
       }
     };
-  }, []);
+  }, [loadBootstrap]);
 
   const loadPendingJoins = useCallback(async () => {
     try {

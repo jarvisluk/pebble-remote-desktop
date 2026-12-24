@@ -128,6 +128,8 @@ struct PebbleRemoteDesktopApp: App {
             RootView()
                 .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .environmentObject(client)
+                .environment(\.pebbleAnimationsActive, scenePhase == .active)
+                .environment(\.pebbleMainContentVisible, scenePhase == .active)
                 .tint(PebbleTheme.accent)
                 .pebbleApplyAppearance(client.appAppearance)
                 .onAppear {
@@ -147,6 +149,7 @@ struct PebbleRemoteDesktopApp: App {
                         ClientDiagnosticsLogger.shared.markActive()
                     case .background:
                         ClientDiagnosticsLogger.shared.markCleanBackground()
+                        client.trimIdleMemory(aggressive: true)
                     default:
                         break
                     }
@@ -212,21 +215,64 @@ private struct RemoteDesktopWindowSceneView: View {
 private struct MacWindowHostView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.openWindow) private var openWindow
+    @StateObject private var visibility = MacWindowVisibilityMonitor()
     var appDelegate: MacAppDelegate
 
     var body: some View {
-        RootView()
-            .background(PebbleMacBackgroundLaunchWindowSuppressor(manager: PebbleRemoteDesktopLaunchAtLogin.shared))
-            .onAppear {
-                appDelegate.onReopenWindow = {
+        Group {
+            if visibility.snapshot.isMainWindowOpen {
+                RootView()
+                    .environment(\.pebbleAnimationsActive, visibility.snapshot.isAnimationsActive)
+                    .environment(\.pebbleMainContentVisible, visibility.snapshot.isMainContentVisible)
+            } else {
+                // Main window is closed to the menu bar or launched windowless:
+                // unmount the SwiftUI view hierarchy so GPU/CoreAnimation surfaces and caches stay minimal.
+                Color.clear
+            }
+        }
+        .background(PebbleMacBackgroundLaunchWindowSuppressor(manager: PebbleRemoteDesktopLaunchAtLogin.shared))
+        .background(MacWindowVisibilityAttachView(monitor: visibility))
+        .onAppear {
+            visibility.onBackgroundTransition = { [weak client] windowClosed in
+                client?.trimIdleMemory(aggressive: windowClosed)
+            }
+            appDelegate.onReopenWindow = {
+                visibility.markWindowRevealing()
+                openWindow(id: "main")
+            }
+            MacStatusBarController.shared.configure(
+                client: client,
+                openMainWindow: {
+                    visibility.markWindowRevealing()
                     openWindow(id: "main")
                 }
-                MacStatusBarController.shared.configure(
-                    client: client,
-                    openMainWindow: { openWindow(id: "main") }
-                )
-                MacDaemonManager.shared.startIfNeeded()
+            )
+            MacDaemonManager.shared.startIfNeeded()
+        }
+        .task(id: "\(visibility.snapshot.isMainWindowOpen)|\(client.hostURLString)") {
+            #if DEBUG
+            if AppShowcaseFixtures.isActive { return }
+            #endif
+            guard !visibility.snapshot.isMainWindowOpen,
+                  client.hasConfiguredHost,
+                  client.isLocalHostLoopback else {
+                return
             }
+            // Lightweight background join-request watcher while residing in the menu bar:
+            // wakes and reveals the main window only when a peer actually requests pairing approval.
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled else { break }
+                await client.refreshPendingHostJoinRequests()
+                if !client.pendingHostJoinRequests.isEmpty {
+                    visibility.markWindowRevealing()
+                    PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: {
+                        openWindow(id: "main")
+                    })
+                    break
+                }
+            }
+        }
     }
 }
 #endif

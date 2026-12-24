@@ -22,6 +22,8 @@ struct HostConnectView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.pebbleMainContentVisible) private var isContentVisible
+    @Environment(\.pebbleAnimationsActive) private var animationsActive
     var onOpenDesktop: (() -> Void)? = nil
     var onOpenTerminal: ((String, String) -> Void)? = nil
     var onOpenAddDevice: (() -> Void)? = nil
@@ -347,24 +349,54 @@ struct HostConnectView: View {
                 return
             }
             #endif
-            client.lanBrowser.start()
+            if isContentVisible {
+                client.lanBrowser.start()
+            }
+        }
+        .onChange(of: isContentVisible) { _, visible in
+            #if DEBUG
+            if AppShowcaseFixtures.isActive { return }
+            #endif
+            if visible {
+                client.lanBrowser.start()
+            } else {
+                client.lanBrowser.stop()
+                if !decodedThumbnails.isEmpty {
+                    decodedThumbnails.removeAll(keepingCapacity: false)
+                }
+                if !decodedThumbnailData.isEmpty {
+                    decodedThumbnailData.removeAll(keepingCapacity: false)
+                }
+            }
         }
         .onDisappear {
             client.lanBrowser.stop()
+            if !decodedThumbnails.isEmpty {
+                decodedThumbnails.removeAll(keepingCapacity: false)
+            }
+            if !decodedThumbnailData.isEmpty {
+                decodedThumbnailData.removeAll(keepingCapacity: false)
+            }
             if startedPermissionsMonitor {
                 client.permissionsCoordinator.stopLiveMonitor()
                 startedPermissionsMonitor = false
             }
         }
-        .task(id: PebbleStageLoopKey(offlineIDs: offlineTileIDs, reduceMotion: reduceMotion, isActive: scenePhase == .active)) {
+        .task(id: PebbleStageLoopKey(offlineIDs: offlineTileIDs, reduceMotion: reduceMotion, isActive: scenePhase == .active && animationsActive)) {
             await runPebbleStageLoop(
                 offlineIDs: offlineTileIDs,
                 reduceMotion: reduceMotion,
-                isActive: scenePhase == .active
+                isActive: scenePhase == .active && animationsActive
             )
         }
         .task(id: client.peerThumbnails) {
+            guard isContentVisible else { return }
             let rawSnapshots = client.peerThumbnails
+            if rawSnapshots.isEmpty {
+                if !decodedThumbnails.isEmpty { decodedThumbnails.removeAll(keepingCapacity: false) }
+                if !decodedThumbnailData.isEmpty { decodedThumbnailData.removeAll(keepingCapacity: false) }
+                return
+            }
             let existingRaw = decodedThumbnailData
             let changed = rawSnapshots.filter { existingRaw[$0.key] != $0.value }
             guard !changed.isEmpty else { return }
@@ -377,16 +409,17 @@ struct HostConnectView: View {
                 }
                 return result
             }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isContentVisible else { return }
             for (key, img) in newlyDecoded {
                 decodedThumbnails[key] = img
                 decodedThumbnailData[key] = changed[key]
             }
         }
-        .task {
+        .task(id: isContentVisible) {
             #if DEBUG
             if AppShowcaseFixtures.isActive { return }
             #endif
+            guard isContentVisible else { return }
             if !(client.isLocalHostLoopback && platformIsLocalDaemonStarting()) {
                 async let infoTask: Void = client.refreshInfo()
                 async let peersTask: Void = client.refreshMeshPeers()

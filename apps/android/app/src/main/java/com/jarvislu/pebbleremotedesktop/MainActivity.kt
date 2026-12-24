@@ -19,12 +19,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jarvislu.pebbleremotedesktop.data.ClientDiagnosticsLogger
 import com.jarvislu.pebbleremotedesktop.data.PebbleAppViewModel
+import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.ui.screens.MainScreen
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleTheme
 import com.jarvislu.pebbleremotedesktop.ui.theme.resolveDarkTheme
 
 class MainActivity : ComponentActivity() {
     private var incomingPairingUri by mutableStateOf<String?>(null)
+    private var appStateRef: RemoteAppState? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,6 +36,7 @@ class MainActivity : ComponentActivity() {
 
         val viewModel = ViewModelProvider(this)[PebbleAppViewModel::class.java]
         val appState = viewModel.appState
+        appStateRef = appState
         ClientDiagnosticsLogger.recordColdStartIfNeeded("main_activity_create")
 
         enableEdgeToEdge(
@@ -83,6 +86,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractPairingUri(intent)?.let { incomingPairingUri = it }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        appStateRef?.onTrimMemory(level)
     }
 
     private fun enableHighRefreshRate() {

@@ -304,6 +304,7 @@ final class RemoteClient: ObservableObject {
         config.timeoutIntervalForResource = 90
         config.httpMaximumConnectionsPerHost = 12
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
         config.waitsForConnectivity = false
         self.session = URLSession(configuration: config)
 
@@ -369,8 +370,23 @@ final class RemoteClient: ObservableObject {
         applyLocalPreferencesToSession()
         bindDesktopSession()
         configurePermissionsCoordinator()
-        DesktopStreamPrewarmer.prewarm()
         ClientDiagnosticsLogger.shared.attach(client: self)
+    }
+
+    /// Releases transient thumbnail/cache/idle-media memory when the UI enters the background
+    /// or the macOS main window closes to the menu bar.
+    func trimIdleMemory(aggressive: Bool = false) {
+        lanBrowser.stop()
+        if !peerThumbnails.isEmpty {
+            peerThumbnails.removeAll(keepingCapacity: false)
+        }
+        URLCache.shared.removeAllCachedResponses()
+        if !isConnected && connectionState == .disconnected {
+            desktopSession.releaseIdleResources()
+        }
+        if aggressive && !isConnected && connectionState == .disconnected {
+            hostDiagnostics = nil
+        }
     }
 
     private func configurePermissionsCoordinator() {

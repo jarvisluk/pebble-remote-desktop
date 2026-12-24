@@ -3169,3 +3169,112 @@ func (c *PebbleDaemonClient) PushVaultSecurity(ctx context.Context, vaultSecurit
 	}
 	return nil
 }
+
+// PruneExpiredCaches evicts expired cached JPEG frames and metadata entries
+// from the daemon client so idle sidecar processes do not retain stale buffers.
+func (c *PebbleDaemonClient) PruneExpiredCaches() int {
+	return c.PruneExpiredCachesAt(time.Now().UnixNano())
+}
+
+// PruneExpiredCachesAt evicts entries expired as of nowNano and releases empty
+// cache maps for GC reclamation.
+func (c *PebbleDaemonClient) PruneExpiredCachesAt(nowNano int64) int {
+	if c == nil {
+		return 0
+	}
+	evicted := 0
+
+	c.frameMu.Lock()
+	if len(c.frameCache) > 0 {
+		for k, v := range c.frameCache {
+			exp := v.staleUntil
+			if exp == 0 {
+				exp = v.expiresAt
+			}
+			if nowNano >= exp {
+				delete(c.frameCache, k)
+				evicted++
+			}
+		}
+		if len(c.frameCache) == 0 {
+			c.frameCache = nil
+		}
+	}
+	c.frameMu.Unlock()
+	if last := c.lastFrame.Load(); last != nil {
+		exp := last.entry.staleUntil
+		if exp == 0 {
+			exp = last.entry.expiresAt
+		}
+		if nowNano >= exp && c.lastFrame.CompareAndSwap(last, nil) {
+			evicted++
+		}
+	}
+
+	c.permsMu.Lock()
+	if len(c.permsCache) > 0 {
+		for k, v := range c.permsCache {
+			if nowNano >= v.expiresAt {
+				delete(c.permsCache, k)
+				evicted++
+			}
+		}
+		if len(c.permsCache) == 0 {
+			c.permsCache = nil
+		}
+	}
+	c.permsMu.Unlock()
+	if last := c.lastPerms.Load(); last != nil && nowNano >= last.entry.expiresAt {
+		if c.lastPerms.CompareAndSwap(last, nil) {
+			evicted++
+		}
+	}
+
+	c.vaultMu.Lock()
+	if len(c.vaultCache) > 0 {
+		for k, v := range c.vaultCache {
+			if nowNano >= v.expiresAt {
+				delete(c.vaultCache, k)
+				evicted++
+			}
+		}
+		if len(c.vaultCache) == 0 {
+			c.vaultCache = nil
+		}
+	}
+	c.vaultMu.Unlock()
+	if last := c.lastVault.Load(); last != nil && nowNano >= last.entry.expiresAt {
+		if c.lastVault.CompareAndSwap(last, nil) {
+			evicted++
+		}
+	}
+
+	if snap := c.peersCache.Load(); snap != nil {
+		exp := snap.staleUntil
+		if exp == 0 {
+			exp = snap.expiresAt
+		}
+		if nowNano >= exp && c.peersCache.CompareAndSwap(snap, nil) {
+			evicted++
+		}
+	}
+	if snap := c.vaultStatusCache.Load(); snap != nil {
+		exp := snap.staleUntil
+		if exp == 0 {
+			exp = snap.expiresAt
+		}
+		if nowNano >= exp && c.vaultStatusCache.CompareAndSwap(snap, nil) {
+			evicted++
+		}
+	}
+	if snap := c.pingCache.Load(); snap != nil {
+		exp := snap.staleUntil
+		if exp == 0 {
+			exp = snap.expiresAt
+		}
+		if nowNano >= exp && c.pingCache.CompareAndSwap(snap, nil) {
+			evicted++
+		}
+	}
+	return evicted
+}

@@ -137,6 +137,8 @@ func main() {
 		return
 	}
 
+	server.ConfigureDefaultMemoryTuning()
+
 	// Bind the listening socket before touching stateDir/vault/token files so a
 	// failing or duplicate process exits cleanly without overwriting live tokens.
 	rawLn, err := net.Listen("tcp", *addr)

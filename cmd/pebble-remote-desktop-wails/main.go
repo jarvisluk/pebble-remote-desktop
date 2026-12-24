@@ -88,6 +88,8 @@ func main() {
 		return
 	}
 
+	server.ConfigureDefaultMemoryTuning()
+
 	stateDir := expandHome(*dataDir)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		log.Fatalf("create data dir %q: %v", stateDir, err)
@@ -223,6 +225,7 @@ func main() {
 		defer func() { _ = lanAdv.Close() }()
 	}
 
+	var hibernator *windowHibernateController
 	app = application.New(application.Options{
 		Name:        desktopAppName,
 		Description: "Pebble Remote Desktop",
@@ -238,6 +241,9 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 		OnShutdown: func() {
+			if hibernator != nil {
+				hibernator.Stop()
+			}
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			_ = httpServer.Shutdown(shutdownCtx)
@@ -246,9 +252,30 @@ func main() {
 	})
 
 	isWin := runtime.GOOS == "windows"
-	winOpts := buildWindowOptions(uiURL, runtime.GOOS)
+	var win *application.WebviewWindow
+	hibernator = newWindowHibernateController(
+		uiURL,
+		startHidden,
+		defaultHibernateDelay,
+		func(nextURL string) {
+			if win != nil {
+				win.SetURL(nextURL)
+			}
+		},
+		func() {
+			srv.TrimIdleMemory(true)
+			trimProcessWorkingSet()
+		},
+	)
+	winOpts := buildWindowOptions(hibernator.InitialURL(), runtime.GOOS)
 	winOpts.Hidden = startHidden
-	win := app.Window.NewWithOptions(winOpts)
+	win = app.Window.NewWithOptions(winOpts)
+	if startHidden {
+		go func() {
+			srv.TrimIdleMemory(true)
+			trimProcessWorkingSet()
+		}()
+	}
 
 	if runtime.GOOS == "darwin" {
 		win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {
@@ -290,9 +317,11 @@ func main() {
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		win.Hide()
 		e.Cancel()
+		hibernator.OnWindowHide()
 	})
 	if runtime.GOOS == "darwin" {
 		app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
+			hibernator.OnWindowShow()
 			win.Show()
 		})
 	}
@@ -305,6 +334,7 @@ func main() {
 	}
 	menu := app.NewMenu()
 	menu.Add("Open Pebble Remote Desktop").OnClick(func(*application.Context) {
+		hibernator.OnWindowShow()
 		win.Show()
 		win.Focus()
 	})

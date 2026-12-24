@@ -19,6 +19,7 @@ struct SmoothHardwareDesktopView: View {
     let session: SmoothDesktopSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var displayLayer: AVSampleBufferDisplayLayer?
     @State private var stillImage: PebblePlatformImage?
     @State private var previewImage: PebblePlatformImage?
     @State private var hasLiveVideoFrame: Bool
@@ -32,6 +33,7 @@ struct SmoothHardwareDesktopView: View {
 
     init(session: SmoothDesktopSession) {
         self.session = session
+        self._displayLayer = State(initialValue: session.displayLayer)
         self._stillImage = State(initialValue: session.stillImage)
         self._previewImage = State(initialValue: session.previewImage)
         self._hasLiveVideoFrame = State(initialValue: session.hasLiveVideoFrame)
@@ -61,7 +63,7 @@ struct SmoothHardwareDesktopView: View {
             // Live hardware-decoded AVSampleBufferDisplayLayer + native input canvas
             #if canImport(AppKit)
             SmoothMacDesktopRepresentable(
-                displayLayer: session.displayLayer,
+                displayLayer: displayLayer,
                 session: session,
                 stillImage: stillImage,
                 remoteAspect: remoteAspect,
@@ -73,7 +75,7 @@ struct SmoothHardwareDesktopView: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hasLiveVideoFrame)
             #elseif canImport(UIKit)
             SmoothIOSDesktopRepresentable(
-                displayLayer: session.displayLayer,
+                displayLayer: displayLayer,
                 session: session,
                 stillImage: stillImage,
                 remoteAspect: remoteAspect,
@@ -93,6 +95,9 @@ struct SmoothHardwareDesktopView: View {
                 hasLiveVideoFrame: hasLiveVideoFrame
             )
             #endif
+        }
+        .onReceive(session.$displayLayer) { nextLayer in
+            if displayLayer !== nextLayer { displayLayer = nextLayer }
         }
         .onReceive(session.$stillImage) { img in
             if stillImage !== img { stillImage = img }
@@ -234,7 +239,7 @@ private struct SmoothTouchOverlayView: View {
 
 #if canImport(AppKit)
 private struct SmoothMacDesktopRepresentable: NSViewRepresentable {
-    let displayLayer: AVSampleBufferDisplayLayer
+    let displayLayer: AVSampleBufferDisplayLayer?
     let session: SmoothDesktopSession
     let stillImage: NSImage?
     let remoteAspect: CGFloat
@@ -253,6 +258,7 @@ private struct SmoothMacDesktopRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: SmoothSampleBufferCanvasNSView, context: Context) {
+        nsView.updateDisplayLayer(displayLayer)
         if abs(nsView.remoteAspect - remoteAspect) > 0.001 {
             nsView.remoteAspect = remoteAspect
         }
@@ -266,7 +272,7 @@ private struct SmoothMacDesktopRepresentable: NSViewRepresentable {
 }
 
 final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
-    private let displayLayer: AVSampleBufferDisplayLayer
+    private var displayLayer: AVSampleBufferDisplayLayer?
     private weak var session: SmoothDesktopSession?
     private let stillImageView = NSImageView()
     private var trackingAreaRef: NSTrackingArea?
@@ -333,7 +339,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         return true
     }
 
-    init(displayLayer: AVSampleBufferDisplayLayer, session: SmoothDesktopSession) {
+    init(displayLayer: AVSampleBufferDisplayLayer?, session: SmoothDesktopSession) {
         self.displayLayer = displayLayer
         self.session = session
         super.init(frame: .zero)
@@ -345,9 +351,11 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         rootLayer.masksToBounds = true
         layer = rootLayer
 
-        displayLayer.videoGravity = .resizeAspect
-        displayLayer.frame = bounds
-        rootLayer.addSublayer(displayLayer)
+        if let displayLayer {
+            displayLayer.videoGravity = .resizeAspect
+            displayLayer.frame = bounds
+            rootLayer.addSublayer(displayLayer)
+        }
 
         stillImageView.imageScaling = .scaleProportionallyUpOrDown
         stillImageView.imageAlignment = .alignCenter
@@ -415,9 +423,23 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         session?.sendReleaseAll()
     }
 
+    func updateDisplayLayer(_ next: AVSampleBufferDisplayLayer?) {
+        guard displayLayer !== next else { return }
+        displayLayer?.removeFromSuperlayer()
+        displayLayer = next
+        if let next, let rootLayer = layer {
+            next.videoGravity = .resizeAspect
+            if let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor {
+                next.contentsScale = scale
+            }
+            rootLayer.insertSublayer(next, at: 0)
+            layoutContentForViewport()
+        }
+    }
+
     private func syncGeometryAndTracking() {
         if let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor {
-            displayLayer.contentsScale = scale
+            displayLayer?.contentsScale = scale
         }
         layoutContentForViewport()
         updateTrackingAreas()
@@ -499,7 +521,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        displayLayer.frame = contentFrame
+        displayLayer?.frame = contentFrame
         stillImageView.frame = contentFrame
         CATransaction.commit()
     }
@@ -927,7 +949,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
 #if canImport(UIKit)
 private struct SmoothIOSDesktopRepresentable: UIViewRepresentable {
-    let displayLayer: AVSampleBufferDisplayLayer
+    let displayLayer: AVSampleBufferDisplayLayer?
     let session: SmoothDesktopSession
     let stillImage: UIImage?
     let remoteAspect: CGFloat
@@ -946,6 +968,7 @@ private struct SmoothIOSDesktopRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SmoothSampleBufferCanvasUIView, context: Context) {
+        uiView.updateDisplayLayer(displayLayer)
         if abs(uiView.remoteAspect - remoteAspect) > 0.001 {
             uiView.remoteAspect = remoteAspect
         }
@@ -961,7 +984,7 @@ private struct SmoothIOSDesktopRepresentable: UIViewRepresentable {
 }
 
 final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate {
-    private let displayLayer: AVSampleBufferDisplayLayer
+    private var displayLayer: AVSampleBufferDisplayLayer?
     private weak var session: SmoothDesktopSession?
     private let containerView = UIView()
     private let stillImageView = UIImageView()
@@ -990,7 +1013,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
     override var canBecomeFirstResponder: Bool { true }
 
-    init(displayLayer: AVSampleBufferDisplayLayer, session: SmoothDesktopSession) {
+    init(displayLayer: AVSampleBufferDisplayLayer?, session: SmoothDesktopSession) {
         self.displayLayer = displayLayer
         self.session = session
         super.init(frame: .zero)
@@ -1008,9 +1031,11 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         containerView.center = CGPoint(x: bounds.midX, y: bounds.midY)
         addSubview(containerView)
 
-        displayLayer.videoGravity = .resizeAspect
-        displayLayer.frame = containerView.bounds
-        containerView.layer.addSublayer(displayLayer)
+        if let displayLayer {
+            displayLayer.videoGravity = .resizeAspect
+            displayLayer.frame = containerView.bounds
+            containerView.layer.addSublayer(displayLayer)
+        }
 
         stillImageView.contentMode = .scaleAspectFit
         stillImageView.isHidden = true
@@ -1079,6 +1104,17 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         syncContainerGeometry()
     }
 
+    func updateDisplayLayer(_ next: AVSampleBufferDisplayLayer?) {
+        guard displayLayer !== next else { return }
+        displayLayer?.removeFromSuperlayer()
+        displayLayer = next
+        if let next {
+            next.videoGravity = .resizeAspect
+            next.frame = containerView.bounds
+            containerView.layer.insertSublayer(next, at: 0)
+        }
+    }
+
     private func syncContainerGeometry() {
         let targetBounds = CGRect(origin: .zero, size: bounds.size)
         let targetCenter = CGPoint(x: bounds.midX, y: bounds.midY)
@@ -1090,7 +1126,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        displayLayer.frame = targetBounds
+        displayLayer?.frame = targetBounds
         CATransaction.commit()
         if stillImageView.frame != targetBounds {
             stillImageView.frame = targetBounds

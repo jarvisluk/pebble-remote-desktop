@@ -117,6 +117,7 @@ private enum PebbleLaunchSeeds {
 /// Defaults to the canonical App Icon Pebble (`seed == nil`); pass a non-empty `seed` for playful secondary Pebbles.
 struct PebbleMascotView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pebbleAnimationsActive) private var animationsActive
 
     let size: CGFloat
     let mood: PebbleMascotMood
@@ -222,7 +223,7 @@ struct PebbleMascotView: View {
     }
 
     var body: some View {
-        let shouldAnimate = !reduceMotion && (mood != .idle || ambientAlive)
+        let shouldAnimate = animationsActive && !reduceMotion && (mood != .idle || ambientAlive)
 
         ZStack {
             Circle()

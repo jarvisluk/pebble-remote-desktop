@@ -344,14 +344,21 @@ class RemoteAppState(
     fun onAppBackground() {
         // Reset the 5-minute biometric unlock window whenever the app moves to background (ON_STOP).
         BiometricSessionCache.invalidate()
+        totpTickerJob?.cancel()
+        totpTickerJob = null
         if (isInDesktopSession) {
-            disconnectStreamsKeepSessionFlag()
+            disconnectStreamsKeepSessionFlag(releaseDecoder = true)
         }
         previewRefreshJob?.cancel()
+        previewRefreshJob = null
         lanDiscovery.stopScan()
+        trimBackgroundMemory(aggressive = true)
     }
 
     fun onAppForeground() {
+        if (totpTickerJob == null || totpTickerJob?.isActive != true) {
+            startTotpTicker()
+        }
         if (isInDesktopSession && hostUrl.isNotBlank()) {
             startFpsMonitor()
             startPingLoop()
@@ -359,6 +366,24 @@ class RemoteAppState(
             if (sessionAudioEnabled) {
                 connectAudioStream()
             }
+        }
+    }
+
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            trimBackgroundMemory(aggressive = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        }
+    }
+
+    internal fun trimBackgroundMemory(aggressive: Boolean = false) {
+        if (previewFrames.isNotEmpty()) {
+            previewFrames.clear()
+        }
+        if (!isInDesktopSession || streamStatus == StreamStatus.Disconnected) {
+            videoController.releaseForBackground()
+        }
+        if (aggressive && !isInDesktopSession) {
+            hostDiagnostics = null
         }
     }
 
@@ -409,10 +434,10 @@ class RemoteAppState(
                 ),
             )
         }
-        disconnectStreamsKeepSessionFlag()
+        disconnectStreamsKeepSessionFlag(releaseDecoder = true)
     }
 
-    private fun disconnectStreamsKeepSessionFlag() {
+    private fun disconnectStreamsKeepSessionFlag(releaseDecoder: Boolean = false) {
         fpsJob?.cancel()
         fpsJob = null
         pingJob?.cancel()
@@ -424,7 +449,11 @@ class RemoteAppState(
         measuredFps = 0
         rttMs = -1
         audioPlayer.stop()
-        videoController.reset(clearFrame = false)
+        if (releaseDecoder) {
+            videoController.releaseForBackground()
+        } else {
+            videoController.reset(clearFrame = false)
+        }
         client.disconnectDesktopStream()
     }
 

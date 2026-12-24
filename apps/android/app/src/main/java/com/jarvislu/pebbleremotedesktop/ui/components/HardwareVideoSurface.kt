@@ -68,6 +68,14 @@ class DesktopVideoDecoderController {
         attachedView?.resetDecoder(clearFrame)
     }
 
+    /**
+     * Releases hardware MediaCodec buffers, decoded StillJPEG bitmaps, and the
+     * auxiliary JPEG decode executor when the app moves to background or exits a session.
+     */
+    fun releaseForBackground() {
+        attachedView?.releaseForBackground()
+    }
+
     companion object {
         val supportsHardwareHevc: Boolean
             get() = PebbleMediaCodecTuning.supportsHardwareHevc
@@ -277,6 +285,30 @@ internal class HardwareDesktopNativeView(
             lastStallReportedMs = 0L
         }
         if (clearFrame && !isDetached) {
+            mainHandler.post {
+                jpegImageView.setImageBitmap(null)
+                jpegImageView.visibility = View.GONE
+                textureView.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    fun releaseForBackground() {
+        stillJpegGen.incrementAndGet()
+        synchronized(jpegLock) {
+            latestStillJpeg = null
+            stillJpegScheduled = false
+            stillJpegExecutor?.shutdownNow()
+            stillJpegExecutor = null
+        }
+        val nextSession = sessionSeq.incrementAndGet()
+        decoder.beginSession(nextSession)
+        decoder.reset()
+        decoder.postOnDecodeThreadIfAlive {
+            lastRenderedFrameMs = 0L
+            lastStallReportedMs = 0L
+        }
+        if (!isDetached) {
             mainHandler.post {
                 jpegImageView.setImageBitmap(null)
                 jpegImageView.visibility = View.GONE

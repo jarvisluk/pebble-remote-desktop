@@ -185,6 +185,9 @@ export function HostsView({
     }
     let cancelled = false;
     const poll = async () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
       try {
         const next = await getGuestSession();
         if (!cancelled) setGuestSession(next);
@@ -192,10 +195,17 @@ export function HostsView({
         // Errors are surfaced explicitly inside GuestAssistModal on user actions.
       }
     };
+    const onVisChange = () => {
+      if (!document.hidden) {
+        void poll();
+      }
+    };
     const timer = window.setInterval(poll, 3000);
+    document.addEventListener('visibilitychange', onVisChange);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisChange);
     };
   }, [showGuestModal, guestSession?.state]);
 

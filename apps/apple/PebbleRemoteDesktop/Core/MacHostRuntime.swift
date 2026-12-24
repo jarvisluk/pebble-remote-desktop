@@ -1315,4 +1315,181 @@ struct MacHostSettingsSectionView: View {
         }
     }
 }
+
+/// Observes real macOS AppKit window/app visibility (close to menu bar, Start Without Window,
+/// miniaturize, occlusion, app hide, resign active) because SwiftUI `scenePhase` remains `.active`
+/// on macOS even when the main window is closed or occluded.
+@MainActor
+final class MacWindowVisibilityMonitor: ObservableObject {
+    @Published private(set) var snapshot: PebbleVisibilitySnapshot
+
+    var onBackgroundTransition: ((_ windowClosed: Bool) -> Void)?
+
+    private weak var window: NSWindow?
+    private var appObservers: [NSObjectProtocol] = []
+    private var windowObservers: [NSObjectProtocol] = []
+    private var hasOpenWindow: Bool
+
+    init() {
+        let windowless = PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession
+        self.hasOpenWindow = !windowless
+        self.snapshot = PebbleVisibilityPolicy.resolve(
+            isWindowlessSession: windowless,
+            hasVisibleWindow: !windowless,
+            isMiniaturized: false,
+            isOccluded: false,
+            isAppHidden: NSApp.isHidden,
+            isAppActive: NSApp.isActive
+        )
+        installAppObservers()
+    }
+
+    deinit {
+        for obs in appObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        for obs in windowObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func attachWindow(_ nextWindow: NSWindow) {
+        if window === nextWindow {
+            recompute()
+            return
+        }
+        removeWindowObservers()
+        window = nextWindow
+        if !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession && nextWindow.isVisible {
+            hasOpenWindow = true
+        }
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.willCloseNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didBecomeMainNotification
+        ]
+        for name in names {
+            let token = nc.addObserver(forName: name, object: nextWindow, queue: .main) { [weak self] note in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if note.name == NSWindow.willCloseNotification {
+                        self.hasOpenWindow = false
+                    } else if note.name == NSWindow.didBecomeKeyNotification
+                                || note.name == NSWindow.didBecomeMainNotification
+                                || note.name == NSWindow.didDeminiaturizeNotification {
+                        if !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession {
+                            self.hasOpenWindow = true
+                        }
+                    }
+                    self.recompute()
+                }
+            }
+            windowObservers.append(token)
+        }
+        recompute()
+    }
+
+    func markWindowRevealing() {
+        hasOpenWindow = true
+        recompute()
+    }
+
+    private func installAppObservers() {
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification,
+            .pebbleMacWindowRevealing
+        ]
+        for name in names {
+            let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if note.name == .pebbleMacWindowRevealing {
+                        self.hasOpenWindow = true
+                    }
+                    self.recompute()
+                }
+            }
+            appObservers.append(token)
+        }
+    }
+
+    private func removeWindowObservers() {
+        for obs in windowObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        windowObservers.removeAll()
+    }
+
+    private func recompute() {
+        let windowless = PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession
+        if windowless {
+            hasOpenWindow = false
+        }
+        let isMini = window?.isMiniaturized ?? false
+        let isOccluded: Bool = {
+            guard let w = window else { return false }
+            return !w.occlusionState.contains(.visible)
+        }()
+        let next = PebbleVisibilityPolicy.resolve(
+            isWindowlessSession: windowless,
+            hasVisibleWindow: hasOpenWindow,
+            isMiniaturized: isMini,
+            isOccluded: isOccluded,
+            isAppHidden: NSApp.isHidden,
+            isAppActive: NSApp.isActive
+        )
+        let prev = snapshot
+        if next != prev {
+            snapshot = next
+            if (prev.isMainContentVisible && !next.isMainContentVisible)
+                || (prev.isMainWindowOpen && !next.isMainWindowOpen) {
+                onBackgroundTransition?(!next.isMainWindowOpen)
+            }
+        }
+    }
+}
+
+private final class MacWindowVisibilityAttachNSView: NSView {
+    let monitor: MacWindowVisibilityMonitor
+
+    init(monitor: MacWindowVisibilityMonitor) {
+        self.monitor = monitor
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        MainActor.assumeIsolated {
+            monitor.attachWindow(window)
+        }
+    }
+}
+
+struct MacWindowVisibilityAttachView: NSViewRepresentable {
+    let monitor: MacWindowVisibilityMonitor
+
+    func makeNSView(context: Context) -> NSView {
+        MacWindowVisibilityAttachNSView(monitor: monitor)
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let win = nsView.window {
+            monitor.attachWindow(win)
+        }
+    }
+}
 #endif
