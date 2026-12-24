@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -165,5 +168,39 @@ func TestServerTrimIdleMemoryPurgesDesktopEngineCaches(t *testing.T) {
 	noDesktopStats := sNoDesktop.TrimIdleMemory(true)
 	if noDesktopStats.DesktopEnginePurged {
 		t.Fatalf("expected DesktopEnginePurged=false when Desktop is nil, got %+v", noDesktopStats)
+	}
+}
+
+func TestServerOnPairingRequestCallbackFires(t *testing.T) {
+	wakeupCh := make(chan struct{}, 2)
+	s := New(Config{
+		DataDir: t.TempDir(),
+		OnPairingRequest: func() {
+			wakeupCh <- struct{}{}
+		},
+	})
+	defer s.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/mesh/lan-join", strings.NewReader(`{"deviceName":"Test Phone","os":"ios","peerId":"peer-test-wakeup"}`))
+	req.RemoteAddr = "192.168.1.50:54321"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/mesh/lan-join status = %d, want 202 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	select {
+	case <-wakeupCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnPairingRequest callback on LAN join")
+	}
+
+	// Upstream daemon SSE pairing_request must also trigger OnPairingRequest.
+	s.handleDaemonSSEEvent("pairing_request", "", []byte(`{"requestId":"req_sse_1"}`))
+	select {
+	case <-wakeupCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnPairingRequest callback on daemon SSE pairing_request")
 	}
 }

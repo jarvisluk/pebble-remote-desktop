@@ -37,3 +37,16 @@ func TestBuildWindowOptionsWindows(t *testing.T) {
 		t.Fatal("expected embedded Wails app and tray icons to be non-empty")
 	}
 }
+
+func TestBuildApplicationOptionsKeepsAppAliveWithoutWindows(t *testing.T) {
+	opts := buildApplicationOptions(nil, nil)
+	if opts.Mac.ApplicationShouldTerminateAfterLastWindowClosed {
+		t.Fatal("expected Mac.ApplicationShouldTerminateAfterLastWindowClosed=false")
+	}
+	if !opts.Windows.DisableQuitOnLastWindowClosed {
+		t.Fatal("expected Windows.DisableQuitOnLastWindowClosed=true so destroying the WebView window never exits the tray app")
+	}
+	if !opts.Linux.DisableQuitOnLastWindowClosed {
+		t.Fatal("expected Linux.DisableQuitOnLastWindowClosed=true so destroying the WebView window never exits the tray app")
+	}
+}

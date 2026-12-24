@@ -216,6 +216,9 @@ func (s *Server) handleDaemonSSEEvent(event, _ string, data []byte) {
 	case "peers_updated", "vault_changed", "pairing_request", "pairing_request_resolved",
 		"settings_changed", "resync_required", "desktop", "desktop_target", "takeover":
 		s.broadcastRawEvent(lower, payload)
+		if lower == "pairing_request" {
+			s.notifyPairingRequest()
+		}
 	case "nodes_changed":
 		s.broadcastRawEvent("peers_updated", payload)
 	case "ready":

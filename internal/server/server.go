@@ -423,6 +423,7 @@ type Config struct {
 	UpdateManifestURL string
 	UpdatePublicKey   string
 	OnRestart         func(update.RestartRequest)
+	OnPairingRequest  func()
 	RendezvousURL     string
 	RendezvousClient  *rendezvous.Client
 }
@@ -435,6 +436,7 @@ type Server struct {
 	updateManifestURL      string
 	updatePublicKey        string
 	onRestart              func(update.RestartRequest)
+	onPairingRequest       func()
 	updaterMu              sync.Mutex
 	updater                *update.Manager
 	nodeID                 string
@@ -626,6 +628,7 @@ func New(cfg Config) *Server {
 		updateManifestURL:      strings.TrimSpace(cfg.UpdateManifestURL),
 		updatePublicKey:        strings.TrimSpace(cfg.UpdatePublicKey),
 		onRestart:              cfg.OnRestart,
+		onPairingRequest:       cfg.OnPairingRequest,
 		nodeID:                 nodeID,
 		hostname:               hostname,
 		dataDir:                strings.TrimSpace(cfg.DataDir),
@@ -791,6 +794,20 @@ func (s *Server) trackBG() bool {
 	s.bgWG.Add(1)
 	s.bgMu.RUnlock()
 	return true
+}
+
+func (s *Server) notifyPairingRequest() {
+	if s == nil || s.onPairingRequest == nil {
+		return
+	}
+	if !s.trackBG() {
+		return
+	}
+	fn := s.onPairingRequest
+	go func() {
+		defer s.bgWG.Done()
+		fn()
+	}()
 }
 
 // Close cancels active hijacked streams and background refresh tasks, then waits

@@ -38,6 +38,41 @@ var trayMacTemplateIcon []byte
 //go:embed assets/tray_color.png
 var trayColorIcon []byte
 
+type wailsWindowHandle struct {
+	win *application.WebviewWindow
+}
+
+func (h wailsWindowHandle) ID() uint { return h.win.ID() }
+func (h wailsWindowHandle) Show() {
+	h.win.UnMinimise()
+	h.win.Show()
+}
+func (h wailsWindowHandle) Hide()  { h.win.Hide() }
+func (h wailsWindowHandle) Focus() { h.win.Focus() }
+func (h wailsWindowHandle) Close() { h.win.Close() }
+
+func buildApplicationOptions(handler http.Handler, onShutdown func()) application.Options {
+	return application.Options{
+		Name:        desktopAppName,
+		Description: "Pebble Remote Desktop",
+		Icon:        appIcon,
+		Assets: application.AssetOptions{
+			Handler:        handler,
+			DisableLogging: true,
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		Windows: application.WindowsOptions{
+			DisableQuitOnLastWindowClosed: true,
+		},
+		Linux: application.LinuxOptions{
+			DisableQuitOnLastWindowClosed: true,
+		},
+		OnShutdown: onShutdown,
+	}
+}
+
 func buildWindowOptions(uiURL, goos string) application.WebviewWindowOptions {
 	cfg := windowShellConfigForOS(goos)
 	return application.WebviewWindowOptions{
@@ -63,6 +98,46 @@ func buildWindowOptions(uiURL, goos string) application.WebviewWindowOptions {
 			NonClientRegionSupport:            cfg.NonClientRegionSupport,
 		},
 	}
+}
+
+func bindWindowHooks(win *application.WebviewWindow, hibernator *windowHibernateController, goos string) {
+	if win == nil {
+		return
+	}
+	if goos == "darwin" {
+		win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {
+			configureMacWindow(win.NativeWindow())
+		})
+		win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
+			configureMacWindow(win.NativeWindow())
+		})
+	}
+	if goos == "windows" {
+		syncWinShellState := func() {
+			win.ExecJS(fmt.Sprintf(
+				"window.__pebbleWinShell=true;document.documentElement.classList.add('win-app');document.documentElement.classList.toggle('win-maximized',%t);",
+				win.IsMaximised(),
+			))
+		}
+		win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
+			syncWinShellState()
+		})
+		win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) {
+			win.ExecJS("document.documentElement.classList.toggle('win-maximized',true);")
+		})
+		win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) {
+			win.ExecJS("document.documentElement.classList.toggle('win-maximized',false);")
+		})
+		win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) {
+			win.ExecJS("document.documentElement.classList.toggle('win-maximized',false);")
+		})
+	}
+	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if hibernator != nil && hibernator.ShouldInterceptClose(win.ID()) {
+			win.Hide()
+			e.Cancel()
+		}
+	})
 }
 
 func main() {
@@ -169,26 +244,32 @@ func main() {
 	defer ln.Close()
 
 	var app *application.App
+	var hibernator *windowHibernateController
 	srv := server.New(server.Config{
-		Version:      version,
-		NodeID:       nodeID,
-		Hostname:     hostname,
-		DataDir:      stateDir,
-		ListenAddr:   ln.Addr().String(),
-		Desktop:      desktopEngine,
-		Vault:        vaultSvc,
-		Autofill:     autofillEngine,
-		Prober:       prober,
-		Audit:        auditSink,
+		Version:             version,
+		NodeID:              nodeID,
+		Hostname:            hostname,
+		DataDir:             stateDir,
+		ListenAddr:          ln.Addr().String(),
+		Desktop:             desktopEngine,
+		Vault:               vaultSvc,
+		Autofill:            autofillEngine,
+		Prober:              prober,
+		Audit:               auditSink,
 		PebbleClient:        pebbleClient,
 		LocalPebbleDetected: discoveredPebble.Detected,
 		MeshIdentity:        meshID,
-		UI:            ui.Assets,
-		RendezvousURL: strings.TrimSpace(*rendezvousURL),
+		UI:                  ui.Assets,
+		RendezvousURL:       strings.TrimSpace(*rendezvousURL),
 		OnRestart: func(req update.RestartRequest) {
 			log.Printf("auto-update ready (%s -> %s); quitting desktop shell for restart", version, req.Version)
 			if app != nil {
 				app.Quit()
+			}
+		},
+		OnPairingRequest: func() {
+			if hibernator != nil {
+				hibernator.ShowWindow()
 			}
 		},
 	})
@@ -225,22 +306,12 @@ func main() {
 		defer func() { _ = lanAdv.Close() }()
 	}
 
-	var hibernator *windowHibernateController
-	app = application.New(application.Options{
-		Name:        desktopAppName,
-		Description: "Pebble Remote Desktop",
-		Icon:        appIcon,
-		Assets: application.AssetOptions{
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				setShellSecurityHeaders(w, r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html"))
-				srv.Handler().ServeHTTP(w, r)
-			}),
-			DisableLogging: true,
-		},
-		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: false,
-		},
-		OnShutdown: func() {
+	app = application.New(buildApplicationOptions(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			setShellSecurityHeaders(w, r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html"))
+			srv.Handler().ServeHTTP(w, r)
+		}),
+		func() {
 			if hibernator != nil {
 				hibernator.Stop()
 			}
@@ -249,81 +320,74 @@ func main() {
 			_ = httpServer.Shutdown(shutdownCtx)
 			srv.Close()
 		},
-	})
+	))
 
 	isWin := runtime.GOOS == "windows"
-	var win *application.WebviewWindow
+	trimIdle := func() {
+		srv.TrimIdleMemory(true)
+		trimProcessWorkingSet()
+	}
 	hibernator = newWindowHibernateController(
-		uiURL,
 		startHidden,
-		defaultHibernateDelay,
-		func(nextURL string) {
-			if win != nil {
-				win.SetURL(nextURL)
+		defaultHibernateDelayFromEnv(),
+		func() managedWindow {
+			winOpts := buildWindowOptions(uiURL, runtime.GOOS)
+			win := app.Window.NewWithOptions(winOpts)
+			if win == nil {
+				return nil
 			}
+			return wailsWindowHandle{win: win}
 		},
-		func() {
-			srv.TrimIdleMemory(true)
-			trimProcessWorkingSet()
-		},
+		trimIdle,
 	)
-	winOpts := buildWindowOptions(hibernator.InitialURL(), runtime.GOOS)
-	winOpts.Hidden = startHidden
-	win = app.Window.NewWithOptions(winOpts)
-	if startHidden {
-		go func() {
-			srv.TrimIdleMemory(true)
-			trimProcessWorkingSet()
-		}()
-	}
 
-	if runtime.GOOS == "darwin" {
-		win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {
-			configureMacWindow(win.NativeWindow())
-		})
-		win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
-			configureMacWindow(win.NativeWindow())
-		})
-	}
-	if isWin {
-		syncWinShellState := func() {
-			win.ExecJS(fmt.Sprintf(
-				"window.__pebbleWinShell=true;document.documentElement.classList.add('win-app');document.documentElement.classList.toggle('win-maximized',%t);",
-				win.IsMaximised(),
-			))
+	// Register per-window hooks BEFORE Run() executes for every newly created
+	// window (both initial launch and lazy recreations after tray hibernation).
+	app.Window.OnCreate(func(w application.Window) {
+		if win, ok := w.(*application.WebviewWindow); ok {
+			bindWindowHooks(win, hibernator, runtime.GOOS)
 		}
-		win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
-			syncWinShellState()
-		})
-		win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) {
-			win.ExecJS("document.documentElement.classList.toggle('win-maximized',true);")
-		})
-		win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) {
-			win.ExecJS("document.documentElement.classList.toggle('win-maximized',false);")
-		})
-		win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) {
-			win.ExecJS("document.documentElement.classList.toggle('win-maximized',false);")
-		})
+	})
+
+	if isWin {
+		currentWin := func() *application.WebviewWindow {
+			cur := hibernator.CurrentWindow()
+			if cur == nil {
+				return nil
+			}
+			if h, ok := cur.(wailsWindowHandle); ok {
+				return h.win
+			}
+			return nil
+		}
 		app.Event.On("pebble:win:minimize", func(*application.CustomEvent) {
-			win.Minimise()
+			if w := currentWin(); w != nil {
+				w.Minimise()
+			}
 		})
 		app.Event.On("pebble:win:maximize", func(*application.CustomEvent) {
-			win.ToggleMaximise()
+			if w := currentWin(); w != nil {
+				w.ToggleMaximise()
+			}
 		})
 		app.Event.On("pebble:win:close", func(*application.CustomEvent) {
-			win.Close()
+			if w := currentWin(); w != nil {
+				w.Close()
+			}
 		})
 	}
-	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		win.Hide()
-		e.Cancel()
-		hibernator.OnWindowHide()
-	})
 	if runtime.GOOS == "darwin" {
 		app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
-			hibernator.OnWindowShow()
-			win.Show()
+			hibernator.ShowWindow()
 		})
+	}
+
+	if startHidden {
+		// Do NOT create any WebView window on background startup so zero
+		// WebView2 / WebKitWebProcess child processes are spawned.
+		go trimIdle()
+	} else {
+		hibernator.ShowWindow()
 	}
 
 	tray := app.SystemTray.New()
@@ -332,11 +396,14 @@ func main() {
 	} else {
 		tray.SetIcon(trayColorIcon)
 	}
+	if isWin {
+		tray.OnDoubleClick(func() {
+			hibernator.ShowWindow()
+		})
+	}
 	menu := app.NewMenu()
 	menu.Add("Open Pebble Remote Desktop").OnClick(func(*application.Context) {
-		hibernator.OnWindowShow()
-		win.Show()
-		win.Focus()
+		hibernator.ShowWindow()
 	})
 	menu.Add("Open Data Folder").OnClick(func(*application.Context) {
 		_ = app.Browser.OpenFile(stateDir)

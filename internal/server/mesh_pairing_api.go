@@ -838,6 +838,7 @@ func (s *Server) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			"expiresAt":      pending.ExpiresAt,
 		})
 	}
+	s.notifyPairingRequest()
 
 	var respBuf [384]byte
 	writePreEncodedJSON(w, http.StatusAccepted, appendMeshJoinPendingJSON(respBuf[:0], pending.ID, pending.SASCode, pollNonce, "", pending.ExpiresAt))
@@ -960,6 +961,7 @@ func (s *Server) handleMeshLANJoin(w http.ResponseWriter, r *http.Request) {
 	s.meshPairing.mu.Unlock()
 
 	s.broadcastEvent("pairing_request", eventPayload)
+	s.notifyPairingRequest()
 
 	var respBuf [448]byte
 	writePreEncodedJSON(w, http.StatusAccepted, appendMeshJoinPendingJSON(respBuf[:0], pending.ID, pending.SASCode, pollNonce, inviterName, pending.ExpiresAt))

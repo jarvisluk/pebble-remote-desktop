@@ -1,112 +1,179 @@
 package main
 
 import (
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	hibernateBlankURL     = "about:blank"
-	defaultHibernateDelay = 5 * time.Second
+	defaultHibernateDelay      = 5 * time.Second
+	hibernateDelayEnvVar       = "PEBBLE_WAILS_HIBERNATE_DELAY"
+	hibernateDelayLegacyEnvVar = "PEBBLE_HIBERNATE_DELAY"
 )
 
-// windowHibernateController releases WebView renderer/GPU memory when the Wails
-// window is hidden in the system tray by navigating the hidden WebView to
-// about:blank after a short grace delay, and restores the live UI URL on reopen.
-type windowHibernateController struct {
-	mu          sync.Mutex
-	uiURL       string
-	delay       time.Duration
-	setURL      func(string)
-	onHibernate func()
+// managedWindow is the minimal window lifecycle surface controlled by
+// windowHibernateController.
+type managedWindow interface {
+	ID() uint
+	Show()
+	Hide()
+	Focus()
+	Close()
+}
 
+// resolveHibernateDelay resolves the grace period before destroying a hidden
+// WebView window from PEBBLE_WAILS_HIBERNATE_DELAY (or PEBBLE_HIBERNATE_DELAY).
+// Accepts Go duration strings (e.g. "2s", "500ms") or numeric seconds (e.g. "5").
+func resolveHibernateDelay(getenv func(string) string) time.Duration {
+	if getenv == nil {
+		return defaultHibernateDelay
+	}
+	raw := strings.TrimSpace(getenv(hibernateDelayEnvVar))
+	if raw == "" {
+		raw = strings.TrimSpace(getenv(hibernateDelayLegacyEnvVar))
+	}
+	if raw == "" {
+		return defaultHibernateDelay
+	}
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d
+	}
+	if secs, err := strconv.ParseFloat(raw, 64); err == nil && secs > 0 {
+		return time.Duration(secs * float64(time.Second))
+	}
+	return defaultHibernateDelay
+}
+
+func defaultHibernateDelayFromEnv() time.Duration {
+	return resolveHibernateDelay(os.Getenv)
+}
+
+// windowHibernateController manages lazy creation and full destruction of the
+// Wails WebView window when hidden in the system tray.
+//
+//   - Starting hidden (--background / --hidden) creates no WebView window at
+//     all, avoiding msedgewebview2.exe / WebKitWebProcess overhead completely.
+//   - Closing the window hides it immediately for instant reopen within the
+//     grace delay, then destroys the native WebView window once the grace
+//     period expires so all browser child processes exit, followed by trimming
+//     Go and OS working-set memory.
+//   - Reopening from the system tray or an incoming pairing request recreates
+//     the WebView window on demand.
+type windowHibernateController struct {
+	mu           sync.Mutex
+	delay        time.Duration
+	createWindow func() managedWindow
+	onTrimMemory func()
+
+	win        managedWindow
+	winID      uint64
+	creating   bool
 	hidden     bool
 	hibernated bool
 	stopped    bool
+	destroying map[uint]struct{}
 	timer      *time.Timer
 }
 
 func newWindowHibernateController(
-	uiURL string,
 	startHidden bool,
 	delay time.Duration,
-	setURL func(string),
-	onHibernate func(),
+	createWindow func() managedWindow,
+	onTrimMemory func(),
 ) *windowHibernateController {
 	if delay <= 0 {
 		delay = defaultHibernateDelay
 	}
 	return &windowHibernateController{
-		uiURL:       uiURL,
-		delay:       delay,
-		setURL:      setURL,
-		onHibernate: onHibernate,
-		hidden:      startHidden,
-		hibernated:  startHidden,
+		delay:        delay,
+		createWindow: createWindow,
+		onTrimMemory: onTrimMemory,
+		hidden:       startHidden,
+		hibernated:   startHidden,
+		destroying:   make(map[uint]struct{}),
 	}
 }
 
-// InitialURL returns about:blank when launched hidden in the tray so the
-// embedded WebView never boots React/WebCodecs/SSE until the user opens it.
-func (c *windowHibernateController) InitialURL() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.hibernated {
-		return hibernateBlankURL
-	}
-	return c.uiURL
-}
-
-// IsHibernated reports whether the hidden WebView is currently parked on about:blank.
+// IsHibernated reports whether no WebView window currently exists.
 func (c *windowHibernateController) IsHibernated() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.hibernated
+	return c.hibernated && c.win == nil
 }
 
-// OnWindowHide records that the window was hidden to the tray and schedules
-// WebView hibernation after the configured grace delay.
-func (c *windowHibernateController) OnWindowHide() {
+// HasWindow reports whether a live WebView window instance currently exists.
+func (c *windowHibernateController) HasWindow() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.win != nil
+}
+
+// CurrentWindow returns the currently live managedWindow, or nil when hibernated.
+func (c *windowHibernateController) CurrentWindow() managedWindow {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.win
+}
+
+// ShouldInterceptClose is called from the Wails WindowClosing hook.
+// It returns true when the close was user-initiated and should be converted
+// into hide-to-tray + scheduled destruction, or false when the close is a
+// programmatic hibernation destroy or application shutdown that must proceed.
+func (c *windowHibernateController) ShouldInterceptClose(windowID uint) bool {
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
-		return
+		return false
+	}
+	if _, allow := c.destroying[windowID]; allow {
+		c.mu.Unlock()
+		return false
 	}
 	c.hidden = true
-	if c.hibernated {
-		c.mu.Unlock()
-		return
-	}
 	if c.timer != nil {
 		c.timer.Stop()
 	}
-	c.timer = time.AfterFunc(c.delay, c.performHibernate)
+	gen := c.winID
+	c.timer = time.AfterFunc(c.delay, func() {
+		c.performDestroy(gen)
+	})
 	c.mu.Unlock()
+	return true
 }
 
-func (c *windowHibernateController) performHibernate() {
+func (c *windowHibernateController) performDestroy(gen uint64) {
 	c.mu.Lock()
 	c.timer = nil
-	if c.stopped || !c.hidden || c.hibernated {
+	if c.stopped || !c.hidden || c.win == nil || c.winID != gen {
 		c.mu.Unlock()
 		return
 	}
+	w := c.win
+	wid := w.ID()
+	c.win = nil
+	c.destroying[wid] = struct{}{}
 	c.hibernated = true
-	setURL := c.setURL
-	onHibernate := c.onHibernate
+	onTrim := c.onTrimMemory
 	c.mu.Unlock()
 
-	if setURL != nil {
-		setURL(hibernateBlankURL)
-	}
-	if onHibernate != nil {
-		onHibernate()
+	w.Close()
+
+	c.mu.Lock()
+	delete(c.destroying, wid)
+	shouldTrim := !c.stopped && c.hibernated && c.win == nil && !c.creating
+	c.mu.Unlock()
+
+	if shouldTrim && onTrim != nil {
+		onTrim()
 	}
 }
 
-// OnWindowShow cancels any pending hibernation and reloads the live UI URL if
-// the WebView was hibernated while in the system tray.
-func (c *windowHibernateController) OnWindowShow() {
+// ShowWindow cancels any pending destruction, creates a fresh WebView window if
+// none exists, and shows + focuses the window.
+func (c *windowHibernateController) ShowWindow() {
 	c.mu.Lock()
 	if c.stopped {
 		c.mu.Unlock()
@@ -117,18 +184,58 @@ func (c *windowHibernateController) OnWindowShow() {
 		c.timer.Stop()
 		c.timer = nil
 	}
-	wasHibernated := c.hibernated
-	c.hibernated = false
-	setURL := c.setURL
-	uiURL := c.uiURL
+	if c.win != nil {
+		w := c.win
+		c.mu.Unlock()
+		w.Show()
+		w.Focus()
+		return
+	}
+	if c.creating {
+		// Another goroutine is already creating and showing the window.
+		c.mu.Unlock()
+		return
+	}
+	createFn := c.createWindow
+	if createFn == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.creating = true
+	c.winID++
 	c.mu.Unlock()
 
-	if wasHibernated && setURL != nil {
-		setURL(uiURL)
+	w := createFn()
+
+	c.mu.Lock()
+	c.creating = false
+	if w == nil {
+		c.mu.Unlock()
+		return
+	}
+	if c.stopped {
+		wid := w.ID()
+		c.destroying[wid] = struct{}{}
+		c.mu.Unlock()
+		w.Close()
+		c.mu.Lock()
+		delete(c.destroying, wid)
+		c.mu.Unlock()
+		return
+	}
+	c.win = w
+	c.hibernated = false
+	wasHidden := c.hidden
+	c.mu.Unlock()
+
+	if !wasHidden {
+		w.Show()
+		w.Focus()
 	}
 }
 
-// Stop cancels any pending hibernation timer on application shutdown.
+// Stop marks the controller as shutting down and cancels any pending destroy
+// timer so application shutdown closes any remaining window without interception.
 func (c *windowHibernateController) Stop() {
 	c.mu.Lock()
 	c.stopped = true
