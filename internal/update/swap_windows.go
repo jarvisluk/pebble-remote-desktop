@@ -4,8 +4,10 @@ package update
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 
 	"github.com/jarvisluk/pebble-kit/procutil"
@@ -14,77 +16,92 @@ import (
 // ScheduleWindowsBinarySwap launches a detached cmd.exe helper that waits for pid to exit,
 // rotates targetPath to .bak, moves stagedPath into place, relaunches targetPath, and deletes itself.
 func ScheduleWindowsBinarySwap(targetPath, stagedPath string, pid int) (backupPath string, err error) {
+	return scheduleWindowsBinarySwapWithOpts(targetPath, stagedPath, pid, true)
+}
+
+func stageWindowsBinaryLocally(targetPath, stagedPath string) (string, error) {
+	dir := filepath.Dir(targetPath)
+	localStage := filepath.Join(dir, "."+filepath.Base(targetPath)+".new")
+	if filepath.Clean(stagedPath) == filepath.Clean(localStage) {
+		return localStage, nil
+	}
+	_ = os.Remove(localStage)
+	if err := os.Rename(stagedPath, localStage); err == nil {
+		return localStage, nil
+	}
+	src, err := os.Open(stagedPath)
+	if err != nil {
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("open staged binary: %v", err), Err: err}
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(localStage, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("stage binary in target dir: %v", err), Err: err}
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(localStage)
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("copy staged binary: %v", err), Err: err}
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(localStage)
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("close staged binary: %v", err), Err: err}
+	}
+	return localStage, nil
+}
+
+func scheduleWindowsBinarySwapWithOpts(targetPath, stagedPath string, pid int, relaunch bool) (backupPath string, err error) {
 	backupPath = targetPath + ".bak"
+	markerPath := targetPath + ".updating"
+
+	localStage, err := stageWindowsBinaryLocally(targetPath, stagedPath)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(markerPath, []byte("pending\n"), 0o600); err != nil {
+		_ = os.Remove(localStage)
+		return "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("write rollback marker: %v", err), Err: err}
+	}
+
+	script, err := buildWindowsSwapScript(targetPath, localStage, backupPath, markerPath, pid, relaunch)
+	if err != nil {
+		_ = os.Remove(markerPath)
+		_ = os.Remove(localStage)
+		return "", err
+	}
+
 	batFile, err := os.CreateTemp("", "pebble-win-swap-*.bat")
 	if err != nil {
+		_ = os.Remove(markerPath)
+		_ = os.Remove(localStage)
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("create windows swap helper: %v", err), Err: err}
 	}
 	batPath := batFile.Name()
-	script := fmt.Sprintf(`@echo off
-setlocal
-set PID=%d
-set TARGET=%s
-set STAGED=%s
-set BACKUP=%s
-set WAITS=0
-set MAX_WAITS=60
-:waitloop
-tasklist /FI "PID eq %%PID%%" 2>NUL | find /I "%%PID%%" >NUL
-if not errorlevel 1 (
-  set /a WAITS+=1
-  if %%WAITS%% GEQ %%MAX_WAITS%% (
-    del /F /Q "%%~f0" >NUL 2>&1
-    exit /b 1
-  )
-  timeout /t 1 /nobreak >NUL
-  goto waitloop
-)
-if exist "%%BACKUP%%" del /F /Q "%%BACKUP%%" >NUL 2>&1
-set TRIES=0
-set MAX_TRIES=15
-:backup_retry
-move /Y "%%TARGET%%" "%%BACKUP%%" >NUL 2>&1
-if errorlevel 1 (
-  set /a TRIES+=1
-  if %%TRIES%% GEQ %%MAX_TRIES%% (
-    del /F /Q "%%~f0" >NUL 2>&1
-    exit /b 1
-  )
-  timeout /t 1 /nobreak >NUL
-  goto backup_retry
-)
-set TRIES=0
-:swap_retry
-move /Y "%%STAGED%%" "%%TARGET%%" >NUL 2>&1
-if errorlevel 1 (
-  set /a TRIES+=1
-  if %%TRIES%% GEQ %%MAX_TRIES%% (
-    move /Y "%%BACKUP%%" "%%TARGET%%" >NUL 2>&1
-    del /F /Q "%%~f0" >NUL 2>&1
-    exit /b 1
-  )
-  timeout /t 1 /nobreak >NUL
-  goto swap_retry
-)
-start "" "%%TARGET%%"
-del /F /Q "%%~f0" >NUL 2>&1
-`, pid, targetPath, stagedPath, backupPath)
 	if _, err := batFile.WriteString(script); err != nil {
 		_ = batFile.Close()
 		_ = os.Remove(batPath)
+		_ = os.Remove(markerPath)
+		_ = os.Remove(localStage)
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
 	}
 	if err := batFile.Close(); err != nil {
 		_ = os.Remove(batPath)
+		_ = os.Remove(markerPath)
+		_ = os.Remove(localStage)
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
 	}
-	cmd := exec.Command("cmd.exe", "/C", batPath)
+
+	// /D disables AutoRun registry commands; `call` prevents cmd.exe /C from stripping quotes
+	// around batPath when %TEMP% contains spaces or special characters.
+	cmd := exec.Command("cmd.exe", "/D", "/C", "call", batPath)
 	procutil.HideWindowNoConsole(cmd)
 	if cmd.SysProcAttr != nil {
 		cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 	}
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(batPath)
+		_ = os.Remove(markerPath)
+		_ = os.Remove(localStage)
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("launch windows swap helper: %v", err), Err: err}
 	}
 	_ = cmd.Process.Release()

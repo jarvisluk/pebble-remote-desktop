@@ -310,7 +310,12 @@ func (m *Manager) runPeerFollow(
 	}
 	stagePath := stageFile.Name()
 	_ = stageFile.Close()
-	defer os.Remove(stagePath)
+	removeStage := true
+	defer func() {
+		if removeStage {
+			_ = os.Remove(stagePath)
+		}
+	}()
 
 	downloadedFormat := ArtifactFormatRaw
 	var lastErr error
@@ -392,7 +397,9 @@ func (m *Manager) runPeerFollow(
 		Build:   offer.Build,
 		Tag:     "v" + targetVersion,
 	}
-	m.finishApplyFromStage(ctx, myID, rel, stagePath, targetPath, targetKind, downloadedFormat, 60*time.Second)
+	if m.finishApplyFromStage(ctx, myID, rel, stagePath, targetPath, targetKind, downloadedFormat, 60*time.Second) {
+		removeStage = false
+	}
 }
 
 func (m *Manager) downloadFromPeerEndpoint(

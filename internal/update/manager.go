@@ -702,7 +702,12 @@ func (m *Manager) runApply(
 	}
 	stagePath := stageFile.Name()
 	_ = stageFile.Close()
-	defer os.Remove(stagePath)
+	removeStage := true
+	defer func() {
+		if removeStage {
+			_ = os.Remove(stagePath)
+		}
+	}()
 
 	err = DownloadAssetWithFallback(ctx, client, asset, stagePath, func(pct int) {
 		m.mu.Lock()
@@ -727,9 +732,14 @@ func (m *Manager) runApply(
 	if strings.HasSuffix(strings.ToLower(asset.URL), ".zip") {
 		format = ArtifactFormatZip
 	}
-	m.finishApplyFromStage(ctx, myID, rel, stagePath, targetPath, targetKind, format, drainTimeout)
+	if m.finishApplyFromStage(ctx, myID, rel, stagePath, targetPath, targetKind, format, drainTimeout) {
+		removeStage = false
+	}
 }
 
+// finishApplyFromStage runs staging, session draining, binary/bundle swap, and restart notification.
+// It returns true when ownership of stagePath has been handed off to an asynchronous swap helper
+// (e.g. Windows deferred swap) so the caller must not delete stagePath on return.
 func (m *Manager) finishApplyFromStage(
 	ctx context.Context,
 	myID uint64,
@@ -739,7 +749,7 @@ func (m *Manager) finishApplyFromStage(
 	targetKind string,
 	format string,
 	drainTimeout time.Duration,
-) {
+) (keepStage bool) {
 	fail := func(err error) {
 		m.mu.Lock()
 		if m.applyID != myID {
@@ -879,8 +889,9 @@ func (m *Manager) finishApplyFromStage(
 		backupPath, err = scheduleWindowsBinarySwapFn(targetPath, stagePath, os.Getpid())
 		if err != nil {
 			fail(err)
-			return
+			return false
 		}
+		keepStage = true
 	} else {
 		backupPath, err = AtomicSwapBinary(targetPath, stagePath)
 		if err != nil {
@@ -909,6 +920,7 @@ func (m *Manager) finishApplyFromStage(
 			Build:      rel.Build,
 		})
 	}
+	return keepStage
 }
 
 // scheduleWindowsBinarySwapFn is overridden in unit tests on Windows so tests can verify
