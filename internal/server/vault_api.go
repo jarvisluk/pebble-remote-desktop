@@ -395,6 +395,8 @@ func appendVaultStatusJSON(dst []byte, status *vault.VaultStatus) []byte {
 	dst = strconv.AppendInt(dst, int64(status.BankAccountCount), 10)
 	dst = append(dst, `,"billingAddressCount":`...)
 	dst = strconv.AppendInt(dst, int64(status.BillingAddressCount), 10)
+	dst = append(dst, `,"personalInfoCount":`...)
+	dst = strconv.AppendInt(dst, int64(status.PersonalInfoCount), 10)
 	dst = append(dst, `,"externalAgentEnabled":`...)
 	dst = strconv.AppendBool(dst, status.ExternalAgentEnabled)
 	if status.ExternalAgentTokenPath != "" {
