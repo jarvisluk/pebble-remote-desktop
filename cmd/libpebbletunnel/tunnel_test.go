@@ -181,3 +181,44 @@ func TestStartTunnelRaceConcurrentWinner(t *testing.T) {
 		t.Fatalf("expected fast second candidate to win concurrently (<500ms), took %v", elapsed)
 	}
 }
+
+func TestStartTunnelRaceOnCellularFiltersPrivateLAN(t *testing.T) {
+	orig := meshConnectFn
+	defer func() {
+		meshConnectFn = orig
+		stopTunnelInternal()
+	}()
+
+	var dialedLinks []string
+	meshConnectFn = func(ctx context.Context, rawLink string, directTimeout time.Duration) (dialerFunc, func() error, error) {
+		dialedLinks = append(dialedLinks, rawLink)
+		return func(context.Context) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}, func() error { return nil }, nil
+	}
+
+	lanWithRelay := "pebble://mesh/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@192.168.31.6:7890?relay=wss%3A%2F%2Frelay.example.com%2Fws"
+	_, _, _, err := startTunnelRaceInternal(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{{Link: lanWithRelay, Token: "t1"}},
+		OnCellular: true,
+		StaggerMs:  20,
+	}, "")
+	if err != nil {
+		t.Fatalf("expected relay fallback on cellular, got err=%v", err)
+	}
+	if len(dialedLinks) != 1 || strings.Contains(dialedLinks[0], "192.168.31.6") {
+		t.Fatalf("expected private LAN address to be stripped on cellular when relay exists, got %v", dialedLinks)
+	}
+
+	lanOnly := "pebble://mesh/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@192.168.31.6:7890"
+	_, _, _, err = startTunnelRaceInternal(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{{Link: lanOnly, Token: "t1"}},
+		OnCellular: true,
+		StaggerMs:  20,
+	}, "")
+	if err == nil {
+		t.Fatalf("expected private-LAN-only candidate to be dropped on cellular")
+	}
+}

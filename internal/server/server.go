@@ -443,6 +443,8 @@ type Server struct {
 	activeMeshName         string
 	meshProfileStoreOnce   sync.Once
 	meshProfileStore       *mesh.ProfileStore
+	meshPunchNodeMu        sync.RWMutex
+	meshPunchNodeFn        func() *mesh.Node
 	lanAdvMu               sync.Mutex
 	lanAdv                 *LANAdvertiser
 	lanAdvMeshID           string
@@ -879,6 +881,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/mesh/upgrade-status", s.handleMeshUpgradeStatus)
 	s.mux.HandleFunc("POST /api/mesh/peer-card", s.handleMeshPeerCard)
 	s.mux.HandleFunc("GET /api/mesh/transport-status", s.handleMeshTransportStatus)
+	s.mux.HandleFunc("POST /api/mesh/punch", mesh.NewMeshPunchHandler(mesh.MeshPunchHandlerOptions{
+		Node:      s.meshPunchNode,
+		WriteJSON: writeJSON,
+	}))
 	s.registerMeshFallbackRoutes()
 
 	// Temporary Host/Guest Remote Assist API

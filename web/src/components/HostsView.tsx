@@ -266,7 +266,7 @@ export function HostsView({
           <div className="hosts-grid">
             {allPeers.map((peer) => {
               const displayName = cleanPeerName(peer.deviceName, peer.peerId);
-              const isOnline = peer.online !== false;
+              const isOnline = peer.online === true;
               const target = peer.isSelf ? 'local' : peer.desktopTarget || peer.peerId || 'local';
               const osText = [formatOSLabel(peer.os), peer.arch].filter(Boolean).join(' · ');
 

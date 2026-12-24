@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -21,6 +22,55 @@ import (
 
 	"github.com/jarvisluk/pebble-kit/mesh"
 )
+
+var cgnatIPv4Prefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isPrivateLANHostPort(rawAddr string) bool {
+	s := strings.TrimSpace(rawAddr)
+	if s == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(s)
+	if err != nil {
+		host = strings.Trim(s, "[]")
+	}
+	lower := strings.ToLower(strings.TrimSpace(host))
+	if lower == "localhost" || strings.HasSuffix(lower, ".local") {
+		return true
+	}
+	ip, perr := netip.ParseAddr(lower)
+	if perr != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback() || cgnatIPv4Prefix.Contains(ip)
+}
+
+func filterCellularCandidateLink(cleanLink string) (string, bool) {
+	u, err := url.Parse(cleanLink)
+	if err != nil {
+		return cleanLink, true
+	}
+	if !strings.EqualFold(u.Scheme, "pebble") && !strings.EqualFold(u.Scheme, "mesh") {
+		return cleanLink, true
+	}
+	q := u.Query()
+	hasRelay := strings.TrimSpace(q.Get("relay")) != ""
+	hasTailcat := strings.TrimSpace(q.Get("tailcat")) != ""
+	// Check host part for "@<addr>"
+	rawTarget := u.Path
+	if idx := strings.LastIndex(rawTarget, "@"); idx >= 0 {
+		addr := rawTarget[idx+1:]
+		if isPrivateLANHostPort(addr) {
+			if hasRelay || hasTailcat {
+				u.Path = rawTarget[:idx]
+				return u.String(), true
+			}
+			return "", false
+		}
+	}
+	return cleanLink, true
+}
 
 const defaultRemoteHost = "127.0.0.1:7890"
 
@@ -402,6 +452,13 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, defaultToken string) (string, 
 		if spec.DirectOnly && strings.Contains(strings.ToLower(cleanLink), "relay=") && !strings.Contains(cleanLink, "@") {
 			continue
 		}
+		if spec.OnCellular && !spec.DirectOnly {
+			filtered, keep := filterCellularCandidateLink(cleanLink)
+			if !keep || filtered == "" {
+				continue
+			}
+			cleanLink = filtered
+		}
 		tok := cmp.Or(strings.TrimSpace(cand.Token), fragTok, strings.TrimSpace(defaultToken))
 		if directTimeout > 0 && !strings.Contains(cleanLink, "directTimeoutMs=") {
 			sep := "?"
@@ -435,7 +492,7 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, defaultToken string) (string, 
 
 	resCh := make(chan raceResult, len(prepared))
 	var launched int
-	var lastErr error
+	var raceErrs []mesh.RaceErrorEntry
 	pending := 0
 
 	launch := func(idx int) {
@@ -523,9 +580,10 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, defaultToken string) (string, 
 					if serr == nil && localURL != "" {
 						return localURL, tok, res.matchedLink, nil
 					}
-					lastErr = serr
+					lastErrEntry := mesh.RaceErrorEntry{Source: res.matchedLink, Err: serr}
+					raceErrs = append(raceErrs, lastErrEntry)
 				} else if res.err != nil {
-					lastErr = res.err
+					raceErrs = append(raceErrs, mesh.RaceErrorEntry{Source: res.matchedLink, Err: res.err})
 				}
 			case <-timer.C:
 				launch(launched)
@@ -549,17 +607,14 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, defaultToken string) (string, 
 				if serr == nil && localURL != "" {
 					return localURL, tok, res.matchedLink, nil
 				}
-				lastErr = serr
+				raceErrs = append(raceErrs, mesh.RaceErrorEntry{Source: res.matchedLink, Err: serr})
 			} else if res.err != nil {
-				lastErr = res.err
+				raceErrs = append(raceErrs, mesh.RaceErrorEntry{Source: res.matchedLink, Err: res.err})
 			}
 		}
 	}
 
-	if lastErr == nil {
-		lastErr = errors.New("no valid tunnel candidate succeeded")
-	}
-	return "", "", "", lastErr
+	return "", "", "", mesh.AggregateRaceErrors(raceErrs, "no valid tunnel candidate succeeded")
 }
 
 func startTunnelInternal(rawLink, explicitToken string) (string, string, error) {

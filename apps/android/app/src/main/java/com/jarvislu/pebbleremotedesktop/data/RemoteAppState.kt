@@ -1691,6 +1691,9 @@ class RemoteAppState(
                 refreshDesktopPreviews()
             } catch (e: Exception) {
                 handleApiError(e)
+                if (meshPeers.isNotEmpty()) {
+                    meshPeers = meshPeers.map { it.copy(online = false) }
+                }
                 meshPeersError = if (authRequired) authErrorMessage else (e.message ?: PebbleI18n.t("android_mesh_peers_load_failed", "Unable to load paired devices"))
             } finally {
                 isLoadingMeshPeers = false

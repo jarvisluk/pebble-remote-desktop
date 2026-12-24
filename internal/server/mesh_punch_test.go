@@ -1,0 +1,65 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/jarvisluk/pebble-kit/mesh"
+)
+
+func TestMeshPunchEndpoint(t *testing.T) {
+	srv, _ := newTestServer(t, nil, nil)
+	h := hostTestHandler(srv)
+
+	// 1. Standalone without mesh.Node returns 503 mesh_unavailable.
+	rec := doJSON(t, h, http.MethodPost, "/api/mesh/punch", map[string]any{
+		"udpAddrs": []string{"198.51.100.10:12345"},
+	})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when mesh node unavailable, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. With a real mesh.Node, private LAN addresses are skipped and valid WAN addresses are punched.
+	id, err := mesh.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("generate identity: %v", err)
+	}
+	node, err := mesh.NewNode(mesh.NodeConfig{Identity: id})
+	if err != nil {
+		t.Fatalf("new mesh node: %v", err)
+	}
+	defer func() { _ = node.Close() }()
+
+	srv.SetMeshPunchNodeProvider(func() *mesh.Node { return node })
+
+	// Invalid JSON body -> 400.
+	badReq := httptest.NewRequest(http.MethodPost, "/api/mesh/punch", strings.NewReader(`{invalid`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("Authorization", "Bearer "+srv.localSessionToken)
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid JSON, got %d body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	okRec := doJSON(t, h, http.MethodPost, "/api/mesh/punch", map[string]any{
+		"udpAddrs": []string{"192.168.1.10:7890", "198.51.100.20:41641"},
+	})
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on punch, got %d body=%s", okRec.Code, okRec.Body.String())
+	}
+	var resp struct {
+		OK      bool     `json:"ok"`
+		Punched []string `json:"punched"`
+		Skipped int      `json:"skipped"`
+	}
+	if err := json.Unmarshal(okRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal punch response: %v body=%s", err, okRec.Body.String())
+	}
+	if !resp.OK || resp.Skipped != 1 {
+		t.Fatalf("expected ok=true skipped=1, got %+v", resp)
+	}
+}

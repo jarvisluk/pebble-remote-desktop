@@ -187,7 +187,7 @@ final class RemoteClient: ObservableObject {
         return normalized
     }
 
-    private func resolveEffectiveBaseURL(for rawURL: String, token: String = "") async throws -> String {
+    private func resolveEffectiveBaseURL(for rawURL: String, token: String = "", allowTransientRetry: Bool = true) async throws -> String {
         let normalized = Self.normalizeBaseURL(rawURL)
         guard !normalized.isEmpty else {
             throw RemoteClientError.invalidURL(rawURL)
@@ -201,10 +201,51 @@ final class RemoteClient: ObservableObject {
            !loopback.isEmpty {
             return loopback
         }
-        let endpoint = try await MobileTunnelBridge.start(link: normalized, token: token)
-        activeTunnelSourceURL = normalized
-        activeTunnelLoopbackURL = Self.normalizeBaseURL(endpoint.localURL.absoluteString)
-        return activeTunnelLoopbackURL ?? endpoint.localURL.absoluteString
+        let hintKey = normalized.lowercased()
+        let isCellularOnly = DesktopNetworkPathMonitor.shared.isCellularOnly
+        var raceLinks: [String] = []
+        for hint in PebbleMeshHintStore.shared.entryHints(forKey: hintKey) {
+            if !raceLinks.contains(where: { $0.caseInsensitiveCompare(hint) == .orderedSame }) {
+                raceLinks.append(hint)
+            }
+        }
+        if let direct = PebbleMeshHintStore.shared.directHint(forKey: hintKey),
+           !raceLinks.contains(where: { $0.caseInsensitiveCompare(direct) == .orderedSame }) {
+            raceLinks.append(direct)
+        }
+        if !raceLinks.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+            raceLinks.append(normalized)
+        }
+
+        do {
+            let endpoint: MobileTunnelBridge.TunnelEndpoint
+            if raceLinks.count > 1 {
+                endpoint = try await MobileTunnelBridge.startRace(
+                    candidates: raceLinks.map { (link: $0, token: token) },
+                    defaultToken: token,
+                    directTimeoutMs: PebbleTunnelRetryPolicy.defaultMobileDirectTimeoutMs,
+                    staggerMs: Int(PebbleEndpointRacer.defaultLanStaggerMs),
+                    onCellular: isCellularOnly,
+                    probePath: "/api/health"
+                )
+            } else {
+                endpoint = try await MobileTunnelBridge.start(link: normalized, token: token)
+            }
+            let matched = Self.normalizeBaseURL(endpoint.matchedLink)
+            if !matched.isEmpty {
+                PebbleMeshHintStore.shared.promoteEntryHint(matched, forKey: hintKey)
+            }
+            activeTunnelSourceURL = normalized
+            activeTunnelLoopbackURL = Self.normalizeBaseURL(endpoint.localURL.absoluteString)
+            return activeTunnelLoopbackURL ?? endpoint.localURL.absoluteString
+        } catch {
+            PebbleMeshHintStore.shared.clearAll(forKey: hintKey)
+            if allowTransientRetry && PebbleTunnelRetryPolicy.isRetryableTransientError(error) {
+                await MobileTunnelBridge.stop()
+                return try await resolveEffectiveBaseURL(for: normalized, token: token, allowTransientRetry: false)
+            }
+            throw error
+        }
     }
 
     var hasConfiguredHost: Bool {
@@ -1630,11 +1671,21 @@ final class RemoteClient: ObservableObject {
         if MobileTunnelBridge.isTunnelURL(targetBase) {
             let tunnelCandidates = candidateLinks.filter { MobileTunnelBridge.isTunnelURL($0) }
             if tunnelCandidates.count > 1 {
+                let isCellularOnly = DesktopNetworkPathMonitor.shared.isCellularOnly
                 let endpoint = try await MobileTunnelBridge.startRace(
                     candidates: tunnelCandidates.map { (link: $0, token: parsed.token) },
-                    defaultToken: parsed.token
+                    defaultToken: parsed.token,
+                    directTimeoutMs: PebbleTunnelRetryPolicy.defaultMobileDirectTimeoutMs,
+                    staggerMs: Int(PebbleEndpointRacer.defaultLanStaggerMs),
+                    onCellular: isCellularOnly,
+                    probePath: "/api/health"
                 )
-                activeTunnelSourceURL = Self.normalizeBaseURL(endpoint.matchedLink)
+                let matched = Self.normalizeBaseURL(endpoint.matchedLink)
+                if !matched.isEmpty {
+                    PebbleMeshHintStore.shared.saveEntryHints(tunnelCandidates, forKey: matched.lowercased())
+                    PebbleMeshHintStore.shared.promoteEntryHint(matched, forKey: matched.lowercased())
+                }
+                activeTunnelSourceURL = matched
                 activeTunnelLoopbackURL = Self.normalizeBaseURL(endpoint.localURL.absoluteString)
                 effectiveTargetBase = activeTunnelLoopbackURL ?? endpoint.localURL.absoluteString
                 persistedTargetBase = activeTunnelSourceURL ?? targetBase
