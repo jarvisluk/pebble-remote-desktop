@@ -59,12 +59,16 @@ struct RemoteDesktopView: View {
 
 private struct StageZoomSnapshot: Equatable {
     let isZoomed: Bool
+    let isPanned: Bool
     let scaleBucket: Int
 
     init(viewport: DesktopViewportState) {
         self.isZoomed = viewport.isZoomed
+        self.isPanned = viewport.isPanned
         self.scaleBucket = Int((viewport.scale * 20).rounded())
     }
+
+    var isTransformed: Bool { isZoomed || isPanned }
 
     var scale: CGFloat {
         CGFloat(scaleBucket) / 20.0
@@ -204,7 +208,13 @@ private struct RemoteDesktopStageContent: View {
             Color.black.ignoresSafeArea()
 
             if isStageActive {
-                SmoothHardwareDesktopView(session: session)
+                SmoothHardwareDesktopView(
+                    session: session,
+                    keyboardBottomInset: showKeyboardBar ? 280 : 0,
+                    onThreeFingerTap: {
+                        isDrawerOpen.toggle()
+                    }
+                )
                     .pebbleDesktopStageSafeArea(isFullScreen: isFullscreen)
 
                 if !isConnected {
@@ -220,7 +230,7 @@ private struct RemoteDesktopStageContent: View {
             }
 
             PebbleStageChromeLayout(
-                isZoomed: zoomSnapshot.isZoomed,
+                isZoomed: zoomSnapshot.isTransformed,
                 zoomScale: zoomSnapshot.scale,
                 onResetZoom: {
                     zoomSnapshot = StageZoomSnapshot(viewport: DesktopViewportState())
@@ -259,7 +269,25 @@ private struct RemoteDesktopStageContent: View {
                 onRefreshStream: {
                     session.refreshStream()
                 },
-                compactTopPill: nil,
+                compactTopPill: PebbleStageCompactTopPillConfig(
+                    fpsText: isConnected && session.fps > 0 ? "\(Int(session.fps.rounded())) FPS" : nil,
+                    isKeyboardActive: showKeyboardBar,
+                    onBack: {
+                        Task { @MainActor in
+                            handleExit()
+                        }
+                    },
+                    onToggleKeyboard: {
+                        Task { @MainActor in
+                            showKeyboardBar.toggle()
+                        }
+                    },
+                    onOpenMenu: {
+                        Task { @MainActor in
+                            isDrawerOpen.toggle()
+                        }
+                    }
+                ),
                 isKeyboardOpen: showKeyboardBar,
                 onEdgeSideChange: { next in
                     edgeSideRaw = next.rawValue

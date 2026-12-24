@@ -16,15 +16,25 @@ class RemoteDesktopZoomMathTest {
 
         assertEquals(6f, RemoteDesktopZoomMath.clampScale(10f), 1e-4f)
 
-        // At 2.0x on portrait 390x844, fitted height is 219.375 * 2 = 438.75 < 844 -> maxY == 0.
-        val pan2x = RemoteDesktopZoomMath.clampPan(Offset(9999f, 9999f), 2f, cw, ch, fw, fh)
-        assertEquals(195f, pan2x.x, 1e-2f)
-        assertEquals(0f, pan2x.y, 1e-4f)
+        // Free-pan at 1.0x and 2.0x on portrait 390x844 allows dragging both X and Y past bezel while keeping minVisible overlap.
+        val minVisX = minOf(cw * 0.22f, 220f)
+        val minVisY = minOf(ch * 0.18f, 220f)
+        val pan1x = RemoteDesktopZoomMath.clampPan(Offset(9999f, -9999f), 1f, cw, ch, fw, fh)
+        assertEquals((390f + 390f) / 2f - minVisX, pan1x.x, 1e-2f)
+        assertEquals(-((219.375f + 844f) / 2f - minVisY), pan1x.y, 1e-1f)
 
-        // At 6.0x, fitted height is 219.375 * 6 = 1316.25 > 844 -> maxY == (1316.25 - 844) / 2 = 236.125.
+        val pan2x = RemoteDesktopZoomMath.clampPan(Offset(9999f, 9999f), 2f, cw, ch, fw, fh)
+        assertEquals((390f * 2f + 390f) / 2f - minVisX, pan2x.x, 1e-2f)
+        assertEquals((219.375f * 2f + 844f) / 2f - minVisY, pan2x.y, 1e-1f)
+
+        // Keyboard bottomInsetPx expands upward pan (negative Y).
+        val pan1xKb = RemoteDesktopZoomMath.clampPan(Offset(0f, -9999f), 1f, cw, ch, fw, fh, bottomInsetPx = 300f)
+        assertEquals(pan1x.y - 300f, pan1xKb.y, 1e-1f)
+
+        // At 6.0x, free-pan still clamps cleanly with minVisible overlap.
         val pan6x = RemoteDesktopZoomMath.clampPan(Offset(9999f, -9999f), 6f, cw, ch, fw, fh)
-        assertEquals((390f * 6f - 390f) / 2f, pan6x.x, 1e-2f)
-        assertEquals(-(219.375f * 6f - 844f) / 2f, pan6x.y, 1e-1f)
+        assertEquals((390f * 6f + 390f) / 2f - minVisX, pan6x.x, 1e-2f)
+        assertEquals(-((219.375f * 6f + 844f) / 2f - minVisY), pan6x.y, 1e-1f)
     }
 
     @Test
@@ -44,9 +54,8 @@ class RemoteDesktopZoomMathTest {
             assertEquals(ny.toDouble(), mapped.second, 1e-4)
         }
 
-        // Reset from 6.0x back to 1.0x restores exact aspect-fit rect.
-        val resetPan = RemoteDesktopZoomMath.clampPan(pan, 1f, cw, ch, fw, fh)
-        assertEquals(Offset.Zero, resetPan)
+        // Explicit reset restores exact 1.0x aspect-fit rect.
+        val resetPan = Offset.Zero
         val topLeft = RemoteDesktopZoomMath.normalizedToScreenOffset(0f, 0f, 1f, resetPan, cw, ch, fw, fh)
         val bottomRight = RemoteDesktopZoomMath.normalizedToScreenOffset(1f, 1f, 1f, resetPan, cw, ch, fw, fh)
         assertEquals(0f, topLeft.x, 1e-3f)

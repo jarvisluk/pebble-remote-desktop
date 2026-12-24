@@ -111,18 +111,23 @@ internal object RemoteDesktopZoomMath {
         containerHeight: Float,
         frameWidth: Float,
         frameHeight: Float,
+        bottomInsetPx: Float = 0f,
     ): Offset {
-        if (scale <= 1.01f || containerWidth <= 0f || containerHeight <= 0f) return Offset.Zero
+        if (containerWidth <= 0f || containerHeight <= 0f) return Offset.Zero
+        val safeScale = clampScale(scale)
         val fw = frameWidth.takeIf { it > 0f } ?: containerWidth
         val fh = frameHeight.takeIf { it > 0f } ?: containerHeight
         val fitScale = min(containerWidth / fw, containerHeight / fh)
         val fittedW = fw * fitScale
         val fittedH = fh * fitScale
-        val maxX = maxOf(0f, (fittedW * scale - containerWidth) / 2f)
-        val maxY = maxOf(0f, (fittedH * scale - containerHeight) / 2f)
+        val minVisX = min(containerWidth * 0.22f, 220f)
+        val minVisY = min(containerHeight * 0.18f, 220f)
+        val maxX = maxOf(0f, (fittedW * safeScale + containerWidth) / 2f - minVisX)
+        val maxDownY = maxOf(0f, (fittedH * safeScale + containerHeight) / 2f - minVisY)
+        val maxUpY = maxDownY + maxOf(0f, bottomInsetPx)
         return Offset(
             x = rawPan.x.coerceIn(-maxX, maxX),
-            y = rawPan.y.coerceIn(-maxY, maxY),
+            y = rawPan.y.coerceIn(-maxUpY, maxDownY),
         )
     }
 

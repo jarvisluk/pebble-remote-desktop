@@ -212,6 +212,9 @@ fun RemoteDesktopScreen(
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     val isZoomed by remember { derivedStateOf { zoomScale > 1.03f } }
+    val isViewportTransformed by remember {
+        derivedStateOf { zoomScale > 1.03f || hypot(panOffset.x.toDouble(), panOffset.y.toDouble()) > 4.0 }
+    }
 
     // Virtual cursor for Trackpad mode (normalized 0..1)
     var cursorNormX by remember { mutableFloatStateOf(0.5f) }
@@ -228,6 +231,7 @@ fun RemoteDesktopScreen(
             containerHeight = containerSize.height.toFloat(),
             frameWidth = state.frameWidth.toFloat(),
             frameHeight = state.frameHeight.toFloat(),
+            bottomInsetPx = if (showKeyboardBar) containerSize.height * 0.38f else 0f,
         )
 
     fun mapScreenOffsetToNormalized(screenOffset: Offset): Pair<Double, Double>? =
@@ -312,6 +316,8 @@ fun RemoteDesktopScreen(
                         var isTrackpadMoving = false
                         var longPressArmed = false
                         var pinchActive = false
+                        var maxPointersInGesture = 1
+                        var threeFingerMoved = false
                         var lastSinglePos = downPos
                         var lastMoveMs = downTime
                         var lastDragNorm: Pair<Double, Double>? = null
@@ -371,6 +377,7 @@ fun RemoteDesktopScreen(
                             }
 
                             if (pressedCount >= 2) {
+                                maxPointersInGesture = maxOf(maxPointersInGesture, pressedCount)
                                 longPressJob?.cancel()
                                 longPressJob = null
                                 longPressArmed = false
@@ -386,6 +393,14 @@ fun RemoteDesktopScreen(
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 val centroid = event.calculateCentroid(useCurrent = true)
+
+                                if (pressedCount >= 3) {
+                                    if (hypot(panChange.x.toDouble(), panChange.y.toDouble()) > slopPx * 0.6) {
+                                        threeFingerMoved = true
+                                    }
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    continue
+                                }
 
                                 if (abs(zoomChange - 1f) > 0.015f) {
                                     pinchActive = true
@@ -403,7 +418,7 @@ fun RemoteDesktopScreen(
                                         y = panOffset.y + panChange.y - relY * (ratio - 1f),
                                     )
                                     zoomScale = nextScale
-                                    panOffset = if (nextScale <= 1.03f) Offset.Zero else clampPan(anchoredPan, nextScale)
+                                    panOffset = clampPan(anchoredPan, nextScale)
                                 } else if (panChange != Offset.Zero && !state.isReadOnly) {
                                     // Two-finger scroll works at ANY zoom level (coalesced on an 8ms window)
                                     val scrollTarget = if (state.touchMode == TouchInputMode.Trackpad) {
@@ -423,6 +438,11 @@ fun RemoteDesktopScreen(
                             flushPendingScroll(force = true)
 
                             if (pressedCount == 0) {
+                                if (maxPointersInGesture == 3 && !threeFingerMoved) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    isDrawerOpen = !isDrawerOpen
+                                    break
+                                }
                                 // Snap back near 1.0x
                                 if (zoomScale <= 1.03f && (zoomScale != 1f || panOffset != Offset.Zero)) {
                                     zoomScale = 1f
@@ -478,16 +498,14 @@ fun RemoteDesktopScreen(
                                 val dtSec = ((nowMs - lastMoveMs).coerceAtLeast(4L)) / 1000f
                                 lastMoveMs = nowMs
 
-                                // View-only mode: single-finger pans zoomed viewport
+                                // View-only mode: single-finger free-pans viewport at 1.0x and zoomed
                                 if (state.isReadOnly) {
-                                    if (zoomScale > 1.03f) {
-                                        val delta = pos - lastSinglePos
-                                        lastSinglePos = pos
-                                        if (delta != Offset.Zero) {
-                                            isPanningViewport = true
-                                            panOffset = clampPan(panOffset + delta, zoomScale)
-                                            change.consume()
-                                        }
+                                    val delta = pos - lastSinglePos
+                                    lastSinglePos = pos
+                                    if (delta != Offset.Zero) {
+                                        isPanningViewport = true
+                                        panOffset = clampPan(panOffset + delta, zoomScale)
+                                        change.consume()
                                     }
                                     continue
                                 }
@@ -565,10 +583,11 @@ fun RemoteDesktopScreen(
                                         )
                                         change.consume()
                                     } else {
-                                        // Direct Touch mode (Pebble parity):
-                                        // When zoomed & not drag-armed / long-pressed, single-finger drags PAN the viewport.
+                                        // Direct Touch mode (free-pan parity):
+                                        // Regular single-finger drags PAN the viewport at 1.0x and zoomed;
+                                        // drag-armed (tap-and-a-half) or long-press performs remote mouse drag.
                                         if (!isRemoteMouseDragging && !isPanningViewport) {
-                                            if (zoomScale > 1.03f && !dragArmedOnDown && !longPressArmed) {
+                                            if (!dragArmedOnDown && !longPressArmed) {
                                                 isPanningViewport = true
                                             } else {
                                                 longPressArmed = false
@@ -782,7 +801,7 @@ fun RemoteDesktopScreen(
         }
 
         PebbleStageChromeLayout(
-            isZoomed = isZoomed,
+            isZoomed = isViewportTransformed,
             zoomScale = displayZoomScale,
             onResetZoom = {
                 zoomScale = 1f
@@ -793,7 +812,16 @@ fun RemoteDesktopScreen(
             colors = chromeColors,
             edgeSide = edgeSide,
             statusTone = statusTone,
-            compactTopPill = null,
+            compactTopPill = com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCompactTopPillConfig(
+                fpsText = resolveCompactTopPillFpsText(
+                    isConnected = state.streamStatus == StreamStatus.Connected,
+                    measuredFps = state.measuredFps,
+                ),
+                isKeyboardActive = showKeyboardBar,
+                onBack = { state.exitDesktopSession() },
+                onToggleKeyboard = { showKeyboardBar = !showKeyboardBar },
+                onOpenMenu = { isDrawerOpen = !isDrawerOpen },
+            ),
             isKeyboardOpen = showKeyboardBar,
             onEdgeSideChange = { edgeSide = it },
             onLongPressPill = { showKeyboardBar = true },
