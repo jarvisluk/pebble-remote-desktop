@@ -343,58 +343,87 @@ object ApkSelfUpdater {
             runCatching { targetFile.delete() }
         }
 
-        // Remove stale APK files before staging the new download.
+        val partFile = File(updatesDir, "$safeName.part")
+
+        // Remove stale APK and orphaned .part files from other versions while keeping
+        // the current version's target/part file so interrupted downloads can resume.
         updatesDir.listFiles()?.forEach { old ->
-            if (old.absolutePath != targetFile.absolutePath) {
+            if (old.absolutePath != targetFile.absolutePath && old.absolutePath != partFile.absolutePath) {
                 runCatching { old.delete() }
             }
         }
-        val partFile = File(updatesDir, "$safeName.part")
 
         try {
-            val reqBuilder = Request.Builder().url(url).get()
-            if (!authToken.isNullOrBlank()) {
-                reqBuilder.header("Authorization", "Bearer ${authToken.trim()}")
-            }
             var headerSha256 = ""
-            val actualSha256: String
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException("APK download failed with HTTP ${resp.code}"),
-                    )
+            var attempt = 0
+            while (true) {
+                attempt++
+                val existingBytes = if (partFile.isFile) partFile.length() else 0L
+                val reqBuilder = Request.Builder().url(url).get()
+                if (!authToken.isNullOrBlank()) {
+                    reqBuilder.header("Authorization", "Bearer ${authToken.trim()}")
                 }
-                headerSha256 = resp.header(HEADER_UPDATE_SHA256).orEmpty().trim()
-                val body = resp.body ?: return@withContext Result.failure(
-                    IllegalStateException("APK download returned empty body"),
-                )
-                val totalBytes = if (body.contentLength() > 0L) body.contentLength() else expectedSize
-                var readBytes = 0L
-                var lastPct = -1
-                val digest = MessageDigest.getInstance("SHA-256")
+                if (existingBytes > 0L) {
+                    reqBuilder.header("Range", "bytes=$existingBytes-")
+                }
 
-                body.byteStream().use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buf = ByteArray(IO_BUFFER_BYTES)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            output.write(buf, 0, n)
-                            digest.update(buf, 0, n)
-                            readBytes += n
-                            if (totalBytes > 0L) {
-                                val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
+                var shouldRetryFresh = false
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (resp.code == 416 && existingBytes > 0L && attempt == 1) {
+                        // Requested range is not satisfiable; discard stale .part and restart cleanly.
+                        runCatching { partFile.delete() }
+                        shouldRetryFresh = true
+                        return@use
+                    }
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(
+                            IllegalStateException("APK download failed with HTTP ${resp.code}"),
+                        )
+                    }
+                    val isPartial = resp.code == 206 && existingBytes > 0L
+                    headerSha256 = resp.header(HEADER_UPDATE_SHA256).orEmpty().trim()
+                    val body = resp.body ?: return@withContext Result.failure(
+                        IllegalStateException("APK download returned empty body"),
+                    )
+                    val contentRangeTotal = resp.header("Content-Range")
+                        ?.substringAfter('/', "")
+                        ?.trim()
+                        ?.toLongOrNull()
+                        ?: 0L
+                    val totalBytes = when {
+                        contentRangeTotal > 0L -> contentRangeTotal
+                        isPartial && body.contentLength() > 0L -> existingBytes + body.contentLength()
+                        body.contentLength() > 0L -> body.contentLength()
+                        else -> expectedSize
+                    }
+                    var readBytes = if (isPartial) existingBytes else 0L
+                    var lastPct = -1
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile, isPartial).use { output ->
+                            val buf = ByteArray(IO_BUFFER_BYTES)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                readBytes += n
+                                if (totalBytes > 0L) {
+                                    val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct) {
+                                        lastPct = pct
+                                        onProgress(pct)
+                                    }
                                 }
                             }
+                            output.flush()
                         }
-                        output.flush()
                     }
                 }
-                actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!shouldRetryFresh) break
             }
+
+            // Always compute full SHA-256 over the complete assembled .part file (supports Range resume).
+            val actualSha256 = sha256Hex(partFile)
 
             val actualBytes = actualSha256.toByteArray()
             val cleanHeaderSha = normalizeSha256(headerSha256)
@@ -437,7 +466,7 @@ object ApkSelfUpdater {
             onProgress(100)
             Result.success(targetFile)
         } catch (err: Throwable) {
-            runCatching { partFile.delete() }
+            // Preserve .part on transient network errors so the next attempt can resume via HTTP Range.
             Result.failure(err)
         }
     }

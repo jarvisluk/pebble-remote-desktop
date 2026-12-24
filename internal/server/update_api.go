@@ -284,10 +284,34 @@ func (s *Server) handleUpdateReleaseArtifact(w http.ResponseWriter, r *http.Requ
 	servePreparedUpdateArtifact(w, r, art)
 }
 
+const maxPeerOfferBodyBytes = 16 * 1024
+
 func (s *Server) handleUpdatePeerOffer(w http.ResponseWriter, r *http.Request) {
+	if r.Body == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing json body"})
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPeerOfferBodyBytes+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "failed to read request body"})
+		return
+	}
+	if len(raw) > maxPeerOfferBodyBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "peer offer payload exceeds 16 KiB limit"})
+		return
+	}
 	var offer update.PeerOffer
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&offer); err != nil {
+	if err := json.Unmarshal(raw, &offer); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if dedup, retryAfterSec := checkAndRecordPeerOfferDedup(offer.PeerID, r.RemoteAddr, offer.Version); dedup {
+		writeJSON(w, http.StatusOK, update.PeerOfferResult{
+			Accepted:      false,
+			Reason:        "duplicate_offer",
+			TargetVersion: strings.TrimPrefix(strings.TrimSpace(offer.Version), "v"),
+			RetryAfterSec: retryAfterSec,
+		})
 		return
 	}
 	if offer.AuthToken == "" {

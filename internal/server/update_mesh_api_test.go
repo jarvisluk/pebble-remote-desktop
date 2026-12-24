@@ -122,3 +122,74 @@ func TestUpdateMeshRelayAndPeerOfferEndpoints(t *testing.T) {
 		t.Fatalf("unexpected peer-offer result: %+v", offerRes)
 	}
 }
+
+func TestUpdatePeerOfferDedupAndOversizedPayload(t *testing.T) {
+	resetPeerOfferDedupForTest()
+	defer resetPeerOfferDedupForTest()
+
+	srv := New(Config{
+		Version: "1.2.3",
+		Build:   36,
+		DataDir: t.TempDir(),
+	})
+	defer srv.Close()
+
+	handler := hostTestHandler(srv)
+	postOffer := func(body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/update/peer-offer", bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:23456"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Oversized payload (> 16 KiB) -> 413 Request Entity Too Large
+	oversized := bytes.Repeat([]byte("a"), 17*1024)
+	rec := postOffer(oversized)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized peer-offer, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. First offer for (peer-dedup-1, 1.0.0) passes through dedup to manager (reason: not_newer).
+	body := []byte(`{"peerId":"peer-dedup-1","version":"1.0.0"}`)
+	rec = postOffer(body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for first offer, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var first update.PeerOfferResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &first); err != nil {
+		t.Fatalf("decode first offer result: %v", err)
+	}
+	if first.Reason != "not_newer" {
+		t.Fatalf("expected first offer reason 'not_newer', got %+v", first)
+	}
+
+	// 3. Duplicate offer for same (peer-dedup-1, 1.0.0) within 30s -> reason: duplicate_offer.
+	rec = postOffer(body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for duplicate offer, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var dup update.PeerOfferResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &dup); err != nil {
+		t.Fatalf("decode duplicate offer result: %v", err)
+	}
+	if dup.Accepted || dup.Reason != "duplicate_offer" {
+		t.Fatalf("expected duplicate_offer, got %+v", dup)
+	}
+	if dup.RetryAfterSec <= 0 {
+		t.Fatalf("expected positive retryAfterSec, got %+v", dup)
+	}
+
+	// 4. Different peerID for the same version is NOT deduplicated.
+	rec = postOffer([]byte(`{"peerId":"peer-dedup-2","version":"1.0.0"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for different peer offer, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var other update.PeerOfferResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &other); err != nil {
+		t.Fatalf("decode other peer offer result: %v", err)
+	}
+	if other.Reason != "not_newer" {
+		t.Fatalf("expected other peer reason 'not_newer', got %+v", other)
+	}
+}

@@ -26,18 +26,45 @@ set PID=%d
 set TARGET=%s
 set STAGED=%s
 set BACKUP=%s
+set WAITS=0
+set MAX_WAITS=60
 :waitloop
 tasklist /FI "PID eq %%PID%%" 2>NUL | find /I "%%PID%%" >NUL
 if not errorlevel 1 (
+  set /a WAITS+=1
+  if %%WAITS%% GEQ %%MAX_WAITS%% (
+    del /F /Q "%%~f0" >NUL 2>&1
+    exit /b 1
+  )
   timeout /t 1 /nobreak >NUL
   goto waitloop
 )
 if exist "%%BACKUP%%" del /F /Q "%%BACKUP%%" >NUL 2>&1
+set TRIES=0
+set MAX_TRIES=15
+:backup_retry
 move /Y "%%TARGET%%" "%%BACKUP%%" >NUL 2>&1
+if errorlevel 1 (
+  set /a TRIES+=1
+  if %%TRIES%% GEQ %%MAX_TRIES%% (
+    del /F /Q "%%~f0" >NUL 2>&1
+    exit /b 1
+  )
+  timeout /t 1 /nobreak >NUL
+  goto backup_retry
+)
+set TRIES=0
+:swap_retry
 move /Y "%%STAGED%%" "%%TARGET%%" >NUL 2>&1
 if errorlevel 1 (
-  move /Y "%%BACKUP%%" "%%TARGET%%" >NUL 2>&1
-  exit /b 1
+  set /a TRIES+=1
+  if %%TRIES%% GEQ %%MAX_TRIES%% (
+    move /Y "%%BACKUP%%" "%%TARGET%%" >NUL 2>&1
+    del /F /Q "%%~f0" >NUL 2>&1
+    exit /b 1
+  )
+  timeout /t 1 /nobreak >NUL
+  goto swap_retry
 )
 start "" "%%TARGET%%"
 del /F /Q "%%~f0" >NUL 2>&1

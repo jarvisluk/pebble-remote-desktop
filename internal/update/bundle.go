@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,14 +47,27 @@ const (
 	relayCacheDirName               = "update-relay-cache"
 	sha256SumsCacheTTL              = 10 * time.Minute
 	chtimesRefreshInterval          = time.Minute
+	relayArtifactFetchTimeout       = 5 * time.Minute
+	sha256SumsFetchTimeout          = 20 * time.Second
 )
 
 type cachedFileMeta struct {
-	size     int64
-	modTime  time.Time
-	sha256   string
-	filename string
-	touched  time.Time
+	size        int64
+	modTimeNano atomic.Int64
+	sha256      string
+	filename    string
+	touched     atomic.Int64
+}
+
+func newCachedFileMeta(size int64, modTime time.Time, sum, filename string, touched time.Time) *cachedFileMeta {
+	m := &cachedFileMeta{
+		size:     size,
+		sha256:   sum,
+		filename: filename,
+	}
+	m.modTimeNano.Store(modTime.UnixNano())
+	m.touched.Store(touched.UnixNano())
+	return m
 }
 
 type sha256SumsCacheEntry struct {
@@ -62,15 +76,15 @@ type sha256SumsCacheEntry struct {
 }
 
 type sumsFlightCall struct {
-	wg  sync.WaitGroup
-	val map[string]string
-	err error
+	done chan struct{}
+	val  map[string]string
+	err  error
 }
 
 var (
 	artifactMetaMu    sync.RWMutex
-	selfBundleCache   = make(map[string]cachedFileMeta)
-	relayArtifactMeta = make(map[string]cachedFileMeta)
+	selfBundleCache   = make(map[string]*cachedFileMeta)
+	relayArtifactMeta = make(map[string]*cachedFileMeta)
 
 	sumsCacheMu sync.RWMutex
 	sumsCache   = make(map[string]sha256SumsCacheEntry)
@@ -123,33 +137,71 @@ type artifactFlight struct {
 }
 
 type artifactCall struct {
-	wg  sync.WaitGroup
-	val *PreparedArtifact
-	err error
+	done chan struct{}
+	val  *PreparedArtifact
+	err  error
 }
 
 func (g *artifactFlight) Do(key string, fn func() (*PreparedArtifact, error)) (*PreparedArtifact, error) {
+	return g.DoContext(context.Background(), key, fn)
+}
+
+func (g *artifactFlight) DoContext(ctx context.Context, key string, fn func() (*PreparedArtifact, error)) (*PreparedArtifact, error) {
 	g.mu.Lock()
 	if g.m == nil {
 		g.m = make(map[string]*artifactCall)
 	}
 	if c, ok := g.m[key]; ok {
 		g.mu.Unlock()
-		c.wg.Wait()
-		return c.val, c.err
+		select {
+		case <-c.done:
+			return c.val, c.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	c := new(artifactCall)
-	c.wg.Add(1)
+	c := &artifactCall{done: make(chan struct{})}
 	g.m[key] = c
 	g.mu.Unlock()
 
-	c.val, c.err = fn()
-	c.wg.Done()
+	go func() {
+		defer func() {
+			g.mu.Lock()
+			delete(g.m, key)
+			g.mu.Unlock()
+			close(c.done)
+		}()
+		c.val, c.err = fn()
+	}()
 
-	g.mu.Lock()
-	delete(g.m, key)
-	g.mu.Unlock()
-	return c.val, c.err
+	select {
+	case <-c.done:
+		return c.val, c.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (m *Manager) ensureRelayCacheClean(cacheDir string) {
+	m.relayCleanupOnce.Do(func() {
+		cleanupOrphanRelayTempFiles(cacheDir)
+	})
+}
+
+func cleanupOrphanRelayTempFiles(cacheDir string) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".part") {
+			_ = os.Remove(filepath.Join(cacheDir, name))
+		}
+	}
 }
 
 func (m *Manager) relayCacheDir() string {
@@ -421,76 +473,24 @@ func (m *Manager) PrepareReleaseArtifact(ctx context.Context, req ReleaseArtifac
 
 	cacheKey := fmt.Sprintf("%s-%s-%s-%s%s", cleanVer, normOS, normArch, kind, ext)
 	cacheDir := m.relayCacheDir()
+	m.ensureRelayCacheClean(cacheDir)
 	cachePath := filepath.Join(cacheDir, cacheKey)
 	sumPath := cachePath + ".sha256"
 
-	return m.relayFlight.Do("relay|"+cacheKey, func() (*PreparedArtifact, error) {
-		// Ultra-fast path: in-memory (size, modTime) cache hit avoids MkdirAll and sidecar reads.
-		if info, err := os.Stat(cachePath); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			artifactMetaMu.RLock()
-			meta, ok := relayArtifactMeta[cachePath]
-			artifactMetaMu.RUnlock()
-			if ok && meta.size == info.Size() && meta.modTime.Equal(info.ModTime()) && len(meta.sha256) == 64 {
-				now := time.Now()
-				if now.Sub(meta.touched) >= chtimesRefreshInterval {
-					_ = os.Chtimes(cachePath, now, now)
-					_ = os.Chtimes(sumPath, now, now)
-					if newInfo, stErr := os.Stat(cachePath); stErr == nil {
-						meta.modTime = newInfo.ModTime()
-					}
-					meta.touched = now
-					artifactMetaMu.Lock()
-					relayArtifactMeta[cachePath] = meta
-					artifactMetaMu.Unlock()
-				}
-				return &PreparedArtifact{
-					Path:     cachePath,
-					Filename: cmp.Or(meta.filename, cacheKey),
-					Version:  cleanVer,
-					Kind:     kind,
-					Format:   format,
-					SHA256:   meta.sha256,
-					OS:       normOS,
-					Arch:     normArch,
-					Source:   ArtifactSourceRelayCache,
-					Size:     info.Size(),
-				}, nil
-			}
+	// Lock-free warm cache hit before entering singleflight.
+	if art := lookupWarmRelayArtifact(cachePath, sumPath, cacheKey, cleanVer, normOS, normArch, kind, format); art != nil {
+		return art, nil
+	}
 
-			// Warm disk cache hit: verify persisted SHA-256 sidecar and populate memory index.
-			if rawSum, rErr := os.ReadFile(sumPath); rErr == nil {
-				sum := strings.ToLower(strings.TrimSpace(string(rawSum)))
-				if len(sum) == 64 {
-					now := time.Now()
-					_ = os.Chtimes(cachePath, now, now)
-					_ = os.Chtimes(sumPath, now, now)
-					modTime := info.ModTime()
-					if newInfo, stErr := os.Stat(cachePath); stErr == nil {
-						modTime = newInfo.ModTime()
-					}
-					artifactMetaMu.Lock()
-					relayArtifactMeta[cachePath] = cachedFileMeta{
-						size:     info.Size(),
-						modTime:  modTime,
-						sha256:   sum,
-						filename: cacheKey,
-						touched:  now,
-					}
-					artifactMetaMu.Unlock()
-					return &PreparedArtifact{
-						Path:     cachePath,
-						Filename: cacheKey,
-						Version:  cleanVer,
-						Kind:     kind,
-						Format:   format,
-						SHA256:   sum,
-						OS:       normOS,
-						Arch:     normArch,
-						Source:   ArtifactSourceRelayCache,
-						Size:     info.Size(),
-					}, nil
-				}
-			}
+	// Detach upstream download from first caller's cancelable context while keeping a bounded timeout.
+	flightCtx, cancelFlight := context.WithTimeout(context.WithoutCancel(ctx), relayArtifactFetchTimeout)
+
+	return m.relayFlight.DoContext(ctx, "relay|"+cacheKey, func() (*PreparedArtifact, error) {
+		defer cancelFlight()
+
+		// Re-check warm cache inside singleflight in case a concurrent flight just finished.
+		if art := lookupWarmRelayArtifact(cachePath, sumPath, cacheKey, cleanVer, normOS, normArch, kind, format); art != nil {
+			return art, nil
 		}
 
 		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
@@ -512,7 +512,7 @@ func (m *Manager) PrepareReleaseArtifact(ctx context.Context, req ReleaseArtifac
 		}
 		defer cleanup()
 
-		asset, assetName, err := m.resolveRelayAsset(ctx, client, latestCopy, cleanVer, normOS, normArch, kind)
+		asset, assetName, err := m.resolveRelayAsset(flightCtx, client, latestCopy, cleanVer, normOS, normArch, kind)
 		if err != nil {
 			return nil, err
 		}
@@ -525,7 +525,7 @@ func (m *Manager) PrepareReleaseArtifact(ctx context.Context, req ReleaseArtifac
 
 		tmpPath := cachePath + ".part"
 		defer os.Remove(tmpPath)
-		gotSum, size, err := downloadAssetWithFallbackDigest(ctx, client, asset, tmpPath, nil)
+		gotSum, size, err := downloadAssetWithFallbackDigest(flightCtx, client, asset, tmpPath, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -545,13 +545,13 @@ func (m *Manager) PrepareReleaseArtifact(ctx context.Context, req ReleaseArtifac
 		}
 		if info, stErr := os.Stat(cachePath); stErr == nil {
 			artifactMetaMu.Lock()
-			relayArtifactMeta[cachePath] = cachedFileMeta{
-				size:     info.Size(),
-				modTime:  info.ModTime(),
-				sha256:   gotSum,
-				filename: cmp.Or(assetName, cacheKey),
-				touched:  time.Now(),
-			}
+			relayArtifactMeta[cachePath] = newCachedFileMeta(
+				info.Size(),
+				info.ModTime(),
+				gotSum,
+				cmp.Or(assetName, cacheKey),
+				time.Now(),
+			)
 			artifactMetaMu.Unlock()
 		}
 		evictRelayCacheLRU(cacheDir, m.effectiveRelayMaxBytes(), cacheKey)
@@ -569,6 +569,70 @@ func (m *Manager) PrepareReleaseArtifact(ctx context.Context, req ReleaseArtifac
 			Size:     size,
 		}, nil
 	})
+}
+
+func lookupWarmRelayArtifact(cachePath, sumPath, cacheKey, cleanVer, normOS, normArch, kind, format string) *PreparedArtifact {
+	info, err := os.Stat(cachePath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return nil
+	}
+	artifactMetaMu.RLock()
+	meta, ok := relayArtifactMeta[cachePath]
+	artifactMetaMu.RUnlock()
+	if ok && meta.size == info.Size() && meta.modTimeNano.Load() == info.ModTime().UnixNano() && len(meta.sha256) == 64 {
+		now := time.Now()
+		nowNano := now.UnixNano()
+		lastTouched := meta.touched.Load()
+		if nowNano-lastTouched >= int64(chtimesRefreshInterval) && meta.touched.CompareAndSwap(lastTouched, nowNano) {
+			_ = os.Chtimes(cachePath, now, now)
+			_ = os.Chtimes(sumPath, now, now)
+			if newInfo, stErr := os.Stat(cachePath); stErr == nil {
+				meta.modTimeNano.Store(newInfo.ModTime().UnixNano())
+			}
+		}
+		return &PreparedArtifact{
+			Path:     cachePath,
+			Filename: cmp.Or(meta.filename, cacheKey),
+			Version:  cleanVer,
+			Kind:     kind,
+			Format:   format,
+			SHA256:   meta.sha256,
+			OS:       normOS,
+			Arch:     normArch,
+			Source:   ArtifactSourceRelayCache,
+			Size:     info.Size(),
+		}
+	}
+
+	// Warm disk cache hit: verify persisted SHA-256 sidecar and populate memory index.
+	if rawSum, rErr := os.ReadFile(sumPath); rErr == nil {
+		sum := strings.ToLower(strings.TrimSpace(string(rawSum)))
+		if len(sum) == 64 {
+			now := time.Now()
+			_ = os.Chtimes(cachePath, now, now)
+			_ = os.Chtimes(sumPath, now, now)
+			modTime := info.ModTime()
+			if newInfo, stErr := os.Stat(cachePath); stErr == nil {
+				modTime = newInfo.ModTime()
+			}
+			artifactMetaMu.Lock()
+			relayArtifactMeta[cachePath] = newCachedFileMeta(info.Size(), modTime, sum, cacheKey, now)
+			artifactMetaMu.Unlock()
+			return &PreparedArtifact{
+				Path:     cachePath,
+				Filename: cacheKey,
+				Version:  cleanVer,
+				Kind:     kind,
+				Format:   format,
+				SHA256:   sum,
+				OS:       normOS,
+				Arch:     normArch,
+				Source:   ArtifactSourceRelayCache,
+				Size:     info.Size(),
+			}
+		}
+	}
+	return nil
 }
 
 func (m *Manager) resolveRelayAsset(
@@ -628,29 +692,44 @@ func fetchSHA256Sums(ctx context.Context, client *http.Client, rawURL string) (m
 	sumsFlight.mu.Lock()
 	if c, ok := sumsFlight.m[rawURL]; ok {
 		sumsFlight.mu.Unlock()
-		c.wg.Wait()
-		return c.val, c.err
+		select {
+		case <-c.done:
+			return c.val, c.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	c := new(sumsFlightCall)
-	c.wg.Add(1)
+	c := &sumsFlightCall{done: make(chan struct{})}
 	sumsFlight.m[rawURL] = c
 	sumsFlight.mu.Unlock()
 
-	c.val, c.err = fetchSHA256SumsUncached(ctx, client, rawURL)
-	if c.err == nil && len(c.val) > 0 {
-		sumsCacheMu.Lock()
-		sumsCache[rawURL] = sha256SumsCacheEntry{
-			sums:      c.val,
-			expiresAt: time.Now().Add(sha256SumsCacheTTL),
+	// Detach upstream fetch from first caller's cancelable context with a bounded timeout.
+	flightCtx, cancelFlight := context.WithTimeout(context.WithoutCancel(ctx), sha256SumsFetchTimeout)
+	go func() {
+		defer func() {
+			cancelFlight()
+			sumsFlight.mu.Lock()
+			delete(sumsFlight.m, rawURL)
+			sumsFlight.mu.Unlock()
+			close(c.done)
+		}()
+		c.val, c.err = fetchSHA256SumsUncached(flightCtx, client, rawURL)
+		if c.err == nil && len(c.val) > 0 {
+			sumsCacheMu.Lock()
+			sumsCache[rawURL] = sha256SumsCacheEntry{
+				sums:      c.val,
+				expiresAt: time.Now().Add(sha256SumsCacheTTL),
+			}
+			sumsCacheMu.Unlock()
 		}
-		sumsCacheMu.Unlock()
-	}
-	c.wg.Done()
+	}()
 
-	sumsFlight.mu.Lock()
-	delete(sumsFlight.m, rawURL)
-	sumsFlight.mu.Unlock()
-	return c.val, c.err
+	select {
+	case <-c.done:
+		return c.val, c.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func fetchSHA256SumsUncached(ctx context.Context, client *http.Client, rawURL string) (map[string]string, error) {
@@ -815,8 +894,10 @@ func evictRelayCacheLRU(cacheDir string, maxBytes int64, keepName string) {
 }
 
 func cachedFileSHA256AndSize(path string, info os.FileInfo, sidecarPath string) (sum string, size int64, err error) {
+	modNano := info.ModTime().UnixNano()
 	artifactMetaMu.RLock()
-	if meta, ok := selfBundleCache[path]; ok && meta.size == info.Size() && meta.modTime.Equal(info.ModTime()) && len(meta.sha256) == 64 {
+	if meta, ok := selfBundleCache[path]; ok && meta.size == info.Size() && meta.modTimeNano.Load() == modNano && len(meta.sha256) == 64 {
+		meta.touched.Store(time.Now().UnixNano())
 		artifactMetaMu.RUnlock()
 		return meta.sha256, meta.size, nil
 	}
@@ -826,12 +907,12 @@ func cachedFileSHA256AndSize(path string, info os.FileInfo, sidecarPath string) 
 		if raw, rErr := os.ReadFile(sidecarPath); rErr == nil {
 			var s string
 			var sz int64
-			var modNano int64
-			if n, _ := fmt.Sscanf(strings.TrimSpace(string(raw)), "%s %d %d", &s, &sz, &modNano); n == 3 {
+			var storedModNano int64
+			if n, _ := fmt.Sscanf(strings.TrimSpace(string(raw)), "%s %d %d", &s, &sz, &storedModNano); n == 3 {
 				s = strings.ToLower(s)
-				if len(s) == 64 && sz == info.Size() && modNano == info.ModTime().UnixNano() {
+				if len(s) == 64 && sz == info.Size() && storedModNano == modNano {
 					artifactMetaMu.Lock()
-					selfBundleCache[path] = cachedFileMeta{size: sz, modTime: info.ModTime(), sha256: s}
+					selfBundleCache[path] = newCachedFileMeta(sz, info.ModTime(), s, "", time.Now())
 					artifactMetaMu.Unlock()
 					return s, sz, nil
 				}
@@ -844,11 +925,11 @@ func cachedFileSHA256AndSize(path string, info os.FileInfo, sidecarPath string) 
 		return "", 0, err
 	}
 	artifactMetaMu.Lock()
-	selfBundleCache[path] = cachedFileMeta{size: size, modTime: info.ModTime(), sha256: sum}
+	selfBundleCache[path] = newCachedFileMeta(size, info.ModTime(), sum, "", time.Now())
 	artifactMetaMu.Unlock()
 	if sidecarPath != "" {
 		_ = os.MkdirAll(filepath.Dir(sidecarPath), 0o700)
-		_ = os.WriteFile(sidecarPath, []byte(fmt.Sprintf("%s %d %d\n", sum, size, info.ModTime().UnixNano())), 0o600)
+		_ = os.WriteFile(sidecarPath, []byte(fmt.Sprintf("%s %d %d\n", sum, size, modNano)), 0o600)
 	}
 	return sum, size, nil
 }

@@ -207,6 +207,7 @@ type Manager struct {
 	releaseDownloadBase string
 	relayMaxBytes       int64
 	relayFlight         artifactFlight
+	relayCleanupOnce    sync.Once
 	peerBackoff         *peerBackoffTracker
 	peerProvider        func() []PeerInfo
 	initialDelay        time.Duration

@@ -201,3 +201,92 @@ func BenchmarkSHA256SUMSFetchAndLookup(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkPrepareSelfBundleCacheHitParallel(b *testing.B) {
+	tmp := b.TempDir()
+	binPath := filepath.Join(tmp, "pebble-bin")
+	payload, wantSum := benchPayload4MiB()
+	if err := os.WriteFile(binPath, payload, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	mgr := NewManager(Options{
+		StateDir:          filepath.Join(tmp, "state"),
+		CurrentVersion:    "2.0.0",
+		InstallTargetPath: binPath,
+	})
+	defer mgr.Close()
+
+	req := SelfBundleRequest{
+		OS:   runtime.GOOS,
+		Arch: runtime.GOARCH,
+		Kind: InstallKindBinary,
+	}
+	art, err := mgr.PrepareSelfBundle(req)
+	if err != nil {
+		b.Fatalf("warm PrepareSelfBundle failed: %v", err)
+	}
+	if art.SHA256 != wantSum {
+		b.Fatalf("checksum mismatch: got %s want %s", art.SHA256, wantSum)
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			a, err := mgr.PrepareSelfBundle(req)
+			if err != nil {
+				b.Fatalf("PrepareSelfBundle failed: %v", err)
+			}
+			if a.SHA256 != wantSum {
+				b.Fatalf("checksum mismatch: got %s want %s", a.SHA256, wantSum)
+			}
+		}
+	})
+}
+
+func BenchmarkPrepareReleaseArtifactCacheHitParallel(b *testing.B) {
+	payload, wantSum := benchPayload4MiB()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2.4.0/SHA256SUMS.txt":
+			_, _ = fmt.Fprintf(w, "%s  pebble-remote-desktop-linux-amd64\n", wantSum)
+		case "/v2.4.0/pebble-remote-desktop-linux-amd64":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(Options{
+		StateDir:            b.TempDir(),
+		CurrentVersion:      "1.0.0",
+		ReleaseDownloadBase: srv.URL,
+	})
+	defer mgr.Close()
+
+	ctx := context.Background()
+	req := ReleaseArtifactRequest{
+		Version: "2.4.0",
+		OS:      "linux",
+		Arch:    "amd64",
+		Kind:    ArtifactKindBinary,
+	}
+	if _, err := mgr.PrepareReleaseArtifact(ctx, req); err != nil {
+		b.Fatalf("warm PrepareReleaseArtifact failed: %v", err)
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			a, err := mgr.PrepareReleaseArtifact(ctx, req)
+			if err != nil {
+				b.Fatalf("PrepareReleaseArtifact failed: %v", err)
+			}
+			if a.SHA256 != wantSum {
+				b.Fatalf("checksum mismatch: got %s want %s", a.SHA256, wantSum)
+			}
+		}
+	})
+}

@@ -194,15 +194,37 @@ TARGET=%s
 STAGED=%s
 BACKUP=%s
 SELF=%s
+WAITS=0
+MAX_WAITS=300
 while kill -0 "$PID" 2>/dev/null; do
+  WAITS=$((WAITS + 1))
+  if [ "$WAITS" -ge "$MAX_WAITS" ]; then
+    rm -f "$SELF"
+    exit 1
+  fi
   sleep 0.2
 done
 rm -rf "$BACKUP"
-mv "$TARGET" "$BACKUP"
-if ! mv "$STAGED" "$TARGET"; then
-  mv "$BACKUP" "$TARGET"
-  exit 1
-fi
+TRIES=0
+MAX_TRIES=10
+until mv "$TARGET" "$BACKUP" 2>/dev/null; do
+  TRIES=$((TRIES + 1))
+  if [ "$TRIES" -ge "$MAX_TRIES" ]; then
+    rm -f "$SELF"
+    exit 1
+  fi
+  sleep 0.5
+done
+TRIES=0
+until mv "$STAGED" "$TARGET" 2>/dev/null; do
+  TRIES=$((TRIES + 1))
+  if [ "$TRIES" -ge "$MAX_TRIES" ]; then
+    mv "$BACKUP" "$TARGET" 2>/dev/null || true
+    rm -f "$SELF"
+    exit 1
+  fi
+  sleep 0.5
+done
 /usr/bin/open -g "$TARGET" >/dev/null 2>&1 || true
 rm -f "$SELF"
 `, pid, shellQuote(targetAppPath), shellQuote(stagedAppPath), shellQuote(backupPath), shellQuote(scriptPath))

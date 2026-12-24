@@ -16,7 +16,77 @@ import (
 const (
 	peerOfferBroadcastConcurrency = 8
 	peerOfferBroadcastTimeout     = 2 * time.Second
+	peerOfferDedupTTL             = 30 * time.Second
+	maxPeerOfferDedupEntries      = 256
 )
+
+type peerOfferDedupTracker struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+}
+
+var globalPeerOfferDedup = &peerOfferDedupTracker{
+	entries: make(map[string]time.Time),
+}
+
+func peerOfferDedupKey(peerID, remoteAddr, version string) string {
+	hostID := strings.TrimSpace(peerID)
+	if hostID == "" {
+		hostID = strings.TrimSpace(remoteAddr)
+	}
+	cleanVer := strings.TrimPrefix(strings.TrimSpace(version), "v")
+	if hostID == "" || cleanVer == "" {
+		return ""
+	}
+	return hostID + "|" + cleanVer
+}
+
+func checkAndRecordPeerOfferDedup(peerID, remoteAddr, version string) (duplicate bool, retryAfterSec int64) {
+	return globalPeerOfferDedup.checkAndRecord(peerOfferDedupKey(peerID, remoteAddr, version), time.Now())
+}
+
+func resetPeerOfferDedupForTest() {
+	globalPeerOfferDedup.mu.Lock()
+	globalPeerOfferDedup.entries = make(map[string]time.Time)
+	globalPeerOfferDedup.mu.Unlock()
+}
+
+func (t *peerOfferDedupTracker) checkAndRecord(key string, now time.Time) (duplicate bool, retryAfterSec int64) {
+	if key == "" {
+		return false, 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if expiresAt, ok := t.entries[key]; ok && now.Before(expiresAt) {
+		rem := int64(expiresAt.Sub(now).Seconds())
+		if rem < 1 {
+			rem = 1
+		}
+		return true, rem
+	}
+
+	if len(t.entries) >= maxPeerOfferDedupEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, exp := range t.entries {
+			if !now.Before(exp) {
+				delete(t.entries, k)
+				continue
+			}
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = exp
+			}
+		}
+		if len(t.entries) >= maxPeerOfferDedupEntries && oldestKey != "" {
+			delete(t.entries, oldestKey)
+		}
+	}
+
+	t.entries[key] = now.Add(peerOfferDedupTTL)
+	return false, 0
+}
 
 var sharedPeerOfferClient = &http.Client{
 	Timeout: peerOfferBroadcastTimeout,
