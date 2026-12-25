@@ -938,8 +938,6 @@ final class RemoteClient: ObservableObject {
         }
         let usePebbleDaemonPaths = (streamHostURL.port == 3789)
         let resolvedPreset = Self.desktopPreset(from: remoteSettings.defaultPreset)
-        let maxW = resolvedPreset == .crisp ? 3840 : 2560
-        let maxH = resolvedPreset == .crisp ? 2160 : 1600
 
         let config = PebbleDesktopConnectionConfig(
             hostURL: streamHostURL,
@@ -950,9 +948,7 @@ final class RemoteClient: ObservableObject {
             videoPath: usePebbleDaemonPaths ? "/api/desktop/v2/video/ws" : "/ws/desktop/v2",
             controlPath: usePebbleDaemonPaths ? "/api/desktop/v2/control/ws" : "/ws/desktop/control",
             audioPath: usePebbleDaemonPaths ? "/api/desktop/v2/audio/ws" : "/ws/desktop/audio",
-            stillSnapshotPath: usePebbleDaemonPaths ? "/api/desktop/frame.jpg" : "/api/desktop/frame",
-            maxWidth: maxW,
-            maxHeight: maxH
+            stillSnapshotPath: usePebbleDaemonPaths ? "/api/desktop/frame.jpg" : "/api/desktop/frame"
         )
         let proxyFallbackConfig: PebbleDesktopConnectionConfig? = usePebbleDaemonPaths
             ? PebbleDesktopConnectionConfig(
@@ -964,9 +960,7 @@ final class RemoteClient: ObservableObject {
                 videoPath: "/ws/desktop/v2",
                 controlPath: "/ws/desktop/control",
                 audioPath: "/ws/desktop/audio",
-                stillSnapshotPath: "/api/desktop/frame",
-                maxWidth: maxW,
-                maxHeight: maxH
+                stillSnapshotPath: "/api/desktop/frame"
             )
             : nil
 

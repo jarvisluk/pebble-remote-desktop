@@ -185,6 +185,27 @@ func TestDesktopV2RoutesVideoControlAudioAndFiles(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatalf("timed out waiting for dispatched input on %s", route)
 			}
+
+			pinchRaw, _ := json.Marshal(map[string]any{
+				"type":    "gesture",
+				"gesture": "pinch",
+				"id":      8,
+				"nx":      0.4,
+				"ny":      0.6,
+				"scale":   1.12,
+				"phase":   "began",
+			})
+			if err := conn.Write(ctx, websocket.MessageText, pinchRaw); err != nil {
+				t.Fatalf("write pinch: %v", err)
+			}
+			select {
+			case ev := <-inputCh:
+				if ev.Kind != "gesture" || ev.Gesture != "pinch" || ev.Phase != "began" || ev.Scale != 1.12 {
+					t.Fatalf("unexpected dispatched pinch input: %+v", ev)
+				}
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for dispatched pinch input on %s", route)
+			}
 		})
 	}
 

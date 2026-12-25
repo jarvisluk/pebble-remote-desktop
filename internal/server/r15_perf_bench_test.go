@@ -15,6 +15,8 @@ func TestR15ParseDesktopInputRequestFastParity(t *testing.T) {
 		`{"kind":"mouse_move","nx":0.51234,"ny":0.25678}`,
 		`{"kind":"mouse_down","x":640,"y":360,"button":"left","clickCount":1}`,
 		`{"kind":"mouse_wheel","nx":0.5,"ny":0.5,"deltaX":0,"deltaY":-120,"scrollUnit":"pixel"}`,
+		`{"kind":"gesture","gesture":"pinch","nx":0.42,"ny":0.58,"scale":1.08,"phase":"began"}`,
+		`{"kind":"gesture","gesture":"pinch","nx":0.42,"ny":0.58,"scale":0.95,"phase":"ended"}`,
 		`{"kind":"key_down","key":"a","code":"KeyA","shift":true,"ctrl":false,"alt":false,"meta":true}`,
 		`{"kind":"text","text":"hello pebble","target":"local"}`,
 		`{"kind":"click","x":100.5,"y":200.25,"buttons":1,"buttonsSet":true,"relative":false,"windowId":"w1","app":"Safari"}`,

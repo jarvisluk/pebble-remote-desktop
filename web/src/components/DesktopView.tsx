@@ -28,8 +28,11 @@ import {
   type V2FrameHeader,
 } from '../lib/desktopV2';
 import {
+  classifyDesktopWheelEvent,
   createDesktopInputCoalescer,
+  createDesktopPinchController,
   type DesktopInputCoalescer,
+  type DesktopPinchController,
 } from '../lib/desktopInputCoalescer';
 import {
   isImeComposingKeyEvent,
@@ -42,6 +45,7 @@ import {
   encodeMouseButtonControl,
   encodeMouseMoveControl,
   encodeMouseWheelControl,
+  encodePinchGestureControl,
   encodePingControl,
   encodeSimpleControl,
   encodeTextControl,
@@ -190,6 +194,8 @@ export function DesktopView({
   const lastMeasuredFpsRef = useRef(0);
   const inputSeqRef = useRef(0);
   const mouseCoalescerRef = useRef<DesktopInputCoalescer | null>(null);
+  const pinchControllerRef = useRef<DesktopPinchController | null>(null);
+  const physicalCtrlHeldRef = useRef(false);
   const lastSentMoveRef = useRef({ valid: false, nx: 0, ny: 0, buttons: 0 });
   const touchGestureRef = useRef<{
     active: boolean;
@@ -217,7 +223,17 @@ export function DesktopView({
   const wheelRafRef = useRef(0);
   const composingRef = useRef(false);
   const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const pendingWheelRef = useRef({ active: false, clientX: 0, clientY: 0, deltaX: 0, deltaY: 0 });
+  const pendingWheelRef = useRef({
+    active: false,
+    clientX: 0,
+    clientY: 0,
+    deltaX: 0,
+    deltaY: 0,
+    ctrl: false,
+    alt: false,
+    meta: false,
+    shift: false,
+  });
   const activeButtonsRef = useRef<Set<number>>(new Set());
   const normCoordScratchRef = useRef({ x: 0, y: 0 });
   const canvasRectRef = useRef<{ rect: DOMRect; at: number } | null>(null);
@@ -526,12 +542,20 @@ export function DesktopView({
       pingTimerRef.current = null;
     }
     mouseCoalescerRef.current?.reset();
+    pinchControllerRef.current?.reset();
+    physicalCtrlHeldRef.current = false;
     if (wheelRafRef.current) {
       cancelAnimationFrame(wheelRafRef.current);
       wheelRafRef.current = 0;
     }
     lastSentMoveRef.current.valid = false;
     pendingWheelRef.current.active = false;
+    pendingWheelRef.current.deltaX = 0;
+    pendingWheelRef.current.deltaY = 0;
+    pendingWheelRef.current.ctrl = false;
+    pendingWheelRef.current.alt = false;
+    pendingWheelRef.current.meta = false;
+    pendingWheelRef.current.shift = false;
     pendingJpegRef.current = null;
     stopHttpFallback();
     workerClientRef.current?.stopSession();
@@ -1252,6 +1276,8 @@ export function DesktopView({
     const onWindowBlur = () => {
       canvasRectRef.current = null;
       activeButtonsRef.current.clear();
+      physicalCtrlHeldRef.current = false;
+      pinchControllerRef.current?.end('cancelled');
       mouseCoalescerRef.current?.reset();
       lastSentMoveRef.current.valid = false;
       if (wheelRafRef.current) {
@@ -1261,15 +1287,31 @@ export function DesktopView({
       pendingWheelRef.current.active = false;
       pendingWheelRef.current.deltaX = 0;
       pendingWheelRef.current.deltaY = 0;
+      pendingWheelRef.current.ctrl = false;
+      pendingWheelRef.current.alt = false;
+      pendingWheelRef.current.meta = false;
+      pendingWheelRef.current.shift = false;
       const ws = controlWsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         inputSeqRef.current += 1;
         ws.send(encodeSimpleControl(inputSeqRef.current, 'release_all'));
       }
     };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Control' || e.code === 'ControlLeft' || e.code === 'ControlRight') {
+        physicalCtrlHeldRef.current = true;
+      }
+    };
+    const onWindowKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Control' || e.code === 'ControlLeft' || e.code === 'ControlRight') {
+        physicalCtrlHeldRef.current = false;
+      }
+    };
     window.addEventListener('resize', invalidateRect, { passive: true });
     window.addEventListener('scroll', invalidateRect, { passive: true, capture: true });
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('keydown', onWindowKeyDown, { capture: true });
+    window.addEventListener('keyup', onWindowKeyUp, { capture: true });
     window.addEventListener('focus', invalidateRect, { passive: true });
     window.addEventListener('pageshow', invalidateRect, { passive: true });
     const canvasEl = canvasRef.current;
@@ -1288,6 +1330,8 @@ export function DesktopView({
       window.removeEventListener('resize', invalidateRect);
       window.removeEventListener('scroll', invalidateRect, true);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+      window.removeEventListener('keyup', onWindowKeyUp, true);
       window.removeEventListener('focus', invalidateRect);
       window.removeEventListener('pageshow', invalidateRect);
       canvasEl?.removeEventListener('transitionend', invalidateRect);
@@ -1461,6 +1505,7 @@ export function DesktopView({
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     canvasRectRef.current = null;
+    pinchControllerRef.current?.end('ended');
     focusDesktopInput();
     activeButtonsRef.current.add(e.button);
     mouseCoalescerRef.current?.onButtonTransition(e.buttons);
@@ -1525,6 +1570,10 @@ export function DesktopView({
     w.active = false;
     w.deltaX = 0;
     w.deltaY = 0;
+    w.ctrl = false;
+    w.alt = false;
+    w.meta = false;
+    w.shift = false;
   }, []);
 
   const flushPendingWheel = useCallback(() => {
@@ -1544,36 +1593,138 @@ export function DesktopView({
     if (ws && ws.readyState === WebSocket.OPEN) {
       inputSeqRef.current += 1;
       const seqId = inputSeqRef.current;
-      sendControlRaw(
-        'mouse_wheel',
-        encodeMouseWheelControl(seqId, coords?.x, coords?.y, dx, dy),
-        seqId
-      );
+      let payload = encodeMouseWheelControl(seqId, coords?.x, coords?.y, dx, dy);
+      if (w.ctrl || w.alt || w.meta || w.shift) {
+        let modSuffix = '';
+        if (w.ctrl) modSuffix += ',"ctrl":true';
+        if (w.alt) modSuffix += ',"alt":true';
+        if (w.meta) modSuffix += ',"meta":true';
+        if (w.shift) modSuffix += ',"shift":true';
+        payload = `${payload.slice(0, -1)}${modSuffix}}`;
+      }
+      sendControlRaw('mouse_wheel', payload, seqId);
     }
   }, [fillNormCoords, sendControlRaw]);
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-    const dx = e.deltaX * scale;
-    const dy = e.deltaY * scale;
-    const cur = pendingWheelRef.current;
-    if (cur.active) {
-      cur.clientX = e.clientX;
-      cur.clientY = e.clientY;
-      cur.deltaX += dx;
-      cur.deltaY += dy;
-    } else {
-      cur.active = true;
-      cur.clientX = e.clientX;
-      cur.clientY = e.clientY;
-      cur.deltaX = dx;
-      cur.deltaY = dy;
-    }
-    if (!wheelRafRef.current) {
-      wheelRafRef.current = requestAnimationFrame(flushPendingWheel);
-    }
-  };
+  useEffect(() => {
+    const pinchController = createDesktopPinchController({
+      onEmit: (sample) => {
+        if (viewOnlyRef.current) return;
+        const ws = controlWsRef.current;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        inputSeqRef.current += 1;
+        const seqId = inputSeqRef.current;
+        sendControlRaw(
+          'gesture',
+          encodePinchGestureControl(seqId, sample.nx, sample.ny, sample.scale, sample.phase),
+          seqId
+        );
+      },
+    });
+    pinchControllerRef.current = pinchController;
+    return () => {
+      pinchController.dispose();
+      if (pinchControllerRef.current === pinchController) {
+        pinchControllerRef.current = null;
+      }
+    };
+  }, [sendControlRaw]);
+
+  // Non-passive wheel & Safari gesture listeners: prevent browser/WebView2 page zoom
+  // and forward desktop trackpad pinch directly to the remote host.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    type SafariGestureEvent = Event & {
+      scale?: number;
+      clientX?: number;
+      clientY?: number;
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (viewOnlyRef.current) return;
+      const action = classifyDesktopWheelEvent({
+        ctrlKey: e.ctrlKey,
+        physicalCtrlHeld: physicalCtrlHeldRef.current,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+        deltaMode: e.deltaMode,
+        gestureMode: 'remote_gestures',
+      });
+      if (action === 'remote_pinch') {
+        resetPendingWheel();
+        const coords = fillNormCoords(e.clientX, e.clientY);
+        pinchControllerRef.current?.handleWheelPinch(
+          e.deltaY,
+          coords ? { nx: coords.x, ny: coords.y } : undefined
+        );
+        return;
+      }
+      pinchControllerRef.current?.end('ended');
+      const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+      const dx = e.deltaX * scale;
+      const dy = e.deltaY * scale;
+      const cur = pendingWheelRef.current;
+      if (cur.active) {
+        cur.clientX = e.clientX;
+        cur.clientY = e.clientY;
+        cur.deltaX += dx;
+        cur.deltaY += dy;
+        cur.ctrl = e.ctrlKey;
+        cur.alt = e.altKey;
+        cur.meta = e.metaKey;
+        cur.shift = e.shiftKey;
+      } else {
+        cur.active = true;
+        cur.clientX = e.clientX;
+        cur.clientY = e.clientY;
+        cur.deltaX = dx;
+        cur.deltaY = dy;
+        cur.ctrl = e.ctrlKey;
+        cur.alt = e.altKey;
+        cur.meta = e.metaKey;
+        cur.shift = e.shiftKey;
+      }
+      if (!wheelRafRef.current) {
+        wheelRafRef.current = requestAnimationFrame(flushPendingWheel);
+      }
+    };
+
+    const makeSafariGestureHandler =
+      (phase: 'began' | 'changed' | 'ended') => (raw: Event) => {
+        raw.preventDefault();
+        if (viewOnlyRef.current) return;
+        const e = raw as SafariGestureEvent;
+        const scale = typeof e.scale === 'number' && Number.isFinite(e.scale) ? e.scale : 1;
+        const coords =
+          typeof e.clientX === 'number' && typeof e.clientY === 'number'
+            ? fillNormCoords(e.clientX, e.clientY)
+            : null;
+        resetPendingWheel();
+        pinchControllerRef.current?.handleSafariGesture(
+          phase,
+          scale,
+          coords ? { nx: coords.x, ny: coords.y } : undefined
+        );
+      };
+
+    const onGestureStart = makeSafariGestureHandler('began');
+    const onGestureChange = makeSafariGestureHandler('changed');
+    const onGestureEnd = makeSafariGestureHandler('ended');
+
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    canvas.addEventListener('gesturestart', onGestureStart, { passive: false });
+    canvas.addEventListener('gesturechange', onGestureChange, { passive: false });
+    canvas.addEventListener('gestureend', onGestureEnd, { passive: false });
+    return () => {
+      canvas.removeEventListener('wheel', onWheel);
+      canvas.removeEventListener('gesturestart', onGestureStart);
+      canvas.removeEventListener('gesturechange', onGestureChange);
+      canvas.removeEventListener('gestureend', onGestureEnd);
+    };
+  }, [fillNormCoords, flushPendingWheel, resetPendingWheel]);
 
   const handleCompositionStart = () => {
     if (viewOnly) return;
@@ -1772,6 +1923,8 @@ export function DesktopView({
     touchGestureRef.current.longPressArmed = false;
     canvasRectRef.current = null;
     activeButtonsRef.current.clear();
+    physicalCtrlHeldRef.current = false;
+    pinchControllerRef.current?.end('cancelled');
     mouseCoalescerRef.current?.reset();
     lastSentMoveRef.current.valid = false;
     resetPendingWheel();
@@ -1779,6 +1932,9 @@ export function DesktopView({
   }, [clearTouchLongPressTimer, resetPendingWheel, sendControl]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Control' || e.code === 'ControlLeft' || e.code === 'ControlRight') {
+      physicalCtrlHeldRef.current = true;
+    }
     if (
       isImeComposingKeyEvent(composingRef.current, {
         isComposing: e.nativeEvent.isComposing,
@@ -1808,6 +1964,9 @@ export function DesktopView({
   };
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Control' || e.code === 'ControlLeft' || e.code === 'ControlRight') {
+      physicalCtrlHeldRef.current = false;
+    }
     if (
       isImeComposingKeyEvent(composingRef.current, {
         isComposing: e.nativeEvent.isComposing,
@@ -2519,7 +2678,10 @@ export function DesktopView({
           onMouseEnter={() => {
             canvasRectRef.current = null;
           }}
-          onMouseLeave={resetPendingWheel}
+          onMouseLeave={() => {
+            resetPendingWheel();
+            pinchControllerRef.current?.end('ended');
+          }}
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
@@ -2527,7 +2689,6 @@ export function DesktopView({
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
           onTouchCancel={handleTouchCancel}
-          onWheel={handleWheel}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onBlur={releaseAllDesktopInputs}

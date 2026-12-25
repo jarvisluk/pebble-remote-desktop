@@ -310,6 +310,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     ]
 
     var remoteAspect: CGFloat = 16.0 / 9.0
+    var gestureMode: DesktopGestureMode = .platformDefault
     var viewOnly: Bool = false {
         didSet {
             guard oldValue != viewOnly else { return }
@@ -739,26 +740,56 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             deltaY: Double(event.scrollingDeltaY),
             hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas
         ) {
-            session?.sendScroll(x: nx, y: ny, dx: delta.dx, dy: delta.dy)
+            let flags = event.modifierFlags
+            session?.sendScroll(
+                x: nx,
+                y: ny,
+                dx: delta.dx,
+                dy: delta.dy,
+                ctrl: flags.contains(.control),
+                meta: flags.contains(.command),
+                alt: flags.contains(.option),
+                shift: flags.contains(.shift)
+            )
         }
     }
 
     override func magnify(with event: NSEvent) {
         guard let session else { return }
-        let anchor = convert(event.locationInWindow, from: nil)
-        let factor = max(0.5, 1.0 + event.magnification)
-        var next = DesktopAnchoredZoomHelper.zoomedByFactor(
-            state: currentViewport,
-            factor: factor,
-            anchor: anchor,
-            containerSize: bounds.size,
-            remoteAspect: remoteAspect
-        )
-        if (event.phase == .ended || event.phase == .cancelled) && next.scale < 1.05 {
-            next.reset()
+        if gestureMode == .localZoom {
+            let anchor = convert(event.locationInWindow, from: nil)
+            let factor = max(0.5, 1.0 + event.magnification)
+            var next = DesktopAnchoredZoomHelper.zoomedByFactor(
+                state: currentViewport,
+                factor: factor,
+                anchor: anchor,
+                containerSize: bounds.size,
+                remoteAspect: remoteAspect
+            )
+            if (event.phase.contains(.ended) || event.phase.contains(.cancelled)) && next.scale < 1.05 {
+                next.reset()
+            }
+            applyViewport(next)
+            session.viewport = next
+            return
         }
-        applyViewport(next)
-        session.viewport = next
+        guard !viewOnly else { return }
+        let scale = DesktopGestureEventBuilder.pinchFactor(fromMagnification: Double(event.magnification))
+        let phase = DesktopGestureEventBuilder.phaseString(
+            began: event.phase.contains(.began),
+            ended: event.phase.contains(.ended),
+            cancelled: event.phase.contains(.cancelled)
+        )
+        if abs(scale - 1.0) < 0.0001 && phase == "changed" {
+            return
+        }
+        let pt = normalizedPoint(for: event, clamp: true)
+        session.sendPinch(
+            x: pt?.0 ?? 0.5,
+            y: pt?.1 ?? 0.5,
+            scale: scale,
+            phase: phase
+        )
     }
 
     // MARK: - Keyboard, Shortcuts & IME

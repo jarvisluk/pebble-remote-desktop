@@ -597,6 +597,18 @@ func internInputLiteral(b []byte) string {
 		return "scroll"
 	case "mouse_wheel":
 		return "mouse_wheel"
+	case "gesture":
+		return "gesture"
+	case "pinch":
+		return "pinch"
+	case "began":
+		return "began"
+	case "changed":
+		return "changed"
+	case "ended":
+		return "ended"
+	case "cancelled":
+		return "cancelled"
 	case "key":
 		return "key"
 	case "key_down":
@@ -745,6 +757,20 @@ func parseDesktopInputRequestFast(body []byte, out *desktop.UnifiedInput, target
 			}
 			out.ScrollUnit = internInputLiteral(val)
 			i = end
+		case "gesture":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.Gesture = internInputLiteral(val)
+			i = end
+		case "phase":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.Phase = internInputLiteral(val)
+			i = end
 		case "key":
 			val, end, ok := parsePlainJSONString(body, i)
 			if !ok {
@@ -839,6 +865,13 @@ func parseDesktopInputRequestFast(body []byte, out *desktop.UnifiedInput, target
 				return false
 			}
 			out.DeltaY = v
+			i = end
+		case "scale":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			out.Scale = v
 			i = end
 		case "clickCount":
 			v, end, ok := parseFastJSONFloat(body, i)

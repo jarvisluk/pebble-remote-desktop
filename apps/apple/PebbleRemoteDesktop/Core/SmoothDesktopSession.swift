@@ -507,8 +507,37 @@ final class SmoothDesktopSession: ObservableObject {
         }
     }
 
-    func sendScroll(x: Double, y: Double, dx: Int, dy: Int) {
-        controlClient.sendScroll(x: x, y: y, dx: dx, dy: dy)
+    func sendScroll(
+        x: Double,
+        y: Double,
+        dx: Int,
+        dy: Int,
+        ctrl: Bool = false,
+        meta: Bool = false,
+        alt: Bool = false,
+        shift: Bool = false
+    ) {
+        if !ctrl && !meta && !alt && !shift {
+            controlClient.sendScroll(x: x, y: y, dx: dx, dy: dy)
+            return
+        }
+        var payload: [String: Any] = [
+            "type": "scroll",
+            "nx": x,
+            "ny": y,
+            "dx": dx,
+            "dy": dy,
+        ]
+        if ctrl { payload["ctrl"] = true }
+        if meta { payload["meta"] = true }
+        if alt { payload["alt"] = true }
+        if shift { payload["shift"] = true }
+        controlClient.sendInput(payload)
+    }
+
+    func sendPinch(x: Double, y: Double, scale: Double, phase: String? = nil) {
+        guard !viewOnly else { return }
+        controlClient.sendPinch(x: x, y: y, scale: scale, phase: phase)
     }
 
     func sendKey(key: String, modifiers: [String] = []) {
@@ -1286,10 +1315,9 @@ final class SmoothDesktopSession: ObservableObject {
         networkState: DesktopNetworkPathState? = nil
     ) -> (width: Int, height: Int) {
         let netState = networkState ?? networkPathMonitor.state
-        let defaultW = preset == .crisp ? 3840 : 2560
-        let defaultH = preset == .crisp ? 2160 : 1600
-        let baseW = (preset == .crisp) ? max(config?.maxWidth ?? defaultW, defaultW) : (config?.maxWidth ?? defaultW)
-        let baseH = (preset == .crisp) ? max(config?.maxHeight ?? defaultH, defaultH) : (config?.maxHeight ?? defaultH)
+        let fallbackCap = PebbleDesktopSession.defaultViewportPixelCap(for: preset)
+        let baseW = (preset == .crisp) ? max(config?.maxWidth ?? fallbackCap.width, fallbackCap.width) : (config?.maxWidth ?? fallbackCap.width)
+        let baseH = (preset == .crisp) ? max(config?.maxHeight ?? fallbackCap.height, fallbackCap.height) : (config?.maxHeight ?? fallbackCap.height)
         if netState.isCellular {
             return (
                 width: min(baseW, DesktopNetworkPathState.cellularMaxWidth),
