@@ -91,6 +91,7 @@ struct PebbleRemoteDesktopApp: App {
                 .tint(PebbleTheme.accent)
                 .font(AppFont.font(.body))
                 .pebbleApplyAppearance(client.appAppearance)
+                .environment(\.locale, Locale(identifier: client.effectiveLocaleIdentifier))
                 .pebbleMacSeamlessWindowToolbar()
                 .frame(
                     minWidth: MainWindowFrameSizing.minSize.width,
@@ -133,6 +134,7 @@ struct PebbleRemoteDesktopApp: App {
                 .tint(PebbleTheme.accent)
                 .font(AppFont.font(.body))
                 .pebbleApplyAppearance(client.appAppearance)
+                .environment(\.locale, Locale(identifier: client.effectiveLocaleIdentifier))
                 .pebbleMacHideSessionToolbar()
                 .frame(minWidth: 320, minHeight: 240)
         }
@@ -147,6 +149,7 @@ struct PebbleRemoteDesktopApp: App {
                 .environment(\.pebbleMainContentVisible, scenePhase == .active)
                 .tint(PebbleTheme.accent)
                 .pebbleApplyAppearance(client.appAppearance)
+                .environment(\.locale, Locale(identifier: client.effectiveLocaleIdentifier))
                 .onAppear {
                     ClientDiagnosticsLogger.shared.attach(client: client)
                     ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "ios_window_appear")

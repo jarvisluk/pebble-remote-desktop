@@ -146,10 +146,11 @@ struct SettingsView: View {
                 Text(title)
                     .font(.body.weight(.medium))
                     .foregroundStyle(.primary)
+                    .lineLimit(2)
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
             }
 
             Spacer(minLength: 8)
@@ -159,6 +160,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
         .padding(.vertical, 2)
@@ -207,6 +209,11 @@ private struct SettingsGeneralView: View {
                 Picker(PebbleI18n.t("settings_theme", fallback: "Appearance"), selection: $client.appAppearance) {
                     ForEach(AppAppearance.allCases) { mode in
                         Text(mode.label).tag(mode)
+                    }
+                }
+                Picker(PebbleI18n.t("settings_language", fallback: "Language"), selection: $client.appLanguage) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.nativeLabel).tag(lang)
                     }
                 }
             } header: {

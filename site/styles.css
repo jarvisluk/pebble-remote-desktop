@@ -274,6 +274,20 @@ html[data-theme="dark"] .nav-wrap.is-scrolled {
   background: var(--s2);
 }
 
+.lang-select {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1px solid var(--s2);
+  padding: 0 26px 0 11px;
+  cursor: pointer;
+  font-family: inherit;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
 .btn {
   height: 42px;
   padding: 0 20px;

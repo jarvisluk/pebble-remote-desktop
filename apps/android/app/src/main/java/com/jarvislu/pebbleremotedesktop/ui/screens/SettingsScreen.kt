@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -122,6 +124,7 @@ fun SettingsScreen(
     var showPointerModeDialog by remember { mutableStateOf(false) }
     var showClipboardDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose { state.lanDiscovery.stopScan() }
@@ -138,9 +141,11 @@ fun SettingsScreen(
                 windowInsets = WindowInsets(0, 0, 0, 0),
                 title = {
                     Text(
-                        text = "Settings",
+                        text = PebbleI18n.t("settings_title", "Settings"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
                 actions = {
@@ -519,12 +524,19 @@ fun SettingsScreen(
             // Group 5: Appearance, Diagnostics & About
             // =================================================================
             item(key = "group-appearance-about") {
-                SettingsSectionHeader(title = "Appearance, Diagnostics & About")
+                SettingsSectionHeader(title = PebbleI18n.t("settings_section_general", "General"))
                 SettingsCard {
                     ListItem(
                         modifier = Modifier.clickable { showThemeDialog = true },
-                        headlineContent = { Text("Theme") },
-                        supportingContent = { Text(state.themeMode.label) },
+                        headlineContent = { Text(PebbleI18n.t("settings_theme", "Appearance")) },
+                        supportingContent = { Text(state.themeMode.localizedLabel()) },
+                        colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
+                    )
+                    HorizontalDivider(color = cs.outlineVariant)
+                    ListItem(
+                        modifier = Modifier.clickable { showLanguageDialog = true },
+                        headlineContent = { Text(PebbleI18n.t("settings_language", "Language")) },
+                        supportingContent = { Text(PebbleI18n.displayLabel(state.languagePreference)) },
                         colors = ListItemDefaults.colors(containerColor = cs.surfaceContainer),
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1239,14 +1251,27 @@ fun SettingsScreen(
 
     if (showThemeDialog) {
         SingleChoiceDialog(
-            title = "Theme",
-            options = ThemeMode.entries.map { it.wireValue to it.label },
+            title = PebbleI18n.t("settings_theme", "Appearance"),
+            options = ThemeMode.entries.map { it.wireValue to it.localizedLabel() },
             selectedKey = state.themeMode.wireValue,
             onSelect = { wire ->
                 state.updateSettings(syncToHost = false) { it.copy(themeMode = wire) }
                 showThemeDialog = false
             },
             onDismiss = { showThemeDialog = false },
+        )
+    }
+
+    if (showLanguageDialog) {
+        SingleChoiceDialog(
+            title = PebbleI18n.t("settings_language", "Language"),
+            options = PebbleI18n.options().map { it.code to it.nativeName },
+            selectedKey = state.languagePreference,
+            onSelect = { code ->
+                state.updateSettings(syncToHost = false) { it.copy(language = code) }
+                showLanguageDialog = false
+            },
+            onDismiss = { showLanguageDialog = false },
         )
     }
 }
@@ -1267,6 +1292,7 @@ private fun SettingsSectionHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
+            modifier = Modifier.weight(1f, fill = false),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1275,6 +1301,8 @@ private fun SettingsSectionHeader(
                 style = MaterialTheme.typography.labelLarge,
                 color = cs.primary,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             if (!badge.isNullOrBlank()) {
                 Surface(
@@ -1285,6 +1313,8 @@ private fun SettingsSectionHeader(
                         text = badge,
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
@@ -1292,7 +1322,7 @@ private fun SettingsSectionHeader(
         }
         if (actionLabel != null && onAction != null) {
             TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                Text(actionLabel)
+                Text(actionLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1412,7 +1442,11 @@ private fun SingleChoiceDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
-            Column(modifier = Modifier.selectableGroup()) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .selectableGroup(),
+            ) {
                 options.forEach { (key, label) ->
                     val selected = key == selectedKey
                     Row(
@@ -1438,7 +1472,7 @@ private fun SingleChoiceDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss) { Text(PebbleI18n.t("action_close", "Close")) }
         },
     )
 }

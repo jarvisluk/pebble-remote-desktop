@@ -1,4 +1,7 @@
+import { SITE_COPY } from './i18n.js';
+
 export function createReleaseManager({ lang }) {
+  const copy = SITE_COPY[lang] || (lang === 'zh' ? SITE_COPY['zh-CN'] : SITE_COPY.en);
   const REPO_SLUG = 'jarvisluk/pebble-remote-desktop';
   const FALLBACK_VERSION = '1.2.3';
   const IOS_APPSTORE_URL = 'https://apps.apple.com/app/id6848324567';
@@ -89,10 +92,7 @@ export function createReleaseManager({ lang }) {
       ]);
       return {
         ...hit,
-        label: {
-          en: 'Download for macOS (Apple Silicon)',
-          zh: '下载 macOS 版（Apple Silicon）',
-        },
+        label: copy.dlMac,
         ext: '.app.zip · Apple Silicon',
       };
     }
@@ -100,10 +100,7 @@ export function createReleaseManager({ lang }) {
       const hit = findAssetUrl([/\.apk$/i]);
       return {
         ...hit,
-        label: {
-          en: 'Download for Android (.apk)',
-          zh: '下载 Android 版（.apk）',
-        },
+        label: copy.dlAndroid,
         ext: '.apk · Material 3',
       };
     }
@@ -116,10 +113,7 @@ export function createReleaseManager({ lang }) {
       const archLabel = a === 'arm64' ? 'ARM64' : 'x64';
       return {
         ...hit,
-        label: {
-          en: `Download for Windows (${archLabel})`,
-          zh: `下载 Windows 版（${archLabel}）`,
-        },
+        label: `${copy.dlWin} (${archLabel})`,
         ext: `.zip · Windows ${archLabel}`,
       };
     }
@@ -132,10 +126,7 @@ export function createReleaseManager({ lang }) {
       const archLabel = a === 'arm64' ? 'ARM64' : 'x64';
       return {
         ...hit,
-        label: {
-          en: `Download for Linux (${archLabel})`,
-          zh: `下载 Linux 版（${archLabel}）`,
-        },
+        label: `${copy.dlLinux} (${archLabel})`,
         ext: `.tar.gz · Linux ${archLabel}`,
       };
     }
@@ -144,20 +135,14 @@ export function createReleaseManager({ lang }) {
         url: IOS_APPSTORE_URL,
         filename: '',
         external: true,
-        label: {
-          en: 'Download on the App Store',
-          zh: '前往 App Store 下载',
-        },
+        label: copy.dlIOS,
         ext: 'App Store · iOS & iPadOS',
       };
     }
     return {
       url: RELEASES_PAGE_URL,
       filename: '',
-      label: {
-        en: 'Download Latest Release',
-        zh: '下载最新 Release',
-      },
+      label: copy.dlLatest,
       ext: latestRelease.tag,
     };
   }
@@ -182,7 +167,7 @@ export function createReleaseManager({ lang }) {
     const mobileNavBtn = document.getElementById('mobile-nav-download-btn');
 
     if (heroBtn) {
-      heroBtn.textContent = dl.label[lang] || dl.label.en;
+      heroBtn.textContent = dl.label;
       heroBtn.href = dl.url;
       applyExternalTarget(heroBtn, Boolean(dl.external));
       if (dl.filename) {
@@ -194,11 +179,11 @@ export function createReleaseManager({ lang }) {
 
     if (navBtn) {
       if (isIOS) {
-        navBtn.textContent = lang === 'zh' ? 'App Store ↗' : 'App Store ↗';
+        navBtn.textContent = 'App Store ↗';
         navBtn.href = IOS_APPSTORE_URL;
         applyExternalTarget(navBtn, true);
       } else {
-        navBtn.textContent = lang === 'zh' ? '版本发布' : 'Releases';
+        navBtn.textContent = copy.releases;
         navBtn.href = RELEASES_PAGE_URL;
         applyExternalTarget(navBtn, true);
       }
@@ -206,18 +191,18 @@ export function createReleaseManager({ lang }) {
 
     if (mobileNavBtn) {
       if (isIOS) {
-        mobileNavBtn.textContent = lang === 'zh' ? 'iOS App Store ↗' : 'iOS App Store ↗';
+        mobileNavBtn.textContent = 'iOS App Store ↗';
         mobileNavBtn.href = IOS_APPSTORE_URL;
         applyExternalTarget(mobileNavBtn, true);
       } else {
-        mobileNavBtn.textContent = lang === 'zh' ? '版本发布' : 'Releases';
+        mobileNavBtn.textContent = copy.releases;
         mobileNavBtn.href = RELEASES_PAGE_URL;
         applyExternalTarget(mobileNavBtn, true);
       }
     }
 
     if (heroMeta) {
-      const otherText = lang === 'zh' ? '全部平台与版本' : 'All platforms & releases';
+      const otherText = copy.allPlatforms;
       const parts = [`<span>${latestRelease.tag}</span>`];
       if (dl.filename) {
         parts.push(`<span>·</span><code>${dl.filename}</code>`);

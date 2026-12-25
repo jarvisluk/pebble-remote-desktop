@@ -243,6 +243,7 @@ fun GuestSecurityBar(
                             shape = PebbleDimens.pillShape,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             colors = ButtonDefaults.outlinedButtonColors(containerColor = p.pink),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Text(
                                 text = PebbleI18n.t("guest_end_session", "End Session"),
@@ -250,6 +251,7 @@ fun GuestSecurityBar(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

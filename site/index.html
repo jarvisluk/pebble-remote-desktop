@@ -154,19 +154,22 @@
       r.setAttribute('data-theme', 'dark');
     }
     var savedLang = localStorage.getItem('pebble-site-lang');
+    var qLang = '';
+    try { qLang = new URLSearchParams(location.search).get('lang') || ''; } catch (e) {}
     var ua = navigator.userAgent || '';
     var isBot = /bot|crawl|spider|slurp|bingpreview|facebookexternalhit|googlebot|baiduspider/i.test(ua);
-    if (!isBot && savedLang !== 'en') {
-      var wantsZh = savedLang === 'zh';
+    if (!isBot && !qLang && savedLang !== 'en') {
+      var wantsZhHans = savedLang === 'zh' || savedLang === 'zh-CN';
       if (!savedLang) {
         var langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ''];
         for (var i = 0; i < langs.length; i++) {
-          var code = String(langs[i] || '').toLowerCase();
-          if (code.indexOf('zh') === 0) { wantsZh = true; break; }
+          var code = String(langs[i] || '').toLowerCase().replace(/_/g, '-');
+          if (code.indexOf('zh-hant') === 0 || code.indexOf('zh-tw') === 0 || code.indexOf('zh-hk') === 0 || code.indexOf('zh-mo') === 0) { break; }
+          if (code.indexOf('zh') === 0) { wantsZhHans = true; break; }
           if (code) break;
         }
       }
-      if (wantsZh && !/\/zh(\/|$)/i.test(location.pathname)) {
+      if (wantsZhHans && !/\/zh(\/|$)/i.test(location.pathname)) {
         location.replace('zh/' + location.search + location.hash);
       }
     }
@@ -197,7 +200,17 @@
       </a>
     </nav>
     <div class="nav-actions">
-      <a id="lang-toggle" class="icon-btn" href="zh/" hreflang="zh-Hans" aria-label="切换到简体中文">中文</a>
+      <select id="lang-select" class="icon-btn lang-select" data-lang-select aria-label="Language">
+        <option value="en" selected>English</option>
+        <option value="zh-CN">简体中文</option>
+        <option value="zh-TW">繁體中文</option>
+        <option value="ja">日本語</option>
+        <option value="ko">한국어</option>
+        <option value="ru">Русский</option>
+        <option value="es">Español</option>
+        <option value="fr">Français</option>
+        <option value="de">Deutsch</option>
+      </select>
       <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme">Dark</button>
       <a id="nav-download-btn" class="btn btn-primary btn-sm" href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
       <button id="mobile-menu-toggle" class="icon-btn mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="Menu">
@@ -220,7 +233,17 @@
       <a href="https://jarvisluk.github.io/Pebble-Bot/" target="_blank" rel="noopener noreferrer">Pebble Bot (Multi-Agent AI) ↗</a>
       <div class="mobile-nav-quick-row">
         <button class="icon-btn" type="button" data-theme-toggle aria-label="Toggle color theme">Dark</button>
-        <a class="icon-btn" href="zh/" hreflang="zh-Hans">中文</a>
+        <select class="icon-btn lang-select" data-lang-select aria-label="Language">
+          <option value="en" selected>English</option>
+          <option value="zh-CN">简体中文</option>
+          <option value="zh-TW">繁體中文</option>
+          <option value="ja">日本語</option>
+          <option value="ko">한국어</option>
+          <option value="ru">Русский</option>
+          <option value="es">Español</option>
+          <option value="fr">Français</option>
+          <option value="de">Deutsch</option>
+        </select>
       </div>
       <a id="mobile-nav-download-btn" class="btn btn-primary btn-sm" href="https://github.com/jarvisluk/pebble-remote-desktop/releases" target="_blank" rel="noopener noreferrer">Releases</a>
     </nav>

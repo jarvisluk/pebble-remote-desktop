@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "Pebble Desktop";
+"CFBundleName" = "Pebble Desktop";
+"NSCameraUsageDescription" = "Pebble Desktop은 Pebble Mesh 페어링 QR 코드를 스캔하기 위해 카메라를 사용합니다.";
+"NSFaceIDUsageDescription" = "Pebble Desktop은 금고 자격 증명 표시 및 제로 클립보드 자동 입력을 보호하기 위해 Face ID를 사용합니다.";
+"NSLocalNetworkUsageDescription" = "Pebble Desktop은 저지연 화면 스트리밍과 제로 클립보드 자동 입력을 위해 LAN의 로컬 컴퓨터를 검색하고 연결합니다.";

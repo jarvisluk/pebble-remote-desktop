@@ -49,6 +49,7 @@ final class RemoteClient: ObservableObject {
     private static let cachedMeshPeersDefaultsKey = "pebble.remoteDesktop.cachedMeshPeers"
     private static let remoteSettingsDefaultsKey = "pebble.remoteDesktop.remoteSettings"
     private static let appearanceDefaultsKey = "pebble.remoteDesktop.appearance"
+    private static let languageDefaultsKey = PebbleI18n.languageDefaultsKey
     private static let pointerModeDefaultsKey = "pebble.remoteDesktop.pointerMode"
     private static let trackpadSensitivityDefaultsKey = "pebble.remoteDesktop.trackpadSensitivity"
     private static let keyRemapModeDefaultsKey = "pebble.remoteDesktop.keyRemapMode"
@@ -115,6 +116,15 @@ final class RemoteClient: ObservableObject {
         didSet {
             UserDefaults.standard.set(appAppearance.rawValue, forKey: Self.appearanceDefaultsKey)
         }
+    }
+    @Published var appLanguage: AppLanguage {
+        didSet {
+            UserDefaults.standard.set(appLanguage.rawValue, forKey: Self.languageDefaultsKey)
+            PebbleI18n.setPreference(appLanguage.rawValue)
+        }
+    }
+    var effectiveLocaleIdentifier: String {
+        PebbleI18n.resolveLocale(preference: appLanguage.rawValue)
     }
     @Published var defaultPointerMode: DesktopPointerMode {
         didSet {
@@ -348,6 +358,19 @@ final class RemoteClient: ObservableObject {
         } else {
             self.appAppearance = AppAppearance(rawValue: rawAppearance) ?? .system
         }
+
+        let savedLang = UserDefaults.standard.string(forKey: Self.languageDefaultsKey) ?? AppLanguage.system.rawValue
+        #if DEBUG
+        if let arg = launchArgs.first(where: { $0.hasPrefix("--showcase-lang=") }) {
+            let norm = PebbleI18n.normalizeLocaleTag(String(arg.dropFirst("--showcase-lang=".count)))
+            self.appLanguage = AppLanguage(rawValue: norm) ?? .system
+        } else {
+            self.appLanguage = AppLanguage(rawValue: savedLang) ?? .system
+        }
+        #else
+        self.appLanguage = AppLanguage(rawValue: savedLang) ?? .system
+        #endif
+        PebbleI18n.setPreference(self.appLanguage.rawValue)
 
         let rawPointer = UserDefaults.standard.string(forKey: Self.pointerModeDefaultsKey) ?? DesktopPointerMode.directTouch.rawValue
         self.defaultPointerMode = DesktopPointerMode(rawValue: rawPointer) ?? .directTouch

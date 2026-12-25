@@ -573,19 +573,20 @@ func main() {
 			hibernator.ShowWindow()
 		})
 	}
+	trayCopy := trayStringsForLocale(detectTrayLocale())
 	menu := app.NewMenu()
-	menu.Add("Open Pebble Remote Desktop").OnClick(func(*application.Context) {
+	menu.Add(trayCopy.Open).OnClick(func(*application.Context) {
 		hibernator.ShowWindow()
 	})
-	menu.Add("Open Data Folder").OnClick(func(*application.Context) {
+	menu.Add(trayCopy.DataDir).OnClick(func(*application.Context) {
 		_ = app.Browser.OpenFile(stateDir)
 	})
 	menu.AddSeparator()
 	autoPrefs := loadAutostartPrefs(stateDir)
 	autoEnabled := isAutostartEnabled()
 	var launchItem, hiddenItem *application.MenuItem
-	launchItem = menu.AddCheckbox("Launch at Login", autoEnabled)
-	hiddenItem = menu.AddCheckbox("Start Without Window", autoPrefs.StartWithoutWindow)
+	launchItem = menu.AddCheckbox(trayCopy.LaunchAtLogin, autoEnabled)
+	hiddenItem = menu.AddCheckbox(trayCopy.StartHidden, autoPrefs.StartWithoutWindow)
 	launchItem.OnClick(func(*application.Context) {
 		next := launchItem.Checked()
 		if err := setAutostartEnabled(next, autoPrefs.StartWithoutWindow); err != nil {
@@ -606,7 +607,7 @@ func main() {
 		}
 	})
 	menu.AddSeparator()
-	menu.Add("Quit").OnClick(func(*application.Context) {
+	menu.Add(trayCopy.Quit).OnClick(func(*application.Context) {
 		app.Quit()
 	})
 	tray.SetMenu(menu)

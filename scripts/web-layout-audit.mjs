@@ -8,7 +8,7 @@
  * Matrix:
  *   modes:     web, win-app
  *   viewports: 1160x760, 960x720, 821x640, 720x520, 390x844
- *   locales:   zh-CN, en, pseudo
+ *   locales:   zh-CN, en, zh-TW, ja, ko, ru, es, fr, de, pseudo
  *   routes:    /, /desktop (+ autofill drawer), /vault, /settings
  */
 
@@ -50,7 +50,10 @@ const VIEWPORTS = [
   { width: 720, height: 520 },
   { width: 390, height: 844 },
 ];
-const LOCALES = ['zh-CN', 'en', 'pseudo'];
+const ALL_LOCALES = ['zh-CN', 'en', 'zh-TW', 'ja', 'ko', 'ru', 'es', 'fr', 'de', 'pseudo'];
+const LOCALES = process.env.PEBBLE_AUDIT_LOCALES
+  ? process.env.PEBBLE_AUDIT_LOCALES.split(',').map((s) => s.trim()).filter(Boolean)
+  : ALL_LOCALES;
 const ROUTES = ['/', '/desktop', '/vault', '/settings'];
 
 const MIME_TYPES = {
@@ -1180,7 +1183,7 @@ async function main() {
 
     for (const locale of LOCALES) {
       console.log(`Auditing locale=${locale}...`);
-      const storageLocale = locale === 'zh-CN' ? 'zh-CN' : 'en';
+      const storageLocale = locale === 'pseudo' ? 'en' : locale;
       await cdp.evaluate(`localStorage.setItem('pebble.locale', ${JSON.stringify(storageLocale)}); localStorage.setItem('pebble.theme', 'light');`);
       const loadLocale = cdp.waitForEvent('Page.loadEventFired');
       await cdp.send('Page.navigate', { url: `${server.baseUrl}/` });

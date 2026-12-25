@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { MessageKey } from '../i18n/messages';
+import {
+  LOCALE_NATIVE_LABELS,
+  SUPPORTED_LOCALES,
+  type MessageKey,
+} from '../i18n/messages';
 import {
   ApiError,
   apiJson,
@@ -23,7 +27,7 @@ import type {
   DiagnosticsResponse,
   HostCapabilities,
   HostSettings,
-  Locale,
+  LocalePreference,
   PermissionsSummary,
   ThemeMode,
 } from '../types/api';
@@ -33,13 +37,13 @@ import { UpdateSection } from './UpdateSection';
 interface SettingsViewProps {
   t: (k: MessageKey) => string;
   theme: ThemeMode;
-  locale: Locale;
+  locale: LocalePreference;
   hostOS?: string;
   capabilities: HostCapabilities | null;
   settings: HostSettings | null;
   permissions: PermissionsSummary;
   onChangeTheme: (next: ThemeMode) => void;
-  onChangeLocale: (next: Locale) => void;
+  onChangeLocale: (next: LocalePreference) => void;
   onSettingsUpdated: (next: HostSettings) => void;
   onRequestPermissions: () => void;
   onLeaveNetwork: () => Promise<void>;
@@ -267,24 +271,19 @@ export function SettingsView({
                 <span className="setting-label">{t('settingsLanguage')}</span>
                 <span className="setting-desc">{t('settingsLanguageDesc')}</span>
               </div>
-              <div className="segmented" role="group" aria-label={t('settingsLanguage')}>
-                <button
-                  type="button"
-                  className="segmented-btn"
-                  aria-pressed={locale === 'en'}
-                  onClick={() => onChangeLocale('en')}
-                >
-                  English
-                </button>
-                <button
-                  type="button"
-                  className="segmented-btn"
-                  aria-pressed={locale === 'zh-CN'}
-                  onClick={() => onChangeLocale('zh-CN')}
-                >
-                  简体中文
-                </button>
-              </div>
+              <select
+                className="select select-sm settings-locale-select"
+                aria-label={t('settingsLanguage')}
+                value={locale}
+                onChange={(e) => onChangeLocale(e.target.value as LocalePreference)}
+              >
+                <option value="system">{t('settings_language_system')}</option>
+                {SUPPORTED_LOCALES.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {LOCALE_NATIVE_LABELS[loc]}
+                  </option>
+                ))}
+              </select>
             </div>
 
             {hasSavedToken && (

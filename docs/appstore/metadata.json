@@ -38,6 +38,76 @@
       "keywords": "远程桌面,远程控制,屏幕共享,局域网直连,QUIC,P2P,Mesh,SSH,凭据库,工作站,跨端协同,开发者",
       "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
       "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/zh/"
+    },
+    "zh-Hant": {
+      "name": "Pebble Desktop",
+      "subtitle": "低延遲 P2P Mesh 遠端桌面",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/pebble-remote-desktop/zh/privacy.html",
+      "promotionalText": "純 Go 多協定 Mesh 自動回落的低延遲跨端遠端桌面，支援 5 階段 Happy Eyeballs 競速直連、雙通道診斷、掃碼配對與後量子密碼庫。",
+      "description": "Pebble Desktop 讓你透過私有純 Go 點對點 Mesh 網路隨時檢視並操控個人工作站，無需雲端中轉帳號，兼顧低延遲與端對端隱私安全。\n\n工作站矩陣一目了然\n- 在統一面板中集中管理 Mac、Linux 與 Windows 主機，即時掌握線上狀態並一鍵發起低延遲遠端連線。\n- 在 iPhone 或 iPad 上流暢監控長時間建置、GPU 訓練任務或桌面應用程式。\n\n純 Go 5 階段多協定 Mesh 自動回落\n- 內建 5 階段 Happy Eyeballs 競速引擎，自動在區域網路/USB 直連、QUIC/UDP、Tailcat、TCP/TLS 443、WSS 與 HTTP/2 串流間擇優連線，即使身處嚴格企業防火牆或 CGNAT 後也能穩定連線。\n- 雙通道（資料 / 媒體）即時連線診斷，兼顧視訊畫質與鍵鼠操控跟手度。\n\n統一 QR 碼 Mesh 配對\n- 掃描單一 QR 碼即可快速加入私有網路，由 6 位數 SAS 驗證碼與系統級機主驗證（Face ID、Touch ID 或密碼）全程保護。\n- 同機安裝 Pebble 時可無縫橋接共享本地 Mesh 身分，免重複配對。\n\n後量子加密密碼庫（Vault）\n- 跨已配對裝置同步 SSH 金鑰、環境變數與網站登入資訊（含即時 RFC 6238 TOTP 動態驗證碼）。\n- 採用 XChaCha20-Poly1305 與混合後量子金鑰交換（X25519 + ML-KEM-1024）端對端加密。",
+      "keywords": "遠端桌面,遠端控制,螢幕分享,區域網路直連,QUIC,P2P,Mesh,SSH,密碼庫,工作站,終端機,開發者",
+      "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
+      "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/?lang=zh-TW"
+    },
+    "ja": {
+      "name": "Pebble Desktop",
+      "subtitle": "低遅延 P2P Mesh リモートデスクトップ",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/pebble-remote-desktop/privacy.html",
+      "promotionalText": "5段階マルチプロトコル Mesh フォールバック、リアルタイム診断、QR ペアリング、耐量子暗号保管庫を備えた低遅延 P2P リモートデスクトップ。",
+      "description": "Pebble Desktop は、クラウド中継アカウント不要のプライベートな純 Go 製 P2P Mesh ネットワーク経由で、個人のワークステーションを表示・操作できる超低遅延リモートデスクトップクライアントです。\n\nワークステーションを一元管理\n- Mac、Linux、Windows ホストを単一のダッシュボードで管理し、オンライン状況の確認からワンタップで低遅延セッションを開始できます。\n- iPhone や iPad から長時間のビルド、GPU 学習、デスクトップアプリを滑らかに監視・操作できます。\n\n純 Go 製 5 段階マルチプロトコル Mesh フォールバック\n- 5 段階の Happy Eyeballs 接続レースにより、LAN/USB 直結、QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 ストリーミングから最速経路を自動選択。企業ファイアウォールや CGNAT 環境でも安定接続を維持します。\n- データとメディアのデュアルチャネル診断で、映像の鮮明さとキーボード・ポインタ操作の応答性を両立します。\n\n統合 QR Mesh ペアリング\n- QR コードをスキャンするだけでプライベート Mesh に参加。6 桁の SAS 認証と OS レベルの本人確認（Face ID / Touch ID / パスコード）で保護されます。\n- 同一マシン上の Pebble とシームレスに Mesh 連携でき、再ペアリングは不要です。\n\n耐量子暗号クレデンシャル保管庫（Vault）\n- SSH 鍵、環境変数、ログイン情報（RFC 6238 TOTP 対応）をペアリング済みデバイス間で安全に同期。\n- XChaCha20-Poly1305 とハイブリッド耐量子鍵交換（X25519 + ML-KEM-1024）によるエンドツーエンド暗号化を採用。",
+      "keywords": "リモートデスクトップ,画面共有,P2P,QUIC,Mesh,SSH,ターミナル,保管庫,ワークステーション,開発者,LAN",
+      "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
+      "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/?lang=ja"
+    },
+    "ko": {
+      "name": "Pebble Desktop",
+      "subtitle": "저지연 P2P Mesh 원격 데스크톱",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/pebble-remote-desktop/privacy.html",
+      "promotionalText": "5단계 멀티 프로토콜 Mesh 폴백, 실시간 진단, QR 페어링, 양자 내성 금고를 갖춘 저지연 P2P 원격 데스크톱.",
+      "description": "Pebble Desktop은 클라우드 중계 계정 없이 프라이빗 순수 Go P2P Mesh 네트워크로 개인 워크스테이션을 보고 제어할 수 있는 초저지연 원격 데스크톱 클라이언트입니다.\n\n한눈에 보는 워크스테이션 매트릭스\n- 하나의 대시보드에서 Mac, Linux, Windows 호스트를 관리하고 실시간 온라인 상태 확인 및 원탭 원격 연결을 시작하세요.\n- iPhone 또는 iPad에서 장시간 빌드, GPU 학습 작업, 데스크톱 앱을 매끄럽게 모니터링하세요.\n\n순수 Go 5단계 멀티 프로토콜 Mesh 폴백\n- 내장 5단계 Happy Eyeballs 연결 경합 엔진이 LAN/USB 직접 연결, QUIC/UDP, Tailcat, TCP/TLS 443, WSS, HTTP/2 스트리밍 중 가장 빠른 경로를 자동 선택해 방화벽이나 CGNAT 뒤에서도 안정적으로 연결합니다.\n- 데이터 + 미디어 듀얼 채널 실시간 진단으로 선명한 화질과 즉각적인 키보드/포인터 입력을 동시에 유지합니다.\n\n통합 QR Mesh 페어링\n- QR 코드 스캔 한 번으로 프라이빗 Mesh에 합류하며 6자리 SAS 검증 및 OS 소유자 인증(Face ID, Touch ID, 암호)으로 보호됩니다.\n- 동일 기기의 Pebble과 재페어링 없이 매끄럽게 Mesh 브리지 연동이 가능합니다.\n\n양자 내성 자격 증명 금고(Vault)\n- 페어링된 기기 간에 SSH 키, 환경 변수, 로그인 정보(실시간 RFC 6238 TOTP 포함)를 동기화합니다.\n- XChaCha20-Poly1305 및 하이브리드 양자 내성 키 교환(X25519 + ML-KEM-1024)으로 종단간 암호화됩니다.",
+      "keywords": "원격 데스크톱,화면 공유,P2P,QUIC,Mesh,SSH,터미널,금고,워크스테이션,개발자,LAN",
+      "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
+      "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/?lang=ko"
+    },
+    "ru": {
+      "name": "Pebble Desktop",
+      "subtitle": "Удалённый рабочий стол P2P",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/pebble-remote-desktop/privacy.html",
+      "promotionalText": "Удалённый рабочий стол P2P с низкой задержкой, 5-этапным Mesh-резервированием, диагностикой, QR-сопряжением и постквантовым Сейфом.",
+      "description": "Pebble Desktop позволяет просматривать и управлять вашими рабочими станциями через приватную P2P Mesh-сеть на чистом Go — без облачных аккаунтов, с минимальной задержкой и сквозным шифрованием.\n\nЕдиная панель рабочих станций\n- Управляйте Mac, Linux и Windows из одного интерфейса со статусом онлайн и запуском сессии в одно касание.\n- Следите за сборками, обучением на GPU и десктопными приложениями с iPhone или iPad.\n\n5-этапное мультипротокольное Mesh-резервирование\n- Встроенный механизм Happy Eyeballs автоматически выбирает самый быстрый маршрут среди LAN/USB, QUIC/UDP, Tailcat, TCP/TLS 443, WSS и HTTP/2 — сохраняя связь даже за корпоративным фаерволом или CGNAT.\n- Двухканальная диагностика (данные + медиа) поддерживает чёткое видео и отзывчивый ввод.\n\nСопряжение по QR-коду\n- Отсканируйте один QR-код для входа в приватную сеть с 6-значным SAS-кодом и проверкой владельца (Face ID, Touch ID или код-пароль).\n- Бесшовная интеграция с Pebble на том же устройстве без повторного сопряжения.\n\nПостквантовый Сейф учётных данных\n- Синхронизируйте SSH-ключи, переменные окружения и логины с живыми TOTP-кодами RFC 6238.\n- Сквозное шифрование XChaCha20-Poly1305 и гибридный постквантовый обмен ключами (X25519 + ML-KEM-1024).",
+      "keywords": "удалённый рабочий стол,экран,P2P,QUIC,Mesh,SSH,терминал,сейф,пароли,разработчик,LAN",
+      "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
+      "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/?lang=ru"
+    },
+    "es-ES": {
+      "name": "Pebble Desktop",
+      "subtitle": "Escritorio remoto P2P Mesh",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/pebble-remote-desktop/privacy.html",
+      "promotionalText": "Escritorio remoto P2P de baja latencia con respaldo Mesh multiprotocolo en 5 etapas, diagnóstico en vivo, emparejamiento QR y Bóveda poscuántica.",
+      "description": "Pebble Desktop te permite ver y controlar tus estaciones de trabajo personales mediante una red Mesh P2P privada en Go puro, sin cuentas en la nube, diseñada para latencia ultrabaja y privacidad de extremo a extremo.\n\nMatriz de equipos de un vistazo\n- Administra tus hosts Mac, Linux y Windows desde un panel unificado con estado en vivo y sesiones remotas con un toque.\n- Supervisa compilaciones largas, entrenamientos GPU o apps de escritorio con fluidez desde iPhone o iPad.\n\nRespaldo Mesh multiprotocolo en 5 etapas\n- El motor Happy Eyeballs elige automáticamente la ruta más rápida entre LAN/USB directo, QUIC/UDP, Tailcat, TCP/TLS 443, WSS y HTTP/2, manteniendo la conexión tras cortafuegos o CGNAT.\n- El diagnóstico de doble canal (datos + vídeo) optimiza la nitidez y la respuesta de teclado y puntero.\n\nEmparejamiento QR unificado\n- Escanea un código QR para unirte a tu red privada con verificación SAS de 6 dígitos y autenticación del propietario (Face ID, Touch ID o código).\n- Puente Mesh directo con Pebble en el mismo equipo sin volver a emparejar.\n\nBóveda de credenciales poscuántica\n- Sincroniza claves SSH, variables de entorno e inicios de sesión (con códigos TOTP RFC 6238) entre tus dispositivos.\n- Cifrado de extremo a extremo con XChaCha20-Poly1305 e intercambio de claves híbrido poscuántico (X25519 + ML-KEM-1024).",
+      "keywords": "escritorio remoto,pantalla compartida,P2P,QUIC,mesh,SSH,terminal,bóveda,desarrollador,LAN",
+      "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
+      "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/?lang=es"
+    },
+    "fr-FR": {
+      "name": "Pebble Desktop",
+      "subtitle": "Bureau distant P2P Mesh rapide",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/pebble-remote-desktop/privacy.html",
+      "promotionalText": "Bureau à distance P2P à faible latence avec bascule Mesh multiprotocole en 5 étapes, diagnostics temps réel, jumelage QR et Coffre post-quantique.",
+      "description": "Pebble Desktop vous permet d'afficher et de contrôler vos postes de travail via un réseau Mesh P2P privé en Go pur — sans compte cloud, conçu pour une latence minimale et une confidentialité de bout en bout.\n\nVos postes en un coup d'œil\n- Gérez vos hôtes Mac, Linux et Windows depuis un tableau de bord unifié avec statut en direct et connexion en un geste.\n- Suivez vos compilations, entraînements GPU ou applications de bureau avec fluidité sur iPhone ou iPad.\n\nBascule Mesh multiprotocole en 5 étapes\n- La course de connexion Happy Eyeballs choisit automatiquement le chemin le plus rapide entre LAN/USB direct, QUIC/UDP, Tailcat, TCP/TLS 443, WSS et HTTP/2, même derrière un pare-feu strict ou CGNAT.\n- Les diagnostics double canal (données + média) optimisent la netteté vidéo et la réactivité clavier/souris.\n\nJumelage QR Mesh unifié\n- Scannez un code QR pour rejoindre votre réseau privé, protégé par un code SAS à 6 chiffres et l'authentification système (Face ID, Touch ID ou code).\n- Passerelle Mesh fluide avec Pebble sur la même machine sans nouveau jumelage.\n\nCoffre d'identifiants post-quantique\n- Synchronisez clés SSH, variables d'environnement et identifiants (avec codes TOTP RFC 6238) entre vos appareils.\n- Chiffrement de bout en bout XChaCha20-Poly1305 et échange de clés hybride post-quantique (X25519 + ML-KEM-1024).",
+      "keywords": "bureau à distance,partage d'écran,P2P,QUIC,mesh,SSH,terminal,coffre,développeur,LAN",
+      "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
+      "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/?lang=fr"
+    },
+    "de-DE": {
+      "name": "Pebble Desktop",
+      "subtitle": "P2P Mesh Remote-Desktop",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/pebble-remote-desktop/privacy.html",
+      "promotionalText": "Latenzarmer P2P-Remote-Desktop mit 5-stufigem Multiprotokoll-Mesh-Fallback, Live-Diagnose, QR-Kopplung und Post-Quanten-Tresor.",
+      "description": "Mit Pebble Desktop greifen Sie über ein privates, reines Go-P2P-Mesh-Netzwerk auf Ihre Workstations zu — ohne Cloud-Konto, entwickelt für minimale Latenz und Ende-zu-Ende-Datenschutz.\n\nAlle Workstations im Blick\n- Verwalten Sie Mac-, Linux- und Windows-Hosts in einem Dashboard mit Live-Status und Sofortverbindung.\n- Überwachen Sie Builds, GPU-Training oder Desktop-Apps flüssig von iPhone oder iPad.\n\n5-stufiges Multiprotokoll-Mesh-Fallback\n- Happy-Eyeballs-Verbindungsracing wählt automatisch den schnellsten Weg über LAN/USB-Direkt, QUIC/UDP, Tailcat, TCP/TLS 443, WSS und HTTP/2 — selbst hinter Firewalls oder CGNAT.\n- Dual-Channel-Diagnose (Daten + Medien) hält Bildqualität sowie Tastatur- und Maussteuerung reaktionsschnell.\n\nEinheitliche QR-Mesh-Kopplung\n- Ein QR-Code verbindet Ihr Gerät mit dem privaten Mesh, geschützt durch 6-stelligen SAS-Code und Geräteauthentifizierung (Face ID, Touch ID oder Code).\n- Nahtlose Mesh-Brücke zu Pebble auf demselben Rechner ohne erneutes Koppeln.\n\nPost-Quanten-Tresor\n- Synchronisieren Sie SSH-Schlüssel, Umgebungsvariablen und Zugangsdaten samt RFC-6238-TOTP-Codes.\n- Ende-zu-Ende verschlüsselt mit XChaCha20-Poly1305 und hybridem Post-Quanten-Schlüsselaustausch (X25519 + ML-KEM-1024).",
+      "keywords": "Remote Desktop,Bildschirmfreigabe,P2P,QUIC,Mesh,SSH,Terminal,Tresor,Workstation,Entwickler,LAN",
+      "supportUrl": "https://github.com/jarvisluk/pebble-remote-desktop/issues",
+      "marketingUrl": "https://jarvisluk.github.io/pebble-remote-desktop/?lang=de"
     }
   }
 }

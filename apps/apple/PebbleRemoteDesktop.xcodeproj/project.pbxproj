@@ -50,6 +50,13 @@
 		A100002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
 		A10000362C00000100000001 /* strings-en.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000362C00000100000001 /* strings-en.json */; };
 		A10000372C00000100000001 /* strings-zh.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000372C00000100000001 /* strings-zh.json */; };
+		A100003A2C00000100000001 /* strings-zh-TW.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003A2C00000100000001 /* strings-zh-TW.json */; };
+		A100003B2C00000100000001 /* strings-ja.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003B2C00000100000001 /* strings-ja.json */; };
+		A100003C2C00000100000001 /* strings-ko.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003C2C00000100000001 /* strings-ko.json */; };
+		A100003D2C00000100000001 /* strings-ru.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003D2C00000100000001 /* strings-ru.json */; };
+		A100003E2C00000100000001 /* strings-es.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003E2C00000100000001 /* strings-es.json */; };
+		A100003F2C00000100000001 /* strings-fr.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003F2C00000100000001 /* strings-fr.json */; };
+		A10000402C00000100000001 /* strings-de.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000402C00000100000001 /* strings-de.json */; };
 		A100002D2C00000100000001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = B100002D2C00000100000001 /* InfoPlist.strings */; };
 		A10000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000012C00000100000001 /* PebbleDesktopKit */; };
 		A20000012C00000100000001 /* PebbleRemoteDesktopApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000012C00000100000001 /* PebbleRemoteDesktopApp.swift */; };
@@ -94,6 +101,13 @@
 		A200002C2C00000100000001 /* terminal-embed.html in Resources */ = {isa = PBXBuildFile; fileRef = B100002C2C00000100000001 /* terminal-embed.html */; };
 		A20000362C00000100000001 /* strings-en.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000362C00000100000001 /* strings-en.json */; };
 		A20000372C00000100000001 /* strings-zh.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000372C00000100000001 /* strings-zh.json */; };
+		A200003A2C00000100000001 /* strings-zh-TW.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003A2C00000100000001 /* strings-zh-TW.json */; };
+		A200003B2C00000100000001 /* strings-ja.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003B2C00000100000001 /* strings-ja.json */; };
+		A200003C2C00000100000001 /* strings-ko.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003C2C00000100000001 /* strings-ko.json */; };
+		A200003D2C00000100000001 /* strings-ru.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003D2C00000100000001 /* strings-ru.json */; };
+		A200003E2C00000100000001 /* strings-es.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003E2C00000100000001 /* strings-es.json */; };
+		A200003F2C00000100000001 /* strings-fr.json in Resources */ = {isa = PBXBuildFile; fileRef = B100003F2C00000100000001 /* strings-fr.json */; };
+		A20000402C00000100000001 /* strings-de.json in Resources */ = {isa = PBXBuildFile; fileRef = B10000402C00000100000001 /* strings-de.json */; };
 		A200002D2C00000100000001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = B100002D2C00000100000001 /* InfoPlist.strings */; };
 		A20000112C00000100000001 /* PebbleDesktopKit in Frameworks */ = {isa = PBXBuildFile; productRef = P10000022C00000100000001 /* PebbleDesktopKit */; };
 /* End PBXBuildFile section */
@@ -140,8 +154,22 @@
 		B100002C2C00000100000001 /* terminal-embed.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = "terminal-embed.html"; path = "Resources/terminal-embed.html"; sourceTree = "<group>"; };
 		B10000362C00000100000001 /* strings-en.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-en.json"; path = "Resources/strings-en.json"; sourceTree = "<group>"; };
 		B10000372C00000100000001 /* strings-zh.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-zh.json"; path = "Resources/strings-zh.json"; sourceTree = "<group>"; };
+		B100003A2C00000100000001 /* strings-zh-TW.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-zh-TW.json"; path = "Resources/strings-zh-TW.json"; sourceTree = "<group>"; };
+		B100003B2C00000100000001 /* strings-ja.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-ja.json"; path = "Resources/strings-ja.json"; sourceTree = "<group>"; };
+		B100003C2C00000100000001 /* strings-ko.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-ko.json"; path = "Resources/strings-ko.json"; sourceTree = "<group>"; };
+		B100003D2C00000100000001 /* strings-ru.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-ru.json"; path = "Resources/strings-ru.json"; sourceTree = "<group>"; };
+		B100003E2C00000100000001 /* strings-es.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-es.json"; path = "Resources/strings-es.json"; sourceTree = "<group>"; };
+		B100003F2C00000100000001 /* strings-fr.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-fr.json"; path = "Resources/strings-fr.json"; sourceTree = "<group>"; };
+		B10000402C00000100000001 /* strings-de.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strings-de.json"; path = "Resources/strings-de.json"; sourceTree = "<group>"; };
 		B100002E2C00000100000001 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		B100002F2C00000100000001 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		B10000412C00000100000001 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		B10000422C00000100000001 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B10000432C00000100000001 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B10000442C00000100000001 /* ru */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B10000452C00000100000001 /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B10000462C00000100000001 /* fr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fr; path = fr.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B10000472C00000100000001 /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = de; path = de.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		B100000C2C00000100000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B100000D2C00000100000001 /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
 		B100000E2C00000100000001 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
@@ -206,6 +234,13 @@
 				B100002C2C00000100000001 /* terminal-embed.html */,
 				B10000362C00000100000001 /* strings-en.json */,
 				B10000372C00000100000001 /* strings-zh.json */,
+				B100003A2C00000100000001 /* strings-zh-TW.json */,
+				B100003B2C00000100000001 /* strings-ja.json */,
+				B100003C2C00000100000001 /* strings-ko.json */,
+				B100003D2C00000100000001 /* strings-ru.json */,
+				B100003E2C00000100000001 /* strings-es.json */,
+				B100003F2C00000100000001 /* strings-fr.json */,
+				B10000402C00000100000001 /* strings-de.json */,
 			);
 			path = PebbleRemoteDesktop;
 			sourceTree = "<group>";
@@ -344,6 +379,13 @@
 			knownRegions = (
 				en,
 				"zh-Hans",
+				"zh-Hant",
+				ja,
+				ko,
+				ru,
+				es,
+				fr,
+				de,
 				Base,
 			);
 			mainGroup = D10000002C00000100000001;
@@ -370,6 +412,13 @@
 				A100002C2C00000100000001 /* terminal-embed.html in Resources */,
 				A10000362C00000100000001 /* strings-en.json in Resources */,
 				A10000372C00000100000001 /* strings-zh.json in Resources */,
+				A100003A2C00000100000001 /* strings-zh-TW.json in Resources */,
+				A100003B2C00000100000001 /* strings-ja.json in Resources */,
+				A100003C2C00000100000001 /* strings-ko.json in Resources */,
+				A100003D2C00000100000001 /* strings-ru.json in Resources */,
+				A100003E2C00000100000001 /* strings-es.json in Resources */,
+				A100003F2C00000100000001 /* strings-fr.json in Resources */,
+				A10000402C00000100000001 /* strings-de.json in Resources */,
 				A100002D2C00000100000001 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -383,6 +432,13 @@
 				A200002C2C00000100000001 /* terminal-embed.html in Resources */,
 				A20000362C00000100000001 /* strings-en.json in Resources */,
 				A20000372C00000100000001 /* strings-zh.json in Resources */,
+				A200003A2C00000100000001 /* strings-zh-TW.json in Resources */,
+				A200003B2C00000100000001 /* strings-ja.json in Resources */,
+				A200003C2C00000100000001 /* strings-ko.json in Resources */,
+				A200003D2C00000100000001 /* strings-ru.json in Resources */,
+				A200003E2C00000100000001 /* strings-es.json in Resources */,
+				A200003F2C00000100000001 /* strings-fr.json in Resources */,
+				A20000402C00000100000001 /* strings-de.json in Resources */,
 				A200002D2C00000100000001 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -486,6 +542,13 @@
 			children = (
 				B100002E2C00000100000001 /* en */,
 				B100002F2C00000100000001 /* zh-Hans */,
+				B10000412C00000100000001 /* zh-Hant */,
+				B10000422C00000100000001 /* ja */,
+				B10000432C00000100000001 /* ko */,
+				B10000442C00000100000001 /* ru */,
+				B10000452C00000100000001 /* es */,
+				B10000462C00000100000001 /* fr */,
+				B10000472C00000100000001 /* de */,
 			);
 			name = InfoPlist.strings;
 			sourceTree = "<group>";

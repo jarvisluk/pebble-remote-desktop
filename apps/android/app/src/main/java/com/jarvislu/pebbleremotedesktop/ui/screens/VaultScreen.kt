@@ -429,6 +429,7 @@ fun VaultScreen(state: RemoteAppState) {
                                         if (tab == VaultSubTab.Audit) state.loadAuditEvents()
                                     },
                                     shape = SegmentedButtonDefaults.itemShape(idx, VaultSubTab.entries.size),
+                                    icon = {},
                                     colors = SegmentedButtonDefaults.colors(
                                         activeContainerColor = p.s2,
                                         activeContentColor = p.text,
@@ -441,6 +442,7 @@ fun VaultScreen(state: RemoteAppState) {
                                         Text(
                                             text = label,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                             fontWeight = FontWeight.SemiBold,
                                         )
