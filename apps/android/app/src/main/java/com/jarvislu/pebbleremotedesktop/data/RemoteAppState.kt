@@ -644,7 +644,10 @@ class RemoteAppState(
                     authErrorMessage = if (failureCode == AuthFailureCode.MESH_PROFILE_SWITCHED) {
                         "Host switched Mesh profile (401). Re-pair with your computer or restore its previous Mesh backup."
                     } else {
-                        "Pairing expired or device access was revoked (401). Your saved computers are kept — please scan the QR code on your computer to pair again."
+                        PebbleI18n.t(
+                            "hosts_repair_qr_prompt",
+                            "Pairing expired or access was revoked. Scan your computer's QR code to reconnect.",
+                        )
                     }
                 }
             } finally {
@@ -1444,7 +1447,10 @@ class RemoteAppState(
                         if (!isInDesktopSession) return@launch
                         if (isHttp401ErrorMessage(err)) {
                             authRequired = true
-                            authErrorMessage = "Pairing expired or device access was revoked (401). Your saved computers are kept — please scan the QR code on your computer to pair again."
+                            authErrorMessage = PebbleI18n.t(
+                                "hosts_repair_qr_prompt",
+                                "Pairing expired or access was revoked. Scan your computer's QR code to reconnect.",
+                            )
                         }
                         streamStatus = StreamStatus.Error
                         streamError = err
@@ -1982,7 +1988,10 @@ class RemoteAppState(
                 val is401 = (err is RemoteApiException && err.statusCode == 401) || isHttp401ErrorMessage(err.message)
                 if (is401) {
                     handleApiError(err, failedHostUrl = targetUrl)
-                    peerSwitchStatusMessage = "${peer.displayName} session expired (401). Re-pair ${peer.displayName} without affecting your other computers."
+                    peerSwitchStatusMessage = PebbleI18n.t(
+                        "hosts_peer_session_expired",
+                        "{name} session expired. Re-pair to reconnect.",
+                    ).replace("{name}", peer.displayName)
                 } else {
                     val shortAddr = targetUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
                     peerSwitchStatusMessage = "${peer.displayName} ($shortAddr) isn't reachable on :7890 yet — make sure pebble-remote-desktop is running on that computer."

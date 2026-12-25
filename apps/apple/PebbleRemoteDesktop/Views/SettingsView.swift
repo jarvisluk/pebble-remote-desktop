@@ -694,7 +694,7 @@ private struct SettingsSecurityPrivacyView: View {
                     SettingsScopeBadge(isSyncedWithHost: true)
                 }
             } footer: {
-                Text("Copied secrets stay local-only and expire automatically.")
+                Text(PebbleI18n.t("settings_clipboard_clear_footer", fallback: "Copied credentials clear automatically on this device after the selected interval."))
             }
         }
         .formStyle(.grouped)

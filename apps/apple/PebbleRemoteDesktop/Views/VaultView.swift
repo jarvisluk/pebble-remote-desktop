@@ -561,7 +561,7 @@ struct VaultView: View {
                 ContentUnavailableView {
                     Label("Vault is Empty", systemImage: "key.horizontal")
                 } description: {
-                    Text("Secrets remain encrypted on the host and never touch the clipboard.")
+                    Text(PebbleI18n.t("vault_encrypted_hid_hint", fallback: "Credentials stay encrypted on the host and type directly via native HID."))
                 } actions: {
                     Button {
                         showAddSheet = true
@@ -789,7 +789,7 @@ struct VaultView: View {
                 }
             }
         } footer: {
-            Text("Secrets remain encrypted on the host and are never copied to the clipboard.")
+            Text(PebbleI18n.t("vault_encrypted_hid_hint", fallback: "Credentials stay encrypted on the host and type directly via native HID."))
         }
     }
 
@@ -1173,7 +1173,7 @@ private struct AddCredentialSheetView: View {
                     } header: {
                         Text("2FA / TOTP (Optional)")
                     } footer: {
-                        Text("Codes are generated on the host and never touch the clipboard.")
+                        Text(PebbleI18n.t("vault_totp_direct_hint", fallback: "Codes are generated on the host and typed directly."))
                     }
                 }
 

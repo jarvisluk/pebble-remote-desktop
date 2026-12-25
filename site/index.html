@@ -111,7 +111,7 @@
           "name": "How does zero-clipboard Vault & TOTP autofill work?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Credentials and RFC 6238 TOTP seeds are encrypted with post-quantum ML-KEM-1024 + XChaCha20-Poly1305. Autofill probes foreground Accessibility focus, binds a single-use challenge, and injects keystrokes directly over native HID without ever touching the OS clipboard."
+            "text": "Credentials and RFC 6238 TOTP seeds are encrypted with post-quantum ML-KEM-1024 + XChaCha20-Poly1305. Autofill probes foreground Accessibility focus, binds a single-use challenge, and types keystrokes directly over native HID, bypassing the OS clipboard."
           }
         },
         {
@@ -760,7 +760,7 @@
       <article class="card">
         <span class="card-bar" style="--card-accent:#5A8EC8"></span>
         <h3>Zero-Clipboard Autofill</h3>
-        <p>Probes foreground Accessibility focus, binds a single-use TTL challenge, and injects credentials directly via native HID—never exposing secrets to the system clipboard.</p>
+        <p>Probes foreground Accessibility focus, binds a single-use TTL challenge, and types credentials directly via native HID, bypassing the system clipboard.</p>
         <div class="card-meta-row">
           <span class="chip">Fail-Closed</span>
           <span class="chip">Direct HID</span>
@@ -810,7 +810,7 @@
       </article>
       <article class="card">
         <h3>OS Keychain &amp; Keystore</h3>
-        <p>Vault master keys unlock passwordlessly through macOS Keychain, iOS Secure Enclave, or Android Keystore—never written in plaintext.</p>
+        <p>Vault master keys unlock passwordlessly through macOS Keychain, iOS Secure Enclave, or Android Keystore, remaining encrypted at rest.</p>
       </article>
       <article class="card">
         <h3>Ring Audit Trail</h3>
@@ -1017,7 +1017,7 @@
       </details>
       <details class="faq-item">
         <summary class="faq-q">How does zero-clipboard Vault &amp; TOTP autofill protect my passwords?</summary>
-        <div class="faq-a"><p>Credentials and RFC 6238 TOTP seeds are encrypted with ML-KEM-1024 + XChaCha20-Poly1305. When you trigger autofill, the host verifies foreground Accessibility focus, issues a single-use challenge, and injects keystrokes via native HID without touching the OS clipboard.</p></div>
+        <div class="faq-a"><p>Credentials and RFC 6238 TOTP seeds are encrypted with ML-KEM-1024 + XChaCha20-Poly1305. When you trigger autofill, the host verifies foreground Accessibility focus, issues a single-use challenge, and types keystrokes directly via native HID, bypassing the OS clipboard.</p></div>
       </details>
       <details class="faq-item">
         <summary class="faq-q">How does Guest Assist protect the host during temporary remote assistance?</summary>

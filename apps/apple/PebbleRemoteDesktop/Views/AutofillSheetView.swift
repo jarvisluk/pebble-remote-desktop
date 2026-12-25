@@ -441,7 +441,7 @@ struct AutofillSheetView: View {
                 if let receipt = result.receipt {
                     Text(receipt.clipboardTouched
                         ? PebbleI18n.t("autofill_clipboard_touched", fallback: "Clipboard: Touched")
-                        : PebbleI18n.t("autofill_clipboard_untouched", fallback: "Clipboard: Untouched"))
+                        : PebbleI18n.t("autofill_clipboard_untouched", fallback: "Mode: Direct HID"))
                         .font(PebbleTheme.captionFont(.bold))
                         .foregroundStyle(receipt.clipboardTouched ? PebbleTheme.warning : PebbleTheme.success)
                         .padding(.horizontal, 8)
