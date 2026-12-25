@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.15] - 2026-12-25
+
+### Bug Fixes
+- **apple**: render macOS drawer header inline and fix segmented option clipping (`689edc6`)
+
+### Maintenance
+- **ios**: bump pebble-kit for Scheme A pill hit-testing fix (`7cb5210`)
+
 ## [v1.2.14] - 2026-12-25
 
 ### Bug Fixes
