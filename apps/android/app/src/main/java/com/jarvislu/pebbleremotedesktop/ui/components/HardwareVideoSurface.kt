@@ -143,6 +143,7 @@ internal class HardwareDesktopNativeView(
 
     private var videoW: Int = 0
     private var videoH: Int = 0
+    @Volatile
     private var decodeShowingTexture: Boolean = true
     private val transformMatrix = Matrix()
     private var lastRenderedFrameMs: Long = 0L

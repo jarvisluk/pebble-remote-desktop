@@ -733,6 +733,7 @@ final class SmoothDesktopSession: ObservableObject {
             var lastRawCodecType: DesktopV2Codec?
             var firstPacketNotified = false
             var firstKeyFrameNotified = false
+            var lastPreviewStoreAt: TimeInterval = 0
             while !Task.isCancelled {
                 do {
                     let message = try await ws.receive()
@@ -781,8 +782,13 @@ final class SmoothDesktopSession: ObservableObject {
                                 }
                                 if hdr.codec == .jpeg || isJPEGTier {
                                     let bytes = Int64(payload.count)
+                                    let nowUptime = ProcessInfo.processInfo.systemUptime
+                                    let shouldStorePreview = !capturedCacheKey.isEmpty && (lastPreviewStoreAt == 0 || (nowUptime - lastPreviewStoreAt) >= 2.0)
+                                    if shouldStorePreview {
+                                        lastPreviewStoreAt = nowUptime
+                                    }
                                     coalescer.submit(payload) { [weak self] img in
-                                        if !capturedCacheKey.isEmpty {
+                                        if shouldStorePreview {
                                             SmoothDesktopPreviewCache.shared.store(image: img, imageData: payload, forKey: capturedCacheKey)
                                         }
                                         Task { @MainActor [weak self] in

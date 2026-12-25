@@ -1146,7 +1146,7 @@ export function DesktopView({
           }
           const parsedErr = parseDesktopV2ServerTextError(data);
           if (parsedErr) {
-            const localizedMsg = localizedDesktopError(parsedErr.code, parsedErr.message, t);
+            const localizedMsg = localizedDesktopError(parsedErr.code, parsedErr.message, tRef.current);
             if (parsedErr.isFatal) {
               failStreamFast(localizedMsg);
             } else if (!hasFrameRef.current) {
@@ -1211,7 +1211,7 @@ export function DesktopView({
         if (fatalStreamError) return;
         const classifiedClose = classifyDesktopV2SocketClose(ev.code, ev.reason, lastFatalErrorMsg);
         if (classifiedClose) {
-          failStreamFast(localizedDesktopError(classifiedClose.code, classifiedClose.message, t));
+          failStreamFast(localizedDesktopError(classifiedClose.code, classifiedClose.message, tRef.current));
           return;
         }
         startHttpFallback();
