@@ -119,4 +119,32 @@ class RemoteDesktopChromePolicyTest {
         assertEquals(1, kbCount)
         assertEquals(1, menuCount)
     }
+
+    @Test
+    fun emptyOverlaySuppressedDuringIntentionalExitAndShownOnPassiveDisconnect() {
+        assertFalse(
+            shouldShowRemoteDesktopEmptyOverlay(
+                hasRenderedFrame = false,
+                isExiting = true,
+            ),
+        )
+        assertFalse(
+            shouldShowRemoteDesktopEmptyOverlay(
+                hasRenderedFrame = true,
+                isExiting = true,
+            ),
+        )
+        assertTrue(
+            shouldShowRemoteDesktopEmptyOverlay(
+                hasRenderedFrame = false,
+                isExiting = false,
+            ),
+        )
+        assertFalse(
+            shouldShowRemoteDesktopEmptyOverlay(
+                hasRenderedFrame = true,
+                isExiting = false,
+            ),
+        )
+    }
 }

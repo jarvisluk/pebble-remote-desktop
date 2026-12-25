@@ -197,11 +197,13 @@ struct PebbleRemoteDesktopApp: App {
 #if os(macOS)
 private struct RemoteDesktopWindowSceneView: View {
     @EnvironmentObject var client: RemoteClient
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.pebbleAnimationsActive) private var animationsActive
     let hostKey: String
     @State private var isFullscreen = false
     @State private var showAutofillSheet = false
+    @State private var didDisconnectOnExit = false
 
     var body: some View {
         RemoteDesktopView(
@@ -210,12 +212,21 @@ private struct RemoteDesktopWindowSceneView: View {
             onOpenAutofill: { showAutofillSheet = true },
             onExitSession: {
                 showAutofillSheet = false
-                Task { @MainActor in
+                if !didDisconnectOnExit {
+                    didDisconnectOnExit = true
                     client.disconnect()
                 }
-                DesktopWindowSizing.dismissRemoteDesktopWindowSafely(hostKey: hostKey) {
-                    dismissWindow(id: "remote-desktop", value: hostKey)
-                }
+                DesktopWindowSizing.dismissRemoteDesktopWindowSafely(
+                    hostKey: hostKey,
+                    dismiss: {
+                        dismissWindow()
+                    },
+                    onComplete: {
+                        MacStatusBarController.shared.revealMainWindow(fallbackOpenWindow: {
+                            openWindow(id: "main")
+                        })
+                    }
+                )
             }
         )
         .environmentObject(client)
@@ -225,9 +236,14 @@ private struct RemoteDesktopWindowSceneView: View {
                 .environmentObject(client)
                 .pebblePresentationDragIndicatorVisible()
         }
+        .onAppear {
+            didDisconnectOnExit = false
+        }
         .onDisappear {
             showAutofillSheet = false
-            client.disconnect()
+            if !didDisconnectOnExit {
+                client.disconnect()
+            }
         }
     }
 }

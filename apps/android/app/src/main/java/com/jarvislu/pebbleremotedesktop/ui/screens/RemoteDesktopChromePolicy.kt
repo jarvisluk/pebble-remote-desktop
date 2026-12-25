@@ -40,3 +40,12 @@ internal fun shouldShowCompactTopPill(
     viewportWidthDp: Float,
     hasExitHandler: Boolean,
 ): Boolean = viewportWidthDp < COMPACT_TOP_PILL_MAX_WIDTH_DP && hasExitHandler
+
+/**
+ * Intentional exits (`isExiting == true`) suppress the empty/paused overlay immediately so
+ * tapping Exit Session or Back never flashes "Ready to Stream" while returning to Computers.
+ */
+internal fun shouldShowRemoteDesktopEmptyOverlay(
+    hasRenderedFrame: Boolean,
+    isExiting: Boolean,
+): Boolean = !isExiting && !hasRenderedFrame
