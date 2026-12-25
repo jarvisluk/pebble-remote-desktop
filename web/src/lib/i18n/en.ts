@@ -416,3 +416,4 @@ export const en: Record<string, string> = {
   web_update_up_to_date: 'Up to date',
   web_webcodecs_unsupported: 'Hardware WebCodecs decoding is unavailable in this browser; falling back to software stream.',
 };
+export default en;

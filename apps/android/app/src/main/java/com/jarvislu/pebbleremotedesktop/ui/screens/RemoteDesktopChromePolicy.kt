@@ -1,5 +1,9 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
+/**
+ * Legacy compact-width breakpoint retained for cross-platform contract parity.
+ * Android phones, foldables, and tablets all unify with iPadOS on the floating top pill.
+ */
 internal const val COMPACT_TOP_PILL_MAX_WIDTH_DP = 540f
 
 /**
@@ -36,10 +40,15 @@ internal fun resolveCompactTopPillFpsText(
     null
 }
 
+/**
+ * All Android touch viewports (phones, foldables, and tablets such as 1024dp × 768dp or
+ * 1280dp × 800dp) unify with iPadOS on the floating mobile top control pill whenever an exit
+ * handler is available, matching `resolvePebbleStageChromePresentation` in `PebbleStageChromeLayout`.
+ */
 internal fun shouldShowCompactTopPill(
-    viewportWidthDp: Float,
+    @Suppress("UNUSED_PARAMETER") viewportWidthDp: Float,
     hasExitHandler: Boolean,
-): Boolean = viewportWidthDp < COMPACT_TOP_PILL_MAX_WIDTH_DP && hasExitHandler
+): Boolean = hasExitHandler
 
 /**
  * Intentional exits (`isExiting == true`) suppress the empty/paused overlay immediately so

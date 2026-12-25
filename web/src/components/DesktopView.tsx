@@ -41,18 +41,18 @@ import {
 } from '../lib/desktopImeCore';
 import {
   createJpegBlob,
+  DesktopPingRttTracker,
   encodeKeyControl,
   encodeMouseButtonControl,
   encodeMouseMoveControl,
   encodeMouseWheelControl,
   encodePinchGestureControl,
-  encodePingControl,
   encodeSimpleControl,
   encodeTextControl,
   isRelevantVideoTextMessage,
   normalizeCanvasCoordsInto,
   parseInputAckIdFast,
-  parsePongTsFast,
+  parsePongFieldsFast,
 } from '../lib/desktopVideoWorkerCore';
 import type {
   AuditEvent,
@@ -187,8 +187,9 @@ export function DesktopView({
   const qosTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
   const lastReportedDropsRef = useRef(0);
-  const lastVideoRttMsRef = useRef(0);
-  const lastInputRttMsRef = useRef(0);
+  const videoPingTrackerRef = useRef<DesktopPingRttTracker>(new DesktopPingRttTracker());
+  const lastVideoRttMsRef = useRef<number | null>(null);
+  const lastInputRttMsRef = useRef<number | null>(null);
   const sessionTraceIdRef = useRef('');
   const lastRenderedResRef = useRef({ w: 0, h: 0 });
   const lastMeasuredFpsRef = useRef(0);
@@ -272,9 +273,15 @@ export function DesktopView({
   const [activeCodec, setActiveCodec] = useState<PreferredCodec>('h264');
   const [forcedJpeg, setForcedJpeg] = useState(false);
   const [healthSamples, setHealthSamples] = useState<DesktopHealthSample[]>([]);
-  const [healthSnap, setHealthSnap] = useState({
+  const [healthSnap, setHealthSnap] = useState<{
+    fps: number;
+    rttMs: number | null;
+    deltaDrops: number;
+    stallGapMs: number;
+    resolution: string;
+  }>({
     fps: 0,
-    rttMs: 0,
+    rttMs: null,
     deltaDrops: 0,
     stallGapMs: 0,
     resolution: '',
@@ -541,6 +548,9 @@ export function DesktopView({
       window.clearInterval(pingTimerRef.current);
       pingTimerRef.current = null;
     }
+    videoPingTrackerRef.current.reset();
+    lastVideoRttMsRef.current = null;
+    lastInputRttMsRef.current = null;
     mouseCoalescerRef.current?.reset();
     pinchControllerRef.current?.reset();
     physicalCtrlHeldRef.current = false;
@@ -688,7 +698,10 @@ export function DesktopView({
     totalFramesRef.current = 0;
     stallCountRef.current = 0;
     lastReportedDropsRef.current = 0;
-    lastVideoRttMsRef.current = 0;
+    videoPingTrackerRef.current.reset();
+    lastVideoRttMsRef.current = null;
+    lastInputRttMsRef.current = null;
+    setHealthSnap((prev) => ({ ...prev, rttMs: null }));
     lastMeasuredFpsRef.current = 0;
     lastRenderedResRef.current = { w: 0, h: 0 };
     const traceId = generateDesktopTraceId();
@@ -967,7 +980,8 @@ export function DesktopView({
           }
         }
         const liveFps = Math.round(stats.decodedFps || lastMeasuredFpsRef.current || 0);
-        const liveRtt = Math.round(lastVideoRttMsRef.current || lastInputRttMsRef.current || 0);
+        const rawRtt = lastVideoRttMsRef.current ?? lastInputRttMsRef.current;
+        const liveRtt = rawRtt !== null ? Math.round(rawRtt) : null;
         const res = lastRenderedResRef.current;
         setHealthSnap({
           fps: liveFps,
@@ -980,7 +994,7 @@ export function DesktopView({
           appendHealthSample(prev, {
             ts: Date.now(),
             fps: liveFps,
-            rttMs: liveRtt,
+            rttMs: liveRtt ?? 0,
             droppedFrames: deltaDrops,
             bitrateKbps: 0,
           })
@@ -988,7 +1002,7 @@ export function DesktopView({
         try {
           curWs.send(
             encodeQoSFeedback(
-              lastVideoRttMsRef.current,
+              lastVideoRttMsRef.current ?? 0,
               stats.decodeMs,
               stats.decodedFps,
               deltaDrops,
@@ -1023,8 +1037,9 @@ export function DesktopView({
         if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
         stopHttpFallback();
         setConnectPhase((cur) => (cur === 'handshake' ? 'decoding' : cur));
+        videoPingTrackerRef.current.reset();
         try {
-          ws.send(encodePingControl(Date.now()));
+          ws.send(videoPingTrackerRef.current.nextPing().payload);
         } catch {
         }
         if (pingTimerRef.current !== null) {
@@ -1034,7 +1049,7 @@ export function DesktopView({
           if (cancelled || disconnectedRef.current || wsRef.current !== ws) return;
           if (ws.readyState !== WebSocket.OPEN) return;
           try {
-            ws.send(encodePingControl(Date.now()));
+            ws.send(videoPingTrackerRef.current.nextPing().payload);
           } catch {
           }
         }, 2000);
@@ -1113,10 +1128,10 @@ export function DesktopView({
           return;
         }
         if (typeof data === 'string') {
-          const pongTs = parsePongTsFast(data);
-          if (pongTs !== null) {
-            if (pongTs > 0) {
-              lastVideoRttMsRef.current = Math.max(0, Math.min(60000, Date.now() - pongTs));
+          if (parsePongFieldsFast(data) !== null) {
+            const measured = videoPingTrackerRef.current.handlePong(data);
+            if (measured !== null) {
+              lastVideoRttMsRef.current = measured;
             }
             return;
           }
@@ -2284,7 +2299,13 @@ export function DesktopView({
               </div>
               <div>
                 <div className="stage-drawer-label">RTT</div>
-                <div className="mono">{healthSnap.rttMs > 0 ? `${Math.round(healthSnap.rttMs)}ms` : '—'}</div>
+                <div className="mono">
+                  {healthSnap.rttMs !== null
+                    ? healthSnap.rttMs === 0
+                      ? '<1ms'
+                      : `${Math.round(healthSnap.rttMs)}ms`
+                    : '—'}
+                </div>
               </div>
               <div>
                 <div className="stage-drawer-label">Codec</div>

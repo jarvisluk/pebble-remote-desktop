@@ -186,6 +186,28 @@ class RemoteClient(
     private val connectionGen = AtomicLong(0L)
     private val audioConnectionGen = AtomicLong(0L)
     private val lastInputRttLogMs = AtomicLong(0L)
+    private val pingRttTracker = DesktopPingRttTracker()
+
+    private fun nextTrackedPingPayload(): String = synchronized(pingRttTracker) {
+        pingRttTracker.nextPing().payload
+    }
+
+    private fun handleIncomingPong(raw: String, callbacks: V2StreamCallbacks) {
+        val rtt = synchronized(pingRttTracker) { pingRttTracker.handlePong(raw) } ?: return
+        callbacks.onRttMs(rtt)
+        val nowMs = System.currentTimeMillis()
+        val isHigh = rtt >= 150
+        val minInterval = if (isHigh) 5_000L else 15_000L
+        val prev = lastInputRttLogMs.get()
+        if (nowMs - prev >= minInterval && lastInputRttLogMs.compareAndSet(prev, nowMs)) {
+            ClientDiagnosticsLogger.log(
+                level = if (isHigh) "warn" else "info",
+                category = "desktop",
+                message = "desktop_input_rtt (${rtt}ms)",
+                fields = mapOf("rttMs" to rtt.toString()),
+            )
+        }
+    }
 
     fun getSavedHostUrl(): String = storage.getActiveHostUrl()
 
@@ -1141,7 +1163,7 @@ class RemoteClient(
                             return
                         }
                         callbacks.onControlOpen()
-                        webSocket.send("""{"type":"ping","ts":${System.currentTimeMillis()}}""")
+                        webSocket.send(nextTrackedPingPayload())
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -1283,23 +1305,8 @@ class RemoteClient(
         when (msgType) {
             "input_ack" -> return
             "pong" -> {
-                DesktopV2Wire.parsePongTsFast(text)?.let { ts ->
-                    val nowMs = System.currentTimeMillis()
-                    val rtt = (nowMs - ts).coerceIn(0L, 10_000L).toInt()
-                    callbacks.onRttMs(rtt)
-                    val isHigh = rtt >= 150
-                    val minInterval = if (isHigh) 5_000L else 15_000L
-                    val prev = lastInputRttLogMs.get()
-                    if (nowMs - prev >= minInterval && lastInputRttLogMs.compareAndSet(prev, nowMs)) {
-                        ClientDiagnosticsLogger.log(
-                            level = if (isHigh) "warn" else "info",
-                            category = "desktop",
-                            message = "desktop_input_rtt (${rtt}ms)",
-                            fields = mapOf("rttMs" to rtt.toString()),
-                        )
-                    }
-                    return
-                }
+                handleIncomingPong(text, callbacks)
+                return
             }
             "video_qos", "video_ready" -> {
                 DesktopV2Wire.parseVideoTelemetryFast(text)?.let { tel ->
@@ -1420,23 +1427,7 @@ class RemoteClient(
                 }
 
                 "pong" -> {
-                    val ts = obj["ts"]?.jsonPrimitive?.longOrNull ?: 0L
-                    if (ts > 0L) {
-                        val nowMs = System.currentTimeMillis()
-                        val rtt = (nowMs - ts).coerceIn(0L, 10_000L).toInt()
-                        callbacks.onRttMs(rtt)
-                        val isHigh = rtt >= 150
-                        val minInterval = if (isHigh) 5_000L else 15_000L
-                        val prev = lastInputRttLogMs.get()
-                        if (nowMs - prev >= minInterval && lastInputRttLogMs.compareAndSet(prev, nowMs)) {
-                            ClientDiagnosticsLogger.log(
-                                level = if (isHigh) "warn" else "info",
-                                category = "desktop",
-                                message = "desktop_input_rtt (${rtt}ms)",
-                                fields = mapOf("rttMs" to rtt.toString()),
-                            )
-                        }
-                    }
+                    handleIncomingPong(text, callbacks)
                 }
             }
         }
@@ -1444,6 +1435,7 @@ class RemoteClient(
 
     fun disconnectDesktopStream() {
         moveCoalescer.reset()
+        synchronized(pingRttTracker) { pingRttTracker.reset() }
         connectionGen.incrementAndGet()
         audioConnectionGen.incrementAndGet()
         val vWs = videoWebSocket.getAndSet(null)
@@ -1459,7 +1451,7 @@ class RemoteClient(
     }
 
     fun sendControlPing(): Boolean {
-        val payload = """{"type":"ping","ts":${System.currentTimeMillis()}}"""
+        val payload = nextTrackedPingPayload()
         val sentControl = controlWebSocket.get()?.send(payload) == true
         if (sentControl) return true
         return videoWebSocket.get()?.send(payload) == true
