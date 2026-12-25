@@ -414,6 +414,8 @@ jobs:
           PY
           swiftc -parse-as-library "$TMPDIR_TEST/DesktopWindowSizingSlice.swift" apps/apple/Tests/DesktopWindowSizingTests.swift -o "$TMPDIR_TEST/dws_tests"
           "$TMPDIR_TEST/dws_tests"
+          swiftc -parse-as-library apps/apple/PebbleRemoteDesktop/Core/MacSingleInstanceGuard.swift apps/apple/Tests/MacSingleInstanceGuardTests.swift -o "$TMPDIR_TEST/single_instance_tests"
+          "$TMPDIR_TEST/single_instance_tests"
 
       - name: Cleanup ephemeral pebble-kit SSH key
         if: always()

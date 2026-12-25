@@ -296,6 +296,24 @@ func main() {
 		log.Fatalf("create data dir %q: %v", stateDir, err)
 	}
 
+	instanceGuard, isPrimary, instErr := acquireSingleInstance(stateDir, singleInstanceOptions{
+		StartHidden: startHidden,
+		Args:        os.Args[1:],
+	})
+	if !isPrimary {
+		if instErr != nil {
+			log.Printf("another Pebble Remote Desktop instance is already running (wakeup warning: %v); exiting", instErr)
+		} else {
+			log.Printf("another Pebble Remote Desktop instance is already running; activated existing window and exiting")
+		}
+		return
+	}
+	if instErr != nil {
+		log.Printf("warning: single-instance guard unavailable (%v); continuing", instErr)
+	} else if instanceGuard != nil {
+		defer instanceGuard.Close()
+	}
+
 	hostname, err := os.Hostname()
 	if err != nil || strings.TrimSpace(hostname) == "" {
 		hostname = "localhost"
@@ -454,6 +472,9 @@ func main() {
 			defer cancel()
 			_ = httpServer.Shutdown(shutdownCtx)
 			srv.Close()
+			if instanceGuard != nil {
+				instanceGuard.Close()
+			}
 		},
 	))
 
@@ -522,6 +543,14 @@ func main() {
 	if runtime.GOOS == "darwin" {
 		app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
 			hibernator.ShowWindow()
+		})
+	}
+
+	if instanceGuard != nil {
+		instanceGuard.SetWakeHandler(func(req singleInstanceWakeRequest) {
+			if !req.StartHidden && hibernator != nil {
+				hibernator.ShowWindow()
+			}
 		})
 	}
 
