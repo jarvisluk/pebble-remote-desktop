@@ -274,6 +274,46 @@ enum DesktopWindowSizingTests {
             }
             expectTrue(dismissedImmediately, "non-fullscreen remote desktop window dismisses immediately")
             DesktopWindowSizing.unregisterRemoteDesktopWindow(win)
+
+            // 13. Windowed remote-desktop chrome keeps opaque titlebar above content and all traffic lights visible
+            let chromeWin = NSWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 800, height: 600),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            let toolbar = NSToolbar(identifier: "test.remote.chrome.toolbar")
+            toolbar.isVisible = true
+            chromeWin.toolbar = toolbar
+            chromeWin.titlebarAppearsTransparent = true
+            chromeWin.titleVisibility = .visible
+            for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                chromeWin.standardWindowButton(buttonType)?.isHidden = true
+                chromeWin.standardWindowButton(buttonType)?.alphaValue = 0.0
+            }
+
+            DesktopWindowSizing.applyWindowedRemoteDesktopChrome(to: chromeWin)
+            expectEqual(chromeWin.styleMask.contains(.fullSizeContentView), false, "windowed chrome removes fullSizeContentView")
+            expectTrue(
+                chromeWin.styleMask.isSuperset(of: [.titled, .closable, .miniaturizable, .resizable]),
+                "windowed chrome preserves standard window controls styleMask"
+            )
+            expectEqual(chromeWin.titlebarAppearsTransparent, false, "windowed chrome keeps titlebar opaque")
+            expectEqual(chromeWin.titleVisibility, .hidden, "windowed chrome hides text title")
+            expectEqual(chromeWin.toolbar?.isVisible, false, "windowed chrome hides NSToolbar without hiding titlebar")
+            expectTrue(
+                chromeWin.frame.height - chromeWin.contentLayoutRect.height > 0,
+                "windowed chrome preserves non-zero titlebar height above contentLayoutRect"
+            )
+            for (name, buttonType) in [("close", NSWindow.ButtonType.closeButton), ("miniaturize", .miniaturizeButton), ("zoom", .zoomButton)] {
+                if let btn = chromeWin.standardWindowButton(buttonType) {
+                    expectEqual(btn.isHidden, false, "windowed chrome unhides \(name) traffic light")
+                    expectEqual(btn.isHiddenOrHasHiddenAncestor, false, "windowed chrome keeps \(name) traffic light visible in hierarchy")
+                    expectEqual(btn.alphaValue, 1.0, "windowed chrome restores \(name) traffic light alpha to 1.0")
+                } else {
+                    expectTrue(false, "windowed chrome must have \(name) standardWindowButton")
+                }
+            }
         }
         #endif
 
