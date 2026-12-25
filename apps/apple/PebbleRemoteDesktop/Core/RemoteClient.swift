@@ -55,7 +55,8 @@ final class RemoteClient: ObservableObject {
     private static let biometricLockEnabledDefaultsKey = "pebble.remoteDesktop.biometricLockEnabled"
     private static let dismissedUpdateVersionDefaultsKey = "pebble.remoteDesktop.dismissedUpdateVersion"
     private static let lastClientUpdateCheckDefaultsKey = "pebble.remoteDesktop.lastClientUpdateCheckAt"
-    private static let clientUpdateCheckInterval: TimeInterval = 6 * 60 * 60
+    private static let appStoreLookupCacheDefaultsKey = "pebble.remoteDesktop.appStoreLookupCache"
+    private static let clientUpdateCheckInterval: TimeInterval = ClientUpdatePolicy.defaultLookupCacheTTL
 
     /// Zero-stutter hardware-decoded V2 remote desktop session (HEVC/H.264 + Control WS).
     let desktopSession = SmoothDesktopSession()
@@ -108,6 +109,7 @@ final class RemoteClient: ObservableObject {
     @Published var updateStatus: UpdateStatus? = nil
     @Published var updateChecking: Bool = false
     @Published var updateSupported: Bool = true
+    @Published var clientDistribution: PlatformClientDistribution = platformClientDistribution
     @Published var clientUpdateInfo: ClientUpdateInfo? = nil
     @Published var clientUpdateChecking: Bool = false
     @Published var dismissedUpdateVersion: String = ""
@@ -1184,11 +1186,45 @@ final class RemoteClient: ObservableObject {
         )
     }
 
+    var hasActionableClientUpdate: Bool {
+        guard let info = clientUpdateInfo else { return false }
+        return ClientUpdatePolicy.hasActionableClientUpdate(
+            distribution: clientDistribution,
+            hasUpdate: info.hasUpdate,
+            latestVersion: info.latestVersion
+        )
+    }
+
     var showClientUpdateBanner: Bool {
-        guard let info = clientUpdateInfo, info.hasUpdate, !info.latestVersion.isEmpty else {
-            return false
+        guard let info = clientUpdateInfo else { return false }
+        return ClientUpdatePolicy.shouldShowClientUpdateBanner(
+            distribution: clientDistribution,
+            hasUpdate: info.hasUpdate,
+            latestVersion: info.latestVersion,
+            dismissedVersion: dismissedUpdateVersion
+        )
+    }
+
+    var clientUpdateAction: ClientUpdateAction? {
+        ClientUpdatePolicy.updateAction(
+            for: clientDistribution,
+            infoHTMLURL: clientUpdateInfo?.htmlUrl
+        )
+    }
+
+    var supportsClientUpdateCheck: Bool {
+        ClientUpdatePolicy.supportsClientUpdateCheck(for: clientDistribution)
+    }
+
+    var showClientDistributionLinkRow: Bool {
+        ClientUpdatePolicy.shouldShowDistributionLinkRow(for: clientDistribution)
+    }
+
+    func refreshClientDistribution() async {
+        let resolved = await platformResolveClientDistribution()
+        if clientDistribution != resolved {
+            clientDistribution = resolved
         }
-        return dismissedUpdateVersion != info.latestVersion
     }
 
     func dismissClientUpdateBanner() {
@@ -1198,9 +1234,32 @@ final class RemoteClient: ObservableObject {
     }
 
     func checkClientUpdateIfDue() async {
-        let last = UserDefaults.standard.object(forKey: Self.lastClientUpdateCheckDefaultsKey) as? Date
-        if let last, Date().timeIntervalSince(last) < Self.clientUpdateCheckInterval {
+        await refreshClientDistribution()
+        switch ClientUpdatePolicy.checkStrategy(for: clientDistribution) {
+        case .silentManagedByTestFlight, .disabledForSideload:
+            if clientUpdateInfo != nil {
+                clientUpdateInfo = nil
+            }
             return
+        case .appStoreLookup:
+            if let cached = loadCachedAppStoreLookup(),
+               ClientUpdatePolicy.isLookupCacheFresh(cached, ttl: Self.clientUpdateCheckInterval) {
+                applyClientUpdateEvaluation(
+                    ClientUpdatePolicy.evaluateAppStoreUpdate(
+                        store: cached.snapshot,
+                        currentVersion: platformClientShortVersion,
+                        minClientVersion: effectiveMinClientVersion ?? "",
+                        checkedAt: cached.fetchedAt
+                    ),
+                    silent: true
+                )
+                return
+            }
+        case .directReleaseManifest:
+            let last = UserDefaults.standard.object(forKey: Self.lastClientUpdateCheckDefaultsKey) as? Date
+            if let last, Date().timeIntervalSince(last) < Self.clientUpdateCheckInterval {
+                return
+            }
         }
         await checkClientUpdate(silent: true)
     }
@@ -1298,42 +1357,127 @@ final class RemoteClient: ObservableObject {
         clientUpdateChecking = true
         defer { clientUpdateChecking = false }
 
-        let preferredChannel = updateStatus?.config.channel ?? "stable"
-        let resolved = await fetchLatestClientRelease(preferredChannel: preferredChannel)
-        UserDefaults.standard.set(Date(), forKey: Self.lastClientUpdateCheckDefaultsKey)
+        await refreshClientDistribution()
+        let strategy = ClientUpdatePolicy.checkStrategy(for: clientDistribution)
 
-        guard let release = resolved else {
-            if !silent {
+        switch strategy {
+        case .silentManagedByTestFlight, .disabledForSideload:
+            // Never query GitHub/update-manifest or prompt an App Store redirect on TestFlight,
+            // App Review sandbox, or Xcode/sideload builds.
+            if clientUpdateInfo != nil {
+                clientUpdateInfo = nil
+            }
+            return
+
+        case .appStoreLookup:
+            await checkAppStoreClientUpdate(silent: silent)
+            return
+
+        case .directReleaseManifest:
+            let preferredChannel = updateStatus?.config.channel ?? "stable"
+            let resolved = await fetchLatestClientRelease(preferredChannel: preferredChannel)
+            UserDefaults.standard.set(Date(), forKey: Self.lastClientUpdateCheckDefaultsKey)
+
+            guard let release = resolved else {
+                if !silent {
+                    clientUpdateInfo = ClientUpdateInfo(
+                        latestVersion: "",
+                        minClientVersion: effectiveMinClientVersion ?? "",
+                        hasUpdate: false,
+                        requiresUpgrade: false,
+                        notes: "",
+                        htmlUrl: platformReleasesURL.absoluteString,
+                        checkedAt: Date(),
+                        error: PebbleI18n.t("updateErrNetwork", fallback: "Unable to reach update server.")
+                    )
+                }
+                return
+            }
+
+            let eval = ClientUpdatePolicy.evaluateDirectReleaseUpdate(
+                latestVersion: release.version,
+                minClientVersion: release.compat?.minClientVersion ?? "",
+                notes: release.notes,
+                htmlUrl: release.htmlUrl,
+                currentVersion: platformClientShortVersion
+            )
+            applyClientUpdateEvaluation(eval, silent: silent)
+        }
+    }
+
+    private func checkAppStoreClientUpdate(silent: Bool) async {
+        let current = platformClientShortVersion
+        let minVer = effectiveMinClientVersion ?? ""
+
+        if silent,
+           let cached = loadCachedAppStoreLookup(),
+           ClientUpdatePolicy.isLookupCacheFresh(cached, ttl: Self.clientUpdateCheckInterval) {
+            let eval = ClientUpdatePolicy.evaluateAppStoreUpdate(
+                store: cached.snapshot,
+                currentVersion: current,
+                minClientVersion: minVer,
+                checkedAt: cached.fetchedAt
+            )
+            applyClientUpdateEvaluation(eval, silent: true)
+            return
+        }
+
+        let fetched = await fetchAppStoreLookup()
+        let now = Date()
+        UserDefaults.standard.set(now, forKey: Self.lastClientUpdateCheckDefaultsKey)
+
+        guard let store = fetched else {
+            if silent {
+                if let cached = loadCachedAppStoreLookup() {
+                    let eval = ClientUpdatePolicy.evaluateAppStoreUpdate(
+                        store: cached.snapshot,
+                        currentVersion: current,
+                        minClientVersion: minVer,
+                        checkedAt: cached.fetchedAt
+                    )
+                    applyClientUpdateEvaluation(eval, silent: true)
+                }
+            } else {
                 clientUpdateInfo = ClientUpdateInfo(
                     latestVersion: "",
-                    minClientVersion: effectiveMinClientVersion ?? "",
+                    minClientVersion: minVer,
                     hasUpdate: false,
-                    requiresUpgrade: false,
+                    requiresUpgrade: !minVer.isEmpty && isClientBelowMinimumVersion(current: current, minimum: minVer),
                     notes: "",
-                    htmlUrl: platformReleasesURL.absoluteString,
-                    checkedAt: Date(),
+                    htmlUrl: platformAppStoreURL.absoluteString,
+                    checkedAt: now,
                     error: PebbleI18n.t("updateErrNetwork", fallback: "Unable to reach update server.")
                 )
             }
             return
         }
 
-        let latestVer = release.version.trimmingCharacters(in: .whitespacesAndNewlines)
-        let minVer = (release.compat?.minClientVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let current = platformClientShortVersion
-        let hasNewer = !latestVer.isEmpty && isSemVerNewer(latestVer, than: current)
-        let mustUpgrade = !minVer.isEmpty && isClientBelowMinimumVersion(current: current, minimum: minVer)
-        let notes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
-        let htmlUrl = release.htmlUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let next = ClientUpdateInfo(
-            latestVersion: latestVer,
+        saveCachedAppStoreLookup(
+            CachedAppStoreLookup(
+                version: store.version,
+                trackViewUrl: store.trackViewUrl,
+                releaseNotes: store.releaseNotes,
+                fetchedAt: now
+            )
+        )
+        let eval = ClientUpdatePolicy.evaluateAppStoreUpdate(
+            store: store,
+            currentVersion: current,
             minClientVersion: minVer,
-            hasUpdate: hasNewer,
-            requiresUpgrade: mustUpgrade,
-            notes: notes,
-            htmlUrl: htmlUrl.isEmpty ? platformReleasesURL.absoluteString : htmlUrl,
-            checkedAt: Date(),
+            checkedAt: now
+        )
+        applyClientUpdateEvaluation(eval, silent: silent)
+    }
+
+    private func applyClientUpdateEvaluation(_ eval: ClientUpdateEvaluation, silent: Bool) {
+        let next = ClientUpdateInfo(
+            latestVersion: eval.latestVersion,
+            minClientVersion: eval.minClientVersion,
+            hasUpdate: eval.hasUpdate,
+            requiresUpgrade: eval.requiresUpgrade,
+            notes: eval.notes,
+            htmlUrl: eval.htmlUrl,
+            checkedAt: eval.checkedAt,
             error: nil
         )
         let unchanged = clientUpdateInfo?.latestVersion == next.latestVersion
@@ -1345,6 +1489,31 @@ final class RemoteClient: ObservableObject {
         if !unchanged || !silent {
             clientUpdateInfo = next
         }
+    }
+
+    private func loadCachedAppStoreLookup() -> CachedAppStoreLookup? {
+        guard let data = UserDefaults.standard.data(forKey: Self.appStoreLookupCacheDefaultsKey) else {
+            return nil
+        }
+        return try? Self.sharedJSONDecoder.decode(CachedAppStoreLookup.self, from: data)
+    }
+
+    private func saveCachedAppStoreLookup(_ cached: CachedAppStoreLookup) {
+        if let data = try? Self.sharedJSONEncoder.encode(cached) {
+            UserDefaults.standard.set(data, forKey: Self.appStoreLookupCacheDefaultsKey)
+        }
+    }
+
+    private func fetchAppStoreLookup() async -> AppStoreLookupSnapshot? {
+        var req = URLRequest(url: platformITunesLookupURL)
+        req.timeoutInterval = 10
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return ClientUpdatePolicy.parseAppStoreLookup(data: data)
     }
 
     private func fetchLatestClientRelease(preferredChannel: String) async -> UpdateReleaseInfo? {

@@ -245,6 +245,10 @@ struct HostConnectView: View {
                     clientUpdateBanner(version: info.latestVersion)
                 }
 
+                if let compatWarning = client.clientCompatibilityWarning {
+                    hostStatusBanner(compatWarning)
+                }
+
                 if let status = client.pairingStatusMessage, !status.isEmpty {
                     pairingSuccessBanner(status)
                 }
@@ -580,13 +584,15 @@ struct HostConnectView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Button(PebbleI18n.t(platformClientUpdateButtonKey, fallback: "Update")) {
-                openPlatformExternalURL(platformClientUpdateURL)
+            if let action = client.clientUpdateAction {
+                Button(PebbleI18n.t(action.buttonTitleKey, fallback: action.buttonFallbackTitle)) {
+                    openPlatformExternalURL(action.url)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(PebbleTheme.accent)
+                .pebbleProminentForeground()
+                .controlSize(platformControlSize)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(PebbleTheme.accent)
-            .pebbleProminentForeground()
-            .controlSize(platformControlSize)
             Button {
                 client.dismissClientUpdateBanner()
             } label: {

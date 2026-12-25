@@ -23,7 +23,7 @@ struct SettingsView: View {
     }
 
     private var updatesStatusBadge: String? {
-        if client.clientUpdateInfo?.hasUpdate == true || client.updateStatus?.hasUpdate == true {
+        if client.hasActionableClientUpdate || client.updateStatus?.hasUpdate == true {
             return PebbleI18n.t("updateAvailableTag", fallback: "Update available")
         }
         return appVersionLabel
@@ -54,7 +54,7 @@ struct SettingsView: View {
                         title: PebbleI18n.t("settings_page_system_updates", fallback: "System & Updates"),
                         subtitle: PebbleI18n.t("settings_subpage_system_desc", fallback: "Updates, diagnostics, and version info"),
                         systemImage: "arrow.triangle.2.circlepath",
-                        tint: (client.clientUpdateInfo?.hasUpdate == true || client.updateStatus?.hasUpdate == true) ? PebbleTheme.warning : PebbleTheme.accent,
+                        tint: (client.hasActionableClientUpdate || client.updateStatus?.hasUpdate == true) ? PebbleTheme.warning : PebbleTheme.accent,
                         badge: updatesStatusBadge
                     )
                 }
@@ -253,23 +253,26 @@ private struct SettingsSystemUpdatesView: View {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(PebbleTheme.warning)
                         }
-                        Button {
-                            openPlatformExternalURL(platformClientUpdateURL)
-                        } label: {
-                            Label(
-                                PebbleI18n.t(platformClientUpdateButtonKey, fallback: "Update App"),
-                                systemImage: "arrow.up.right.square"
-                            )
+                        if let action = client.clientUpdateAction {
+                            Button {
+                                openPlatformExternalURL(action.url)
+                            } label: {
+                                Label(
+                                    PebbleI18n.t(action.buttonTitleKey, fallback: action.buttonFallbackTitle),
+                                    systemImage: "arrow.up.right.square"
+                                )
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(PebbleTheme.accent)
+                            .pebbleProminentForeground()
+                            .controlSize(platformControlSize)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(PebbleTheme.accent)
-                        .pebbleProminentForeground()
-                        .controlSize(platformControlSize)
                     }
                     .padding(.vertical, 2)
                 } else if !platformSupportsInAppSelfUpdate,
+                          client.hasActionableClientUpdate,
                           let info = client.clientUpdateInfo,
-                          info.hasUpdate {
+                          let action = client.clientUpdateAction {
                     VStack(alignment: .leading, spacing: 8) {
                         Label {
                             Text(
@@ -284,10 +287,10 @@ private struct SettingsSystemUpdatesView: View {
                                 .foregroundStyle(PebbleTheme.accent)
                         }
                         Button {
-                            openPlatformExternalURL(platformClientUpdateURL)
+                            openPlatformExternalURL(action.url)
                         } label: {
                             Label(
-                                PebbleI18n.t(platformClientUpdateButtonKey, fallback: "Update App"),
+                                PebbleI18n.t(action.buttonTitleKey, fallback: action.buttonFallbackTitle),
                                 systemImage: "arrow.up.right.square"
                             )
                         }
@@ -309,29 +312,38 @@ private struct SettingsSystemUpdatesView: View {
                             .foregroundStyle(client.clientUpdateInfo?.error != nil ? PebbleTheme.danger : .secondary)
                     }
                     Spacer()
-                    if client.clientUpdateChecking {
-                        ProgressView()
-                            .controlSize(platformInlineProgressControlSize)
-                    } else {
-                        Button(PebbleI18n.t("updateCheckBtn", fallback: "Check Now")) {
-                            Task { await client.checkClientUpdate() }
+                    if client.supportsClientUpdateCheck {
+                        if client.clientUpdateChecking {
+                            ProgressView()
+                                .controlSize(platformInlineProgressControlSize)
+                        } else {
+                            Button(PebbleI18n.t("updateCheckBtn", fallback: "Check Now")) {
+                                Task { await client.checkClientUpdate() }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(platformControlSize)
                     }
                 }
 
-                Link(destination: platformClientUpdateURL) {
-                    HStack {
-                        Text(PebbleI18n.t(platformClientUpdateButtonKey, fallback: "Get Latest App"))
-                            .foregroundStyle(PebbleTheme.accent)
-                        Spacer()
-                        Text(PebbleI18n.t(platformClientDistributionLabelKey, fallback: platformClientDistribution.rawValue))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                if client.showClientDistributionLinkRow, let action = client.clientUpdateAction {
+                    Link(destination: action.url) {
+                        HStack {
+                            Text(PebbleI18n.t(action.buttonTitleKey, fallback: action.buttonFallbackTitle))
+                                .foregroundStyle(PebbleTheme.accent)
+                            Spacer()
+                            Text(
+                                PebbleI18n.t(
+                                    ClientUpdatePolicy.distributionLabelKey(for: client.clientDistribution),
+                                    fallback: client.clientDistribution.rawValue
+                                )
+                            )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 
@@ -480,7 +492,9 @@ private struct SettingsSystemUpdatesView: View {
             await client.refreshUpdateStatus()
         }
         .task {
-            await client.refreshUpdateStatus()
+            async let dist: Void = client.refreshClientDistribution()
+            async let hostUpdate: Void = client.refreshUpdateStatus()
+            _ = await (dist, hostUpdate)
         }
     }
 
@@ -523,11 +537,18 @@ private struct SettingsSystemUpdatesView: View {
 
     private var clientUpdateSummaryText: String {
         let cur = platformClientShortVersion
+        if !client.supportsClientUpdateCheck {
+            if client.clientDistribution == .sideload {
+                let dist = PebbleI18n.t("updateDistSideload", fallback: "Sideload")
+                return "v\(cur) · \(dist)"
+            }
+            return "v\(cur)"
+        }
         if let info = client.clientUpdateInfo {
             if let err = info.error, !err.isEmpty {
                 return err
             }
-            if info.hasUpdate && !info.latestVersion.isEmpty {
+            if client.hasActionableClientUpdate && !info.latestVersion.isEmpty {
                 return PebbleI18n.t(
                     "updateClientAvailable",
                     fallback: "v\(info.latestVersion) available (current: v\(cur))"
