@@ -222,3 +222,50 @@ func TestStartTunnelRaceOnCellularFiltersPrivateLAN(t *testing.T) {
 		t.Fatalf("expected private-LAN-only candidate to be dropped on cellular")
 	}
 }
+
+func TestStartTunnelRaceToleratesSinglePeer401AndLaunchesNextImmediately(t *testing.T) {
+	orig := meshConnectFn
+	defer func() {
+		meshConnectFn = orig
+		stopTunnelInternal()
+	}()
+
+	unauthorizedLink := "pebble://mesh/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@192.0.2.10:4433"
+	healthyLink := "pebble://mesh/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef?relay=wss%3A%2F%2Frelay.example.com%2Fws"
+
+	// Simulate an immediate single-peer 401 failure on candidate 0 while candidate 1 succeeds.
+	meshConnectFn = func(ctx context.Context, rawLink string, directTimeout time.Duration) (dialerFunc, func() error, error) {
+		if strings.Contains(rawLink, "192.0.2.10") {
+			return nil, nil, httpError401{}
+		}
+		return func(context.Context) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}, func() error { return nil }, nil
+	}
+
+	start := time.Now()
+	localURL, tok, matched, err := startTunnelRaceInternal(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: unauthorizedLink, Token: "stale-tok"},
+			{Link: healthyLink, Token: "fresh-tok"},
+		},
+		DirectTimeoutMs: 2000,
+		StaggerMs:       1500, // Large stagger to verify immediate fallback launch when candidate 0 fails fast.
+	}, "")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("expected race to tolerate single-peer 401 and succeed on healthy peer, got err=%v", err)
+	}
+	if localURL == "" || tok != "fresh-tok" || matched != healthyLink {
+		t.Fatalf("unexpected winner: url=%q tok=%q matched=%q", localURL, tok, matched)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("expected next candidate to launch immediately after fast 401 (<500ms), took %v", elapsed)
+	}
+}
+
+type httpError401 struct{}
+
+func (httpError401) Error() string { return "401 unauthorized" }

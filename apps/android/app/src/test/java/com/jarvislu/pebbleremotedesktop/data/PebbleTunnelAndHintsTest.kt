@@ -88,10 +88,14 @@ class PebbleTunnelAndHintsTest {
 
         val secondSpec = Json.parseToJsonElement(capturedPayloads[1]).jsonObject
         assertTrue(secondSpec["onCellular"]!!.jsonPrimitive.boolean)
-        assertEquals(1, secondSpec["candidates"]!!.jsonArray.size)
+        // Transient timeout MUST NOT wipe cached entry hints or collapse candidates to 1.
+        assertEquals(2, secondSpec["candidates"]!!.jsonArray.size)
 
         assertEquals(
-            listOf("pebble://mesh/peer-1?relay=relay.pebble.test:443"),
+            listOf(
+                "pebble://mesh/peer-1?relay=relay.pebble.test:443",
+                "pebble://mesh/peer-1@10.0.0.2:4433",
+            ),
             store.entryHints(sourceUrl),
         )
         assertEquals("http://127.0.0.1:45123", controller.cachedLoopbackFor(sourceUrl))
@@ -110,17 +114,26 @@ class PebbleTunnelAndHintsTest {
             controller.resolveEffectiveBaseUrlBlocking("http://192.168.1.8:7890/"),
         )
 
+        val hintKey = "pebble://mesh/peer-x@192.168.1.8:4433"
+        val siblingEntry = "pebble://mesh/peer-x?relay=derp-304.pebble.test:443"
+        val directIPv6 = "pebble://mesh/peer-x@[2001:db8::99]:4433"
+        store.saveEntryHints(listOf(siblingEntry), hintKey)
+        store.saveDirectHint(directIPv6, hintKey)
+
         var calls = 0
         PebbleTunnel.startTunnelOverride = { _, _ ->
             calls++
             """{"error":"401 unauthorized"}"""
         }
         val failed = runCatching {
-            controller.resolveEffectiveBaseUrlBlocking("pebble://mesh/peer-x@192.168.1.8:4433")
+            controller.resolveEffectiveBaseUrlBlocking(hintKey)
         }
         assertTrue(failed.isFailure)
         assertEquals(1, calls)
         assertFalse(PebbleTunnel.isRetryableTransientError(failed.exceptionOrNull()!!))
+        // Single-peer 401 MUST NOT wipe sibling/direct IPv6 hints.
+        assertEquals(listOf(siblingEntry), store.entryHints(hintKey))
+        assertEquals(directIPv6, store.directHint(hintKey))
     }
 
     @Test

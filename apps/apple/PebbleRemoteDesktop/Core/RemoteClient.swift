@@ -286,7 +286,9 @@ final class RemoteClient: ObservableObject {
             activeTunnelLoopbackURL = Self.normalizeBaseURL(endpoint.localURL.absoluteString)
             return activeTunnelLoopbackURL ?? endpoint.localURL.absoluteString
         } catch {
-            PebbleMeshHintStore.shared.clearAll(forKey: hintKey)
+            // Do not wipe cached entryHints/directHint on single-peer 401 or transient dial
+            // timeouts; collapsing candidates to a single legacy URL can permanently brick
+            // reconnects after a host restarts onto a new DERP region or IPv6 address.
             if allowTransientRetry && PebbleTunnelRetryPolicy.isRetryableTransientError(error) {
                 await MobileTunnelBridge.stop()
                 return try await resolveEffectiveBaseURL(for: normalized, token: token, allowTransientRetry: false)
@@ -2409,6 +2411,15 @@ final class RemoteClient: ObservableObject {
         if let bootstrap {
             let entryLinks = (bootstrap["meshEntryLinks"] as? [String]) ?? []
             let directLink = bootstrap["directMeshLink"] as? String
+            let hintKey = Self.normalizeBaseURL(hostURLString).lowercased()
+            if !hintKey.isEmpty {
+                if !entryLinks.isEmpty {
+                    PebbleMeshHintStore.shared.saveEntryHints(entryLinks, forKey: hintKey)
+                }
+                if let directLink, !directLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    PebbleMeshHintStore.shared.saveDirectHint(directLink, forKey: hintKey)
+                }
+            }
             upgradeLegacyHostAddressIfNeeded(meshEntryLinks: entryLinks, directMeshLink: directLink)
         }
         let ok = cluster != nil || bootstrap != nil

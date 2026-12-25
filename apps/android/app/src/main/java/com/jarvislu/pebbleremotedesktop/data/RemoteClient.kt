@@ -15,7 +15,9 @@ import okhttp3.ConnectionPool
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -872,11 +874,30 @@ class RemoteClient(
         }.getOrNull()
     }
 
+    internal fun persistBootstrapMeshHints(baseUrl: String, bootRaw: String?) {
+        if (bootRaw.isNullOrBlank()) return
+        val hintKey = normalizeBaseUrl(baseUrl).lowercase()
+        if (hintKey.isBlank()) return
+        val root = runCatching { json.parseToJsonElement(bootRaw).jsonObject }.getOrNull() ?: return
+        val entryLinks = (root["meshEntryLinks"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        if (entryLinks.isNotEmpty()) {
+            meshHintStore.saveEntryHints(entryLinks, hintKey)
+        }
+        val directLink = (root["directMeshLink"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (directLink.isNotEmpty()) {
+            meshHintStore.saveDirectHint(directLink, hintKey)
+        }
+    }
+
     private suspend fun fetchPebbleDaemonMeshPeers(baseUrl: String): List<MeshPeer> = coroutineScope {
         val clusterDeferred = async { fetchRawJson(baseUrl, "/api/cluster/status") }
         val bootDeferred = async { fetchRawJson(baseUrl, "/api/bootstrap") }
         val clusterRaw = clusterDeferred.await()
         val bootRaw = bootDeferred.await()
+        persistBootstrapMeshHints(baseUrl, bootRaw)
         parsePebbleDaemonMeshPeers(clusterRaw, bootRaw)
     }
 

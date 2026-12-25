@@ -622,7 +622,9 @@ internal class TunnelSessionController(
             }
             loopback
         } catch (err: Throwable) {
-            hintStore.clearAll(hintKey)
+            // Do not wipe cached entryHints/directHint on single-peer 401 or transient dial
+            // timeouts; collapsing candidates to a single legacy URL can permanently brick
+            // reconnects after a host restarts onto a new DERP region or IPv6 address.
             if (allowTransientRetry && PebbleTunnel.isRetryableTransientError(err)) {
                 PebbleTunnel.stopBlocking()
                 synchronized(lock) {

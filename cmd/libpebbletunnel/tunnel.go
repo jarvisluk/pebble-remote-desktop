@@ -584,6 +584,18 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, defaultToken string) (string, 
 					raceErrs = append(raceErrs, lastErrEntry)
 				} else if res.err != nil {
 					raceErrs = append(raceErrs, mesh.RaceErrorEntry{Source: res.matchedLink, Err: res.err})
+					if pending == 0 && launched < len(prepared) {
+						launch(launched)
+						if launched < len(prepared) {
+							if !timer.Stop() {
+								select {
+								case <-timer.C:
+								default:
+								}
+							}
+							timer.Reset(stagger)
+						}
+					}
 				}
 			case <-timer.C:
 				launch(launched)
