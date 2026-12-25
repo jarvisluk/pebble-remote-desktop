@@ -675,7 +675,7 @@ struct HostConnectView: View {
                 .controlSize(platformControlSize)
                 .tint(PebbleTheme.accent)
             } else if platformSupportsQRScanner {
-                Text("Your saved host list is intact, but this device needs a fresh pairing token. Scan your computer's QR code to reconnect.")
+                Text(PebbleI18n.t("hosts_repair_qr_prompt", fallback: "Pairing expired or access was revoked. Scan your computer's QR code to reconnect."))
                     .font(PebbleTheme.captionFont())
                     .foregroundStyle(.secondary)
                 Button {
@@ -692,7 +692,7 @@ struct HostConnectView: View {
                 .controlSize(platformControlSize)
                 .tint(PebbleTheme.accent)
             } else {
-                Text("Your saved host list is intact, but this device needs a fresh pairing token. Re-pair with your computer on your local network to reconnect.")
+                Text(PebbleI18n.t("hosts_repair_lan_prompt", fallback: "Pairing expired or access was revoked. Re-pair with your computer on the local network to reconnect."))
                     .font(PebbleTheme.captionFont())
                     .foregroundStyle(.secondary)
                 Button {
@@ -724,7 +724,10 @@ struct HostConnectView: View {
     private func handleTileTap(_ item: ComputerTileItem) {
         let reachability = client.hostReachability(for: item.url, peerOnline: item.isOnline)
         if reachability == .authExpired {
-            tileStatusBanner = "\(item.title) session expired. Re-pair \(item.title) to reconnect without affecting your other computers."
+            tileStatusBanner = PebbleI18n.t(
+                "hosts_peer_session_expired",
+                fallback: "{name} session expired. Re-pair to reconnect."
+            ).replacingOccurrences(of: "{name}", with: item.title)
             onOpenAddDevice?()
             return
         }

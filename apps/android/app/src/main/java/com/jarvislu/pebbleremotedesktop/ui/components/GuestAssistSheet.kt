@@ -383,7 +383,7 @@ private fun HostCreateSection(
             onSelect = onSelectPermission,
         )
 
-        GuestHintText(PebbleI18n.t("guest_share_code_hint", "Share this code only with someone you trust."))
+        GuestHintText(PebbleI18n.t("guest_share_code_hint", "One-time code expires automatically after timeout or when the session ends."))
         GuestHintText(PebbleI18n.t("guest_clipboard_guest_to_host", "Clipboard: Guest to Host (text only)"))
 
         if (errorInfo != null) {
@@ -559,7 +559,7 @@ private fun HostActiveCodeSection(
             }
         }
 
-        GuestHintText(PebbleI18n.t("guest_share_code_hint", "Share this code only with someone you trust."))
+        GuestHintText(PebbleI18n.t("guest_share_code_hint", "One-time code expires automatically after timeout or when the session ends."))
         GuestHintText(PebbleI18n.t("guest_clipboard_guest_to_host", "Clipboard: Guest to Host (text only)"))
 
         if (errorInfo != null) {

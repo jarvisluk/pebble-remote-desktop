@@ -815,7 +815,10 @@ fun HostsScreen(
                             )
                             Text(
                                 text = state.authErrorMessage
-                                    ?: "Session expired or device access was revoked. Your saved computers are kept — please scan the QR code on your computer to pair again.",
+                                    ?: PebbleI18n.t(
+                                        "hosts_repair_qr_prompt",
+                                        "Pairing expired or access was revoked. Scan your computer's QR code to reconnect.",
+                                    ),
                                 color = p.busyInk.copy(alpha = 0.9f),
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,

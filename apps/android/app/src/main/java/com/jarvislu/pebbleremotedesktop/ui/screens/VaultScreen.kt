@@ -565,7 +565,10 @@ fun VaultScreen(state: RemoteAppState) {
                                     },
                                     description = when {
                                         state.vaultError != null -> state.vaultError!!
-                                        state.vaultItems.isEmpty() -> "Secrets remain encrypted on the host and never touch the clipboard."
+                                        state.vaultItems.isEmpty() -> PebbleI18n.t(
+                                            "vault_encrypted_hid_hint",
+                                            "Credentials stay encrypted on the host and type directly via native HID.",
+                                        )
                                         else -> "Try a different search term or reset the category filter."
                                     },
                                     actionLabel = when {
@@ -606,7 +609,10 @@ fun VaultScreen(state: RemoteAppState) {
                             }
                             item(key = "vault-footer") {
                                 Text(
-                                    text = "Secrets remain encrypted on the host and never touch the clipboard.",
+                                    text = PebbleI18n.t(
+                                        "vault_encrypted_hid_hint",
+                                        "Credentials stay encrypted on the host and type directly via native HID.",
+                                    ),
                                     color = p.mute,
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
