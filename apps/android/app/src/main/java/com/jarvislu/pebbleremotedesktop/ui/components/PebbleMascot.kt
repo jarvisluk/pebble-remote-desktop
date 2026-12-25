@@ -140,12 +140,6 @@ private object PebbleCanonicalIconSpec {
     }
 }
 
-private object PebbleLaunchSeeds {
-    val sessionToken: String = java.util.UUID.randomUUID().toString().take(8)
-
-    fun resolve(slot: String): String = "prd:$sessionToken:$slot"
-}
-
 private fun PebbleMascotMood.toCoreMood(): String = when (this) {
     PebbleMascotMood.Idle -> ""
     PebbleMascotMood.Connected -> "reply"
@@ -207,10 +201,10 @@ fun PebbleMascot(
     val reduceMotion = LocalReduceMotion.current
     val isCanonical = seed.isNullOrBlank()
     val params = remember(seed) {
-        if (isCanonical) {
+        if (seed.isNullOrBlank()) {
             PebbleCanonicalIconSpec.params
         } else {
-            pebbleParams(PebbleLaunchSeeds.resolve(seed!!))
+            pebbleParams(seed)
         }
     }
     val bodyPath = remember { Path() }

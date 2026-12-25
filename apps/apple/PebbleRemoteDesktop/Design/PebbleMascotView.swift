@@ -104,17 +104,9 @@ private enum PebbleCanonicalIconSpec {
     }()
 }
 
-/// Generates a fresh per-launch session salt for secondary/playful Pebble companions (when an explicit `seed` slot is provided).
-private enum PebbleLaunchSeeds {
-    static let sessionToken: String = String(UUID().uuidString.prefix(8)).lowercased()
-
-    static func resolve(slot: String) -> String {
-        "prd:\(sessionToken):\(slot)"
-    }
-}
-
 /// Native SwiftUI renderer for Pebble's Living Soft-Stone character backed by `PebbleDesktopKit.PebbleCore`.
-/// Defaults to the canonical App Icon Pebble (`seed == nil`); pass a non-empty `seed` for playful secondary Pebbles.
+/// Defaults to the canonical App Icon Pebble (`seed == nil`); pass a non-empty `seed` to render that exact
+/// deterministic `PebbleCore` silhouette (e.g., distinct 4/5/6-sided companions from `PebbleStageCast`).
 struct PebbleMascotView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pebbleAnimationsActive) private var animationsActive
@@ -149,7 +141,7 @@ struct PebbleMascotView: View {
         self.ambientAlive = ambientAlive
         if let seed, !seed.isEmpty {
             self.isCanonical = false
-            self.cachedParams = pebbleParams(PebbleLaunchSeeds.resolve(slot: seed))
+            self.cachedParams = pebbleParams(seed)
         } else {
             self.isCanonical = true
             self.cachedParams = PebbleCanonicalIconSpec.params

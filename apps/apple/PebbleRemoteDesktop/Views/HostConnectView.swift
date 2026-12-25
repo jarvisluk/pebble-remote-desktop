@@ -1023,14 +1023,21 @@ struct HostConnectView: View {
             next = Array(next.prefix(targetCount))
         }
 
-        // Spawn missing BOTs with distinct random official colors from PebbleTheme.botColorHexes
-        var usedColors = Set(next.map(\.colorHex))
-        var colorPool = PebbleTheme.botColorHexes.filter { !usedColors.contains($0) }.shuffled()
+        // Reconcile distinct silhouette shapes (4/5/6 sides) and distinct official colors
+        let appearances = PebbleStageCast.reconcileAppearances(
+            cardIDs: offlineIDs,
+            existing: next.map { PebbleStageActorAppearance(seed: $0.seed, colorHex: $0.colorHex) },
+            targetCount: targetCount
+        )
+        for i in next.indices {
+            next[i].seed = appearances[i].seed
+            next[i].colorHex = appearances[i].colorHex
+        }
+
         let nextStartID = (next.map(\.id).max() ?? -1) + 1
         while next.count < targetCount {
             let idx = next.count
-            let colorHex = colorPool.popLast() ?? PebbleTheme.botColorHexes.randomElement() ?? PebbleTheme.pebbleHex
-            usedColors.insert(colorHex)
+            let appearance = appearances[idx]
             // Place first pair on card 0 for cozy duet interactions, 3rd on card 1 when N >= 2
             let targetCard: String = if offlineIDs.count == 1 {
                 offlineIDs[0]
@@ -1043,8 +1050,8 @@ struct HostConnectView: View {
             next.append(
                 PebbleStageActor(
                     id: nextStartID + idx,
-                    seed: "stage-\(UUID().uuidString.prefix(6))-\(idx)",
-                    colorHex: colorHex,
+                    seed: appearance.seed,
+                    colorHex: appearance.colorHex,
                     cardID: targetCard,
                     xFraction: xSlot,
                     elevFraction: 0,
@@ -1598,8 +1605,8 @@ private struct PebbleTileFramePreferenceKey: PreferenceKey {
 
 private struct PebbleStageActor: Identifiable, Equatable {
     let id: Int
-    let seed: String
-    let colorHex: String
+    var seed: String
+    var colorHex: String
     var cardID: String
     var xFraction: CGFloat
     var elevFraction: CGFloat
