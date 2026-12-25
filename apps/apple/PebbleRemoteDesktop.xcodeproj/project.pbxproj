@@ -34,6 +34,7 @@
 		A10000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
 		A10000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
 		A10000382C00000100000001 /* MacSingleInstanceGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000382C00000100000001 /* MacSingleInstanceGuard.swift */; };
+		A100003A2C00000100000001 /* ClientUpdatePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100003A2C00000100000001 /* ClientUpdatePolicy.swift */; };
 		A100001A2C00000100000001 /* PairingOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001A2C00000100000001 /* PairingOnboardingView.swift */; };
 		A10000292C00000100000001 /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000292C00000100000001 /* TerminalSurface.swift */; };
 		A100002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */; };
@@ -79,6 +80,7 @@
 		A20000182C00000100000001 /* Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000182C00000100000001 /* Platform.swift */; };
 		A20000192C00000100000001 /* MacHostRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000192C00000100000001 /* MacHostRuntime.swift */; };
 		A20000382C00000100000001 /* MacSingleInstanceGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000382C00000100000001 /* MacSingleInstanceGuard.swift */; };
+		A200003A2C00000100000001 /* ClientUpdatePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100003A2C00000100000001 /* ClientUpdatePolicy.swift */; };
 		A200001A2C00000100000001 /* PairingOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100001A2C00000100000001 /* PairingOnboardingView.swift */; };
 		A20000292C00000100000001 /* TerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000292C00000100000001 /* TerminalSurface.swift */; };
 		A200002A2C00000100000001 /* TerminalWorkspaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */; };
@@ -126,6 +128,7 @@
 		B10000182C00000100000001 /* Platform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Platform.swift; sourceTree = "<group>"; };
 		B10000192C00000100000001 /* MacHostRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHostRuntime.swift; sourceTree = "<group>"; };
 		B10000382C00000100000001 /* MacSingleInstanceGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSingleInstanceGuard.swift; sourceTree = "<group>"; };
+		B100003A2C00000100000001 /* ClientUpdatePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientUpdatePolicy.swift; sourceTree = "<group>"; };
 		B100001A2C00000100000001 /* PairingOnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingOnboardingView.swift; sourceTree = "<group>"; };
 		B10000292C00000100000001 /* TerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurface.swift; sourceTree = "<group>"; };
 		B100002A2C00000100000001 /* TerminalWorkspaceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalWorkspaceStore.swift; sourceTree = "<group>"; };
@@ -232,6 +235,7 @@
 				B10000152C00000100000001 /* SecureClipboard.swift */,
 				B10000192C00000100000001 /* MacHostRuntime.swift */,
 				B10000382C00000100000001 /* MacSingleInstanceGuard.swift */,
+				B100003A2C00000100000001 /* ClientUpdatePolicy.swift */,
 				B10000062C00000100000001 /* RemoteClient.swift */,
 				B10000272C00000100000001 /* SmoothDesktopSession.swift */,
 				B100001B2C00000100000001 /* DiagnosticsLogger.swift */,
@@ -407,6 +411,7 @@
 				A10000152C00000100000001 /* SecureClipboard.swift in Sources */,
 				A10000192C00000100000001 /* MacHostRuntime.swift in Sources */,
 				A10000382C00000100000001 /* MacSingleInstanceGuard.swift in Sources */,
+				A100003A2C00000100000001 /* ClientUpdatePolicy.swift in Sources */,
 				A10000062C00000100000001 /* RemoteClient.swift in Sources */,
 				A10000272C00000100000001 /* SmoothDesktopSession.swift in Sources */,
 				A10000282C00000100000001 /* SmoothHardwareDesktopView.swift in Sources */,
@@ -451,6 +456,7 @@
 				A20000152C00000100000001 /* SecureClipboard.swift in Sources */,
 				A20000192C00000100000001 /* MacHostRuntime.swift in Sources */,
 				A20000382C00000100000001 /* MacSingleInstanceGuard.swift in Sources */,
+				A200003A2C00000100000001 /* ClientUpdatePolicy.swift in Sources */,
 				A20000062C00000100000001 /* RemoteClient.swift in Sources */,
 				A20000272C00000100000001 /* SmoothDesktopSession.swift in Sources */,
 				A20000282C00000100000001 /* SmoothHardwareDesktopView.swift in Sources */,

@@ -1,4 +1,7 @@
 import AVFoundation
+#if os(iOS)
+import StoreKit
+#endif
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -2186,62 +2189,163 @@ private struct PebbleMacDesktopWindowFitBridge: NSViewRepresentable {
 
 // MARK: - Cross-Platform Client Distribution & Update Helpers
 
-enum PlatformClientDistribution: String, Sendable {
-    case appStore
-    case testFlight
-    case sideload
-    case macOSDirect
-}
-
-let platformAppStoreURL = URL(string: "https://apps.apple.com/app/id6848324567")!
-let platformTestFlightURL = URL(string: "https://testflight.apple.com/join/j6FUgSM9")!
-let platformReleasesURL = URL(string: "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest")!
+let platformAppStoreURL = ClientUpdatePolicy.appStoreURL
+let platformITunesLookupURL = ClientUpdatePolicy.iTunesLookupURL
+let platformTestFlightURL = ClientUpdatePolicy.testFlightURL
+let platformReleasesURL = ClientUpdatePolicy.releasesURL
 let platformAppCastURL = URL(string: "https://github.com/jarvisluk/pebble-remote-desktop/releases/latest/download/appcast.xml")!
 let platformUpdateManifestURL = URL(string: "https://raw.githubusercontent.com/jarvisluk/pebble-remote-desktop/update-manifest/update.json")!
 let platformGitHubLatestReleaseURL = URL(string: "https://api.github.com/repos/jarvisluk/pebble-remote-desktop/releases/latest")!
 
+#if os(iOS)
+private final class PlatformIOSDistributionCache: @unchecked Sendable {
+    static let shared = PlatformIOSDistributionCache()
+    private let lock = NSLock()
+    private var resolved: PlatformClientDistribution?
+    private var inFlightTask: Task<PlatformClientDistribution, Never>?
+
+    private static func currentSignals(
+        appTransactionEnvironment: PlatformAppTransactionEnvironment? = nil,
+        appTransactionFailed: Bool = false
+    ) -> IOSDistributionSignals {
+        let isDebug: Bool = {
+            #if DEBUG
+            return true
+            #else
+            return false
+            #endif
+        }()
+        let isSimulator: Bool = {
+            #if targetEnvironment(simulator)
+            return true
+            #else
+            return false
+            #endif
+        }()
+        let hasProvision = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil
+        let receiptURL = Bundle.main.appStoreReceiptURL
+        let receiptName = receiptURL?.lastPathComponent
+        let receiptExists = receiptURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        return IOSDistributionSignals(
+            isDebugBuild: isDebug,
+            isSimulator: isSimulator,
+            hasEmbeddedMobileProvision: hasProvision,
+            receiptLastPathComponent: receiptName,
+            receiptFileExists: receiptExists,
+            appTransactionEnvironment: appTransactionEnvironment,
+            appTransactionFailed: appTransactionFailed
+        )
+    }
+
+    func currentSync() -> PlatformClientDistribution {
+        if let cached = lock.withLock({ resolved }) {
+            return cached
+        }
+        return ClientUpdatePolicy.resolveIOSDistribution(signals: Self.currentSignals())
+    }
+
+    private func cachedOrInFlightTask() -> (cached: PlatformClientDistribution?, task: Task<PlatformClientDistribution, Never>?) {
+        lock.withLock {
+            if let cached = resolved {
+                return (cached, nil)
+            }
+            if let existing = inFlightTask {
+                return (nil, existing)
+            }
+            let task = Task<PlatformClientDistribution, Never> {
+                let baseSignals = Self.currentSignals()
+                if baseSignals.isDebugBuild || baseSignals.isSimulator || baseSignals.hasEmbeddedMobileProvision {
+                    return ClientUpdatePolicy.resolveIOSDistribution(signals: baseSignals)
+                }
+                var txEnv: PlatformAppTransactionEnvironment? = nil
+                var txFailed = false
+                do {
+                    let verification = try await AppTransaction.shared
+                    let tx: AppTransaction
+                    switch verification {
+                    case .verified(let signed):
+                        tx = signed
+                    case .unverified(let signed, _):
+                        tx = signed
+                    }
+                    if tx.environment == .production {
+                        txEnv = .production
+                    } else if tx.environment == .sandbox {
+                        txEnv = .sandbox
+                    } else if tx.environment == .xcode {
+                        txEnv = .xcode
+                    } else {
+                        txEnv = .unknown
+                    }
+                } catch {
+                    txFailed = true
+                }
+                let finalSignals = Self.currentSignals(
+                    appTransactionEnvironment: txEnv,
+                    appTransactionFailed: txFailed
+                )
+                return ClientUpdatePolicy.resolveIOSDistribution(signals: finalSignals)
+            }
+            inFlightTask = task
+            return (nil, task)
+        }
+    }
+
+    private func storeResolved(_ value: PlatformClientDistribution) {
+        lock.withLock {
+            resolved = value
+            inFlightTask = nil
+        }
+    }
+
+    func resolveAsync() async -> PlatformClientDistribution {
+        let state = cachedOrInFlightTask()
+        if let cached = state.cached {
+            return cached
+        }
+        guard let task = state.task else {
+            return currentSync()
+        }
+        let value = await task.value
+        storeResolved(value)
+        return value
+    }
+}
+#endif
+
 var platformClientDistribution: PlatformClientDistribution {
     #if os(iOS)
-    if let receiptName = Bundle.main.appStoreReceiptURL?.lastPathComponent,
-       receiptName == "sandboxReceipt" {
-        if Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil {
-            return .sideload
-        }
-        return .testFlight
-    }
-    return .appStore
+    return PlatformIOSDistributionCache.shared.currentSync()
     #else
     return .macOSDirect
     #endif
 }
 
-var platformClientUpdateURL: URL {
+func platformResolveClientDistribution() async -> PlatformClientDistribution {
     #if os(iOS)
-    return platformAppStoreURL
+    return await PlatformIOSDistributionCache.shared.resolveAsync()
     #else
-    return platformReleasesURL
+    return .macOSDirect
     #endif
+}
+
+func platformClientUpdateAction(
+    for distribution: PlatformClientDistribution = platformClientDistribution,
+    infoHTMLURL: String? = nil
+) -> ClientUpdateAction? {
+    ClientUpdatePolicy.updateAction(for: distribution, infoHTMLURL: infoHTMLURL)
+}
+
+var platformClientUpdateURL: URL {
+    platformClientUpdateAction()?.url ?? platformReleasesURL
 }
 
 var platformClientUpdateButtonKey: String {
-    #if os(iOS)
-    return "clientUpdateAppStoreBtn"
-    #else
-    return "clientUpdateDownloadBtn"
-    #endif
+    platformClientUpdateAction()?.buttonTitleKey ?? "clientUpdateDownloadBtn"
 }
 
 var platformClientDistributionLabelKey: String {
-    switch platformClientDistribution {
-    case .testFlight:
-        return "updateDistTestFlight"
-    case .appStore:
-        return "updateDistAppStore"
-    case .sideload:
-        return "updateDistSideload"
-    case .macOSDirect:
-        return "updateDistDirect"
-    }
+    ClientUpdatePolicy.distributionLabelKey(for: platformClientDistribution)
 }
 
 /// Strictly false on iOS/iPadOS per App Store Review Guideline 2.5.2 (no in-app executable download).
@@ -2265,10 +2369,7 @@ var platformClientShortVersion: String {
 }
 
 func isAllowedPlatformExternalURL(_ url: URL) -> Bool {
-    guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
-        return false
-    }
-    return url.host?.isEmpty == false
+    ClientUpdatePolicy.isAllowedExternalURL(url)
 }
 
 @MainActor
@@ -2282,55 +2383,11 @@ func openPlatformExternalURL(_ url: URL) {
 }
 
 func isSemVerNewer(_ candidate: String, than current: String) -> Bool {
-    func parse(_ raw: String) -> (Int, Int, Int, [String])? {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
-        if s.isEmpty { return nil }
-        if let plus = s.firstIndex(of: "+") { s = String(s[..<plus]) }
-        let core: String
-        let pre: [String]
-        if let dash = s.firstIndex(of: "-") {
-            core = String(s[..<dash])
-            let p = String(s[s.index(after: dash)...])
-            if p.isEmpty { return nil }
-            pre = p.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-            if pre.contains(where: { $0.isEmpty }) { return nil }
-        } else {
-            core = s
-            pre = []
-        }
-        let nums = core.split(separator: ".", omittingEmptySubsequences: false)
-        guard nums.count == 3,
-              let maj = Int(nums[0]), let min = Int(nums[1]), let pat = Int(nums[2]),
-              maj >= 0, min >= 0, pat >= 0 else { return nil }
-        return (maj, min, pat, pre)
-    }
-    guard let a = parse(candidate), let b = parse(current) else { return false }
-    if a.0 != b.0 { return a.0 > b.0 }
-    if a.1 != b.1 { return a.1 > b.1 }
-    if a.2 != b.2 { return a.2 > b.2 }
-    if a.3.isEmpty && b.3.isEmpty { return false }
-    if a.3.isEmpty != b.3.isEmpty { return a.3.isEmpty }
-    let limit = min(a.3.count, b.3.count)
-    for i in 0..<limit {
-        let ai = a.3[i], bi = b.3[i]
-        if ai == bi { continue }
-        let an = Int(ai), bn = Int(bi)
-        switch (an, bn) {
-        case let (x?, y?): return x > y
-        case (_?, nil): return false
-        case (nil, _?): return true
-        default: return ai > bi
-        }
-    }
-    return a.3.count > b.3.count
+    ClientUpdatePolicy.isSemVerNewer(candidate, than: current)
 }
 
 func isClientBelowMinimumVersion(current: String, minimum: String) -> Bool {
-    let minTrim = minimum.trimmingCharacters(in: .whitespacesAndNewlines)
-    let curTrim = current.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !minTrim.isEmpty, !curTrim.isEmpty else { return false }
-    return isSemVerNewer(minTrim, than: curTrim)
+    ClientUpdatePolicy.isClientBelowMinimumVersion(current: current, minimum: minimum)
 }
 
 // MARK: - Cross-Platform Window Visibility & Background Memory Policy

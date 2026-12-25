@@ -416,6 +416,8 @@ jobs:
           "$TMPDIR_TEST/dws_tests"
           swiftc -parse-as-library apps/apple/PebbleRemoteDesktop/Core/MacSingleInstanceGuard.swift apps/apple/Tests/MacSingleInstanceGuardTests.swift -o "$TMPDIR_TEST/single_instance_tests"
           "$TMPDIR_TEST/single_instance_tests"
+          swiftc -parse-as-library apps/apple/PebbleRemoteDesktop/Core/ClientUpdatePolicy.swift apps/apple/Tests/ClientUpdatePolicyTests.swift -o "$TMPDIR_TEST/client_update_policy_tests"
+          "$TMPDIR_TEST/client_update_policy_tests"
           swiftc -parse-as-library \
             ../pebble-kit/sdk/apple/PebbleDesktopKit/Sources/PebbleDesktopKit/PebbleCore.swift \
             apps/apple/PebbleRemoteDesktop/Core/PebbleStageCast.swift \
