@@ -74,7 +74,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
 import kotlin.random.Random
-import java.util.UUID
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -97,7 +96,9 @@ import com.jarvislu.pebbleremotedesktop.ui.components.GuestAssistSheet
 import com.jarvislu.pebbleremotedesktop.ui.components.GuestSecurityBar
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCast
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageExpression
+import com.jarvislu.pebbleremotedesktop.ui.components.StageActorAppearance
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalIsLifecycleStarted
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalReduceMotion
@@ -105,16 +106,6 @@ import com.jarvislu.pebbleremotedesktop.ui.theme.MonoFont
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleDimens
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
-
-private val PEBBLE_BOT_COLOR_HEXES = listOf(
-    "#d9774b",
-    "#e0a23a",
-    "#7fa14a",
-    "#5A8EC8",
-    "#5b8bb5",
-    "#9a7bc0",
-    "#c4605e",
-)
 
 private fun parsePebbleHexColor(hex: String): Color {
     val clean = hex.removePrefix("#")
@@ -195,22 +186,26 @@ private fun reconcileStageActors(
         )
     }.toMutableList()
 
-    // Ensure distinct official 7-color picks for newly spawned actors
-    val usedColors = kept.map { it.colorHex }.toMutableSet()
-    val availableColors = PEBBLE_BOT_COLOR_HEXES.filterNot { it in usedColors }.shuffled().toMutableList()
+    // Ensure distinct silhouette shapes (4/5/6 sides) and distinct official colors across all actors
+    val appearances = PebbleStageCast.reconcileAppearances(
+        cardIds = offlineCardIds,
+        existing = kept.map { StageActorAppearance(seed = it.seed, colorHex = it.colorHex) },
+        targetCount = desiredCount,
+    )
+    for (i in kept.indices) {
+        kept[i] = kept[i].copy(
+            seed = appearances[i].seed,
+            colorHex = appearances[i].colorHex,
+        )
+    }
     while (kept.size < desiredCount) {
         val idx = kept.size
-        val nextColor = if (availableColors.isNotEmpty()) {
-            availableColors.removeAt(0)
-        } else {
-            PEBBLE_BOT_COLOR_HEXES.random()
-        }
-        val seedToken = UUID.randomUUID().toString().take(8)
+        val appearance = appearances[idx]
         kept.add(
             StagePebbleActor(
                 id = (kept.maxOfOrNull { it.id } ?: -1) + 1,
-                seed = "pebble-stage-$seedToken-$idx",
-                colorHex = nextColor,
+                seed = appearance.seed,
+                colorHex = appearance.colorHex,
                 sizeDp = sizes[idx % sizes.size],
                 cardId = offlineCardIds[idx % offlineCardIds.size],
                 xFraction = if (idx == 0) 0.30f else if (idx == 1) 0.68f else 0.50f,

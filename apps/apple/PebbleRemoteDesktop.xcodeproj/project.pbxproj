@@ -41,6 +41,7 @@
 		A10000302C00000100000001 /* AppShowcaseFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000302C00000100000001 /* AppShowcaseFixtures.swift */; };
 		A10000312C00000100000001 /* MobileTunnelBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000312C00000100000001 /* MobileTunnelBridge.swift */; };
 		A10000332C00000100000001 /* GuestModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000332C00000100000001 /* GuestModels.swift */; };
+		A10000392C00000100000001 /* PebbleStageCast.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000392C00000100000001 /* PebbleStageCast.swift */; };
 		A10000342C00000100000001 /* GuestAssistSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000342C00000100000001 /* GuestAssistSheetView.swift */; };
 		A10000352C00000100000001 /* GuestSecurityBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000352C00000100000001 /* GuestSecurityBarView.swift */; };
 		A10000322C00000100000001 /* PebbleTunnel.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000322C00000100000001 /* PebbleTunnel.xcframework */; };
@@ -85,6 +86,7 @@
 		A20000302C00000100000001 /* AppShowcaseFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000302C00000100000001 /* AppShowcaseFixtures.swift */; };
 		A20000312C00000100000001 /* MobileTunnelBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000312C00000100000001 /* MobileTunnelBridge.swift */; };
 		A20000332C00000100000001 /* GuestModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000332C00000100000001 /* GuestModels.swift */; };
+		A20000392C00000100000001 /* PebbleStageCast.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000392C00000100000001 /* PebbleStageCast.swift */; };
 		A20000342C00000100000001 /* GuestAssistSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000342C00000100000001 /* GuestAssistSheetView.swift */; };
 		A20000352C00000100000001 /* GuestSecurityBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000352C00000100000001 /* GuestSecurityBarView.swift */; };
 		A200000C2C00000100000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B100000C2C00000100000001 /* Assets.xcassets */; };
@@ -131,6 +133,7 @@
 		B10000302C00000100000001 /* AppShowcaseFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppShowcaseFixtures.swift; sourceTree = "<group>"; };
 		B10000312C00000100000001 /* MobileTunnelBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileTunnelBridge.swift; sourceTree = "<group>"; };
 		B10000332C00000100000001 /* GuestModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestModels.swift; sourceTree = "<group>"; };
+		B10000392C00000100000001 /* PebbleStageCast.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PebbleStageCast.swift; sourceTree = "<group>"; };
 		B10000342C00000100000001 /* GuestAssistSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestAssistSheetView.swift; sourceTree = "<group>"; };
 		B10000352C00000100000001 /* GuestSecurityBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestSecurityBarView.swift; sourceTree = "<group>"; };
 		B10000322C00000100000001 /* PebbleTunnel.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = PebbleTunnel.xcframework; path = "../../build/mobile/ios/PebbleTunnel.xcframework"; sourceTree = "<group>"; };
@@ -238,6 +241,7 @@
 				B10000302C00000100000001 /* AppShowcaseFixtures.swift */,
 				B10000312C00000100000001 /* MobileTunnelBridge.swift */,
 				B10000332C00000100000001 /* GuestModels.swift */,
+				B10000392C00000100000001 /* PebbleStageCast.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -424,6 +428,7 @@
 				A10000302C00000100000001 /* AppShowcaseFixtures.swift in Sources */,
 				A10000312C00000100000001 /* MobileTunnelBridge.swift in Sources */,
 				A10000332C00000100000001 /* GuestModels.swift in Sources */,
+				A10000392C00000100000001 /* PebbleStageCast.swift in Sources */,
 				A10000342C00000100000001 /* GuestAssistSheetView.swift in Sources */,
 				A10000352C00000100000001 /* GuestSecurityBarView.swift in Sources */,
 			);
@@ -467,6 +472,7 @@
 				A20000302C00000100000001 /* AppShowcaseFixtures.swift in Sources */,
 				A20000312C00000100000001 /* MobileTunnelBridge.swift in Sources */,
 				A20000332C00000100000001 /* GuestModels.swift in Sources */,
+				A20000392C00000100000001 /* PebbleStageCast.swift in Sources */,
 				A20000342C00000100000001 /* GuestAssistSheetView.swift in Sources */,
 				A20000352C00000100000001 /* GuestSecurityBarView.swift in Sources */,
 			);

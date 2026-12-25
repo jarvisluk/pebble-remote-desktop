@@ -416,6 +416,12 @@ jobs:
           "$TMPDIR_TEST/dws_tests"
           swiftc -parse-as-library apps/apple/PebbleRemoteDesktop/Core/MacSingleInstanceGuard.swift apps/apple/Tests/MacSingleInstanceGuardTests.swift -o "$TMPDIR_TEST/single_instance_tests"
           "$TMPDIR_TEST/single_instance_tests"
+          swiftc -parse-as-library \
+            ../pebble-kit/sdk/apple/PebbleDesktopKit/Sources/PebbleDesktopKit/PebbleCore.swift \
+            apps/apple/PebbleRemoteDesktop/Core/PebbleStageCast.swift \
+            apps/apple/Tests/PebbleStageCastTests.swift \
+            -o "$TMPDIR_TEST/stage_cast_tests"
+          "$TMPDIR_TEST/stage_cast_tests"
 
       - name: Cleanup ephemeral pebble-kit SSH key
         if: always()

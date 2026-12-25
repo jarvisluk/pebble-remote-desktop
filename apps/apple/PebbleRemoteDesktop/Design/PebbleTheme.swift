@@ -82,15 +82,7 @@ enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
 enum PebbleTheme {
     // MARK: - Signature Brand & Bot Palette
     static let pebbleHex = "#5A8EC8"
-    static let botColorHexes: [String] = [
-        "#d9774b",
-        "#e0a23a",
-        "#7fa14a",
-        "#5A8EC8",
-        "#5b8bb5",
-        "#9a7bc0",
-        "#c4605e"
-    ]
+    static let botColorHexes: [String] = PebbleStageCast.officialColors
 
     // MARK: - Adaptive Neutral Surfaces (DESIGN.md & Pebble Monochrome Hierarchy)
     static let bgPrimary = Color(lightHex: "#FFFFFF", darkHex: "#000000")
