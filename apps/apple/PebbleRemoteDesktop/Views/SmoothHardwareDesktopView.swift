@@ -992,13 +992,13 @@ private struct SmoothIOSDesktopRepresentable: UIViewRepresentable {
         if uiView.viewOnly != viewOnly {
             uiView.viewOnly = viewOnly
         }
-        if abs(uiView.keyboardBottomInset - keyboardBottomInset) > 0.5 {
-            uiView.keyboardBottomInset = keyboardBottomInset
-            uiView.reclampViewportForCurrentInset()
-        }
         uiView.onThreeFingerTap = onThreeFingerTap
         uiView.updateStillImage(stillImage)
         uiView.applyViewport(viewport)
+        if abs(uiView.keyboardBottomInset - keyboardBottomInset) > 0.5 {
+            uiView.keyboardBottomInset = keyboardBottomInset
+            uiView.reclampViewportForCurrentInset(deferSessionUpdate: true)
+        }
     }
 }
 
@@ -1172,7 +1172,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         }
     }
 
-    func reclampViewportForCurrentInset() {
+    func reclampViewportForCurrentInset(deferSessionUpdate: Bool = false) {
         guard bounds.width > 0, bounds.height > 0 else { return }
         let clamped = DesktopAnchoredZoomHelper.clampedOffset(
             currentViewport.offset,
@@ -1185,7 +1185,17 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             var next = currentViewport
             next.offset = clamped
             applyViewport(next)
-            session?.viewport = next
+            if deferSessionUpdate {
+                let expected = next
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,
+                          self.currentViewport == expected,
+                          self.session?.viewport != expected else { return }
+                    self.session?.viewport = expected
+                }
+            } else {
+                session?.viewport = next
+            }
         }
     }
 
