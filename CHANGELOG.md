@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.14] - 2026-12-25
+
+### Bug Fixes
+- **desktop**: preserve window size, position, and maximized state across tray hide/reopen and restarts (`7fdfd65`)
+- **apple**: defer viewport reclamp publish out of updateUIView (`1738dca`)
+- **ci**: populate whatsNew and reuse open reviewSubmission in App Store submit (`d48998e`)
+
+### Maintenance
+- **i18n**: polish defensive copy and localize Apple/Android strings (`a8c32bf`)
+
 ## [v1.2.13] - 2026-12-25
 
 ### Features
