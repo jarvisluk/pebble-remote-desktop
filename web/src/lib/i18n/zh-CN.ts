@@ -416,3 +416,4 @@ export const zhCN: Record<string, string> = {
   web_update_up_to_date: '已是最新版本',
   web_webcodecs_unsupported: '当前浏览器不支持 WebCodecs 硬件解码，已自动回退到软解流。',
 };
+export default zhCN;

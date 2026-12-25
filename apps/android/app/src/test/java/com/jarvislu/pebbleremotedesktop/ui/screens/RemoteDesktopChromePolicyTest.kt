@@ -1,6 +1,7 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCompactTopPillConfig
+import com.jarvislu.pebbleremotedesktop.ui.components.resolvePebbleStageChromePresentation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -90,11 +91,15 @@ class RemoteDesktopChromePolicyTest {
 
     @Test
     fun compactTopPillViewportAndConfigBoundaries() {
+        // Android phones, foldables, and tablets all unify with iPadOS on the floating top pill.
         assertTrue(shouldShowCompactTopPill(viewportWidthDp = 390f, hasExitHandler = true))
         assertTrue(shouldShowCompactTopPill(viewportWidthDp = 539.9f, hasExitHandler = true))
-        assertFalse(shouldShowCompactTopPill(viewportWidthDp = 540f, hasExitHandler = true))
-        assertFalse(shouldShowCompactTopPill(viewportWidthDp = 820f, hasExitHandler = true))
+        assertTrue(shouldShowCompactTopPill(viewportWidthDp = 540f, hasExitHandler = true))
+        assertTrue(shouldShowCompactTopPill(viewportWidthDp = 820f, hasExitHandler = true))
+        assertTrue(shouldShowCompactTopPill(viewportWidthDp = 1024f, hasExitHandler = true))
+        assertTrue(shouldShowCompactTopPill(viewportWidthDp = 1280f, hasExitHandler = true))
         assertFalse(shouldShowCompactTopPill(viewportWidthDp = 390f, hasExitHandler = false))
+        assertFalse(shouldShowCompactTopPill(viewportWidthDp = 1024f, hasExitHandler = false))
 
         var backCount = 0
         var kbCount = 0
@@ -118,6 +123,36 @@ class RemoteDesktopChromePolicyTest {
         assertEquals(1, backCount)
         assertEquals(1, kbCount)
         assertEquals(1, menuCount)
+    }
+
+    @Test
+    fun androidTabletChromeMatchesIPadTopPillAndBottomSheet() {
+        val tabletPortrait = resolvePebbleStageChromePresentation(
+            viewportWidthDp = 768f,
+            viewportHeightDp = 1024f,
+            hasCompactTopPill = true,
+        )
+        assertTrue(tabletPortrait.showCompactPill)
+        assertTrue(tabletPortrait.useNativeCompactSheet)
+        assertFalse(tabletPortrait.showEdgeAnchor)
+
+        val tabletLandscape = resolvePebbleStageChromePresentation(
+            viewportWidthDp = 1280f,
+            viewportHeightDp = 800f,
+            hasCompactTopPill = true,
+        )
+        assertTrue(tabletLandscape.showCompactPill)
+        assertTrue(tabletLandscape.useNativeCompactSheet)
+        assertFalse(tabletLandscape.showEdgeAnchor)
+
+        val fallbackNoPill = resolvePebbleStageChromePresentation(
+            viewportWidthDp = 1024f,
+            viewportHeightDp = 768f,
+            hasCompactTopPill = false,
+        )
+        assertFalse(fallbackNoPill.showCompactPill)
+        assertTrue(fallbackNoPill.useNativeCompactSheet)
+        assertTrue(fallbackNoPill.showEdgeAnchor)
     }
 
     @Test

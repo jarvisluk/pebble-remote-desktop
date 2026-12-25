@@ -118,7 +118,23 @@ func TestSyncI18nScriptCheck(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 not found in PATH")
 	}
-	cmd := exec.Command(py, filepath.Join(root, "scripts", "sync_i18n.py"), "--check")
+	entries, err := os.ReadDir(filepath.Join(root, "i18n"))
+	if err != nil {
+		t.Fatalf("read i18n dir: %v", err)
+	}
+	var locales []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		locales = append(locales, strings.TrimSuffix(entry.Name(), ".json"))
+	}
+	sort.Strings(locales)
+	args := []string{filepath.Join(root, "scripts", "sync_i18n.py"), "--check"}
+	if len(locales) > 0 {
+		args = append(args, "--locales", strings.Join(locales, ","))
+	}
+	cmd := exec.Command(py, args...)
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	if err != nil {
