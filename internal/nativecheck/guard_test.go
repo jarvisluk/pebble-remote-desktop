@@ -935,3 +935,66 @@ func TestAppleStageControlCenterDrawerGuards(t *testing.T) {
 		t.Errorf("AutofillSheetView must use PebbleOptionGrid for 4-option Fill Mode so long localized labels do not clip")
 	}
 }
+
+func TestAppleMacOSTrafficLightsPreserved(t *testing.T) {
+	root := repoRoot(t)
+	appleRoot := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop")
+
+	// 1. No SwiftUI file in PebbleRemoteDesktop may call `.toolbar(.hidden, for: .windowToolbar)`:
+	// on macOS 15+ (and macOS 26/27), SwiftUI translates it on Window/WindowGroup scenes into
+	// hiding NSTitlebarContainerView (isHidden=true, NSTitlebarView.alphaValue=0), wiping out
+	// the standard close/minimize/zoom traffic-light buttons.
+	err := filepath.WalkDir(appleRoot, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(path, ".swift") {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		src := checkkit.StripCommentsLineByLine(string(raw))
+		if strings.Contains(src, ".toolbar(.hidden, for: .windowToolbar)") {
+			rel, _ := filepath.Rel(root, path)
+			t.Errorf("%s uses .toolbar(.hidden, for: .windowToolbar), which hides macOS traffic-light buttons on SwiftUI Window/WindowGroup scenes", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk apps/apple/PebbleRemoteDesktop: %v", err)
+	}
+
+	// 2. Verify pebbleMacHideSessionToolbar still strips title + sidebarToggle and
+	// DesktopWindowSizing.applyWindowedRemoteDesktopChrome preserves opaque titlebar + traffic lights.
+	platformPath := filepath.Join(appleRoot, "Design", "Platform.swift")
+	platformRaw, err := os.ReadFile(platformPath)
+	if err != nil {
+		t.Fatalf("read Platform.swift: %v", err)
+	}
+	platformSrc := checkkit.StripCommentsLineByLine(string(platformRaw))
+
+	hideIdx := strings.Index(platformSrc, "func pebbleMacHideSessionToolbar()")
+	if hideIdx < 0 {
+		t.Fatalf("pebbleMacHideSessionToolbar not found in Platform.swift")
+	}
+	hideSlice := platformSrc[hideIdx:min(len(platformSrc), hideIdx+600)]
+	for _, required := range []string{".toolbar(removing: .title)", ".toolbar(removing: .sidebarToggle)"} {
+		if !strings.Contains(hideSlice, required) {
+			t.Errorf("pebbleMacHideSessionToolbar must retain %s", required)
+		}
+	}
+
+	chromeIdx := strings.Index(platformSrc, "static func applyWindowedRemoteDesktopChrome(")
+	if chromeIdx < 0 {
+		t.Fatalf("DesktopWindowSizing.applyWindowedRemoteDesktopChrome not found in Platform.swift")
+	}
+	chromeSlice := platformSrc[chromeIdx:min(len(platformSrc), chromeIdx+1400)]
+	for _, required := range []string{
+		"window.titlebarAppearsTransparent = false",
+		"window.styleMask.remove(.fullSizeContentView)",
+		"window.standardWindowButton(buttonType)",
+	} {
+		if !strings.Contains(chromeSlice, required) {
+			t.Errorf("applyWindowedRemoteDesktopChrome must contain %q", required)
+		}
+	}
+}

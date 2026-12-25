@@ -726,15 +726,18 @@ extension View {
     @ViewBuilder
     func pebbleMacHideSessionToolbar() -> some View {
         #if os(macOS)
+        // Never apply `.toolbar(.hidden, for: .windowToolbar)` to SwiftUI `Window` / `WindowGroup` scenes:
+        // on macOS 15+ (and macOS 26/27), SwiftUI hides `NSTitlebarContainerView` and fades `NSTitlebarView`
+        // to alpha 0, making the standard close/minimize/zoom traffic-light buttons invisible and unclickable.
+        // Removing `.title` and `.sidebarToggle` keeps the titlebar clean while AppKit hides any leftover
+        // `NSToolbar` via `DesktopWindowSizing.applyWindowedRemoteDesktopChrome(to:)` without hiding traffic lights.
         if #available(macOS 15.0, *) {
             self
                 .toolbar(removing: .title)
                 .toolbar(removing: .sidebarToggle)
-                .toolbar(.hidden, for: .windowToolbar)
         } else {
             self
                 .toolbar(removing: .sidebarToggle)
-                .toolbar(.hidden, for: .windowToolbar)
         }
         #else
         self
@@ -1447,6 +1450,42 @@ enum DesktopWindowSizing {
         }
     }
 
+    /// Configures a windowed (non-fullscreen) remote-desktop `NSWindow` so the titlebar stays opaque
+    /// and strictly above `contentView`, any `NSToolbar` and text title are hidden, and the standard
+    /// macOS close/minimize/zoom traffic-light buttons remain visible and interactive.
+    @MainActor
+    static func applyWindowedRemoteDesktopChrome(to window: NSWindow) {
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        let requiredControls: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        if !window.styleMask.isSuperset(of: requiredControls) {
+            window.styleMask.formUnion(requiredControls)
+        }
+        if window.toolbar?.isVisible == true {
+            window.toolbar?.isVisible = false
+        }
+        if window.titleVisibility != .hidden {
+            window.titleVisibility = .hidden
+        }
+        // Keep the macOS titlebar opaque and strictly above contentView in windowed mode
+        // so traffic lights never overlap or blur the remote desktop menu bar.
+        if window.titlebarAppearsTransparent {
+            window.titlebarAppearsTransparent = false
+        }
+        if window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.remove(.fullSizeContentView)
+        }
+        for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            if let button = window.standardWindowButton(buttonType) {
+                if button.isHidden {
+                    button.isHidden = false
+                }
+                if button.alphaValue < 1.0 {
+                    button.alphaValue = 1.0
+                }
+            }
+        }
+    }
+
     @MainActor
     static func registerRemoteDesktopWindow(_ window: NSWindow, forHost hostKey: String) {
         let key = normalizeHostKey(hostKey)
@@ -1880,20 +1919,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
 
     private func applyImmersiveChrome(to window: NSWindow) {
         guard !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
-        if window.toolbar?.isVisible == true {
-            window.toolbar?.isVisible = false
-        }
-        if window.titleVisibility != .hidden {
-            window.titleVisibility = .hidden
-        }
-        // Keep the macOS titlebar opaque and strictly above contentView in windowed mode
-        // so traffic lights never overlap or blur the remote desktop menu bar.
-        if window.titlebarAppearsTransparent {
-            window.titlebarAppearsTransparent = false
-        }
-        if window.styleMask.contains(.fullSizeContentView) {
-            window.styleMask.remove(.fullSizeContentView)
-        }
+        DesktopWindowSizing.applyWindowedRemoteDesktopChrome(to: window)
     }
 
     private func applyResolvedSize(
