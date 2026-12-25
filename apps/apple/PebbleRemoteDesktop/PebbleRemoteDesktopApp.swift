@@ -75,6 +75,11 @@ struct PebbleRemoteDesktopApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        #if os(macOS)
+        // Enforce single-instance ownership before starting diagnostics, opening windows,
+        // or spawning the bundled Go sidecar on :7890.
+        MacSingleInstanceGuard.shared.enforceSingleInstanceOrExit()
+        #endif
         ClientDiagnosticsLogger.shared.startSession()
     }
 

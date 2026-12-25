@@ -512,6 +512,49 @@ func TestMacOSDisplayNameAndLaunchWindowGuards(t *testing.T) {
 			t.Errorf("appDelegate.onReopenWindow must not recursively call revealMainWindow")
 		}
 	}
+
+	// Single-instance guard must run at the earliest macOS launch stage before diagnostics/window/sidecar startup.
+	enforceIdx := strings.Index(appSwift, "MacSingleInstanceGuard.shared.enforceSingleInstanceOrExit()")
+	diagIdx := strings.Index(appSwift, "ClientDiagnosticsLogger.shared.startSession()")
+	if enforceIdx < 0 {
+		t.Errorf("PebbleRemoteDesktopApp.swift must call MacSingleInstanceGuard.shared.enforceSingleInstanceOrExit() in init()")
+	} else if diagIdx >= 0 && enforceIdx > diagIdx {
+		t.Errorf("PebbleRemoteDesktopApp.swift must enforce MacSingleInstanceGuard before starting diagnostics/window/sidecar")
+	}
+
+	guardSwiftPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Core", "MacSingleInstanceGuard.swift")
+	guardSwiftRaw, err := os.ReadFile(guardSwiftPath)
+	if err != nil {
+		t.Fatalf("read MacSingleInstanceGuard.swift: %v", err)
+	}
+	guardSwift := string(guardSwiftRaw)
+	for _, want := range []string{
+		"O_CLOEXEC",
+		"flock(",
+		"NSRunningApplication",
+		"DistributedNotificationCenter",
+		"XCTestConfigurationFilePath",
+		"-UITest",
+	} {
+		if !strings.Contains(guardSwift, want) {
+			t.Errorf("MacSingleInstanceGuard.swift missing required single-instance primitive %q", want)
+		}
+	}
+
+	macRuntimePath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Core", "MacHostRuntime.swift")
+	macRuntimeRaw, err := os.ReadFile(macRuntimePath)
+	if err != nil {
+		t.Fatalf("read MacHostRuntime.swift: %v", err)
+	}
+	macRuntime := string(macRuntimeRaw)
+	for _, want := range []string{
+		"MacSingleInstanceGuard.shared.installRevealObserver",
+		"MacSingleInstanceGuard.shared.release()",
+	} {
+		if !strings.Contains(macRuntime, want) {
+			t.Errorf("MacHostRuntime.swift missing single-instance lifecycle wiring %q", want)
+		}
+	}
 }
 
 func TestMacDirectPebbleEndpointAndSessionDedupeGuards(t *testing.T) {

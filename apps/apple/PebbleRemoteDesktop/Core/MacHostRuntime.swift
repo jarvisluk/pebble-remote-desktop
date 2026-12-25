@@ -1097,6 +1097,10 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     var onReopenWindow: (() -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        MacSingleInstanceGuard.shared.enforceSingleInstanceOrExit()
+        MacSingleInstanceGuard.shared.installRevealObserver { [weak self] in
+            self?.revealExistingMainWindow()
+        }
         if PebbleRemoteDesktopLaunchAtLogin.shared.evaluateInitialLaunch() {
             MacStatusBarController.shared.updateStatusItem()
         }
@@ -1151,10 +1155,23 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func revealExistingMainWindow() {
+        PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: { [weak self] in
+            self?.triggerOpenMainWindow()
+        })
+        MacStatusBarController.shared.updateStatusItem()
+        DispatchQueue.main.async { [weak self] in
+            self?.ensureMainWindowVisible()
+        }
+    }
+
     private func ensureMainWindowVisible() {
         guard !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession else { return }
         if NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
+        }
+        if NSApp.isHidden {
+            NSApp.unhide(nil)
         }
         if let win = NSApp.windows.first(where: { $0.level == .normal && $0.canBecomeMain }) {
             if win.isMiniaturized {
@@ -1176,6 +1193,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         MacStatusBarController.shared.teardown()
         MacDaemonManager.shared.stop()
         MacOwnerAuthBridge.shared.stop()
+        MacSingleInstanceGuard.shared.release()
     }
 }
 
