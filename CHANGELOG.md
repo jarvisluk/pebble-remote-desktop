@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.17] - 2026-12-25
+
+### Bug Fixes
+- **desktop**: close remote window and return to Computers on Exit Session (`1712416`)
+
 ## [v1.2.16] - 2026-12-25
 
 ### Features
