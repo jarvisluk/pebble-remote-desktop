@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.16] - 2026-12-25
+
+### Features
+- **desktop**: upgrade pebble-kit to v0.11.0 and map desktop trackpad pinch to remote host (`8937f26`)
+
+### Bug Fixes
+- **macos**: preserve traffic-light buttons in remote desktop window (`e0c517a`)
+- **native**: guarantee distinct mascot shapes and colors on offline host cards (`cebc928`)
+- **conn**: preserve mesh hints on 401/transient errors and persist bootstrap hints (`14c942c`)
+- **desktop**: enforce single-instance guard and window wakeup on macOS and Wails (`7fc6305`)
+
+### Performance
+- **server**: pool desktop input body buffer and isolate json.Unmarshal fallback (`26946b5`)
+
+### Maintenance
+- **mesh**: bump pebble-kit to 7140e54 (`602d14b`)
+- **deps**: bump pebble-kit to 6c21d78 (`582d065`)
+
 ## [v1.2.15] - 2026-12-25
 
 ### Bug Fixes
