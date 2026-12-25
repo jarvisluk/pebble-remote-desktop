@@ -724,7 +724,7 @@ extension View {
     }
 
     @ViewBuilder
-    private func pebbleMacHideSessionToolbar() -> some View {
+    func pebbleMacHideSessionToolbar() -> some View {
         #if os(macOS)
         if #available(macOS 15.0, *) {
             self

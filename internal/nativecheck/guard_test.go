@@ -851,3 +851,87 @@ func TestAndroidNoTinyClickableBox(t *testing.T) {
 		t.Fatalf("Android tiny clickable target violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
+
+func TestAppleStageControlCenterDrawerGuards(t *testing.T) {
+	root := repoRoot(t)
+
+	remoteViewPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views", "RemoteDesktopView.swift")
+	remoteViewRaw, err := os.ReadFile(remoteViewPath)
+	if err != nil {
+		t.Fatalf("read RemoteDesktopView.swift: %v", err)
+	}
+	remoteView := checkkit.StripCommentsLineByLine(string(remoteViewRaw))
+	start := strings.Index(remoteView, "private struct StageControlCenterDrawer")
+	end := strings.Index(remoteView, "private struct StageConnectingBanner")
+	if start < 0 || end <= start {
+		t.Fatalf("StageControlCenterDrawer slice not found in RemoteDesktopView.swift")
+	}
+	drawerSrc := remoteView[start:end]
+
+	if !strings.Contains(drawerSrc, "PebbleStageDrawerScaffold(") {
+		t.Errorf("StageControlCenterDrawer must wrap content in PebbleStageDrawerScaffold so macOS floating overlay drawers never hoist title/toolbar buttons into the NSWindow titlebar")
+	}
+	for _, forbidden := range []string{"NavigationStack", ".toolbar", ".navigationTitle("} {
+		if strings.Contains(drawerSrc, forbidden) {
+			t.Errorf("StageControlCenterDrawer must not directly use %s (causes macOS overlay drawer controls to leak into the enclosing NSWindow titlebar)", forbidden)
+		}
+	}
+	if !strings.Contains(drawerSrc, "PebbleOptionGrid(") {
+		t.Errorf("StageControlCenterDrawer must use PebbleOptionGrid for 4-option Stream Quality so labels never clip in the 320pt floating drawer")
+	}
+	if strings.Contains(drawerSrc, "DesktopQualityPreset.allCases") && strings.Contains(drawerSrc, `Picker("Stream Quality"`) {
+		t.Errorf("StageControlCenterDrawer must not render 4-option Stream Quality as a single-row segmented Picker (clips 'Auto' in 320pt drawer)")
+	}
+
+	primitivesPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Design", "PebblePrimitives.swift")
+	primitivesRaw, err := os.ReadFile(primitivesPath)
+	if err != nil {
+		t.Fatalf("read PebblePrimitives.swift: %v", err)
+	}
+	primitives := checkkit.StripCommentsLineByLine(string(primitivesRaw))
+	scaffoldIdx := strings.Index(primitives, "struct PebbleStageDrawerScaffold")
+	if scaffoldIdx < 0 {
+		t.Fatalf("PebbleStageDrawerScaffold not found in PebblePrimitives.swift")
+	}
+	scaffoldSrc := primitives[scaffoldIdx:]
+	if gridIdx := strings.Index(scaffoldSrc, "struct PebbleOptionGrid"); gridIdx > 0 {
+		scaffoldSrc = scaffoldSrc[:gridIdx]
+	}
+	elseIdx := strings.Index(scaffoldSrc, "#else")
+	if !strings.Contains(scaffoldSrc, "#if os(macOS)") || elseIdx < 0 {
+		t.Fatalf("PebbleStageDrawerScaffold must split #if os(macOS) inline header from #else iOS/iPadOS NavigationStack")
+	}
+	macBranch := scaffoldSrc[:elseIdx]
+	iosBranch := scaffoldSrc[elseIdx:]
+	for _, forbidden := range []string{"NavigationStack", ".toolbar", ".navigationTitle("} {
+		if strings.Contains(macBranch, forbidden) {
+			t.Errorf("PebbleStageDrawerScaffold macOS branch must not use %s (hoists drawer controls into NSWindow titlebar)", forbidden)
+		}
+	}
+	if !strings.Contains(iosBranch, "NavigationStack") || !strings.Contains(iosBranch, ".toolbar") {
+		t.Errorf("PebbleStageDrawerScaffold iOS/iPadOS branch must preserve native NavigationStack + .toolbar")
+	}
+
+	appPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "PebbleRemoteDesktopApp.swift")
+	appRaw, err := os.ReadFile(appPath)
+	if err != nil {
+		t.Fatalf("read PebbleRemoteDesktopApp.swift: %v", err)
+	}
+	appSrc := checkkit.StripCommentsLineByLine(string(appRaw))
+	if winIdx := strings.Index(appSrc, `WindowGroup("Remote Desktop"`); winIdx >= 0 {
+		winSlice := appSrc[winIdx:min(len(appSrc), winIdx+500)]
+		if !strings.Contains(winSlice, ".pebbleMacHideSessionToolbar()") {
+			t.Errorf("RemoteDesktop WindowGroup must apply .pebbleMacHideSessionToolbar() on macOS")
+		}
+	}
+
+	autofillPath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views", "AutofillSheetView.swift")
+	autofillRaw, err := os.ReadFile(autofillPath)
+	if err != nil {
+		t.Fatalf("read AutofillSheetView.swift: %v", err)
+	}
+	autofillSrc := checkkit.StripCommentsLineByLine(string(autofillRaw))
+	if !strings.Contains(autofillSrc, "PebbleOptionGrid(") {
+		t.Errorf("AutofillSheetView must use PebbleOptionGrid for 4-option Fill Mode so long localized labels do not clip")
+	}
+}

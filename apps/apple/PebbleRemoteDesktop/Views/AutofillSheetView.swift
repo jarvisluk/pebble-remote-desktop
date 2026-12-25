@@ -20,12 +20,17 @@ struct AutofillSheetView: View {
     @State private var isExecuting: Bool = false
     @State private var executeResult: FillExecuteResult?
 
-    private var fillModes: [(id: String, label: String)] {
+    private struct FillModeOption: Identifiable, Equatable {
+        let id: String
+        let label: String
+    }
+
+    private var fillModes: [FillModeOption] {
         [
-            ("password_only", PebbleI18n.t("autofill_mode_password", fallback: "Password")),
-            ("user_pass", PebbleI18n.t("autofill_mode_user_pass", fallback: "User + Pass")),
-            ("user_pass_totp", PebbleI18n.t("autofill_mode_user_pass_totp", fallback: "User + Pass + TOTP")),
-            ("totp_only", PebbleI18n.t("autofill_mode_totp", fallback: "TOTP"))
+            FillModeOption(id: "password_only", label: PebbleI18n.t("autofill_mode_password", fallback: "Password")),
+            FillModeOption(id: "user_pass", label: PebbleI18n.t("autofill_mode_user_pass", fallback: "User + Pass")),
+            FillModeOption(id: "user_pass_totp", label: PebbleI18n.t("autofill_mode_user_pass_totp", fallback: "User + Pass + TOTP")),
+            FillModeOption(id: "totp_only", label: PebbleI18n.t("autofill_mode_totp", fallback: "TOTP"))
         ]
     }
 
@@ -202,13 +207,14 @@ struct AutofillSheetView: View {
                 .font(PebbleTheme.captionFont(.semibold))
                 .foregroundStyle(PebbleTheme.textMuted)
 
-            Picker(PebbleI18n.t("autofill_fill_mode", fallback: "Fill Mode"), selection: $selectedMode) {
-                ForEach(fillModes, id: \.id) { mode in
-                    Text(mode.label).tag(mode.id)
-                }
+            let currentOption = fillModes.first(where: { $0.id == selectedMode }) ?? fillModes[0]
+            PebbleOptionGrid(
+                options: fillModes,
+                selection: currentOption,
+                label: \.label
+            ) { mode in
+                selectedMode = mode.id
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
 
             Toggle(isOn: $autoSubmit) {
                 HStack(spacing: 8) {

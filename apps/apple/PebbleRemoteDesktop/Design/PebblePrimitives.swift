@@ -295,3 +295,149 @@ struct PebbleGlassIconButton: View {
         }
     }
 }
+
+/// Platform-adaptive container for floating stage drawers (such as the remote desktop control center).
+/// - On macOS, renders the title and action controls directly inside the drawer header instead of
+///   `NavigationStack` + `.toolbar`, preventing SwiftUI from hoisting drawer controls into the
+///   enclosing `NSWindow` titlebar when presented as an overlay panel.
+/// - On iOS / iPadOS, preserves native `NavigationStack` + inline navigation bar + `.toolbar` chrome.
+struct PebbleStageDrawerScaffold<Content: View>: View {
+    let title: String
+    let refreshLabel: String
+    let closeTitle: String
+    let closeAccessibilityLabel: String
+    let onRefresh: () -> Void
+    let onClose: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button(action: onRefresh) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(platformControlSize)
+                .accessibilityLabel(refreshLabel)
+                .help(refreshLabel)
+
+                Button(action: onClose) {
+                    Text(closeTitle)
+                        .pebbleProminentForeground()
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(PebbleTheme.accent)
+                .controlSize(platformControlSize)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel(closeAccessibilityLabel)
+                .help(closeAccessibilityLabel)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            Divider()
+
+            content()
+        }
+        #else
+        NavigationStack {
+            content()
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .automatic) {
+                        Button(action: onRefresh) {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .accessibilityLabel(refreshLabel)
+                        .help(refreshLabel)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(closeTitle, action: onClose)
+                            .accessibilityLabel(closeAccessibilityLabel)
+                            .help(closeAccessibilityLabel)
+                    }
+                }
+        }
+        #endif
+    }
+}
+
+/// Native multi-column grid of selectable bordered/prominent buttons for 4+ or wide-label choices
+/// inside narrow containers (e.g. 320pt floating drawers or compact sheets) where a single-row
+/// `.pickerStyle(.segmented)` clips or truncates segment labels.
+struct PebbleOptionGrid<Option: Identifiable & Equatable>: View {
+    let options: [Option]
+    let selection: Option
+    let columns: Int
+    let label: (Option) -> String
+    let onSelect: (Option) -> Void
+
+    init(
+        options: [Option],
+        selection: Option,
+        columns: Int = 2,
+        label: @escaping (Option) -> String,
+        onSelect: @escaping (Option) -> Void
+    ) {
+        self.options = options
+        self.selection = selection
+        self.columns = max(1, columns)
+        self.label = label
+        self.onSelect = onSelect
+    }
+
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8), count: columns)
+    }
+
+    var body: some View {
+        LazyVGrid(columns: gridColumns, spacing: 8) {
+            ForEach(options) { option in
+                let isSelected = option == selection
+                let title = label(option)
+                if isSelected {
+                    Button {
+                        onSelect(option)
+                    } label: {
+                        Text(title)
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
+                            .pebbleProminentForeground()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.roundedRectangle(radius: 8))
+                    .tint(PebbleTheme.accent)
+                    .controlSize(platformControlSize)
+                    .accessibilityAddTraits(.isSelected)
+                } else {
+                    Button {
+                        onSelect(option)
+                    } label: {
+                        Text(title)
+                            .font(AppFont.font(.secondary, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 8))
+                    .controlSize(platformControlSize)
+                }
+            }
+        }
+    }
+}
