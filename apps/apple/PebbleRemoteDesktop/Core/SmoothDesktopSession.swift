@@ -931,12 +931,14 @@ final class SmoothDesktopSession: ObservableObject {
                         resumed = true
                         continuation.resume(returning: ok)
                     }
-                    ws.sendPing { error in
-                        finish(error == nil)
-                    }
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10.0) {
+                    let timeoutWork = DispatchWorkItem {
                         finish(false)
                     }
+                    ws.sendPing { error in
+                        timeoutWork.cancel()
+                        finish(error == nil)
+                    }
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10.0, execute: timeoutWork)
                 }
                 guard !Task.isCancelled, self.generation == gen, self.videoTask === ws else { break }
                 if !pongReceived, let cfg = self.config {
@@ -1048,6 +1050,7 @@ final class SmoothDesktopSession: ObservableObject {
         let coalescer = stillCoalescer
         let capturedCacheKey = activeCacheKey
         pollingTask = Task { [weak self] in
+            var lastPreviewStoreAt: TimeInterval = 0
             while !Task.isCancelled {
                 guard let self, self.generation == gen else { break }
                 if let url = self.buildHTTPURL(baseURL: config.hostURL, path: config.stillSnapshotPath, queryItems: self.baseQueryItems(config: config)) {
@@ -1069,8 +1072,13 @@ final class SmoothDesktopSession: ObservableObject {
                         }
                         if (200...299).contains(http.statusCode), !data.isEmpty {
                             let bytes = Int64(data.count)
+                            let nowUptime = ProcessInfo.processInfo.systemUptime
+                            let shouldStorePreview = !capturedCacheKey.isEmpty && (lastPreviewStoreAt == 0 || (nowUptime - lastPreviewStoreAt) >= 2.0)
+                            if shouldStorePreview {
+                                lastPreviewStoreAt = nowUptime
+                            }
                             coalescer.submit(data) { [weak self] img in
-                                if !capturedCacheKey.isEmpty {
+                                if shouldStorePreview {
                                     SmoothDesktopPreviewCache.shared.store(image: img, imageData: data, forKey: capturedCacheKey)
                                 }
                                 Task { @MainActor [weak self] in

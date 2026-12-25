@@ -146,7 +146,9 @@ internal class HardwareDesktopNativeView(
     @Volatile
     private var decodeShowingTexture: Boolean = true
     private val transformMatrix = Matrix()
+    @Volatile
     private var lastRenderedFrameMs: Long = 0L
+    @Volatile
     private var lastStallReportedMs: Long = 0L
 
     @Volatile
@@ -408,9 +410,9 @@ internal class HardwareDesktopNativeView(
             val w = next.header.width.takeIf { it > 0 } ?: bmp.width
             val h = next.header.height.takeIf { it > 0 } ?: bmp.height
             if (isDetached || stillJpegGen.get() != genBeforeDecode) continue
-            decodeShowingTexture = false
             mainHandler.post {
                 if (isDetached || stillJpegGen.get() != genBeforeDecode) return@post
+                decodeShowingTexture = false
                 videoW = w
                 videoH = h
                 if (jpegImageView.visibility != View.VISIBLE) {
