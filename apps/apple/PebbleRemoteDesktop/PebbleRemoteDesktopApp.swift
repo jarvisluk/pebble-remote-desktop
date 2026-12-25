@@ -128,10 +128,10 @@ struct PebbleRemoteDesktopApp: App {
                 .tint(PebbleTheme.accent)
                 .font(AppFont.font(.body))
                 .pebbleApplyAppearance(client.appAppearance)
+                .pebbleMacHideSessionToolbar()
                 .frame(minWidth: 320, minHeight: 240)
         }
         .defaultSize(width: 1280, height: 720)
-        .windowToolbarStyle(.unifiedCompact)
         #else
         WindowGroup {
             RootView()

@@ -906,7 +906,18 @@ private struct StageControlCenterDrawer: View {
     }
 
     var body: some View {
-        NavigationStack {
+        PebbleStageDrawerScaffold(
+            title: hostName,
+            refreshLabel: "Refresh Keyframe",
+            closeTitle: "Done",
+            closeAccessibilityLabel: "Close Controls",
+            onRefresh: {
+                pebbleTriggerDesktopHaptic(.selection)
+                session.refreshStream()
+                onCloseDrawer()
+            },
+            onClose: onCloseDrawer
+        ) {
             Form {
                 Section {
                     DisclosureGroup(isExpanded: $showInlineDiagnostics) {
@@ -976,19 +987,21 @@ private struct StageControlCenterDrawer: View {
                 }
 
                 Section("Display & Quality") {
-                    Picker("Stream Quality", selection: Binding(
-                        get: { preset },
-                        set: { next in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Stream Quality")
+                            .font(AppFont.font(.body))
+                            .foregroundStyle(PebbleTheme.textPrimary)
+                        PebbleOptionGrid(
+                            options: DesktopQualityPreset.allCases,
+                            selection: preset,
+                            label: \.label
+                        ) { next in
                             pebbleTriggerDesktopHaptic(.selection)
                             preset = next
                             session.setPreset(next)
                         }
-                    )) {
-                        ForEach(DesktopQualityPreset.allCases) { item in
-                            Text(item.label).tag(item)
-                        }
                     }
-                    .pickerStyle(.segmented)
+                    .padding(.vertical, 2)
 
                     if displays.count > 1 {
                         Picker("Display", selection: Binding(
@@ -1058,25 +1071,6 @@ private struct StageControlCenterDrawer: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(hostName)
-            .toolbar {
-                ToolbarItem(placement: .automatic) {
-                    Button {
-                        pebbleTriggerDesktopHaptic(.selection)
-                        session.refreshStream()
-                        onCloseDrawer()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("Refresh Keyframe")
-                    .help("Refresh Keyframe")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onCloseDrawer)
-                        .accessibilityLabel("Close Controls")
-                        .help("Close Controls")
-                }
-            }
         }
         .confirmationDialog("Exit Session?", isPresented: $showExitConfirm, titleVisibility: .visible) {
             Button("Exit Session", role: .destructive) {
