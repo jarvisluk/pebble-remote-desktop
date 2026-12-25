@@ -1,12 +1,4 @@
-import { de } from '../lib/i18n/de';
 import { en } from '../lib/i18n/en';
-import { es } from '../lib/i18n/es';
-import { fr } from '../lib/i18n/fr';
-import { ja } from '../lib/i18n/ja';
-import { ko } from '../lib/i18n/ko';
-import { ru } from '../lib/i18n/ru';
-import { zhCN } from '../lib/i18n/zh-CN';
-import { zhTW } from '../lib/i18n/zh-TW';
 import type { Locale, LocalePreference } from '../types/api';
 
 export type MessageKey = string;
@@ -35,17 +27,89 @@ export const LOCALE_NATIVE_LABELS: Record<Locale, string> = {
   de: 'Deutsch',
 };
 
-export const dictionaries: Record<Locale, Record<string, string>> = {
+const loadedDictionaries: Partial<Record<Locale, Record<string, string>>> = {
   en,
-  'zh-CN': zhCN,
-  'zh-TW': zhTW,
-  ja,
-  ko,
-  ru,
-  es,
-  fr,
-  de,
 };
+
+const pendingLocaleLoads: Partial<Record<Locale, Promise<Record<string, string>>>> = {};
+
+/**
+ * Returns the cached dictionary for `locale`, falling back to `en` until the
+ * locale chunk finishes loading.
+ */
+export function getLoadedDictionary(locale: Locale): Record<string, string> {
+  return loadedDictionaries[locale] ?? en;
+}
+
+/**
+ * Returns whether `locale`'s dictionary chunk is already loaded in memory.
+ */
+export function hasLocaleDictionary(locale: Locale): boolean {
+  return Boolean(loadedDictionaries[locale]);
+}
+
+/**
+ * Lazily imports and caches the dictionary chunk for `locale`.
+ * Keeps `en` eager as the synchronous fallback so the initial bundle only ships
+ * English strings instead of all 9 locales.
+ */
+export function loadLocaleDictionary(locale: Locale): Promise<Record<string, string>> {
+  const cached = loadedDictionaries[locale];
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+  const inFlight = pendingLocaleLoads[locale];
+  if (inFlight) {
+    return inFlight;
+  }
+  let loader: Promise<Record<string, string>>;
+  switch (locale) {
+    case 'zh-CN':
+      loader = import('../lib/i18n/zh-CN').then((m) => m.zhCN);
+      break;
+    case 'zh-TW':
+      loader = import('../lib/i18n/zh-TW').then((m) => m.zhTW);
+      break;
+    case 'ja':
+      loader = import('../lib/i18n/ja').then((m) => m.ja);
+      break;
+    case 'ko':
+      loader = import('../lib/i18n/ko').then((m) => m.ko);
+      break;
+    case 'ru':
+      loader = import('../lib/i18n/ru').then((m) => m.ru);
+      break;
+    case 'es':
+      loader = import('../lib/i18n/es').then((m) => m.es);
+      break;
+    case 'fr':
+      loader = import('../lib/i18n/fr').then((m) => m.fr);
+      break;
+    case 'de':
+      loader = import('../lib/i18n/de').then((m) => m.de);
+      break;
+    default:
+      return Promise.resolve(en);
+  }
+  const tracked = loader
+    .then((dict) => {
+      loadedDictionaries[locale] = dict;
+      return dict;
+    })
+    .finally(() => {
+      delete pendingLocaleLoads[locale];
+    });
+  pendingLocaleLoads[locale] = tracked;
+  return tracked;
+}
+
+/**
+ * Synchronous lookup helper backed by cached dictionaries with `en` fallback.
+ */
+export function translate(locale: Locale, key: MessageKey): string {
+  const dict = loadedDictionaries[locale];
+  return dict?.[key] || en[key] || key;
+}
 
 export function isSupportedLocale(value: unknown): value is Locale {
   return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value);

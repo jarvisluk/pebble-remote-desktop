@@ -865,6 +865,7 @@ enum PebbleI18n {
 
     private static let lock = NSLock()
     private static var cache: [String: [String: String]] = [:]
+    private static var cachedActiveLocale: String?
     private static var currentPreference: String = {
         #if DEBUG
         if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--showcase-lang=") }) {
@@ -928,16 +929,29 @@ enum PebbleI18n {
     }
 
     static func setPreference(_ preference: String) {
+        let normalizedPref = preference.isEmpty ? AppLanguage.system.rawValue : preference
+        let resolved = resolveLocale(preference: normalizedPref)
         lock.lock()
-        currentPreference = preference.isEmpty ? AppLanguage.system.rawValue : preference
+        currentPreference = normalizedPref
+        cachedActiveLocale = resolved
         lock.unlock()
     }
 
     static var activeLocale: String {
         lock.lock()
+        if let cached = cachedActiveLocale {
+            lock.unlock()
+            return cached
+        }
         let pref = currentPreference
         lock.unlock()
-        return resolveLocale(preference: pref)
+        let resolved = resolveLocale(preference: pref)
+        lock.lock()
+        if currentPreference == pref {
+            cachedActiveLocale = resolved
+        }
+        lock.unlock()
+        return resolved
     }
 
     private static func loadTable(for locale: String) -> [String: String] {
@@ -963,6 +977,23 @@ enum PebbleI18n {
     }
 
     static func t(_ key: String, fallback: String? = nil) -> String {
+        lock.lock()
+        if let locale = cachedActiveLocale, let primary = cache[locale] {
+            if let hit = primary[key] {
+                lock.unlock()
+                return hit
+            }
+            if locale == "en" {
+                lock.unlock()
+                return fallback ?? key
+            }
+            if let enTable = cache["en"] {
+                lock.unlock()
+                return enTable[key] ?? fallback ?? key
+            }
+        }
+        lock.unlock()
+
         let locale = activeLocale
         let primary = loadTable(for: locale)
         if let hit = primary[key] {

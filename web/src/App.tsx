@@ -27,8 +27,10 @@ const SettingsView = lazy(() =>
 );
 import {
   detectInitialLocalePreference,
-  dictionaries,
+  hasLocaleDictionary,
+  loadLocaleDictionary,
   resolveLocale,
+  translate,
   type MessageKey,
 } from './i18n/messages';
 import {
@@ -95,6 +97,7 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(detectInitialTheme);
   const [localePref, setLocalePref] = useState<LocalePreference>(detectInitialLocalePreference);
   const [, setSystemLangTick] = useState(0);
+  const [dictTick, setDictTick] = useState(0);
   const locale: Locale = resolveLocale(localePref);
   const [authRequired, setAuthRequired] = useState(false);
   const [authDiagnostic, setAuthDiagnostic] = useState<AuthFailureDiagnostic | null>(null);
@@ -140,9 +143,10 @@ export function App() {
     });
   }, []);
 
+  const localeReady = hasLocaleDictionary(locale);
   const t = useCallback(
-    (key: MessageKey): string => dictionaries[locale][key] || dictionaries.en[key],
-    [locale]
+    (key: MessageKey): string => translate(locale, key),
+    [locale, localeReady, dictTick]
   );
 
   const pushToast = useCallback(
@@ -185,7 +189,7 @@ export function App() {
     }
   }, [theme]);
 
-  // Persist locale preference & track system language changes
+  // Persist locale preference, lazy-load locale chunk, & track system language changes
   useEffect(() => {
     document.documentElement.lang = locale;
     try {
@@ -193,6 +197,18 @@ export function App() {
     } catch {
       // ignore
     }
+    if (hasLocaleDictionary(locale)) return;
+    let cancelled = false;
+    loadLocaleDictionary(locale)
+      .then(() => {
+        if (!cancelled) setDictTick((n) => n + 1);
+      })
+      .catch(() => {
+        // Fallback to English dictionary remains active
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [locale, localePref]);
 
   useEffect(() => {

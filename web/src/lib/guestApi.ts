@@ -1,8 +1,8 @@
 import { ApiError, apiJson } from './api';
 import {
   detectInitialLocale,
-  dictionaries,
   isSupportedLocale,
+  translate,
 } from '../i18n/messages';
 import type { Locale } from '../types/api';
 
@@ -95,8 +95,7 @@ export function guestText(
   vars?: Record<string, string>,
 ): string {
   const active = resolveGuestLocale(locale);
-  const dict = dictionaries[active] ?? dictionaries.en;
-  let value = dict[key] ?? dictionaries.en[key] ?? key;
+  let value = translate(active, key);
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
       value = value.replaceAll(`{${k}}`, v);

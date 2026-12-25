@@ -12,6 +12,7 @@ import './styles/pebble-health-dock.css';
 
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { detectInitialLocale, loadLocaleDictionary } from './i18n/messages';
 import { diagLogger } from './lib/diagnosticsLogger';
 
 function summarizeStack(stack?: string): string {
@@ -45,10 +46,23 @@ window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => 
   diagLogger.log('error', 'crash', `Unhandled rejection: ${msg}`, fields);
 });
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>
-);
+function mountApp(): void {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </StrictMode>
+  );
+}
+
+const initialLocale = detectInitialLocale();
+if (initialLocale === 'en') {
+  mountApp();
+} else {
+  loadLocaleDictionary(initialLocale)
+    .catch(() => {
+      // Fallback to eager English dictionary on chunk failure
+    })
+    .finally(mountApp);
+}
