@@ -426,7 +426,10 @@ enum DesktopWindowSizingTests {
             // Simulate AppKit finishing fullscreen exit
             fsWin.mockFullScreen = false
             NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: fsWin)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            let fsExitDeadline = Date().addingTimeInterval(1.2)
+            while fsCompleteCount == 0 && Date() < fsExitDeadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
             expectEqual(fsDismissCount, 1, "fullscreen window calls dismiss exactly once after exiting fullscreen")
             expectEqual(fsWin.closeCallCount, 1, "fullscreen window closes via AppKit fallback after exiting fullscreen")
             expectEqual(fsCompleteCount, 1, "fullscreen window invokes onComplete exactly once to restore main window")
