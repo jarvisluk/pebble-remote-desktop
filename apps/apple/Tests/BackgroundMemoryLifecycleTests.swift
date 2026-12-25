@@ -154,5 +154,15 @@ assertEq(clientSource.contains("makeMemoryPressureSource"), true, "RemoteClient 
 let appSource = try String(contentsOfFile: "apps/apple/PebbleRemoteDesktop/PebbleRemoteDesktopApp.swift", encoding: .utf8)
 assertEq(appSource.contains("\\.pebbleStageAnimationsActive"), true, "PebbleRemoteDesktopApp forwards pebbleStageAnimationsActive")
 assertEq(appSource.contains("didReceiveMemoryWarningNotification"), true, "PebbleRemoteDesktopApp handles UIApplication.didReceiveMemoryWarningNotification")
+assertEq(appSource.contains("MainWindowFrameSizing.minSize"), true, "PebbleRemoteDesktopApp enforces MainWindowFrameSizing.minSize so Color.clear never collapses window")
+assertEq(appSource.contains("visibility.handleMainWindowMounted()"), true, "PebbleRemoteDesktopApp reverifies restored frame after RootView mounts")
 
-print("PASS: BackgroundMemoryLifecycleTests (9/9 assertions passed)")
+// 10. Verify MacHostRuntime persists and restores main window frame across close-to-menu-bar & app restarts.
+let macRuntimeSource = try String(contentsOfFile: "apps/apple/PebbleRemoteDesktop/Core/MacHostRuntime.swift", encoding: .utf8)
+assertEq(macRuntimeSource.contains("MainWindowFrameStore"), true, "MacHostRuntime persists main window frame via MainWindowFrameStore")
+assertEq(macRuntimeSource.contains("MainWindowFrameSizing.resolveFrame"), true, "MacHostRuntime resolves and clamps saved/default main window frame")
+assertEq(macRuntimeSource.contains("NSApplication.willTerminateNotification"), true, "MacHostRuntime saves main window frame before app termination")
+assertEq(macRuntimeSource.contains("NSWindow.didEndLiveResizeNotification"), true, "MacHostRuntime captures main window live resize")
+assertEq(macRuntimeSource.contains("NSWindow.didMoveNotification"), true, "MacHostRuntime captures main window moves")
+
+print("PASS: BackgroundMemoryLifecycleTests (10/10 assertions passed)")

@@ -1351,6 +1351,57 @@ enum DesktopWindowSizing {
         return CGRect(x: originX, y: originY, width: clampedW, height: clampedH)
     }
 
+    static func targetVisibleFrame(
+        for frame: CGRect,
+        availableVisibleFrames: [CGRect],
+        fallbackVisibleFrame: CGRect
+    ) -> CGRect {
+        let validScreens = availableVisibleFrames.filter {
+            $0.origin.x.isFinite && $0.origin.y.isFinite && $0.width.isFinite && $0.height.isFinite
+                && $0.width > 0 && $0.height > 0
+        }
+        var bestScreen: CGRect?
+        var bestArea: CGFloat = 0
+        for screen in validScreens {
+            let overlap = frame.intersection(screen)
+            if !overlap.isNull && overlap.width > 0 && overlap.height > 0 {
+                let area = overlap.width * overlap.height
+                if area > bestArea {
+                    bestArea = area
+                    bestScreen = screen
+                }
+            }
+        }
+        if let bestScreen {
+            return bestScreen
+        }
+        if fallbackVisibleFrame.origin.x.isFinite && fallbackVisibleFrame.origin.y.isFinite
+            && fallbackVisibleFrame.width.isFinite && fallbackVisibleFrame.height.isFinite
+            && fallbackVisibleFrame.width > 0 && fallbackVisibleFrame.height > 0 {
+            return fallbackVisibleFrame
+        }
+        return validScreens.first ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    static func clampedFrame(
+        origin: CGPoint,
+        size: CGSize,
+        availableVisibleFrames: [CGRect],
+        fallbackVisibleFrame: CGRect
+    ) -> CGRect {
+        let candidate = CGRect(origin: origin, size: size)
+        let visible = targetVisibleFrame(
+            for: candidate,
+            availableVisibleFrames: availableVisibleFrames,
+            fallbackVisibleFrame: fallbackVisibleFrame
+        )
+        let clampedW = min(max(1, round(size.width)), max(1, visible.width))
+        let clampedH = min(max(1, round(size.height)), max(1, visible.height))
+        let originX = min(max(round(origin.x), visible.minX), max(visible.minX, visible.maxX - clampedW))
+        let originY = min(max(round(origin.y), visible.minY), max(visible.minY, visible.maxY - clampedH))
+        return CGRect(x: originX, y: originY, width: clampedW, height: clampedH)
+    }
+
     /// Computes the outer frame size needed to display `contentSize` cleanly below a window's titlebar.
     static func frameSize(forContentSize contentSize: CGSize, titlebarHeight: CGFloat) -> CGSize {
         let inset = titlebarHeight.isFinite ? max(0, titlebarHeight) : 0
@@ -1480,6 +1531,133 @@ final class DesktopWindowSizeStore {
         let key = DesktopWindowSizing.defaultsKey(prefix: keyPrefix, hostKey: hostKey)
         defaults.removeObject(forKey: key)
     }
+
+    func savedOrigin(forHost hostKey: String) -> CGPoint? {
+        let key = DesktopWindowSizing.defaultsKey(prefix: "\(keyPrefix).origin", hostKey: hostKey)
+        guard let dict = defaults.dictionary(forKey: key),
+              let x = dict["x"] as? Double,
+              let y = dict["y"] as? Double,
+              x.isFinite, y.isFinite else {
+            return nil
+        }
+        return CGPoint(x: x, y: y)
+    }
+
+    func saveOrigin(_ origin: CGPoint, forHost hostKey: String) {
+        guard origin.x.isFinite, origin.y.isFinite else { return }
+        let key = DesktopWindowSizing.defaultsKey(prefix: "\(keyPrefix).origin", hostKey: hostKey)
+        defaults.set(["x": Double(round(origin.x)), "y": Double(round(origin.y))], forKey: key)
+    }
+
+    func clearOrigin(forHost hostKey: String) {
+        let key = DesktopWindowSizing.defaultsKey(prefix: "\(keyPrefix).origin", hostKey: hostKey)
+        defaults.removeObject(forKey: key)
+    }
+}
+
+// MARK: - Main Window Frame Sizing & Persistence (Close-to-Menu-Bar + Restart Safe)
+
+enum MainWindowFrameSizing {
+    static let defaultSize = CGSize(width: 1120, height: 740)
+    static let minSize = CGSize(width: 760, height: 540)
+    static let minValidPersistedSize = CGSize(width: 480, height: 320)
+
+    static func isValidFrame(_ frame: CGRect) -> Bool {
+        frame.origin.x.isFinite
+            && frame.origin.y.isFinite
+            && frame.width.isFinite
+            && frame.height.isFinite
+            && frame.width >= minValidPersistedSize.width
+            && frame.height >= minValidPersistedSize.height
+    }
+
+    static func clampedFrame(
+        _ frame: CGRect,
+        availableVisibleFrames: [CGRect],
+        fallbackVisibleFrame: CGRect
+    ) -> CGRect {
+        let visible = DesktopWindowSizing.targetVisibleFrame(
+            for: frame,
+            availableVisibleFrames: availableVisibleFrames,
+            fallbackVisibleFrame: fallbackVisibleFrame
+        )
+        let effectiveMinW = min(minSize.width, max(1, visible.width))
+        let effectiveMinH = min(minSize.height, max(1, visible.height))
+        let clampedW = min(visible.width, max(effectiveMinW, round(frame.width)))
+        let clampedH = min(visible.height, max(effectiveMinH, round(frame.height)))
+        let originX = min(max(round(frame.origin.x), visible.minX), max(visible.minX, visible.maxX - clampedW))
+        let originY = min(max(round(frame.origin.y), visible.minY), max(visible.minY, visible.maxY - clampedH))
+        return CGRect(x: originX, y: originY, width: clampedW, height: clampedH)
+    }
+
+    static func defaultCenteredFrame(in visibleFrame: CGRect) -> CGRect {
+        let safeVisible = DesktopWindowSizing.targetVisibleFrame(
+            for: visibleFrame,
+            availableVisibleFrames: [visibleFrame],
+            fallbackVisibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)
+        )
+        let effectiveMinW = min(minSize.width, max(1, safeVisible.width))
+        let effectiveMinH = min(minSize.height, max(1, safeVisible.height))
+        let width = min(safeVisible.width, max(effectiveMinW, defaultSize.width))
+        let height = min(safeVisible.height, max(effectiveMinH, defaultSize.height))
+        let originX = round(safeVisible.minX + (safeVisible.width - width) / 2.0)
+        let originY = round(safeVisible.minY + (safeVisible.height - height) / 2.0)
+        return CGRect(x: originX, y: originY, width: width, height: height)
+    }
+
+    static func resolveFrame(
+        savedFrame: CGRect?,
+        availableVisibleFrames: [CGRect],
+        fallbackVisibleFrame: CGRect
+    ) -> CGRect {
+        if let savedFrame, isValidFrame(savedFrame) {
+            return clampedFrame(
+                savedFrame,
+                availableVisibleFrames: availableVisibleFrames,
+                fallbackVisibleFrame: fallbackVisibleFrame
+            )
+        }
+        return defaultCenteredFrame(in: fallbackVisibleFrame)
+    }
+}
+
+final class MainWindowFrameStore {
+    private let defaults: UserDefaults
+    private let key: String
+
+    init(defaults: UserDefaults = .standard, key: String = "pebble.remoteDesktop.mac.mainWindowFrame") {
+        self.defaults = defaults
+        self.key = key
+    }
+
+    func savedFrame() -> CGRect? {
+        guard let dict = defaults.dictionary(forKey: key),
+              let x = dict["x"] as? Double,
+              let y = dict["y"] as? Double,
+              let w = dict["width"] as? Double,
+              let h = dict["height"] as? Double else {
+            return nil
+        }
+        let rect = CGRect(x: x, y: y, width: w, height: h)
+        return MainWindowFrameSizing.isValidFrame(rect) ? rect : nil
+    }
+
+    func saveFrame(_ frame: CGRect) {
+        guard MainWindowFrameSizing.isValidFrame(frame) else { return }
+        defaults.set(
+            [
+                "x": Double(round(frame.origin.x)),
+                "y": Double(round(frame.origin.y)),
+                "width": Double(round(frame.width)),
+                "height": Double(round(frame.height))
+            ],
+            forKey: key
+        )
+    }
+
+    func clear() {
+        defaults.removeObject(forKey: key)
+    }
 }
 
 #if os(macOS)
@@ -1495,9 +1673,12 @@ private final class PebbleMacDesktopWindowFitView: NSView {
     private var willExitFullScreenObserver: NSObjectProtocol?
     private var exitFullScreenObserver: NSObjectProtocol?
     private var endLiveResizeObserver: NSObjectProtocol?
+    private var didMoveObserver: NSObjectProtocol?
+    private var willCloseObserver: NSObjectProtocol?
     private var isTransitioningFullScreen = false
     private var isApplyingProgrammaticResize = false
     private var hasUserResizedInSession = false
+    private var hasUserMovedInSession = false
     private var didDetach = false
     var onFullScreenChanged: ((Bool) -> Void)?
 
@@ -1522,6 +1703,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         if hostChanged {
             currentHostKey = normalizedHost
             hasUserResizedInSession = false
+            hasUserMovedInSession = false
             lastAppliedSignature = nil
         }
         currentResolution = (videoWidth, videoHeight)
@@ -1610,11 +1792,44 @@ private final class PebbleMacDesktopWindowFitView: NSView {
             guard let self, let win = self.managedWindow else { return }
             guard !self.isApplyingProgrammaticResize,
                   !self.isTransitioningFullScreen,
-                  !win.styleMask.contains(.fullScreen) else { return }
+                  !win.styleMask.contains(.fullScreen),
+                  !win.isMiniaturized else { return }
             self.hasUserResizedInSession = true
             let titlebarHeight = max(0, win.frame.height - win.contentLayoutRect.height)
             let contentSize = DesktopWindowSizing.contentSize(forFrameSize: win.frame.size, titlebarHeight: titlebarHeight)
             Self.sizeStore.saveSize(contentSize, forHost: self.currentHostKey)
+            Self.sizeStore.saveOrigin(win.frame.origin, forHost: self.currentHostKey)
+        }
+
+        didMoveObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didMoveNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, let win = self.managedWindow else { return }
+            guard !self.isApplyingProgrammaticResize,
+                  !self.isTransitioningFullScreen,
+                  !win.styleMask.contains(.fullScreen),
+                  !win.isMiniaturized else { return }
+            self.hasUserMovedInSession = true
+            Self.sizeStore.saveOrigin(win.frame.origin, forHost: self.currentHostKey)
+        }
+
+        willCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, let win = self.managedWindow else { return }
+            guard !self.isTransitioningFullScreen,
+                  !win.styleMask.contains(.fullScreen),
+                  !win.isMiniaturized else { return }
+            Self.sizeStore.saveOrigin(win.frame.origin, forHost: self.currentHostKey)
+            if self.hasUserResizedInSession {
+                let titlebarHeight = max(0, win.frame.height - win.contentLayoutRect.height)
+                let contentSize = DesktopWindowSizing.contentSize(forFrameSize: win.frame.size, titlebarHeight: titlebarHeight)
+                Self.sizeStore.saveSize(contentSize, forHost: self.currentHostKey)
+            }
         }
 
         let initialFullScreen = window.styleMask.contains(.fullScreen)
@@ -1624,7 +1839,15 @@ private final class PebbleMacDesktopWindowFitView: NSView {
     }
 
     private func removeObservers() {
-        for observer in [willEnterFullScreenObserver, enterFullScreenObserver, willExitFullScreenObserver, exitFullScreenObserver, endLiveResizeObserver] {
+        for observer in [
+            willEnterFullScreenObserver,
+            enterFullScreenObserver,
+            willExitFullScreenObserver,
+            exitFullScreenObserver,
+            endLiveResizeObserver,
+            didMoveObserver,
+            willCloseObserver
+        ] {
             if let observer {
                 NotificationCenter.default.removeObserver(observer)
             }
@@ -1634,6 +1857,8 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         willExitFullScreenObserver = nil
         exitFullScreenObserver = nil
         endLiveResizeObserver = nil
+        didMoveObserver = nil
+        willCloseObserver = nil
     }
 
     private func applyChromeAndSize(hostKey: String, videoWidth: Int, videoHeight: Int, force: Bool) {
@@ -1687,9 +1912,23 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         }
         lastAppliedSignature = signature
 
-        let screenVisible = window.screen?.visibleFrame
+        let availableVisibleFrames = NSScreen.screens.map(\.visibleFrame)
+        let fallbackVisible = window.screen?.visibleFrame
             ?? NSScreen.main?.visibleFrame
+            ?? availableVisibleFrames.first
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let savedOrigin = Self.sizeStore.savedOrigin(forHost: hostKey)
+        let screenVisible: CGRect
+        if let savedOrigin, !hasUserMovedInSession || force {
+            let probeSize = saved ?? DesktopWindowSizing.fallbackSize
+            screenVisible = DesktopWindowSizing.targetVisibleFrame(
+                for: CGRect(origin: savedOrigin, size: probeSize),
+                availableVisibleFrames: availableVisibleFrames,
+                fallbackVisibleFrame: fallbackVisible
+            )
+        } else {
+            screenVisible = fallbackVisible
+        }
         let titlebarHeight = max(0, window.frame.height - window.contentLayoutRect.height)
         let contentVisible = CGRect(
             x: screenVisible.minX,
@@ -1726,12 +1965,26 @@ private final class PebbleMacDesktopWindowFitView: NSView {
         )
         let targetFrameSize = DesktopWindowSizing.frameSize(forContentSize: targetContentSize, titlebarHeight: titlebarHeight)
         let currentFrame = window.frame
-        let newFrame = DesktopWindowSizing.centeredFrame(
-            size: targetFrameSize,
-            around: CGPoint(x: currentFrame.midX, y: currentFrame.midY),
-            visibleFrame: screenVisible
-        )
-        if abs(newFrame.width - currentFrame.width) > 1.0 || abs(newFrame.height - currentFrame.height) > 1.0 {
+        let newFrame: CGRect
+        if let savedOrigin, !hasUserMovedInSession || force {
+            newFrame = DesktopWindowSizing.clampedFrame(
+                origin: savedOrigin,
+                size: targetFrameSize,
+                availableVisibleFrames: availableVisibleFrames,
+                fallbackVisibleFrame: screenVisible
+            )
+        } else {
+            newFrame = DesktopWindowSizing.centeredFrame(
+                size: targetFrameSize,
+                around: CGPoint(x: currentFrame.midX, y: currentFrame.midY),
+                visibleFrame: screenVisible
+            )
+        }
+        let frameChanged = abs(newFrame.origin.x - currentFrame.origin.x) > 1.0
+            || abs(newFrame.origin.y - currentFrame.origin.y) > 1.0
+            || abs(newFrame.width - currentFrame.width) > 1.0
+            || abs(newFrame.height - currentFrame.height) > 1.0
+        if frameChanged {
             isApplyingProgrammaticResize = true
             window.setFrame(newFrame, display: true, animate: animate)
             DispatchQueue.main.async { [weak self] in

@@ -161,6 +161,89 @@ enum DesktopWindowSizingTests {
         expectEqual(DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: false), false, "windowed mode respects titlebar safe area")
         expectEqual(DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: true), true, "fullscreen mode fills edge-to-edge")
 
+        // 12. Remote desktop standalone window origin persistence & multi-screen clamping
+        store.saveOrigin(CGPoint(x: 2100, y: 140), forHost: "mac-mini")
+        expectEqual(store.savedOrigin(forHost: "MAC-MINI"), CGPoint(x: 2100, y: 140), "origin round-trips per host")
+        expectEqual(store.savedOrigin(forHost: "predator"), nil, "origin isolated per host")
+        let primaryScreen = CGRect(x: 0, y: 25, width: 1728, height: 1055)
+        let secondaryScreen = CGRect(x: 1728, y: 0, width: 2560, height: 1415)
+        let onSecondary = DesktopWindowSizing.clampedFrame(
+            origin: CGPoint(x: 2100, y: 140),
+            size: CGSize(width: 1280, height: 720),
+            availableVisibleFrames: [primaryScreen, secondaryScreen],
+            fallbackVisibleFrame: primaryScreen
+        )
+        expectEqual(onSecondary, CGRect(x: 2100, y: 140, width: 1280, height: 720), "remote origin preserved on secondary monitor")
+        let unpluggedFallback = DesktopWindowSizing.clampedFrame(
+            origin: CGPoint(x: 2100, y: 140),
+            size: CGSize(width: 1280, height: 720),
+            availableVisibleFrames: [primaryScreen],
+            fallbackVisibleFrame: primaryScreen
+        )
+        expectTrue(
+            unpluggedFallback.minX >= primaryScreen.minX && unpluggedFallback.maxX <= primaryScreen.maxX
+                && unpluggedFallback.minY >= primaryScreen.minY && unpluggedFallback.maxY <= primaryScreen.maxY,
+            "disconnected secondary monitor clamps remote window onto primary screen"
+        )
+        store.clearOrigin(forHost: "mac-mini")
+        expectEqual(store.savedOrigin(forHost: "mac-mini"), nil, "clearOrigin removes saved origin")
+
+        // 13. Main window frame sizing, persistence, and multi-screen clamping
+        expectEqual(MainWindowFrameSizing.isValidFrame(CGRect(x: 100, y: 100, width: 420, height: 280)), false, "rejects collapsed 420x280 frame")
+        expectEqual(MainWindowFrameSizing.isValidFrame(CGRect(x: 100, y: 100, width: 1120, height: 740)), true, "accepts valid main window frame")
+
+        let defaultMain = MainWindowFrameSizing.resolveFrame(
+            savedFrame: nil,
+            availableVisibleFrames: [primaryScreen],
+            fallbackVisibleFrame: primaryScreen
+        )
+        expectEqual(defaultMain.size, MainWindowFrameSizing.defaultSize, "first launch uses 1120x740 default size")
+        expectTrue(
+            defaultMain.minX >= primaryScreen.minX && defaultMain.maxX <= primaryScreen.maxX
+                && defaultMain.minY >= primaryScreen.minY && defaultMain.maxY <= primaryScreen.maxY,
+            "default main frame centered inside visibleFrame"
+        )
+
+        let mainFrameStore = MainWindowFrameStore(defaults: defaults, key: "test.mainWindowFrame")
+        expectEqual(mainFrameStore.savedFrame(), nil, "main frame store initially empty")
+        let customMain = CGRect(x: 1960, y: 180, width: 1340, height: 860)
+        mainFrameStore.saveFrame(customMain)
+        // Simulate app restart with a fresh store reading the same UserDefaults.
+        let reloadedMainStore = MainWindowFrameStore(defaults: defaults, key: "test.mainWindowFrame")
+        expectEqual(reloadedMainStore.savedFrame(), customMain, "main frame persists across restart")
+
+        // Collapsed/tiny frame must NOT overwrite a valid saved frame.
+        reloadedMainStore.saveFrame(CGRect(x: 0, y: 0, width: 420, height: 280))
+        expectEqual(reloadedMainStore.savedFrame(), customMain, "invalid tiny frame does not overwrite valid main frame")
+
+        let restoredSecondaryMain = MainWindowFrameSizing.resolveFrame(
+            savedFrame: reloadedMainStore.savedFrame(),
+            availableVisibleFrames: [primaryScreen, secondaryScreen],
+            fallbackVisibleFrame: primaryScreen
+        )
+        expectEqual(restoredSecondaryMain, customMain, "main window restores exact size and position on secondary screen")
+
+        let restoredAfterUnplug = MainWindowFrameSizing.resolveFrame(
+            savedFrame: reloadedMainStore.savedFrame(),
+            availableVisibleFrames: [primaryScreen],
+            fallbackVisibleFrame: primaryScreen
+        )
+        expectEqual(restoredAfterUnplug.size, customMain.size, "main window size kept when it fits primary screen")
+        expectTrue(
+            restoredAfterUnplug.minX >= primaryScreen.minX && restoredAfterUnplug.maxX <= primaryScreen.maxX
+                && restoredAfterUnplug.minY >= primaryScreen.minY && restoredAfterUnplug.maxY <= primaryScreen.maxY,
+            "main window origin clamped onto primary screen after monitor unplug"
+        )
+
+        let restoredOnSmall = MainWindowFrameSizing.resolveFrame(
+            savedFrame: CGRect(x: 50, y: 50, width: 1500, height: 950),
+            availableVisibleFrames: [smallDisplay],
+            fallbackVisibleFrame: smallDisplay
+        )
+        expectEqual(restoredOnSmall.size, smallDisplay.size, "oversized saved main frame clamps to small display")
+        reloadedMainStore.clear()
+        expectEqual(reloadedMainStore.savedFrame(), nil, "clear removes saved main frame")
+
         #if os(macOS)
         // 12. AppKit aspect-ratio unlock must restore resizeIncrements to (1, 1) so exiting fullscreen never hits NSWindow.m:1086
         MainActor.assumeIsolated {

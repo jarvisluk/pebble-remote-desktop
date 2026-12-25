@@ -118,6 +118,22 @@ func (c *windowHibernateController) CurrentWindow() managedWindow {
 	return c.win
 }
 
+// IsHidden reports whether the window is currently hidden in the tray or hibernated.
+func (c *windowHibernateController) IsHidden() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hidden || c.win == nil
+}
+
+// IsDestroying reports whether windowID is currently being closed programmatically
+// for tray hibernation (so hooks can avoid sampling hidden-window bounds).
+func (c *windowHibernateController) IsDestroying(windowID uint) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.destroying[windowID]
+	return ok
+}
+
 // ShouldInterceptClose is called from the Wails WindowClosing hook.
 // It returns true when the close was user-initiated and should be converted
 // into hide-to-tray + scheduled destruction, or false when the close is a

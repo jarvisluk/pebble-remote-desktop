@@ -1318,19 +1318,28 @@ struct MacHostSettingsSectionView: View {
 
 /// Observes real macOS AppKit window/app visibility (close to menu bar, Start Without Window,
 /// miniaturize, occlusion, app hide, resign active) because SwiftUI `scenePhase` remains `.active`
-/// on macOS even when the main window is closed or occluded.
+/// on macOS even when the main window is closed or occluded, and preserves/restores the main
+/// window's frame (size + position, multi-screen clamped) across close-to-menu-bar and app restarts.
 @MainActor
 final class MacWindowVisibilityMonitor: ObservableObject {
     @Published private(set) var snapshot: PebbleVisibilitySnapshot
 
     var onBackgroundTransition: ((_ windowClosed: Bool) -> Void)?
 
+    private let frameStore: MainWindowFrameStore
     private weak var window: NSWindow?
     private var appObservers: [NSObjectProtocol] = []
     private var windowObservers: [NSObjectProtocol] = []
     private var hasOpenWindow: Bool
+    private var needsFrameRestore: Bool = true
+    private var hasPresentedMainWindow: Bool = false
+    private var isApplyingProgrammaticFrame: Bool = false
+    private var userInteractedSinceRestore: Bool = false
+    private var expectedRestoredFrame: CGRect?
+    private var lastProgrammaticRestoreAt: Date = .distantPast
 
-    init() {
+    init(frameStore: MainWindowFrameStore = MainWindowFrameStore()) {
+        self.frameStore = frameStore
         let windowless = PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession
         self.hasOpenWindow = !windowless
         self.snapshot = PebbleVisibilityPolicy.resolve(
@@ -1354,18 +1363,31 @@ final class MacWindowVisibilityMonitor: ObservableObject {
     }
 
     func attachWindow(_ nextWindow: NSWindow) {
+        enforceMinimumSize(on: nextWindow)
         if window === nextWindow {
+            if !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession && nextWindow.isVisible && !hasOpenWindow {
+                hasOpenWindow = true
+            }
             recompute()
+            restoreFrameIfNeeded(for: nextWindow)
             return
         }
         removeWindowObservers()
         window = nextWindow
+        needsFrameRestore = true
+        hasPresentedMainWindow = false
+        userInteractedSinceRestore = false
+        expectedRestoredFrame = nil
         if !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession && nextWindow.isVisible {
             hasOpenWindow = true
         }
         let nc = NotificationCenter.default
         let names: [Notification.Name] = [
             NSWindow.willCloseNotification,
+            NSWindow.willStartLiveResizeNotification,
+            NSWindow.didEndLiveResizeNotification,
+            NSWindow.didResizeNotification,
+            NSWindow.didMoveNotification,
             NSWindow.didMiniaturizeNotification,
             NSWindow.didDeminiaturizeNotification,
             NSWindow.didChangeOcclusionStateNotification,
@@ -1374,28 +1396,83 @@ final class MacWindowVisibilityMonitor: ObservableObject {
         ]
         for name in names {
             let token = nc.addObserver(forName: name, object: nextWindow, queue: .main) { [weak self] note in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if note.name == NSWindow.willCloseNotification {
+                MainActor.assumeIsolated {
+                    guard let self, let win = self.window else { return }
+                    switch note.name {
+                    case NSWindow.willCloseNotification:
+                        // Persist synchronously BEFORE unmounting RootView -> Color.clear so
+                        // NSHostingController cannot shrink the frame prior to capture.
+                        self.persistFrameIfAllowed(for: win)
+                        self.needsFrameRestore = true
+                        self.hasPresentedMainWindow = false
+                        self.userInteractedSinceRestore = false
+                        self.expectedRestoredFrame = nil
                         self.hasOpenWindow = false
-                    } else if note.name == NSWindow.didBecomeKeyNotification
-                                || note.name == NSWindow.didBecomeMainNotification
-                                || note.name == NSWindow.didDeminiaturizeNotification {
+                        self.recompute()
+                    case NSWindow.willStartLiveResizeNotification:
+                        if !self.isApplyingProgrammaticFrame {
+                            self.userInteractedSinceRestore = true
+                        }
+                    case NSWindow.didEndLiveResizeNotification:
+                        if !self.isApplyingProgrammaticFrame {
+                            self.userInteractedSinceRestore = true
+                            self.persistFrameIfAllowed(for: win)
+                        }
+                    case NSWindow.didResizeNotification,
+                         NSWindow.didMoveNotification:
+                        if !self.isApplyingProgrammaticFrame && !win.inLiveResize {
+                            let withinRestoreGrace = Date().timeIntervalSince(self.lastProgrammaticRestoreAt) < 0.25
+                            let userDragging = NSEvent.pressedMouseButtons != 0
+                            if !withinRestoreGrace || userDragging {
+                                if self.hasPresentedMainWindow {
+                                    self.userInteractedSinceRestore = true
+                                }
+                                self.persistFrameIfAllowed(for: win)
+                            }
+                        }
+                    case NSWindow.didBecomeKeyNotification,
+                         NSWindow.didBecomeMainNotification,
+                         NSWindow.didDeminiaturizeNotification:
                         if !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession {
                             self.hasOpenWindow = true
                         }
+                        self.recompute()
+                        self.restoreFrameIfNeeded(for: win)
+                    case NSWindow.didChangeOcclusionStateNotification:
+                        if !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession,
+                           win.isVisible,
+                           win.occlusionState.contains(.visible),
+                           !self.hasOpenWindow {
+                            self.hasOpenWindow = true
+                        }
+                        self.recompute()
+                        self.restoreFrameIfNeeded(for: win)
+                    default:
+                        self.recompute()
                     }
-                    self.recompute()
                 }
             }
             windowObservers.append(token)
         }
         recompute()
+        restoreFrameIfNeeded(for: nextWindow)
     }
 
     func markWindowRevealing() {
         hasOpenWindow = true
         recompute()
+        if let win = window {
+            restoreFrameIfNeeded(for: win)
+        }
+    }
+
+    func handleMainWindowMounted() {
+        guard let win = window else { return }
+        restoreFrameIfNeeded(for: win)
+        DispatchQueue.main.async { [weak self, weak win] in
+            guard let self, let win, self.window === win else { return }
+            self.reverifyRestoredFrameIfNeeded(for: win)
+        }
     }
 
     private func installAppObservers() {
@@ -1405,16 +1482,26 @@ final class MacWindowVisibilityMonitor: ObservableObject {
             NSApplication.didResignActiveNotification,
             NSApplication.didHideNotification,
             NSApplication.didUnhideNotification,
+            NSApplication.willTerminateNotification,
             .pebbleMacWindowRevealing
         ]
         for name in names {
             let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                Task { @MainActor [weak self] in
+                MainActor.assumeIsolated {
                     guard let self else { return }
+                    if note.name == NSApplication.willTerminateNotification {
+                        if self.hasOpenWindow, let win = self.window {
+                            self.persistFrameIfAllowed(for: win)
+                        }
+                        return
+                    }
                     if note.name == .pebbleMacWindowRevealing {
                         self.hasOpenWindow = true
                     }
                     self.recompute()
+                    if self.hasOpenWindow, let win = self.window {
+                        self.restoreFrameIfNeeded(for: win)
+                    }
                 }
             }
             appObservers.append(token)
@@ -1426,6 +1513,99 @@ final class MacWindowVisibilityMonitor: ObservableObject {
             NotificationCenter.default.removeObserver(obs)
         }
         windowObservers.removeAll()
+    }
+
+    private func enforceMinimumSize(on win: NSWindow) {
+        let minSize = NSSize(
+            width: MainWindowFrameSizing.minSize.width,
+            height: MainWindowFrameSizing.minSize.height
+        )
+        if win.contentMinSize.width < minSize.width || win.contentMinSize.height < minSize.height {
+            win.contentMinSize = minSize
+        }
+    }
+
+    private func canPersistFrame(for win: NSWindow) -> Bool {
+        guard !isApplyingProgrammaticFrame,
+              !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession,
+              hasPresentedMainWindow,
+              !win.styleMask.contains(.fullScreen),
+              !win.isMiniaturized,
+              win.alphaValue > 0.5 else {
+            return false
+        }
+        return MainWindowFrameSizing.isValidFrame(win.frame)
+    }
+
+    private func persistFrameIfAllowed(for win: NSWindow) {
+        guard canPersistFrame(for: win) else { return }
+        frameStore.saveFrame(win.frame)
+    }
+
+    private func restoreFrameIfNeeded(for win: NSWindow) {
+        guard hasOpenWindow,
+              !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession,
+              !win.styleMask.contains(.fullScreen),
+              !win.isMiniaturized else {
+            return
+        }
+        enforceMinimumSize(on: win)
+        guard needsFrameRestore else { return }
+
+        let availableVisibleFrames = NSScreen.screens.map(\.visibleFrame)
+        let fallbackVisible = win.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? availableVisibleFrames.first
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let target = MainWindowFrameSizing.resolveFrame(
+            savedFrame: frameStore.savedFrame(),
+            availableVisibleFrames: availableVisibleFrames,
+            fallbackVisibleFrame: fallbackVisible
+        )
+
+        needsFrameRestore = false
+        userInteractedSinceRestore = false
+        expectedRestoredFrame = target
+        hasPresentedMainWindow = true
+        lastProgrammaticRestoreAt = Date()
+        applyProgrammaticFrame(target, to: win)
+
+        // Guard against SwiftUI's NSHostingController overriding setFrame during initial
+        // view mount or Color.clear -> RootView() transition.
+        DispatchQueue.main.async { [weak self, weak win] in
+            guard let self, let win, self.window === win else { return }
+            self.reverifyRestoredFrameIfNeeded(for: win)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self, weak win] in
+            guard let self, let win, self.window === win else { return }
+            self.reverifyRestoredFrameIfNeeded(for: win)
+        }
+    }
+
+    private func reverifyRestoredFrameIfNeeded(for win: NSWindow) {
+        guard hasOpenWindow,
+              !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession,
+              !userInteractedSinceRestore,
+              !win.inLiveResize,
+              !win.styleMask.contains(.fullScreen),
+              !win.isMiniaturized,
+              let target = expectedRestoredFrame else {
+            return
+        }
+        applyProgrammaticFrame(target, to: win)
+    }
+
+    private func applyProgrammaticFrame(_ target: CGRect, to win: NSWindow) {
+        enforceMinimumSize(on: win)
+        let current = win.frame
+        let needsUpdate = abs(current.origin.x - target.origin.x) > 1.0
+            || abs(current.origin.y - target.origin.y) > 1.0
+            || abs(current.width - target.width) > 1.0
+            || abs(current.height - target.height) > 1.0
+        guard needsUpdate else { return }
+        isApplyingProgrammaticFrame = true
+        win.setFrame(target, display: true, animate: false)
+        isApplyingProgrammaticFrame = false
     }
 
     private func recompute() {

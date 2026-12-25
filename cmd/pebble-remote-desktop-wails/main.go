@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/autofill"
@@ -74,13 +75,42 @@ func buildApplicationOptions(handler http.Handler, onShutdown func()) applicatio
 }
 
 func buildWindowOptions(uiURL, goos string) application.WebviewWindowOptions {
+	opts, _ := buildWindowOptionsWithState(uiURL, goos, nil, nil)
+	return opts
+}
+
+func buildWindowOptionsWithState(
+	uiURL, goos string,
+	saved *windowState,
+	screens []*application.Screen,
+) (application.WebviewWindowOptions, bool) {
 	cfg := windowShellConfigForOS(goos)
-	return application.WebviewWindowOptions{
+	workAreas := make([]screenWorkArea, 0, len(screens))
+	for i, s := range screens {
+		if s == nil {
+			continue
+		}
+		workAreas = append(workAreas, screenWorkArea{
+			Index: i,
+			WorkArea: windowRect{
+				X:      s.WorkArea.X,
+				Y:      s.WorkArea.Y,
+				Width:  s.WorkArea.Width,
+				Height: s.WorkArea.Height,
+			},
+			IsPrimary: s.IsPrimary,
+		})
+	}
+	placement := resolveWindowPlacement(saved, workAreas)
+
+	opts := application.WebviewWindowOptions{
 		Title:                desktopAppName,
-		Width:                defaultWindowWidth,
-		Height:               defaultWindowHeight,
+		Width:                placement.Width,
+		Height:               placement.Height,
 		MinWidth:             minWindowWidth,
 		MinHeight:            minWindowHeight,
+		InitialPosition:      application.WindowCentered,
+		StartState:           application.WindowStateNormal,
 		Frameless:            cfg.Frameless,
 		AllowSimpleEventEmit: cfg.AllowSimpleEventEmit,
 		BackgroundColour:     application.NewRGB(cfg.BackgroundRGB[0], cfg.BackgroundRGB[1], cfg.BackgroundRGB[2]),
@@ -98,11 +128,61 @@ func buildWindowOptions(uiURL, goos string) application.WebviewWindowOptions {
 			NonClientRegionSupport:            cfg.NonClientRegionSupport,
 		},
 	}
+	if placement.ScreenIndex >= 0 && placement.ScreenIndex < len(screens) {
+		opts.Screen = screens[placement.ScreenIndex]
+	}
+	if placement.HasPosition {
+		opts.InitialPosition = application.WindowXY
+		opts.X = placement.X
+		opts.Y = placement.Y
+	}
+	// On Windows and macOS, Wails v3 applies StartState (maximise) BEFORE
+	// setPosition/center during run(), which can move or break a maximized window.
+	// Keep StartState=WindowStateNormal and defer Maximise() to the first
+	// WindowShow event so normal bounds and target monitor are placed first.
+	// On Linux, Wails applies screen placement before StartState.
+	deferMaximise := false
+	if placement.Maximised {
+		if goos == "linux" {
+			opts.StartState = application.WindowStateMaximised
+		} else {
+			deferMaximise = true
+		}
+	}
+	return opts, deferMaximise
 }
 
-func bindWindowHooks(win *application.WebviewWindow, hibernator *windowHibernateController, goos string) {
+func captureLiveWindowState(win *application.WebviewWindow, store *windowStateStore, flush bool) {
+	if win == nil || store == nil {
+		return
+	}
+	b := win.Bounds()
+	store.RecordSnapshot(
+		windowRect{X: b.X, Y: b.Y, Width: b.Width, Height: b.Height},
+		win.IsMaximised(),
+		win.IsMinimised(),
+		win.IsFullscreen(),
+	)
+	if flush {
+		_ = store.Flush()
+	} else {
+		store.ScheduleFlush(400 * time.Millisecond)
+	}
+}
+
+func bindWindowHooks(
+	win *application.WebviewWindow,
+	hibernator *windowHibernateController,
+	winState *windowStateStore,
+	deferMaximise bool,
+	goos string,
+) {
 	if win == nil {
 		return
+	}
+	var pendingMaximise atomic.Bool
+	if deferMaximise {
+		pendingMaximise.Store(true)
 	}
 	if goos == "darwin" {
 		win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {
@@ -132,7 +212,53 @@ func bindWindowHooks(win *application.WebviewWindow, hibernator *windowHibernate
 			win.ExecJS("document.documentElement.classList.toggle('win-maximized',false);")
 		})
 	}
+	if winState != nil {
+		if deferMaximise {
+			win.RegisterHook(events.Common.WindowShow, func(*application.WindowEvent) {
+				if pendingMaximise.CompareAndSwap(true, false) {
+					if !win.IsMaximised() {
+						win.Maximise()
+					}
+					winState.RecordMaximised(true)
+				}
+			})
+		}
+		win.RegisterHook(events.Common.WindowDidMove, func(*application.WindowEvent) {
+			if pendingMaximise.Load() {
+				return
+			}
+			captureLiveWindowState(win, winState, false)
+		})
+		win.RegisterHook(events.Common.WindowDidResize, func(*application.WindowEvent) {
+			if pendingMaximise.Load() {
+				return
+			}
+			captureLiveWindowState(win, winState, false)
+		})
+		win.RegisterHook(events.Common.WindowMaximise, func(*application.WindowEvent) {
+			if pendingMaximise.Load() {
+				return
+			}
+			winState.RecordMaximised(true)
+			_ = winState.Flush()
+		})
+		win.RegisterHook(events.Common.WindowUnMaximise, func(*application.WindowEvent) {
+			if pendingMaximise.Load() {
+				return
+			}
+			captureLiveWindowState(win, winState, true)
+		})
+		win.RegisterHook(events.Common.WindowRestore, func(*application.WindowEvent) {
+			if pendingMaximise.Load() {
+				return
+			}
+			captureLiveWindowState(win, winState, true)
+		})
+	}
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if winState != nil && (hibernator == nil || (!hibernator.IsDestroying(win.ID()) && !hibernator.IsHidden())) {
+			captureLiveWindowState(win, winState, true)
+		}
 		if hibernator != nil && hibernator.ShouldInterceptClose(win.ID()) {
 			win.Hide()
 			e.Cancel()
@@ -245,6 +371,7 @@ func main() {
 
 	var app *application.App
 	var hibernator *windowHibernateController
+	winState := newWindowStateStore(stateDir)
 	srv := server.New(server.Config{
 		Version:             version,
 		NodeID:              nodeID,
@@ -313,8 +440,16 @@ func main() {
 		}),
 		func() {
 			if hibernator != nil {
+				if !hibernator.IsHidden() {
+					if cur := hibernator.CurrentWindow(); cur != nil {
+						if h, ok := cur.(wailsWindowHandle); ok {
+							captureLiveWindowState(h.win, winState, true)
+						}
+					}
+				}
 				hibernator.Stop()
 			}
+			winState.Stop()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			_ = httpServer.Shutdown(shutdownCtx)
@@ -327,13 +462,20 @@ func main() {
 		srv.TrimIdleMemory(true)
 		trimProcessWorkingSet()
 	}
+	var nextWindowDeferMaximise atomic.Bool
 	hibernator = newWindowHibernateController(
 		startHidden,
 		defaultHibernateDelayFromEnv(),
 		func() managedWindow {
-			winOpts := buildWindowOptions(uiURL, runtime.GOOS)
+			var screens []*application.Screen
+			if app != nil && app.Screen != nil {
+				screens = app.Screen.GetAll()
+			}
+			winOpts, deferMax := buildWindowOptionsWithState(uiURL, runtime.GOOS, winState.Snapshot(), screens)
+			nextWindowDeferMaximise.Store(deferMax)
 			win := app.Window.NewWithOptions(winOpts)
 			if win == nil {
+				nextWindowDeferMaximise.Store(false)
 				return nil
 			}
 			return wailsWindowHandle{win: win}
@@ -345,7 +487,8 @@ func main() {
 	// window (both initial launch and lazy recreations after tray hibernation).
 	app.Window.OnCreate(func(w application.Window) {
 		if win, ok := w.(*application.WebviewWindow); ok {
-			bindWindowHooks(win, hibernator, runtime.GOOS)
+			deferMax := nextWindowDeferMaximise.Swap(false)
+			bindWindowHooks(win, hibernator, winState, deferMax, runtime.GOOS)
 		}
 	})
 
