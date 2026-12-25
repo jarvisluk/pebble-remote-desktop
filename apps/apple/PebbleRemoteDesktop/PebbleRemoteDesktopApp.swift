@@ -87,7 +87,10 @@ struct PebbleRemoteDesktopApp: App {
                 .font(AppFont.font(.body))
                 .pebbleApplyAppearance(client.appAppearance)
                 .pebbleMacSeamlessWindowToolbar()
-                .frame(minWidth: 420, minHeight: 280)
+                .frame(
+                    minWidth: MainWindowFrameSizing.minSize.width,
+                    minHeight: MainWindowFrameSizing.minSize.height
+                )
                 .onAppear {
                     ClientDiagnosticsLogger.shared.attach(client: client)
                     ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "macos_window_appear")
@@ -110,7 +113,10 @@ struct PebbleRemoteDesktopApp: App {
                     }
                 }
         }
-        .defaultSize(width: 1120, height: 740)
+        .defaultSize(
+            width: MainWindowFrameSizing.defaultSize.width,
+            height: MainWindowFrameSizing.defaultSize.height
+        )
         .handlesExternalEvents(matching: Set(arrayLiteral: "*"))
         .commands {
             PebbleRemoteCommands()
@@ -242,6 +248,11 @@ private struct MacWindowHostView: View {
         }
         .background(PebbleMacBackgroundLaunchWindowSuppressor(manager: PebbleRemoteDesktopLaunchAtLogin.shared))
         .background(MacWindowVisibilityAttachView(monitor: visibility))
+        .onChange(of: visibility.snapshot.isMainWindowOpen) { _, isOpen in
+            if isOpen {
+                visibility.handleMainWindowMounted()
+            }
+        }
         .onAppear {
             visibility.onBackgroundTransition = { [weak client] windowClosed in
                 client?.trimIdleMemory(aggressive: windowClosed)
