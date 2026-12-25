@@ -829,36 +829,149 @@ struct RemoteSettings: Codable, Equatable, Sendable {
     }
 }
 
+enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system = "system"
+    case en = "en"
+    case zhCN = "zh-CN"
+    case zhTW = "zh-TW"
+    case ja = "ja"
+    case ko = "ko"
+    case ru = "ru"
+    case es = "es"
+    case fr = "fr"
+    case de = "de"
+
+    var id: String { rawValue }
+
+    var nativeLabel: String {
+        switch self {
+        case .system: return PebbleI18n.t("settings_language_system", fallback: "Follow System")
+        case .en: return "English"
+        case .zhCN: return "简体中文" // i18n:allow-cjk
+        case .zhTW: return "繁體中文" // i18n:allow-cjk
+        case .ja: return "日本語" // i18n:allow-cjk
+        case .ko: return "한국어" // i18n:allow-cjk
+        case .ru: return "Русский"
+        case .es: return "Español"
+        case .fr: return "Français"
+        case .de: return "Deutsch"
+        }
+    }
+}
+
 enum PebbleI18n {
-    private static let table: [String: String] = {
-        let lang: String = {
-            #if DEBUG
-            if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--showcase-lang=") }) {
-                return String(arg.dropFirst("--showcase-lang=".count)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            }
-            #endif
-            if let udLang = UserDefaults.standard.stringArray(forKey: "AppleLanguages")?.first?.lowercased(), !udLang.isEmpty {
-                return udLang
-            }
-            return Locale.preferredLanguages.first?.lowercased() ?? "en"
-        }()
-        let resource = lang.hasPrefix("zh") ? "strings-zh" : "strings-en"
+    static let languageDefaultsKey = "pebble.remoteDesktop.language"
+    static let supportedLocales: [String] = ["en", "zh-CN", "zh-TW", "ja", "ko", "ru", "es", "fr", "de"]
+
+    private static let lock = NSLock()
+    private static var cache: [String: [String: String]] = [:]
+    private static var currentPreference: String = {
+        #if DEBUG
+        if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--showcase-lang=") }) {
+            let val = String(arg.dropFirst("--showcase-lang=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !val.isEmpty { return normalizeLocaleTag(val) }
+        }
+        #endif
+        if let saved = UserDefaults.standard.string(forKey: languageDefaultsKey), !saved.isEmpty {
+            return saved
+        }
+        return AppLanguage.system.rawValue
+    }()
+
+    static func normalizeLocaleTag(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        if lower.isEmpty || lower == "system" { return "en" }
+        if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-mo") {
+            return "zh-TW"
+        }
+        if lower.hasPrefix("zh") { return "zh-CN" }
+        if lower.hasPrefix("ja") { return "ja" }
+        if lower.hasPrefix("ko") { return "ko" }
+        if lower.hasPrefix("ru") { return "ru" }
+        if lower.hasPrefix("es") { return "es" }
+        if lower.hasPrefix("fr") { return "fr" }
+        if lower.hasPrefix("de") { return "de" }
+        return "en"
+    }
+
+    static func systemPreferredLocale() -> String {
+        #if DEBUG
+        if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--showcase-lang=") }) {
+            let val = String(arg.dropFirst("--showcase-lang=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !val.isEmpty { return normalizeLocaleTag(val) }
+        }
+        #endif
+        if let udLang = UserDefaults.standard.stringArray(forKey: "AppleLanguages")?.first, !udLang.isEmpty {
+            return normalizeLocaleTag(udLang)
+        }
+        if let first = Locale.preferredLanguages.first, !first.isEmpty {
+            return normalizeLocaleTag(first)
+        }
+        return "en"
+    }
+
+    static func resolveLocale(preference: String) -> String {
+        let trimmed = preference.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == AppLanguage.system.rawValue {
+            return systemPreferredLocale()
+        }
+        return normalizeLocaleTag(trimmed)
+    }
+
+    static func resourceName(for locale: String) -> String {
+        switch locale {
+        case "zh-CN": return "strings-zh"
+        default: return "strings-\(locale)"
+        }
+    }
+
+    static func setPreference(_ preference: String) {
+        lock.lock()
+        currentPreference = preference.isEmpty ? AppLanguage.system.rawValue : preference
+        lock.unlock()
+    }
+
+    static var activeLocale: String {
+        lock.lock()
+        let pref = currentPreference
+        lock.unlock()
+        return resolveLocale(preference: pref)
+    }
+
+    private static func loadTable(for locale: String) -> [String: String] {
+        lock.lock()
+        if let cached = cache[locale] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let resource = resourceName(for: locale)
+        var loaded: [String: String] = [:]
         if let url = Bundle.main.url(forResource: resource, withExtension: "json"),
            let data = try? Data(contentsOf: url),
            let dict = try? JSONDecoder().decode([String: String].self, from: data) {
-            return dict
+            loaded = dict
         }
-        if resource != "strings-en",
-           let url = Bundle.main.url(forResource: "strings-en", withExtension: "json"),
-           let data = try? Data(contentsOf: url),
-           let dict = try? JSONDecoder().decode([String: String].self, from: data) {
-            return dict
-        }
-        return [:]
-    }()
+
+        lock.lock()
+        cache[locale] = loaded
+        lock.unlock()
+        return loaded
+    }
 
     static func t(_ key: String, fallback: String? = nil) -> String {
-        table[key] ?? fallback ?? key
+        let locale = activeLocale
+        let primary = loadTable(for: locale)
+        if let hit = primary[key] {
+            return hit
+        }
+        if locale != "en", let enHit = loadTable(for: "en")[key] {
+            return enHit
+        }
+        return fallback ?? key
     }
 }
 

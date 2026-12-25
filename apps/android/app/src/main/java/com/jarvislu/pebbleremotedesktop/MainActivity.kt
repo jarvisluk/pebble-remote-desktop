@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
         val viewModel = ViewModelProvider(this)[PebbleAppViewModel::class.java]
         val appState = viewModel.appState
         appStateRef = appState
+        com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n.setLanguagePreference(appState.languagePreference)
         ClientDiagnosticsLogger.recordColdStartIfNeeded("main_activity_create")
 
         enableEdgeToEdge(

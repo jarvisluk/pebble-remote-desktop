@@ -63,9 +63,9 @@ enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .system: return "System"
-        case .light: return "Light"
-        case .dark: return "Dark"
+        case .system: return PebbleI18n.t("settings_theme_system", fallback: "System")
+        case .light: return PebbleI18n.t("settings_theme_light", fallback: "Light")
+        case .dark: return PebbleI18n.t("settings_theme_dark", fallback: "Dark")
         }
     }
 

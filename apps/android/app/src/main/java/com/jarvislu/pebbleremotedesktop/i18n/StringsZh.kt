@@ -362,7 +362,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "settings_section_security" to "安全与密码库",
     "settings_stream_defaults_header" to "画面默认设置（与主机同步）",
     "settings_subpage_desktop_desc" to "画质、帧率、指针与音频",
-    "settings_subpage_general_desc" to "外观、菜单栏与开机启动",
+    "settings_subpage_general_desc" to "外观、语言、菜单栏与开机启动",
     "settings_subpage_network_desc" to "配对二维码、设备管理、高级连接与退出网络",
     "settings_subpage_permissions_desc" to "录屏、辅助功能与本机服务",
     "settings_subpage_security_desc" to "保险库锁定与剪贴板保护",

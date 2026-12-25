@@ -61,55 +61,17 @@ struct GuestSecurityBarView: View {
     }
 
     private func expandedBar(_ session: GuestSessionResponse) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    statusDot(session)
-                    Image(systemName: "shield.checkmark.fill")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(session.isPaused || session.isPreempted ? PebbleTheme.warning : PebbleTheme.success)
-                    Text(PebbleI18n.t("guest_control_bar_title"))
-                        .font(PebbleTheme.captionFont(.semibold))
-                        .foregroundStyle(PebbleTheme.textPrimary)
-                        .lineLimit(1)
-                }
-
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                statusDot(session)
+                Image(systemName: "shield.checkmark.fill")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(session.isPaused || session.isPreempted ? PebbleTheme.warning : PebbleTheme.success)
+                Text(PebbleI18n.t("guest_control_bar_title"))
+                    .font(PebbleTheme.captionFont(.semibold))
+                    .foregroundStyle(PebbleTheme.textPrimary)
+                    .lineLimit(1)
                 Spacer(minLength: 4)
-
-                Button {
-                    Task { await togglePause(session) }
-                } label: {
-                    Text(session.isPaused ? PebbleI18n.t("guest_resume_input") : PebbleI18n.t("guest_pause_input"))
-                        .font(PebbleTheme.captionFont(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .tint(session.isPaused ? PebbleTheme.warning : nil)
-                .controlSize(platformControlSize)
-                .disabled(busyAction != nil)
-
-                Button {
-                    Task { await toggleBlackout(session) }
-                } label: {
-                    Label(PebbleI18n.t("guest_blackout_screen"), systemImage: session.isBlackout ? "eye.slash.fill" : "eye.fill")
-                        .font(PebbleTheme.captionFont(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .tint(session.isBlackout ? PebbleTheme.warning : nil)
-                .controlSize(platformControlSize)
-                .disabled(busyAction != nil)
-
-                Button(role: .destructive) {
-                    Task { await endSession() }
-                } label: {
-                    Text(PebbleI18n.t("guest_end_session"))
-                        .font(PebbleTheme.captionFont(.semibold))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(PebbleTheme.danger)
-                .controlSize(platformControlSize)
-                .disabled(busyAction != nil)
-
                 Button {
                     cancelCollapse()
                     isCollapsed = true
@@ -123,6 +85,48 @@ struct GuestSecurityBarView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(PebbleI18n.t("action_close", fallback: "Close"))
                 .help(PebbleI18n.t("action_close", fallback: "Close"))
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    Task { await togglePause(session) }
+                } label: {
+                    Text(session.isPaused ? PebbleI18n.t("guest_resume_input") : PebbleI18n.t("guest_pause_input"))
+                        .font(PebbleTheme.captionFont(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .buttonStyle(.bordered)
+                .tint(session.isPaused ? PebbleTheme.warning : nil)
+                .controlSize(platformControlSize)
+                .disabled(busyAction != nil)
+
+                Button {
+                    Task { await toggleBlackout(session) }
+                } label: {
+                    Label(PebbleI18n.t("guest_blackout_screen"), systemImage: session.isBlackout ? "eye.slash.fill" : "eye.fill")
+                        .font(PebbleTheme.captionFont(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .buttonStyle(.bordered)
+                .tint(session.isBlackout ? PebbleTheme.warning : nil)
+                .controlSize(platformControlSize)
+                .disabled(busyAction != nil)
+
+                Button(role: .destructive) {
+                    Task { await endSession() }
+                } label: {
+                    Text(PebbleI18n.t("guest_end_session"))
+                        .font(PebbleTheme.captionFont(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(PebbleTheme.danger)
+                .controlSize(platformControlSize)
+                .disabled(busyAction != nil)
             }
 
             if session.isPreempted {

@@ -25,7 +25,12 @@ const VaultView = lazy(() =>
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
-import { detectInitialLocale, dictionaries, type MessageKey } from './i18n/messages';
+import {
+  detectInitialLocalePreference,
+  dictionaries,
+  resolveLocale,
+  type MessageKey,
+} from './i18n/messages';
 import {
   ApiError,
   apiJson,
@@ -46,6 +51,7 @@ import type {
   HostInfo,
   HostSettings,
   Locale,
+  LocalePreference,
   MeshLeaveResponse,
   MeshPeer,
   NavRoute,
@@ -87,7 +93,9 @@ function detectInitialTheme(): ThemeMode {
 export function App() {
   const [route, setRoute] = useState<NavRoute>(() => routeFromPath(window.location.pathname));
   const [theme, setTheme] = useState<ThemeMode>(detectInitialTheme);
-  const [locale, setLocale] = useState<Locale>(detectInitialLocale);
+  const [localePref, setLocalePref] = useState<LocalePreference>(detectInitialLocalePreference);
+  const [, setSystemLangTick] = useState(0);
+  const locale: Locale = resolveLocale(localePref);
   const [authRequired, setAuthRequired] = useState(false);
   const [authDiagnostic, setAuthDiagnostic] = useState<AuthFailureDiagnostic | null>(null);
   const [unauthorizedTargets, setUnauthorizedTargets] = useState<Record<string, AuthFailureDiagnostic>>({});
@@ -177,15 +185,21 @@ export function App() {
     }
   }, [theme]);
 
-  // Persist locale
+  // Persist locale preference & track system language changes
   useEffect(() => {
     document.documentElement.lang = locale;
     try {
-      localStorage.setItem('pebble.locale', locale);
+      localStorage.setItem('pebble.locale', localePref);
     } catch {
       // ignore
     }
-  }, [locale]);
+  }, [locale, localePref]);
+
+  useEffect(() => {
+    const onLangChange = () => setSystemLangTick((n) => n + 1);
+    window.addEventListener('languagechange', onLangChange);
+    return () => window.removeEventListener('languagechange', onLangChange);
+  }, []);
 
   // Register 401 handler (distinguishing control-plane 401 vs single-peer proxy 401)
   useEffect(() => {
@@ -634,13 +648,13 @@ export function App() {
             <SettingsView
               t={t}
               theme={theme}
-              locale={locale}
+              locale={localePref}
               hostOS={info?.os}
               capabilities={capabilities}
               settings={settings}
               permissions={permissions}
               onChangeTheme={setTheme}
-              onChangeLocale={setLocale}
+              onChangeLocale={setLocalePref}
               onSettingsUpdated={(next) => setSettings(normalizeHostSettings(next))}
               onRequestPermissions={handleRequestPermissions}
               onLeaveNetwork={handleLeaveNetwork}

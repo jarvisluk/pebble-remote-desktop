@@ -362,7 +362,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "settings_section_security" to "Security & Vault",
     "settings_stream_defaults_header" to "Stream Defaults (Synced with Host)",
     "settings_subpage_desktop_desc" to "Quality, frame rate, pointer, and audio",
-    "settings_subpage_general_desc" to "Appearance, menu bar, and launch behavior",
+    "settings_subpage_general_desc" to "Appearance, language, menu bar, and launch behavior",
     "settings_subpage_network_desc" to "Pairing QR, devices, advanced connection, and membership",
     "settings_subpage_permissions_desc" to "Screen Recording, Accessibility, and local service",
     "settings_subpage_security_desc" to "Vault lock and clipboard protection",

@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "Pebble Desktop";
+"CFBundleName" = "Pebble Desktop";
+"NSCameraUsageDescription" = "Pebble Desktop utilise l'appareil photo pour scanner les codes QR de jumelage Pebble Mesh.";
+"NSFaceIDUsageDescription" = "Pebble Desktop utilise Face ID pour protéger l'affichage des secrets du Coffre et le remplissage automatique sans presse-papiers.";
+"NSLocalNetworkUsageDescription" = "Pebble Desktop détecte les ordinateurs sur votre réseau local pour la diffusion d'écran à faible latence et le remplissage automatique.";

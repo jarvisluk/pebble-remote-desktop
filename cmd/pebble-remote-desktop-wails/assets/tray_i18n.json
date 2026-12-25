@@ -1,0 +1,65 @@
+{
+  "en": {
+    "web_tray_open": "Open Pebble Remote Desktop",
+    "web_tray_data_dir": "Open Data Folder",
+    "web_tray_launch_at_login": "Launch at Login",
+    "web_tray_start_hidden": "Start Without Window",
+    "web_tray_quit": "Quit"
+  },
+  "zh-CN": {
+    "web_tray_open": "打开 Pebble Remote Desktop",
+    "web_tray_data_dir": "打开数据目录",
+    "web_tray_launch_at_login": "登录时启动",
+    "web_tray_start_hidden": "启动时不打开窗口",
+    "web_tray_quit": "退出"
+  },
+  "zh-TW": {
+    "web_tray_open": "開啟 Pebble Remote Desktop",
+    "web_tray_data_dir": "開啟資料夾",
+    "web_tray_launch_at_login": "登入時啟動",
+    "web_tray_start_hidden": "啟動時不顯示視窗",
+    "web_tray_quit": "結束"
+  },
+  "ja": {
+    "web_tray_open": "Pebble Remote Desktop を開く",
+    "web_tray_data_dir": "データフォルダを開く",
+    "web_tray_launch_at_login": "ログイン時に起動",
+    "web_tray_start_hidden": "ウィンドウを開かずに起動",
+    "web_tray_quit": "終了"
+  },
+  "ko": {
+    "web_tray_open": "Pebble Remote Desktop 열기",
+    "web_tray_data_dir": "데이터 폴더 열기",
+    "web_tray_launch_at_login": "로그인 시 시작",
+    "web_tray_start_hidden": "창 없이 시작",
+    "web_tray_quit": "종료"
+  },
+  "ru": {
+    "web_tray_open": "Открыть Pebble Remote Desktop",
+    "web_tray_data_dir": "Открыть папку данных",
+    "web_tray_launch_at_login": "Запуск при входе",
+    "web_tray_start_hidden": "Запускать скрыто",
+    "web_tray_quit": "Выход"
+  },
+  "es": {
+    "web_tray_open": "Abrir Pebble Remote Desktop",
+    "web_tray_data_dir": "Abrir carpeta de datos",
+    "web_tray_launch_at_login": "Abrir al iniciar sesión",
+    "web_tray_start_hidden": "Iniciar sin ventana",
+    "web_tray_quit": "Salir"
+  },
+  "fr": {
+    "web_tray_open": "Ouvrir Pebble Remote Desktop",
+    "web_tray_data_dir": "Ouvrir le dossier de données",
+    "web_tray_launch_at_login": "Lancer à la connexion",
+    "web_tray_start_hidden": "Démarrer sans fenêtre",
+    "web_tray_quit": "Quitter"
+  },
+  "de": {
+    "web_tray_open": "Pebble Remote Desktop öffnen",
+    "web_tray_data_dir": "Datenordner öffnen",
+    "web_tray_launch_at_login": "Bei Anmeldung starten",
+    "web_tray_start_hidden": "Ohne Fenster starten",
+    "web_tray_quit": "Beenden"
+  }
+}

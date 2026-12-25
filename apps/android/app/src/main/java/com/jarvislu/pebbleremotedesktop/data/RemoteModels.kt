@@ -193,6 +193,12 @@ enum class ThemeMode(val wireValue: String, val label: String) {
     Light("light", "Light"),
     Dark("dark", "Dark");
 
+    fun localizedLabel(): String = when (this) {
+        System -> com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n.t("settings_theme_system", label)
+        Light -> com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n.t("settings_theme_light", label)
+        Dark -> com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n.t("settings_theme_dark", label)
+    }
+
     companion object {
         fun fromWire(value: String?): ThemeMode =
             entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: System
@@ -237,6 +243,7 @@ data class LocalAppSettings(
     val screenSecurityEnabled: Boolean = true,
     val themeMode: String = "system",
     val dynamicColorEnabled: Boolean = true,
+    val language: String = "system",
 ) {
     fun toRemoteSettings(
         allowPeerView: Boolean = true,

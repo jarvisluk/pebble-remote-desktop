@@ -1,7 +1,9 @@
 import { ApiError, apiJson } from './api';
-import { en as guestEn } from './i18n/en';
-import { zhCN as guestZhCN } from './i18n/zh-CN';
-import { detectInitialLocale } from '../i18n/messages';
+import {
+  detectInitialLocale,
+  dictionaries,
+  isSupportedLocale,
+} from '../i18n/messages';
 import type { Locale } from '../types/api';
 
 export type GuestPermissionMode = 'view_only' | 'full_control';
@@ -83,7 +85,7 @@ const KNOWN_GUEST_ERROR_CODES = new Set<string>([
 ]);
 
 export function resolveGuestLocale(explicit?: Locale): Locale {
-  if (explicit === 'en' || explicit === 'zh-CN') return explicit;
+  if (isSupportedLocale(explicit)) return explicit;
   return detectInitialLocale();
 }
 
@@ -93,8 +95,8 @@ export function guestText(
   vars?: Record<string, string>,
 ): string {
   const active = resolveGuestLocale(locale);
-  const dict = active === 'zh-CN' ? guestZhCN : guestEn;
-  let value = dict[key] ?? guestEn[key] ?? key;
+  const dict = dictionaries[active] ?? dictionaries.en;
+  let value = dict[key] ?? dictionaries.en[key] ?? key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
       value = value.replaceAll(`{${k}}`, v);

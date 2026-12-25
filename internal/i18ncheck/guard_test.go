@@ -13,7 +13,48 @@ import (
 	"github.com/jarvisluk/pebble-kit/checkkit"
 )
 
-var requiredScopes = []string{"shared", "web", "apple", "android"}
+var (
+	requiredScopes = []string{"shared", "web", "apple", "android"}
+	canonicalLocales = []string{
+		"en", "zh-CN", "zh-TW", "ja", "ko", "ru", "es", "fr", "de",
+	}
+	appleLprojLocales = []string{
+		"en", "zh-Hans", "zh-Hant", "ja", "ko", "ru", "es", "fr", "de",
+	}
+	appleResourceFiles = []string{
+		"strings-en.json",
+		"strings-zh.json",
+		"strings-zh-TW.json",
+		"strings-ja.json",
+		"strings-ko.json",
+		"strings-ru.json",
+		"strings-es.json",
+		"strings-fr.json",
+		"strings-de.json",
+	}
+	androidKtFiles = []string{
+		"StringsEn.kt",
+		"StringsZh.kt",
+		"StringsZhTW.kt",
+		"StringsJa.kt",
+		"StringsKo.kt",
+		"StringsRu.kt",
+		"StringsEs.kt",
+		"StringsFr.kt",
+		"StringsDe.kt",
+	}
+	androidValuesDirs = []string{
+		"values",
+		"values-zh-rCN",
+		"values-b+zh+Hant",
+		"values-ja",
+		"values-ko",
+		"values-ru",
+		"values-es",
+		"values-fr",
+		"values-de",
+	}
+)
 
 type canonicalCatalog struct {
 	Shared    map[string]string            `json:"shared"`
@@ -72,22 +113,14 @@ func sortedKeys(m map[string]string) []string {
 func TestCanonicalI18nJSONValidAndSymmetric(t *testing.T) {
 	root := repoRoot(t)
 	en := loadCatalog(t, filepath.Join(root, "i18n", "en.json"))
-	zh := loadCatalog(t, filepath.Join(root, "i18n", "zh-CN.json"))
-
-	if en.Overrides == nil || zh.Overrides == nil {
-		t.Fatal("i18n catalogs must include an 'overrides' section")
+	if en.Overrides == nil {
+		t.Fatal("i18n/en.json must include an 'overrides' section")
 	}
-
 	for _, scope := range requiredScopes {
 		enMap := en.scopeMap(scope)
-		zhMap := zh.scopeMap(scope)
 		if len(enMap) == 0 {
 			t.Errorf("i18n/en.json scope %q is empty", scope)
 		}
-		if len(zhMap) == 0 {
-			t.Errorf("i18n/zh-CN.json scope %q is empty", scope)
-		}
-
 		for _, k := range sortedKeys(enMap) {
 			v := enMap[k]
 			if strings.TrimSpace(v) == "" {
@@ -96,17 +129,32 @@ func TestCanonicalI18nJSONValidAndSymmetric(t *testing.T) {
 			if checkkit.HasCJK(v) {
 				t.Errorf("i18n/en.json %s.%s contains CJK characters: %q", scope, k, v)
 			}
-			if _, ok := zhMap[k]; !ok {
-				t.Errorf("i18n/zh-CN.json missing key %s.%s present in en.json", scope, k)
-			}
 		}
-		for _, k := range sortedKeys(zhMap) {
-			v := zhMap[k]
-			if strings.TrimSpace(v) == "" {
-				t.Errorf("i18n/zh-CN.json %s.%s is empty", scope, k)
+	}
+
+	for _, loc := range canonicalLocales[1:] {
+		cat := loadCatalog(t, filepath.Join(root, "i18n", loc+".json"))
+		if cat.Overrides == nil {
+			t.Fatalf("i18n/%s.json must include an 'overrides' section", loc)
+		}
+		for _, scope := range requiredScopes {
+			enMap := en.scopeMap(scope)
+			locMap := cat.scopeMap(scope)
+			if len(locMap) == 0 {
+				t.Errorf("i18n/%s.json scope %q is empty", loc, scope)
 			}
-			if _, ok := enMap[k]; !ok {
-				t.Errorf("i18n/en.json missing key %s.%s present in zh-CN.json", scope, k)
+			for _, k := range sortedKeys(enMap) {
+				if _, ok := locMap[k]; !ok {
+					t.Errorf("i18n/%s.json missing key %s.%s present in en.json", loc, scope, k)
+				}
+			}
+			for _, k := range sortedKeys(locMap) {
+				if strings.TrimSpace(locMap[k]) == "" {
+					t.Errorf("i18n/%s.json %s.%s is empty", loc, scope, k)
+				}
+				if _, ok := enMap[k]; !ok {
+					t.Errorf("i18n/en.json missing key %s.%s present in %s.json", scope, k, loc)
+				}
 			}
 		}
 	}
@@ -118,27 +166,11 @@ func TestSyncI18nScriptCheck(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 not found in PATH")
 	}
-	entries, err := os.ReadDir(filepath.Join(root, "i18n"))
-	if err != nil {
-		t.Fatalf("read i18n dir: %v", err)
-	}
-	var locales []string
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		locales = append(locales, strings.TrimSuffix(entry.Name(), ".json"))
-	}
-	sort.Strings(locales)
-	args := []string{filepath.Join(root, "scripts", "sync_i18n.py"), "--check"}
-	if len(locales) > 0 {
-		args = append(args, "--locales", strings.Join(locales, ","))
-	}
-	cmd := exec.Command(py, args...)
+	cmd := exec.Command(py, filepath.Join(root, "scripts", "sync_i18n.py"), "--check", "--require-targets")
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("sync_i18n.py --check failed: %v\n%s", err, string(out))
+		t.Fatalf("sync_i18n.py --check --require-targets failed: %v\n%s", err, string(out))
 	}
 }
 
@@ -194,98 +226,36 @@ var (
 	webTCallRE      = regexp.MustCompile(`\bt\(\s*(?:'([A-Za-z0-9_.-]+)'|"([A-Za-z0-9_.-]+)")`)
 )
 
-func parseWebMessagesTS(t *testing.T, path string) (map[string]string, map[string]string) {
+func readGeneratedTSKeys(t *testing.T, path string) map[string]bool {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	en := map[string]string{}
-	zh := map[string]string{}
-	cur := ""
+	out := map[string]bool{}
 	for _, line := range strings.Split(string(raw), "\n") {
-		trim := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(trim, "const en:") || strings.HasPrefix(trim, "en:") || strings.HasPrefix(trim, "const en ="):
-			if strings.Contains(trim, "{") {
-				cur = "en"
-				continue
+		if m := tsBlockKeyValRE.FindStringSubmatch(line); m != nil {
+			k := m[1]
+			if k == "" {
+				k = m[2]
 			}
-		case strings.HasPrefix(trim, "const zhCN:") || strings.HasPrefix(trim, "zhCN:") || strings.HasPrefix(trim, "'zh-CN':") || strings.HasPrefix(trim, `"zh-CN":`):
-			if strings.Contains(trim, "{") {
-				cur = "zh"
-				continue
+			if k == "" {
+				k = m[3]
 			}
-		case trim == "};" || trim == "},":
-			cur = ""
-			continue
-		}
-		if cur == "" {
-			continue
-		}
-		m := tsBlockKeyValRE.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		key := m[1]
-		if key == "" {
-			key = m[2]
-		}
-		if key == "" {
-			key = m[3]
-		}
-		val := m[4]
-		if len(val) >= 2 {
-			val = val[1 : len(val)-1]
-		}
-		if cur == "en" {
-			en[key] = val
-		} else {
-			zh[key] = val
+			if k != "" {
+				out[k] = true
+			}
 		}
 	}
-	return en, zh
-}
-
-func TestWebMessagesSymmetricAndEnglishClean(t *testing.T) {
-	root := repoRoot(t)
-	msgPath := filepath.Join(root, "web", "src", "i18n", "messages.ts")
-	if _, err := os.Stat(msgPath); os.IsNotExist(err) {
-		t.Skip("web/src/i18n/messages.ts not present")
-	}
-	en, zh := parseWebMessagesTS(t, msgPath)
-	if len(en) == 0 || len(zh) == 0 {
-		t.Fatalf("failed to parse web/src/i18n/messages.ts (en=%d, zh=%d)", len(en), len(zh))
-	}
-	for _, k := range sortedKeys(en) {
-		v := en[k]
-		if strings.TrimSpace(v) == "" {
-			t.Errorf("web/src/i18n/messages.ts en.%s is empty", k)
-		}
-		if checkkit.HasCJK(v) {
-			t.Errorf("web/src/i18n/messages.ts en.%s contains CJK: %q", k, v)
-		}
-		if _, ok := zh[k]; !ok {
-			t.Errorf("web/src/i18n/messages.ts zhCN missing key %q", k)
-		}
-	}
-	for _, k := range sortedKeys(zh) {
-		if strings.TrimSpace(zh[k]) == "" {
-			t.Errorf("web/src/i18n/messages.ts zhCN.%s is empty", k)
-		}
-		if _, ok := en[k]; !ok {
-			t.Errorf("web/src/i18n/messages.ts en missing key %q", k)
-		}
-	}
+	return out
 }
 
 func TestWebReferencedI18nKeysExist(t *testing.T) {
 	root := repoRoot(t)
-	msgPath := filepath.Join(root, "web", "src", "i18n", "messages.ts")
-	if _, err := os.Stat(msgPath); os.IsNotExist(err) {
-		t.Skip("web/src/i18n/messages.ts not present")
+	dictsByLocale := make(map[string]map[string]bool, len(canonicalLocales))
+	for _, loc := range canonicalLocales {
+		dictsByLocale[loc] = readGeneratedTSKeys(t, filepath.Join(root, "web", "src", "lib", "i18n", loc+".ts"))
 	}
-	en, zh := parseWebMessagesTS(t, msgPath)
 	webSrc := filepath.Join(root, "web", "src")
 	var missing []string
 	err := filepath.WalkDir(webSrc, func(path string, d os.DirEntry, walkErr error) error {
@@ -310,10 +280,10 @@ func TestWebReferencedI18nKeysExist(t *testing.T) {
 				if key == "" {
 					key = m[2]
 				}
-				if _, ok := en[key]; !ok {
-					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing en key "+key)
-				} else if _, ok := zh[key]; !ok {
-					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing zhCN key "+key)
+				for _, loc := range canonicalLocales {
+					if !dictsByLocale[loc][key] {
+						missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing web "+loc+" key "+key)
+					}
 				}
 			}
 		}
@@ -323,7 +293,7 @@ func TestWebReferencedI18nKeysExist(t *testing.T) {
 		t.Fatalf("walk web/src: %v", err)
 	}
 	if len(missing) > 0 {
-		t.Fatalf("referenced t(...) keys missing from web/src/i18n/messages.ts:\n%s", strings.Join(missing, "\n"))
+		t.Fatalf("referenced t(...) keys missing from web/src/lib/i18n/*.ts:\n%s", strings.Join(missing, "\n"))
 	}
 }
 
@@ -336,6 +306,7 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 		"apps/apple/PebbleRemoteDesktop/en.lproj/InfoPlist.strings",
 		"apps/apple/PebbleRemoteDesktop/Info-iOS.plist",
 		"apps/apple/PebbleRemoteDesktop/Info-macOS.plist",
+		"web/src/lib/i18n/en.ts",
 	}
 	for _, rel := range candidates {
 		abs := filepath.Join(root, rel)
@@ -365,18 +336,11 @@ func TestClientCodeNoHardcodedCJK(t *testing.T) {
 		{"web/src", map[string]bool{".ts": true, ".tsx": true}},
 	}
 	skipFiles := map[string]bool{
-		"web/src/i18n/messages.ts":  true,
-		"web/src/lib/i18n/zh-CN.ts": true,
-		"web/src/i18n/index.ts":     true,
-		"web/src/i18n/context.tsx":  true,
+		"web/src/i18n/messages.ts": true,
+		"web/src/i18n/index.ts":    true,
+		"web/src/i18n/context.tsx": true,
 	}
-	// Only the native language picker self-label ("简体中文") is grandfathered.
-	baselineMaxCJK := map[string]int{
-		// Language picker native label ("简体中文") in SettingsView.tsx.
-		"web/src/components/SettingsView.tsx": 1,
-	}
-	fileCounts := map[string]int{}
-	fileSamples := map[string][]string{}
+	var violations []string
 	for _, spec := range roots {
 		absDir := filepath.Join(root, spec.dir)
 		if _, err := os.Stat(absDir); os.IsNotExist(err) {
@@ -395,12 +359,18 @@ func TestClientCodeNoHardcodedCJK(t *testing.T) {
 			if !spec.exts[strings.ToLower(filepath.Ext(d.Name()))] {
 				return nil
 			}
-			if strings.HasSuffix(d.Name(), "Tests.swift") || strings.HasSuffix(d.Name(), "Test.kt") || strings.HasSuffix(d.Name(), ".test.ts") || strings.HasSuffix(d.Name(), ".test.tsx") || d.Name() == "StringsZh.kt" {
+			if strings.HasSuffix(d.Name(), "Tests.swift") || strings.HasSuffix(d.Name(), "Test.kt") || strings.HasSuffix(d.Name(), ".test.ts") || strings.HasSuffix(d.Name(), ".test.tsx") {
 				return nil
 			}
 			rel, _ := filepath.Rel(root, path)
 			slashRel := filepath.ToSlash(rel)
 			if skipFiles[slashRel] {
+				return nil
+			}
+			if strings.HasPrefix(slashRel, "web/src/lib/i18n/") {
+				return nil
+			}
+			if strings.Contains(slashRel, "/i18n/Strings") && strings.HasSuffix(d.Name(), ".kt") {
 				return nil
 			}
 			raw, err := os.ReadFile(path)
@@ -414,21 +384,13 @@ func TestClientCodeNoHardcodedCJK(t *testing.T) {
 					continue
 				}
 				if checkkit.HasCJK(line) {
-					fileCounts[slashRel]++
-					fileSamples[slashRel] = append(fileSamples[slashRel], slashRel+":"+itoa(idx+1)+" "+strings.TrimSpace(line))
+					violations = append(violations, slashRel+":"+itoa(idx+1)+" "+strings.TrimSpace(line))
 				}
 			}
 			return nil
 		})
 		if err != nil {
 			t.Fatalf("walk %s: %v", spec.dir, err)
-		}
-	}
-	var violations []string
-	for slashRel, count := range fileCounts {
-		limit := baselineMaxCJK[slashRel]
-		if count > limit {
-			violations = append(violations, fileSamples[slashRel]...)
 		}
 	}
 	sort.Strings(violations)
@@ -462,19 +424,34 @@ func parseInfoPlistStrings(t *testing.T, path string) map[string]string {
 
 func TestInfoPlistStringsLocalizationParity(t *testing.T) {
 	root := repoRoot(t)
-	en := parseInfoPlistStrings(t, filepath.Join(root, "apps/apple/PebbleRemoteDesktop/en.lproj/InfoPlist.strings"))
-	zh := parseInfoPlistStrings(t, filepath.Join(root, "apps/apple/PebbleRemoteDesktop/zh-Hans.lproj/InfoPlist.strings"))
+	byLproj := make(map[string]map[string]string, len(appleLprojLocales))
+	for _, loc := range appleLprojLocales {
+		p := filepath.Join(root, "apps/apple/PebbleRemoteDesktop", loc+".lproj", "InfoPlist.strings")
+		byLproj[loc] = parseInfoPlistStrings(t, p)
+	}
+	en := byLproj["en"]
 	for _, k := range sortedKeys(en) {
-		if _, ok := zh[k]; !ok {
-			t.Errorf("zh-Hans.lproj/InfoPlist.strings missing key %q", k)
+		if strings.TrimSpace(en[k]) == "" {
+			t.Errorf("en.lproj/InfoPlist.strings key %q is empty", k)
 		}
 		if checkkit.HasCJK(en[k]) {
 			t.Errorf("en.lproj/InfoPlist.strings key %q contains CJK: %q", k, en[k])
 		}
 	}
-	for _, k := range sortedKeys(zh) {
-		if _, ok := en[k]; !ok {
-			t.Errorf("en.lproj/InfoPlist.strings missing key %q", k)
+	for _, loc := range appleLprojLocales[1:] {
+		m := byLproj[loc]
+		for _, k := range sortedKeys(en) {
+			v, ok := m[k]
+			if !ok {
+				t.Errorf("%s.lproj/InfoPlist.strings missing key %q", loc, k)
+			} else if strings.TrimSpace(v) == "" {
+				t.Errorf("%s.lproj/InfoPlist.strings key %q is empty", loc, k)
+			}
+		}
+		for _, k := range sortedKeys(m) {
+			if _, ok := en[k]; !ok {
+				t.Errorf("en.lproj/InfoPlist.strings missing key %q present in %s.lproj", k, loc)
+			}
 		}
 	}
 	for _, rel := range []string{
@@ -487,15 +464,19 @@ func TestInfoPlistStringsLocalizationParity(t *testing.T) {
 		}
 		src := string(raw)
 		if !strings.Contains(src, "<key>CFBundleLocalizations</key>") {
-			t.Errorf("%s must declare CFBundleLocalizations (en, zh-Hans)", rel)
+			t.Errorf("%s must declare CFBundleLocalizations", rel)
+		}
+		for _, loc := range appleLprojLocales {
+			if !strings.Contains(src, "<string>"+loc+"</string>") {
+				t.Errorf("%s CFBundleLocalizations missing %q", rel, loc)
+			}
 		}
 		for _, m := range plistUsageKeyRE.FindAllStringSubmatch(src, -1) {
 			k := m[1]
-			if _, ok := en[k]; !ok {
-				t.Errorf("%s declares %s which is missing from en.lproj/InfoPlist.strings", rel, k)
-			}
-			if _, ok := zh[k]; !ok {
-				t.Errorf("%s declares %s which is missing from zh-Hans.lproj/InfoPlist.strings", rel, k)
+			for _, loc := range appleLprojLocales {
+				if _, ok := byLproj[loc][k]; !ok {
+					t.Errorf("%s declares %s which is missing from %s.lproj/InfoPlist.strings", rel, k, loc)
+				}
 			}
 		}
 	}
@@ -514,8 +495,10 @@ func TestClientReferencedI18nKeysExist(t *testing.T) {
 		}
 		return m
 	}
-	enApple := loadJSON("apps/apple/PebbleRemoteDesktop/Resources/strings-en.json")
-	zhApple := loadJSON("apps/apple/PebbleRemoteDesktop/Resources/strings-zh.json")
+	appleDicts := make(map[string]map[string]string, len(appleResourceFiles))
+	for _, res := range appleResourceFiles {
+		appleDicts[res] = loadJSON(filepath.Join("apps/apple/PebbleRemoteDesktop/Resources", res))
+	}
 	var missing []string
 	if err := filepath.WalkDir(filepath.Join(root, "apps/apple"), func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".swift") || strings.HasSuffix(d.Name(), "Tests.swift") {
@@ -532,10 +515,10 @@ func TestClientReferencedI18nKeysExist(t *testing.T) {
 				if strings.Contains(k, `\(`) {
 					continue
 				}
-				if _, ok := enApple[k]; !ok {
-					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Apple en key "+k)
-				} else if _, ok := zhApple[k]; !ok {
-					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Apple zh key "+k)
+				for _, res := range appleResourceFiles {
+					if _, ok := appleDicts[res][k]; !ok {
+						missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Apple "+res+" key "+k)
+					}
 				}
 			}
 		}
@@ -555,8 +538,10 @@ func TestClientReferencedI18nKeysExist(t *testing.T) {
 		}
 		return out
 	}
-	enKt := readKtKeys("apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/i18n/StringsEn.kt")
-	zhKt := readKtKeys("apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/i18n/StringsZh.kt")
+	androidDicts := make(map[string]map[string]bool, len(androidKtFiles))
+	for _, kt := range androidKtFiles {
+		androidDicts[kt] = readKtKeys(filepath.Join("apps/android/app/src/main/java/com/jarvislu/pebbleremotedesktop/i18n", kt))
+	}
 	if err := filepath.WalkDir(filepath.Join(root, "apps/android/app/src/main/java"), func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".kt") || strings.Contains(filepath.ToSlash(path), "/i18n/") {
 			return walkErr
@@ -569,10 +554,10 @@ func TestClientReferencedI18nKeysExist(t *testing.T) {
 		for idx, line := range strings.Split(checkkit.StripCommentsLineByLine(string(raw)), "\n") {
 			for _, m := range androidI18nRE.FindAllStringSubmatch(line, -1) {
 				k := m[1]
-				if !enKt[k] {
-					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Android en key "+k)
-				} else if !zhKt[k] {
-					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Android zh key "+k)
+				for _, kt := range androidKtFiles {
+					if !androidDicts[kt][k] {
+						missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing Android "+kt+" key "+k)
+					}
 				}
 			}
 		}
@@ -587,35 +572,10 @@ func TestClientReferencedI18nKeysExist(t *testing.T) {
 
 func TestWebGuestReferencedI18nKeysExist(t *testing.T) {
 	root := repoRoot(t)
-	enPath := filepath.Join(root, "web", "src", "lib", "i18n", "en.ts")
-	zhPath := filepath.Join(root, "web", "src", "lib", "i18n", "zh-CN.ts")
-	if _, err := os.Stat(enPath); os.IsNotExist(err) {
-		t.Skip("web/src/lib/i18n/en.ts not present")
+	dictsByLocale := make(map[string]map[string]bool, len(canonicalLocales))
+	for _, loc := range canonicalLocales {
+		dictsByLocale[loc] = readGeneratedTSKeys(t, filepath.Join(root, "web", "src", "lib", "i18n", loc+".ts"))
 	}
-	readTSKeys := func(path string) map[string]bool {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		out := map[string]bool{}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if m := tsBlockKeyValRE.FindStringSubmatch(line); m != nil {
-				k := m[1]
-				if k == "" {
-					k = m[2]
-				}
-				if k == "" {
-					k = m[3]
-				}
-				if k != "" {
-					out[k] = true
-				}
-			}
-		}
-		return out
-	}
-	enKeys := readTSKeys(enPath)
-	zhKeys := readTSKeys(zhPath)
 	var missing []string
 	err := filepath.WalkDir(filepath.Join(root, "web", "src"), func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
@@ -636,10 +596,10 @@ func TestWebGuestReferencedI18nKeysExist(t *testing.T) {
 				if key == "" {
 					key = m[2]
 				}
-				if !enKeys[key] {
-					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing web en key "+key)
-				} else if !zhKeys[key] {
-					missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing web zh-CN key "+key)
+				for _, loc := range canonicalLocales {
+					if !dictsByLocale[loc][key] {
+						missing = append(missing, filepath.ToSlash(rel)+":"+itoa(idx+1)+" missing web "+loc+" key "+key)
+					}
 				}
 			}
 		}
@@ -661,7 +621,7 @@ func TestAppleXcodeBundlesI18nResources(t *testing.T) {
 		t.Fatalf("read project.pbxproj: %v", err)
 	}
 	src := string(raw)
-	for _, res := range []string{"strings-en.json", "strings-zh.json"} {
+	for _, res := range appleResourceFiles {
 		filePath := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Resources", res)
 		if _, err := os.Stat(filePath); err != nil {
 			t.Fatalf("missing Apple i18n resource %s: %v", res, err)
@@ -673,29 +633,84 @@ func TestAppleXcodeBundlesI18nResources(t *testing.T) {
 			t.Errorf("project.pbxproj expected %s in Resources build phase for both iOS and macOS targets (>=2 refs), got %d", res, got)
 		}
 	}
+	for _, loc := range appleLprojLocales {
+		wantPath := loc + ".lproj/InfoPlist.strings"
+		if !strings.Contains(src, wantPath) {
+			t.Errorf("project.pbxproj missing InfoPlist.strings reference for %s", loc)
+		}
+	}
+}
+
+func TestAndroidLocalizedStringsXML(t *testing.T) {
+	root := repoRoot(t)
+	for _, dir := range androidValuesDirs {
+		p := filepath.Join(root, "apps", "android", "app", "src", "main", "res", dir, "strings.xml")
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Errorf("missing Android localized strings.xml: %s (%v)", dir, err)
+			continue
+		}
+		if !strings.Contains(string(raw), `name="app_name"`) {
+			t.Errorf("Android %s/strings.xml missing app_name", dir)
+		}
+	}
+}
+
+func TestWailsTrayI18nParity(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "cmd", "pebble-remote-desktop-wails", "assets", "tray_i18n.json"))
+	if err != nil {
+		t.Fatalf("read tray_i18n.json: %v", err)
+	}
+	var tray map[string]map[string]string
+	if err := json.Unmarshal(raw, &tray); err != nil {
+		t.Fatalf("unmarshal tray_i18n.json: %v", err)
+	}
+	trayKeys := []string{
+		"web_tray_open",
+		"web_tray_data_dir",
+		"web_tray_launch_at_login",
+		"web_tray_start_hidden",
+		"web_tray_quit",
+	}
+	for _, loc := range canonicalLocales {
+		cat := loadCatalog(t, filepath.Join(root, "i18n", loc+".json"))
+		entry, ok := tray[loc]
+		if !ok {
+			t.Errorf("tray_i18n.json missing locale %q", loc)
+			continue
+		}
+		for _, k := range trayKeys {
+			if entry[k] != cat.Web[k] {
+				t.Errorf("tray_i18n.json[%s][%s] = %q, want %q from i18n/%s.json", loc, k, entry[k], cat.Web[k], loc)
+			}
+		}
+	}
 }
 
 func TestCanonicalPlaceholderParity(t *testing.T) {
 	root := repoRoot(t)
 	en := loadCatalog(t, filepath.Join(root, "i18n", "en.json"))
-	zh := loadCatalog(t, filepath.Join(root, "i18n", "zh-CN.json"))
 	extractPlaceholders := func(s string) string {
 		m := placeholderRE.FindAllString(s, -1)
 		sort.Strings(m)
 		return strings.Join(m, ",")
 	}
-	for _, scope := range requiredScopes {
-		enMap := en.scopeMap(scope)
-		zhMap := zh.scopeMap(scope)
-		for _, k := range sortedKeys(enMap) {
-			zv, ok := zhMap[k]
-			if !ok {
-				continue
-			}
-			eph := extractPlaceholders(enMap[k])
-			zph := extractPlaceholders(zv)
-			if eph != zph {
-				t.Errorf("placeholder mismatch in %s.%s: en=[%s] zh=[%s]", scope, k, eph, zph)
+	for _, loc := range canonicalLocales[1:] {
+		cat := loadCatalog(t, filepath.Join(root, "i18n", loc+".json"))
+		for _, scope := range requiredScopes {
+			enMap := en.scopeMap(scope)
+			locMap := cat.scopeMap(scope)
+			for _, k := range sortedKeys(enMap) {
+				lv, ok := locMap[k]
+				if !ok {
+					continue
+				}
+				eph := extractPlaceholders(enMap[k])
+				lph := extractPlaceholders(lv)
+				if eph != lph {
+					t.Errorf("placeholder mismatch in %s %s.%s: en=[%s] %s=[%s]", loc, scope, k, eph, loc, lph)
+				}
 			}
 		}
 	}

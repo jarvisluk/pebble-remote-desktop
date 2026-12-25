@@ -90,6 +90,7 @@ class RemoteAppState(
         private set
 
     val themeMode: ThemeMode get() = ThemeMode.fromWire(localSettings.themeMode)
+    val languagePreference: String get() = localSettings.language
     val dynamicColorEnabled: Boolean get() = localSettings.dynamicColorEnabled
     val trackpadSensitivity: Float get() = localSettings.trackpadSensitivity.coerceIn(0.5f, 2.5f)
     val requireBiometricLock: Boolean get() = localSettings.requireBiometricLock
@@ -1118,6 +1119,7 @@ class RemoteAppState(
         val next = transform(localSettings)
         localSettings = next
         storage.saveLocalSettings(next)
+        PebbleI18n.setLanguagePreference(next.language)
         targetFps = next.defaultFps
         touchMode = TouchInputMode.fromWire(next.defaultTouchMode)
 

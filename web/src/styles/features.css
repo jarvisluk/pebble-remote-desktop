@@ -1365,6 +1365,13 @@ html.win-app .autofill-drawer {
   color: var(--mute);
 }
 
+.settings-locale-select {
+  width: auto;
+  min-width: 150px;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
 .diag-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));

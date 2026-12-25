@@ -1,54 +1,23 @@
 import { mountAllPebbles } from './pebble-avatar.js';
 import { createReleaseManager } from './modules/releases.js';
+import {
+  SITE_COPY,
+  SITE_LANG_KEY,
+  applySiteLocaleOverrides,
+  resolveActiveSiteLocale,
+} from './modules/i18n.js';
 
 const THEME_KEY = 'pebble-site-theme';
-const LANG_KEY = 'pebble-site-lang';
-const lang = document.documentElement.lang.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-
-const COPY = {
-  en: {
-    dark: 'Dark',
-    light: 'Light',
-    copied: 'Copied',
-    copy: 'Copy',
-    hudCollapse: 'Hide HUD',
-    hudExpand: 'Controls',
-    trackpad: 'Trackpad',
-    touch: 'Direct Touch',
-    filled: 'Filled ✓',
-    fillNow: 'Autofill',
-    steps: {
-      handshake: 'Mutual TLS 1.3 + Ed25519 Handshake (34%)',
-      decoding: 'WebCodecs Hardware Decoder Ready (78%)',
-      ready: '120Hz Stream Locked · Zero-Clipboard Ready (100%)',
-    },
-  },
-  zh: {
-    dark: '深色',
-    light: '浅色',
-    copied: '已复制',
-    copy: '复制',
-    hudCollapse: '收起控制条',
-    hudExpand: '控制条',
-    trackpad: '触控板模式',
-    touch: '直触模式',
-    filled: '已注入 ✓',
-    fillNow: '安全填充',
-    steps: {
-      handshake: 'Ed25519 + 后量子 mTLS 1.3 握手（34%）',
-      decoding: 'WebCodecs 硬件解码就绪（78%）',
-      ready: '120Hz 画面已锁定 · 零剪贴板就绪（100%）',
-    },
-  },
-};
-
-const T = COPY[lang];
+const LANG_KEY = SITE_LANG_KEY;
+const activeLocale = resolveActiveSiteLocale();
+const lang = activeLocale === 'zh-CN' ? 'zh' : 'en';
+const T = SITE_COPY[activeLocale] || SITE_COPY.en;
 
 const HOSTS = {
   studio: {
     name: 'Mac Studio · M4 Max',
     shortName: 'Mac Studio',
-    transport: lang === 'zh' ? '局域网直连 · QUIC' : 'LAN Direct · QUIC',
+    transport: T.transports.studio,
     rtt: '1.2 ms',
     rttCompact: '1ms',
     fps: '120 fps',
@@ -60,7 +29,7 @@ const HOSTS = {
   gpu: {
     name: 'Linux GPU · RTX 5090',
     shortName: 'Linux GPU',
-    transport: lang === 'zh' ? 'P2P QUIC 网格' : 'QUIC P2P Mesh',
+    transport: T.transports.gpu,
     rtt: '11.4 ms',
     rttCompact: '11ms',
     fps: '120 fps',
@@ -72,7 +41,7 @@ const HOSTS = {
   book: {
     name: 'MacBook Pro · Studio Display',
     shortName: 'MacBook Pro',
-    transport: lang === 'zh' ? '局域网 mDNS 自动发现' : 'LAN mDNS Auto-Discovery',
+    transport: T.transports.book,
     rtt: '2.1 ms',
     rttCompact: '2ms',
     fps: '60 fps',
@@ -108,14 +77,7 @@ function initTheme() {
   function syncUI() {
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const label = isDark ? T.light : T.dark;
-    const aria =
-      lang === 'zh'
-        ? isDark
-          ? '切换为浅色模式'
-          : '切换为深色模式'
-        : isDark
-          ? 'Switch to light mode'
-          : 'Switch to dark mode';
+    const aria = isDark ? T.themeToLight : T.themeToDark;
     btns.forEach((b) => {
       b.innerHTML = `${isDark ? SUN_SVG : MOON_SVG}<span>${label}</span>`;
       b.setAttribute('aria-pressed', String(isDark));
@@ -555,16 +517,42 @@ function initRemoteStage() {
 }
 
 function initLangToggle() {
-  const toggle = document.getElementById('lang-toggle');
-  if (!toggle) return;
-  toggle.addEventListener('click', () => {
-    const nextLang = lang === 'zh' ? 'en' : 'zh';
-    try {
-      localStorage.setItem(LANG_KEY, nextLang);
-    } catch {
-      // Ignore storage error
-    }
+  const selects = document.querySelectorAll('[data-lang-select]');
+  const isZhPage = /\/zh(\/|$)/i.test(window.location.pathname);
+
+  selects.forEach((sel) => {
+    sel.value = activeLocale;
+    sel.addEventListener('change', (e) => {
+      const next = e.target.value;
+      try {
+        localStorage.setItem(LANG_KEY, next);
+      } catch {
+        // Ignore storage error
+      }
+      const hash = window.location.hash || '';
+      if (next === 'zh-CN') {
+        if (!isZhPage) {
+          window.location.href = `zh/${hash}`;
+        }
+        return;
+      }
+      const base = isZhPage ? '../' : './';
+      const query = next === 'en' ? '' : `?lang=${encodeURIComponent(next)}`;
+      window.location.href = `${base}${query}${hash}`;
+    });
   });
+
+  const legacyToggle = document.getElementById('lang-toggle');
+  if (legacyToggle) {
+    legacyToggle.addEventListener('click', () => {
+      const nextLang = lang === 'zh' ? 'en' : 'zh-CN';
+      try {
+        localStorage.setItem(LANG_KEY, nextLang);
+      } catch {
+        // Ignore storage error
+      }
+    });
+  }
 }
 
 function initAppShell(stageApi) {
@@ -883,6 +871,7 @@ function initShowcaseGallery() {
 }
 
 async function boot() {
+  applySiteLocaleOverrides(activeLocale);
   mountAllPebbles(document);
   initLangToggle();
   initTheme();
@@ -894,7 +883,7 @@ async function boot() {
   initSasDemo();
   initShowcaseGallery();
 
-  const releases = createReleaseManager({ lang });
+  const releases = createReleaseManager({ lang: activeLocale });
   await releases.detectDevicePlatform();
   releases.renderDownloadTargets();
   releases.fetchLatestRelease();

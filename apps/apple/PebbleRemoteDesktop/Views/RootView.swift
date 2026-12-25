@@ -11,10 +11,10 @@ private enum RootDestination: String, CaseIterable, Hashable, Identifiable {
 
     var title: String {
         switch self {
-        case .computers: return "Computers"
-        case .terminal: return "Terminal"
-        case .vault: return "Vault"
-        case .settings: return "Settings"
+        case .computers: return PebbleI18n.t("nav_hosts", fallback: "Devices")
+        case .terminal: return PebbleI18n.t("nav_terminal", fallback: "Terminal")
+        case .vault: return PebbleI18n.t("nav_vault", fallback: "Vault")
+        case .settings: return PebbleI18n.t("nav_settings", fallback: "Settings")
         }
     }
 

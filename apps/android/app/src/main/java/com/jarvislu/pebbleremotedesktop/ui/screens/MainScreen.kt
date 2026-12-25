@@ -33,18 +33,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
+import com.jarvislu.pebbleremotedesktop.i18n.PebbleI18n
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcon
 import com.jarvislu.pebbleremotedesktop.ui.theme.PebbleIcons
 
 private enum class MainTab(
-    val label: String,
+    val i18nKey: String,
+    val fallbackLabel: String,
     @DrawableRes val iconRes: Int,
 ) {
-    Computers("Computers", PebbleIcons.DesktopWindows),
-    Terminal("Terminal", PebbleIcons.Terminal),
-    Vault("Vault", PebbleIcons.Lock),
-    Settings("Settings", PebbleIcons.Settings),
+    Computers("nav_hosts", "Devices", PebbleIcons.DesktopWindows),
+    Terminal("nav_terminal", "Terminal", PebbleIcons.Terminal),
+    Vault("nav_vault", "Vault", PebbleIcons.Lock),
+    Settings("nav_settings", "Settings", PebbleIcons.Settings);
+
+    fun localizedLabel(): String = PebbleI18n.t(i18nKey, fallbackLabel)
 }
 
 @Composable
@@ -207,18 +212,26 @@ fun MainScreen(state: RemoteAppState) {
                             ) {
                                 MainTab.entries.forEach { tab ->
                                     val selected = tab == activeTab
+                                    val tabLabel = tab.localizedLabel()
                                     NavigationRailItem(
                                         selected = selected,
                                         onClick = { selectTab(tab) },
                                         icon = {
                                             PebbleIcon(
                                                 iconRes = tab.iconRes,
-                                                contentDescription = tab.label,
+                                                contentDescription = tabLabel,
                                                 tint = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
                                                 size = 22.dp,
                                             )
                                         },
-                                        label = { Text(tab.label) },
+                                        label = {
+                                            Text(
+                                                text = tabLabel,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
                                     )
                                 }
                             }
@@ -256,18 +269,26 @@ fun MainScreen(state: RemoteAppState) {
                                 NavigationBar(containerColor = cs.surfaceContainer) {
                                     MainTab.entries.forEach { tab ->
                                         val selected = tab == activeTab
+                                        val tabLabel = tab.localizedLabel()
                                         NavigationBarItem(
                                             selected = selected,
                                             onClick = { selectTab(tab) },
                                             icon = {
                                                 PebbleIcon(
                                                     iconRes = tab.iconRes,
-                                                    contentDescription = tab.label,
+                                                    contentDescription = tabLabel,
                                                     tint = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
                                                     size = 22.dp,
                                                 )
                                             },
-                                            label = { Text(tab.label) },
+                                            label = {
+                                                Text(
+                                                    text = tabLabel,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
                                         )
                                     }
                                 }

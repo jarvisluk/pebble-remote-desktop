@@ -1,6 +1,7 @@
 export type NavRoute = 'hosts' | 'desktop' | 'terminal' | 'vault' | 'settings';
 export type ThemeMode = 'system' | 'light' | 'dark';
-export type Locale = 'en' | 'zh-CN';
+export type Locale = 'en' | 'zh-CN' | 'zh-TW' | 'ja' | 'ko' | 'ru' | 'es' | 'fr' | 'de';
+export type LocalePreference = 'system' | Locale;
 
 export interface PermissionItem {
   id: string;
