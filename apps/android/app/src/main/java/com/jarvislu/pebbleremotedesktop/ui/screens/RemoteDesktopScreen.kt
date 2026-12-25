@@ -49,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -178,6 +179,8 @@ fun RemoteDesktopScreen(
             {
                 if (!isExiting) {
                     isExiting = true
+                    showKeyboardBar = false
+                    isDrawerOpen = false
                     exit()
                 }
             }
@@ -660,11 +663,14 @@ fun RemoteDesktopScreen(
             )
 
             AnimatedVisibility(
-                visible = !state.hasRenderedFrame,
+                visible = shouldShowRemoteDesktopEmptyOverlay(
+                    hasRenderedFrame = state.hasRenderedFrame,
+                    isExiting = isExiting,
+                ),
                 enter = fadeIn(PebbleMotion.viewTween(reducedMotion)),
                 exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
             ) {
-                StreamEmptyOverlay(state = state)
+                StreamEmptyOverlay(state = state, onExitSession = handleExit)
             }
 
             AnimatedVisibility(
@@ -825,7 +831,13 @@ fun RemoteDesktopScreen(
                     measuredFps = state.measuredFps,
                 ),
                 isKeyboardActive = showKeyboardBar,
-                onBack = { state.exitDesktopSession() },
+                onBack = {
+                    if (handleExit != null) {
+                        handleExit()
+                    } else {
+                        state.exitDesktopSession()
+                    }
+                },
                 onToggleKeyboard = { showKeyboardBar = !showKeyboardBar },
                 onOpenMenu = { isDrawerOpen = !isDrawerOpen },
             ),
@@ -1764,7 +1776,10 @@ private fun localizedConnectStageLabel(stage: String): String? = when (stage.tri
 }
 
 @Composable
-private fun StreamEmptyOverlay(state: RemoteAppState) {
+private fun StreamEmptyOverlay(
+    state: RemoteAppState,
+    onExitSession: (() -> Unit)? = null,
+) {
     val p = LocalPalette.current
     val isAwaitingFirstFrame = state.streamStatus == StreamStatus.Connecting ||
         (state.streamStatus == StreamStatus.Connected && !state.hasRenderedFrame)
@@ -1840,14 +1855,35 @@ private fun StreamEmptyOverlay(state: RemoteAppState) {
             color = p.text2,
             style = MaterialTheme.typography.bodySmall,
         )
-        Button(
-            onClick = { state.refreshAllAndConnect() },
-            colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
-            shape = PebbleDimens.pillShape,
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            PebbleIcon(iconRes = PebbleIcons.Refresh, contentDescription = null, tint = p.eye, size = 16.dp)
-            Spacer(Modifier.width(6.dp))
-            Text(PebbleI18n.t("desktop_overlay_reconnect", "Reconnect"), fontWeight = FontWeight.SemiBold)
+            Button(
+                onClick = { state.refreshAllAndConnect() },
+                colors = ButtonDefaults.buttonColors(containerColor = p.brand, contentColor = p.eye),
+                shape = PebbleDimens.pillShape,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                PebbleIcon(iconRes = PebbleIcons.Refresh, contentDescription = null, tint = p.eye, size = 16.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(PebbleI18n.t("desktop_overlay_reconnect", "Reconnect"), fontWeight = FontWeight.SemiBold)
+            }
+            if (onExitSession != null) {
+                OutlinedButton(
+                    onClick = onExitSession,
+                    shape = PebbleDimens.pillShape,
+                    border = BorderStroke(1.dp, p.s2),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = "Back to Computers",
+                        color = p.text,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
         }
     }
 }

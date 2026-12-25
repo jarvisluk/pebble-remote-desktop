@@ -1429,7 +1429,34 @@ enum DesktopWindowSizing {
     }
 
     @MainActor
+    private static weak var registeredMainWindowBox: NSWindow?
+
+    @MainActor
     private static var registeredWindows: [String: WeakWindowBox] = [:]
+
+    @MainActor
+    private static var closingWindowIDs: Set<ObjectIdentifier> = []
+
+    @MainActor
+    static var registeredMainWindow: NSWindow? {
+        registeredMainWindowBox
+    }
+
+    @MainActor
+    static func registerMainWindow(_ window: NSWindow) {
+        registeredMainWindowBox = window
+        unregisterRemoteDesktopWindow(window)
+    }
+
+    @MainActor
+    static func isRegisteredRemoteDesktopWindow(_ window: NSWindow) -> Bool {
+        registeredWindows.values.contains { $0.window === window }
+    }
+
+    @MainActor
+    static func isClosingRemoteDesktopWindow(_ window: NSWindow) -> Bool {
+        closingWindowIDs.contains(ObjectIdentifier(window))
+    }
 
     /// Clears aspect-ratio locking safely on macOS AppKit windows.
     /// Never assign `window.contentAspectRatio = .zero`: AppKit leaves `resizeIncrements` at `(0, 0)`,
@@ -1488,54 +1515,122 @@ enum DesktopWindowSizing {
 
     @MainActor
     static func registerRemoteDesktopWindow(_ window: NSWindow, forHost hostKey: String) {
+        guard window !== registeredMainWindowBox else { return }
         let key = normalizeHostKey(hostKey)
+        closingWindowIDs.remove(ObjectIdentifier(window))
         registeredWindows[key] = WeakWindowBox(window)
     }
 
     @MainActor
     static func unregisterRemoteDesktopWindow(_ window: NSWindow) {
+        closingWindowIDs.remove(ObjectIdentifier(window))
         registeredWindows = registeredWindows.filter { $0.value.window != nil && $0.value.window !== window }
     }
 
-    /// Safely dismisses a standalone remote-desktop window even if it is currently in native macOS Full Screen.
-    /// Exits full screen first so AppKit tears down the Full Screen Space cleanly before closing the window.
     @MainActor
-    static func dismissRemoteDesktopWindowSafely(hostKey: String, dismiss: @escaping @MainActor () -> Void) {
+    static func resolveRemoteDesktopWindow(forHost hostKey: String) -> NSWindow? {
         let key = normalizeHostKey(hostKey)
-        let candidate = registeredWindows[key]?.window
-            ?? NSApp?.keyWindow
-            ?? NSApp?.mainWindow
-        guard let window = candidate, window.styleMask.contains(.fullScreen) else {
+        if let exact = registeredWindows[key]?.window, exact !== registeredMainWindowBox {
+            return exact
+        }
+        if let keyWin = NSApp?.keyWindow,
+           keyWin !== registeredMainWindowBox,
+           isRegisteredRemoteDesktopWindow(keyWin) {
+            return keyWin
+        }
+        let liveRegistered = registeredWindows.values.compactMap(\.window).filter { $0 !== registeredMainWindowBox }
+        if liveRegistered.count == 1 {
+            return liveRegistered[0]
+        }
+        return nil
+    }
+
+    /// Safely dismisses a standalone remote-desktop window across windowed, sheet-attached
+    /// (e.g. `.confirmationDialog`), and native macOS Full Screen states:
+    /// 1. Ends any attached modal sheets so AppKit does not silently drop close or fullscreen exit.
+    /// 2. Exits native Full Screen first so AppKit tears down the Full Screen Space cleanly.
+    /// 3. Invokes SwiftUI `dismiss()` and falls back to AppKit `NSWindow.close()` if the window
+    ///    remains open, guaranteeing no stranded black "Session Paused" window.
+    /// 4. Invokes `onComplete` so the caller can activate/restore the main Computers window.
+    @MainActor
+    static func dismissRemoteDesktopWindowSafely(
+        hostKey: String,
+        dismiss: @escaping @MainActor () -> Void,
+        onComplete: (@MainActor () -> Void)? = nil
+    ) {
+        guard let window = resolveRemoteDesktopWindow(forHost: hostKey) else {
             dismiss()
+            onComplete?()
             return
         }
-        clearContentAspectRatio(on: window)
-        var didFinish = false
-        var observer: NSObjectProtocol?
-        let finish: @MainActor () -> Void = {
-            guard !didFinish else { return }
-            didFinish = true
-            if let observer {
-                NotificationCenter.default.removeObserver(observer)
-            }
-            observer = nil
-            DispatchQueue.main.async {
-                dismiss()
-            }
+        let windowID = ObjectIdentifier(window)
+        guard !closingWindowIDs.contains(windowID) else {
+            return
         }
-        observer = NotificationCenter.default.addObserver(
-            forName: NSWindow.didExitFullScreenNotification,
-            object: window,
-            queue: .main
-        ) { _ in
-            MainActor.assumeIsolated {
+        closingWindowIDs.insert(windowID)
+
+        let closeAndComplete: @MainActor () -> Void = {
+            for sheet in window.sheets {
+                window.endSheet(sheet)
+            }
+            if let attached = window.attachedSheet {
+                window.endSheet(attached)
+            }
+            dismiss()
+            if window.isVisible || window.isMiniaturized {
+                window.close()
+            }
+            unregisterRemoteDesktopWindow(window)
+            onComplete?()
+        }
+
+        let proceedAfterSheets: @MainActor () -> Void = {
+            guard window.styleMask.contains(.fullScreen) else {
+                closeAndComplete()
+                return
+            }
+            clearContentAspectRatio(on: window)
+            var didFinish = false
+            var observer: NSObjectProtocol?
+            let finish: @MainActor () -> Void = {
+                guard !didFinish else { return }
+                didFinish = true
+                if let observer {
+                    NotificationCenter.default.removeObserver(observer)
+                }
+                observer = nil
+                DispatchQueue.main.async {
+                    closeAndComplete()
+                }
+            }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didExitFullScreenNotification,
+                object: window,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    finish()
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 finish()
             }
+            window.toggleFullScreen(nil)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            finish()
+
+        if window.attachedSheet != nil || !window.sheets.isEmpty {
+            for sheet in window.sheets {
+                window.endSheet(sheet)
+            }
+            if let attached = window.attachedSheet {
+                window.endSheet(attached)
+            }
+            DispatchQueue.main.async {
+                proceedAfterSheets()
+            }
+        } else {
+            proceedAfterSheets()
         }
-        window.toggleFullScreen(nil)
     }
     #endif
 }
@@ -1591,6 +1686,23 @@ final class DesktopWindowSizeStore {
     func clearOrigin(forHost hostKey: String) {
         let key = DesktopWindowSizing.defaultsKey(prefix: "\(keyPrefix).origin", hostKey: hostKey)
         defaults.removeObject(forKey: key)
+    }
+}
+
+// MARK: - Remote Desktop Stage Presentation Policy (Intentional Exit vs Passive Pause)
+
+enum DesktopStageBodyMode: Equatable, Sendable {
+    case activeStage
+    case pausedOrInterrupted
+    case exiting
+}
+
+enum DesktopStagePresentationPolicy {
+    static func resolveBodyMode(isStageActive: Bool, isExitingSession: Bool) -> DesktopStageBodyMode {
+        if isExitingSession {
+            return .exiting
+        }
+        return isStageActive ? .activeStage : .pausedOrInterrupted
     }
 }
 
@@ -1810,6 +1922,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
             // _NSExitFullScreenTransitionController teardown before any styleMask or setFrame change.
             DispatchQueue.main.async { [weak self, weak win] in
                 guard let self, let win, self.managedWindow === win, !self.didDetach else { return }
+                guard !DesktopWindowSizing.isClosingRemoteDesktopWindow(win) else { return }
                 guard !self.isTransitioningFullScreen, !win.styleMask.contains(.fullScreen) else { return }
                 self.applyImmersiveChrome(to: win)
                 self.applyResolvedSize(

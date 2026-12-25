@@ -108,6 +108,7 @@ private struct RemoteDesktopStageContent: View {
     @State private var stageResolution: StageResolution
     @State private var showKeyboardBar = ProcessInfo.processInfo.arguments.contains("--show-keybar")
     @State private var isDrawerOpen = false
+    @State private var isExitingSession = false
     @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw: String = PebbleStageEdgeSide.trailing.rawValue
     @State private var showDiagnosticsSheet = false
 
@@ -184,6 +185,8 @@ private struct RemoteDesktopStageContent: View {
     }
 
     private func handleExit() {
+        guard !isExitingSession else { return }
+        isExitingSession = true
         isDrawerOpen = false
         showDiagnosticsSheet = false
         if let onExitSession {
@@ -208,7 +211,11 @@ private struct RemoteDesktopStageContent: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if isStageActive {
+            switch DesktopStagePresentationPolicy.resolveBodyMode(
+                isStageActive: isStageActive,
+                isExitingSession: isExitingSession
+            ) {
+            case .activeStage:
                 SmoothHardwareDesktopView(
                     session: session,
                     keyboardBottomInset: showKeyboardBar ? 280 : 0,
@@ -226,11 +233,14 @@ private struct RemoteDesktopStageContent: View {
                     )
                     .transition(.opacity)
                 }
-            } else {
+            case .pausedOrInterrupted:
                 emptyStageView
+            case .exiting:
+                Color.black.ignoresSafeArea()
             }
 
-            PebbleStageChromeLayout(
+            if !isExitingSession {
+                PebbleStageChromeLayout(
                 isZoomed: zoomSnapshot.isTransformed,
                 zoomScale: zoomSnapshot.scale,
                 onResetZoom: {
@@ -390,6 +400,7 @@ private struct RemoteDesktopStageContent: View {
                 }
             )
             .environment(\.pebbleStageAnimationsActive, animationsActive)
+            }
         }
         .pebbleHideSystemOverlays()
         .pebbleDesktopWindowFit(
@@ -400,6 +411,9 @@ private struct RemoteDesktopStageContent: View {
         )
         .onReceive(session.$state.map(Self.stageActive(for:)).removeDuplicates()) { active in
             isStageActive = active
+            if active {
+                isExitingSession = false
+            }
         }
         .onReceive(session.$isConnected.removeDuplicates()) { connected in
             isConnected = connected
@@ -479,6 +493,7 @@ private struct RemoteDesktopStageContent: View {
 
             HStack(spacing: 10) {
                 PebblePrimaryButton("Reconnect", systemImage: "arrow.clockwise", tint: stageAccent) {
+                    isExitingSession = false
                     isStageActive = true
                     onReconnect()
                 }

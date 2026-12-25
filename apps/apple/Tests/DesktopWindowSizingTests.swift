@@ -1,5 +1,43 @@
 #if os(macOS)
 import AppKit
+
+private final class MockRemoteDesktopWindow: NSWindow {
+    var mockVisible: Bool = true
+    var mockMiniaturized: Bool = false
+    var mockFullScreen: Bool = false
+    var closeCallCount: Int = 0
+    var toggleFullScreenCallCount: Int = 0
+
+    override var isVisible: Bool { mockVisible }
+    override var isMiniaturized: Bool { mockMiniaturized }
+
+    override var styleMask: NSWindow.StyleMask {
+        get {
+            var mask = super.styleMask
+            if mockFullScreen {
+                mask.insert(.fullScreen)
+            } else {
+                mask.remove(.fullScreen)
+            }
+            return mask
+        }
+        set {
+            super.styleMask = newValue
+            mockFullScreen = newValue.contains(.fullScreen)
+        }
+    }
+
+    override func close() {
+        closeCallCount += 1
+        mockVisible = false
+        mockMiniaturized = false
+        super.close()
+    }
+
+    override func toggleFullScreen(_ sender: Any?) {
+        toggleFullScreenCallCount += 1
+    }
+}
 #endif
 import CoreGraphics
 import Foundation
@@ -244,6 +282,28 @@ enum DesktopWindowSizingTests {
         reloadedMainStore.clear()
         expectEqual(reloadedMainStore.savedFrame(), nil, "clear removes saved main frame")
 
+        // 14. Stage presentation policy separates active Exit Session from passive Session Paused
+        expectEqual(
+            DesktopStagePresentationPolicy.resolveBodyMode(isStageActive: true, isExitingSession: false),
+            .activeStage,
+            "active stream renders live desktop stage"
+        )
+        expectEqual(
+            DesktopStagePresentationPolicy.resolveBodyMode(isStageActive: false, isExitingSession: false),
+            .pausedOrInterrupted,
+            "passive disconnect/pause keeps Session Paused card with Reconnect"
+        )
+        expectEqual(
+            DesktopStagePresentationPolicy.resolveBodyMode(isStageActive: false, isExitingSession: true),
+            .exiting,
+            "intentional Exit Session never flashes or stays on Session Paused"
+        )
+        expectEqual(
+            DesktopStagePresentationPolicy.resolveBodyMode(isStageActive: true, isExitingSession: true),
+            .exiting,
+            "intentional Exit Session immediately enters exiting mode before disconnect completes"
+        )
+
         #if os(macOS)
         // 12. AppKit aspect-ratio unlock must restore resizeIncrements to (1, 1) so exiting fullscreen never hits NSWindow.m:1086
         MainActor.assumeIsolated {
@@ -253,6 +313,7 @@ enum DesktopWindowSizingTests {
                 backing: .buffered,
                 defer: false
             )
+            win.isReleasedWhenClosed = false
             DesktopWindowSizing.applyContentAspectRatio(videoWidth: 1920, videoHeight: 1080, unlocked: false, to: win)
             expectEqual(win.contentAspectRatio, NSSize(width: 1920, height: 1080), "1:1 lock sets positive contentAspectRatio")
 
@@ -268,12 +329,108 @@ enum DesktopWindowSizingTests {
             expectEqual(win.resizeIncrements, NSSize(width: 1, height: 1), "zero video dimensions keep resizeIncrements at (1,1)")
 
             var dismissedImmediately = false
+            var completedImmediately = false
             DesktopWindowSizing.registerRemoteDesktopWindow(win, forHost: "test-host")
-            DesktopWindowSizing.dismissRemoteDesktopWindowSafely(hostKey: "test-host") {
-                dismissedImmediately = true
-            }
+            DesktopWindowSizing.dismissRemoteDesktopWindowSafely(
+                hostKey: "test-host",
+                dismiss: { dismissedImmediately = true },
+                onComplete: { completedImmediately = true }
+            )
             expectTrue(dismissedImmediately, "non-fullscreen remote desktop window dismisses immediately")
-            DesktopWindowSizing.unregisterRemoteDesktopWindow(win)
+            expectTrue(completedImmediately, "non-fullscreen remote desktop window invokes onComplete to reveal main window")
+            expectEqual(DesktopWindowSizing.isRegisteredRemoteDesktopWindow(win), false, "dismiss unregisters remote desktop window")
+
+            // 15. When SwiftUI dismissWindow no-ops on a visible macOS standalone window, AppKit close() guarantees teardown
+            let stuckWin = MockRemoteDesktopWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 800, height: 600),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            stuckWin.isReleasedWhenClosed = false
+            stuckWin.mockVisible = true
+            DesktopWindowSizing.registerRemoteDesktopWindow(stuckWin, forHost: "predator")
+            var stuckDismissCalled = false
+            var stuckCompleted = false
+            DesktopWindowSizing.dismissRemoteDesktopWindowSafely(
+                hostKey: "predator",
+                dismiss: {
+                    // Simulate SwiftUI dismissWindow silently failing to close the NSWindow
+                    stuckDismissCalled = true
+                },
+                onComplete: {
+                    stuckCompleted = true
+                }
+            )
+            expectTrue(stuckDismissCalled, "SwiftUI dismiss closure is still attempted")
+            expectEqual(stuckWin.closeCallCount, 1, "AppKit close() fallback destroys standalone window when dismissWindow no-ops")
+            expectEqual(stuckWin.mockVisible, false, "standalone window is no longer visible after fallback close()")
+            expectTrue(stuckCompleted, "onComplete runs after AppKit close() fallback to activate main window")
+            expectEqual(DesktopWindowSizing.isRegisteredRemoteDesktopWindow(stuckWin), false, "closed standalone window is unregistered")
+
+            // 16. Main window is never registered as a remote desktop window and never closed by dismissRemoteDesktopWindowSafely
+            let mainWin = MockRemoteDesktopWindow(
+                contentRect: NSRect(x: 120, y: 120, width: 1120, height: 740),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            mainWin.isReleasedWhenClosed = false
+            mainWin.mockVisible = true
+            DesktopWindowSizing.registerMainWindow(mainWin)
+            DesktopWindowSizing.registerRemoteDesktopWindow(mainWin, forHost: "main-host")
+            expectEqual(DesktopWindowSizing.isRegisteredRemoteDesktopWindow(mainWin), false, "main window cannot be registered as remote desktop window")
+            expectTrue(DesktopWindowSizing.resolveRemoteDesktopWindow(forHost: "main-host") == nil, "resolveRemoteDesktopWindow never returns main window")
+            var mainFallbackDismissCalled = false
+            var mainFallbackCompleteCalled = false
+            DesktopWindowSizing.dismissRemoteDesktopWindowSafely(
+                hostKey: "main-host",
+                dismiss: { mainFallbackDismissCalled = true },
+                onComplete: { mainFallbackCompleteCalled = true }
+            )
+            expectEqual(mainWin.closeCallCount, 0, "main window is never closed by dismissRemoteDesktopWindowSafely")
+            expectTrue(mainFallbackDismissCalled && mainFallbackCompleteCalled, "unresolved hostKey still runs dismiss and onComplete safely")
+
+            // 17. Fullscreen remote desktop window exits fullscreen BEFORE closing, ignores re-entrant exit, and closes on didExitFullScreenNotification
+            let fsWin = MockRemoteDesktopWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            fsWin.isReleasedWhenClosed = false
+            fsWin.mockVisible = true
+            fsWin.mockFullScreen = true
+            DesktopWindowSizing.applyContentAspectRatio(videoWidth: 1920, videoHeight: 1080, unlocked: false, to: fsWin)
+            DesktopWindowSizing.registerRemoteDesktopWindow(fsWin, forHost: "fs-host")
+            var fsDismissCount = 0
+            var fsCompleteCount = 0
+            DesktopWindowSizing.dismissRemoteDesktopWindowSafely(
+                hostKey: "fs-host",
+                dismiss: { fsDismissCount += 1 },
+                onComplete: { fsCompleteCount += 1 }
+            )
+            expectEqual(fsWin.toggleFullScreenCallCount, 1, "fullscreen Exit Session calls toggleFullScreen first")
+            expectEqual(fsWin.resizeIncrements, NSSize(width: 1, height: 1), "fullscreen Exit Session clears aspect ratio before exiting fullscreen")
+            expectEqual(fsWin.closeCallCount, 0, "fullscreen window does not close before didExitFullScreenNotification")
+            expectEqual(DesktopWindowSizing.isClosingRemoteDesktopWindow(fsWin), true, "window marked closing during fullscreen exit")
+
+            // Re-entrant exit while fullscreen exit is in flight must be ignored (never re-toggle fullscreen)
+            DesktopWindowSizing.dismissRemoteDesktopWindowSafely(
+                hostKey: "fs-host",
+                dismiss: { fsDismissCount += 1 },
+                onComplete: { fsCompleteCount += 1 }
+            )
+            expectEqual(fsWin.toggleFullScreenCallCount, 1, "re-entrant Exit Session does not double-toggle fullscreen")
+
+            // Simulate AppKit finishing fullscreen exit
+            fsWin.mockFullScreen = false
+            NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: fsWin)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            expectEqual(fsDismissCount, 1, "fullscreen window calls dismiss exactly once after exiting fullscreen")
+            expectEqual(fsWin.closeCallCount, 1, "fullscreen window closes via AppKit fallback after exiting fullscreen")
+            expectEqual(fsCompleteCount, 1, "fullscreen window invokes onComplete exactly once to restore main window")
+            expectEqual(DesktopWindowSizing.isClosingRemoteDesktopWindow(fsWin), false, "closing flag cleared after window closes")
 
             // 13. Windowed remote-desktop chrome keeps opaque titlebar above content and all traffic lights visible
             let chromeWin = NSWindow(

@@ -1041,3 +1041,86 @@ func TestAppleMacOSTrafficLightsPreserved(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopExitSessionGuards(t *testing.T) {
+	root := repoRoot(t)
+
+	// 1. Apple RemoteDesktopView must route body rendering through DesktopStagePresentationPolicy
+	// so intentional Exit Session never flashes or stays on "Session Paused".
+	remoteViewRaw, err := os.ReadFile(filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Views", "RemoteDesktopView.swift"))
+	if err != nil {
+		t.Fatalf("read RemoteDesktopView.swift: %v", err)
+	}
+	remoteView := checkkit.StripCommentsLineByLine(string(remoteViewRaw))
+	for _, required := range []string{
+		"DesktopStagePresentationPolicy.resolveBodyMode(",
+		"isExitingSession = true",
+		"case .exiting:",
+		"case .pausedOrInterrupted:",
+	} {
+		if !strings.Contains(remoteView, required) {
+			t.Errorf("RemoteDesktopView.swift missing exit presentation guard %q", required)
+		}
+	}
+
+	// 2. Apple macOS RemoteDesktopWindowSceneView must dismiss the current window safely,
+	// disconnect once, and reveal/activate the main window on completion.
+	appRaw, err := os.ReadFile(filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "PebbleRemoteDesktopApp.swift"))
+	if err != nil {
+		t.Fatalf("read PebbleRemoteDesktopApp.swift: %v", err)
+	}
+	appSrc := checkkit.StripCommentsLineByLine(string(appRaw))
+	sceneIdx := strings.Index(appSrc, "struct RemoteDesktopWindowSceneView")
+	if sceneIdx < 0 {
+		t.Fatalf("RemoteDesktopWindowSceneView not found in PebbleRemoteDesktopApp.swift")
+	}
+	sceneSlice := appSrc[sceneIdx:min(len(appSrc), sceneIdx+1800)]
+	for _, required := range []string{
+		"DesktopWindowSizing.dismissRemoteDesktopWindowSafely(",
+		"dismissWindow()",
+		"MacStatusBarController.shared.revealMainWindow(",
+		"didDisconnectOnExit",
+	} {
+		if !strings.Contains(sceneSlice, required) {
+			t.Errorf("RemoteDesktopWindowSceneView missing %q", required)
+		}
+	}
+
+	// 3. Apple Platform.swift dismissRemoteDesktopWindowSafely must end attached sheets,
+	// exit fullscreen before closing, fall back to AppKit window.close(), and never close the main window.
+	platformRaw, err := os.ReadFile(filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop", "Design", "Platform.swift"))
+	if err != nil {
+		t.Fatalf("read Platform.swift: %v", err)
+	}
+	platformSrc := checkkit.StripCommentsLineByLine(string(platformRaw))
+	dismissIdx := strings.Index(platformSrc, "static func dismissRemoteDesktopWindowSafely(")
+	if dismissIdx < 0 {
+		t.Fatalf("dismissRemoteDesktopWindowSafely not found in Platform.swift")
+	}
+	dismissSlice := platformSrc[dismissIdx:min(len(platformSrc), dismissIdx+2800)]
+	for _, required := range []string{
+		"resolveRemoteDesktopWindow(forHost:",
+		"window.endSheet(",
+		"window.toggleFullScreen(nil)",
+		"window.close()",
+		"onComplete?()",
+	} {
+		if !strings.Contains(dismissSlice, required) {
+			t.Errorf("dismissRemoteDesktopWindowSafely missing %q", required)
+		}
+	}
+
+	// 4. Android RemoteDesktopScreen must wire compactTopPill.onBack through handleExit
+	// (not raw state.exitDesktopSession()) and gate StreamEmptyOverlay via shouldShowRemoteDesktopEmptyOverlay.
+	androidRaw, err := os.ReadFile(filepath.Join(root, "apps", "android", "app", "src", "main", "java", "com", "jarvislu", "pebbleremotedesktop", "ui", "screens", "RemoteDesktopScreen.kt"))
+	if err != nil {
+		t.Fatalf("read RemoteDesktopScreen.kt: %v", err)
+	}
+	androidSrc := checkkit.StripCommentsLineByLine(string(androidRaw))
+	if strings.Contains(androidSrc, "onBack = { state.exitDesktopSession() }") {
+		t.Errorf("RemoteDesktopScreen.kt compactTopPill.onBack must invoke handleExit (not raw state.exitDesktopSession(), which strands user on RemoteDesktopScreen)")
+	}
+	if !strings.Contains(androidSrc, "shouldShowRemoteDesktopEmptyOverlay(") {
+		t.Errorf("RemoteDesktopScreen.kt must gate StreamEmptyOverlay via shouldShowRemoteDesktopEmptyOverlay")
+	}
+}

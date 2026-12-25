@@ -1002,9 +1002,14 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
         actions[sender.tag]?()
     }
 
-    private func bringMainWindowFront() {
-        PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: openMainWindow)
+    func revealMainWindow(fallbackOpenWindow: (() -> Void)? = nil) {
+        let opener = openMainWindow ?? fallbackOpenWindow
+        PebbleRemoteDesktopLaunchAtLogin.shared.revealMainWindow(openWindow: opener)
         updateStatusItem()
+    }
+
+    private func bringMainWindowFront() {
+        revealMainWindow()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -1173,7 +1178,12 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
         if NSApp.isHidden {
             NSApp.unhide(nil)
         }
-        if let win = NSApp.windows.first(where: { $0.level == .normal && $0.canBecomeMain }) {
+        if let win = DesktopWindowSizing.registeredMainWindow
+            ?? NSApp.windows.first(where: {
+                $0.level == .normal
+                    && $0.canBecomeMain
+                    && !DesktopWindowSizing.isRegisteredRemoteDesktopWindow($0)
+            }) {
             if win.isMiniaturized {
                 win.deminiaturize(nil)
             }
@@ -1381,6 +1391,7 @@ final class MacWindowVisibilityMonitor: ObservableObject {
     }
 
     func attachWindow(_ nextWindow: NSWindow) {
+        DesktopWindowSizing.registerMainWindow(nextWindow)
         enforceMinimumSize(on: nextWindow)
         if window === nextWindow {
             if !PebbleRemoteDesktopLaunchAtLogin.shared.isWindowlessSession && nextWindow.isVisible && !hasOpenWindow {
