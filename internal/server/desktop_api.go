@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -914,6 +915,12 @@ func parseDesktopInputRequestFast(body []byte, out *desktop.UnifiedInput, target
 	}
 }
 
+var desktopInputBodyBufPool = sync.Pool{
+	New: func() any {
+		return new([512]byte)
+	},
+}
+
 func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerControlPolicy(w, r) {
 		return
@@ -927,14 +934,15 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 
 	// Fast path: when target is already specified in query params or no test sendInputFn override
 	// is installed and we should proxy to Pebble daemon (e.g. local macOS TCC denied), read the
-	// small body into a stack buffer and forward directly without JSON unmarshaling or ReverseProxy.
+	// small body into a pooled buffer and forward directly without JSON unmarshaling or ReverseProxy.
 	if (target != "" || s.sendInputFn == nil) && s.shouldProxyDesktopToPebble(r, target, true) {
 		normTarget := target
 		if normTarget == "" {
 			normTarget = "local"
 		}
-		var stackBuf [512]byte
-		bodyBytes, err := readSmallRequestBody(r.Body, 2<<20, stackBuf[:])
+		bufPtr := desktopInputBodyBufPool.Get().(*[512]byte)
+		defer desktopInputBodyBufPool.Put(bufPtr)
+		bodyBytes, err := readSmallRequestBody(r.Body, 2<<20, bufPtr[:])
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "failed to read request body")
 			return
@@ -943,8 +951,9 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var stackBuf [512]byte
-	bodyBytes, err := readSmallRequestBody(r.Body, 2<<20, stackBuf[:])
+	bufPtr := desktopInputBodyBufPool.Get().(*[512]byte)
+	defer desktopInputBodyBufPool.Put(bufPtr)
+	bodyBytes, err := readSmallRequestBody(r.Body, 2<<20, bufPtr[:])
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "failed to read request body")
 		return
@@ -958,11 +967,12 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	var unmarshalErr error
 	if len(bodyBytes) > 0 {
 		if !parseDesktopInputRequestFast(bodyBytes, &inputReq.UnifiedInput, &inputReq.Target, &coordBuf) {
-			inputReq = struct {
+			var fallbackReq struct {
 				desktop.UnifiedInput
 				Target string `json:"target"`
-			}{}
-			unmarshalErr = json.Unmarshal(bodyBytes, &inputReq)
+			}
+			unmarshalErr = json.Unmarshal(bodyBytes, &fallbackReq)
+			inputReq = fallbackReq
 		}
 	} else {
 		unmarshalErr = io.EOF
