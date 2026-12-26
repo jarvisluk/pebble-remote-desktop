@@ -841,3 +841,91 @@ func BenchmarkProxyDesktopRequest(b *testing.B) {
 		}
 	}
 }
+
+func TestDiscoverPebbleAPITokenFindsLowercaseXDGConfig(t *testing.T) {
+	t.Setenv("PEBBLE_API_TOKEN", "")
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	home := t.TempDir()
+
+	cfgPath := filepath.Join(xdg, "pebble", "config", "bots.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatalf("mkdir xdg pebble: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"http":{"apiToken":"linux-pebble-tok"}}`), 0o600); err != nil {
+		t.Fatalf("write xdg pebble bots.json: %v", err)
+	}
+
+	if got := DiscoverPebbleAPIToken(home); got != "linux-pebble-tok" {
+		t.Fatalf("DiscoverPebbleAPIToken = %q, want linux-pebble-tok", got)
+	}
+}
+
+func TestCachedMeshIDPreservesLastKnownClusterIDAndFiresOnChange(t *testing.T) {
+	var curMeshID atomic.Value
+	curMeshID.Store("080f13819d0e")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/cluster/status":
+			mid := curMeshID.Load().(string)
+			_, _ = w.Write([]byte(`{"meshId":"` + mid + `","peers":[{"peerId":"4908b6bec6d81234","name":"MBP","online":true}]}`))
+		case "/api/bootstrap":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL: upstream.URL,
+		Token:   "tok-mesh",
+	})
+	changes := make(chan string, 4)
+	client.SetOnMeshIDChange(func(id string) {
+		changes <- id
+	})
+
+	if _, err := client.refreshMeshPeers(context.Background()); err != nil {
+		t.Fatalf("initial refreshMeshPeers: %v", err)
+	}
+	if got := client.CachedMeshID(); got != "080f13819d0e" {
+		t.Fatalf("initial CachedMeshID = %q, want 080f13819d0e", got)
+	}
+	select {
+	case got := <-changes:
+		if got != "080f13819d0e" {
+			t.Fatalf("first onMeshIDChange = %q, want 080f13819d0e", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial onMeshIDChange")
+	}
+
+	// Simulate transient empty meshId from an older daemon: lastMeshID must win over peer-derived fallback.
+	curMeshID.Store("")
+	if _, err := client.refreshMeshPeers(context.Background()); err != nil {
+		t.Fatalf("empty meshId refreshMeshPeers: %v", err)
+	}
+	if got := client.CachedMeshID(); got != "080f13819d0e" {
+		t.Fatalf("CachedMeshID with empty snap.meshID = %q, want preserved 080f13819d0e", got)
+	}
+
+	// Simulate legacy cluster mesh_id auto-convergence to f3bb99851e18.
+	curMeshID.Store("f3bb99851e18")
+	if _, err := client.refreshMeshPeers(context.Background()); err != nil {
+		t.Fatalf("converged refreshMeshPeers: %v", err)
+	}
+	if got := client.CachedMeshID(); got != "f3bb99851e18" {
+		t.Fatalf("converged CachedMeshID = %q, want f3bb99851e18", got)
+	}
+	select {
+	case got := <-changes:
+		if got != "f3bb99851e18" {
+			t.Fatalf("converged onMeshIDChange = %q, want f3bb99851e18", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for converged onMeshIDChange")
+	}
+}

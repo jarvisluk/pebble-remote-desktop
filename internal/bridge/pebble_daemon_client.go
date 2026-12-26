@@ -435,9 +435,10 @@ type PebbleDaemonClient struct {
 	lastPerms   atomic.Pointer[lastPermsEntry]
 	permsFlight flightGroup[*desktop.PermissionsResponse]
 
-	peersCache  atomic.Pointer[cachedPeersEntry]
-	lastMeshID  atomic.Pointer[string]
-	peersFlight flightGroup[[]PebbleMeshPeer]
+	peersCache     atomic.Pointer[cachedPeersEntry]
+	lastMeshID     atomic.Pointer[string]
+	onMeshIDChange atomic.Pointer[func(string)]
+	peersFlight    flightGroup[[]PebbleMeshPeer]
 
 	vaultMu     sync.RWMutex
 	vaultCache  map[string]cachedVaultResponse
@@ -1281,6 +1282,7 @@ func pickFreshestConfigToken(pathsList []string) string {
 func tryBotHubConfigInBase(base string) string {
 	return pickFreshestConfigToken([]string{
 		filepath.Join(base, "Pebble", "config", "bots.json"),
+		filepath.Join(base, "pebble", "config", "bots.json"),
 		filepath.Join(base, "bot-hub", "config", "bots.json"),
 	})
 }
@@ -1607,28 +1609,45 @@ func (c *PebbleDaemonClient) CachedMeshPeerCount() int {
 	return len(snap.peers)
 }
 
-// CachedMeshID returns a deterministic mesh ID derived from the linked Pebble daemon's
-// cached mesh peers (matching pebble's mDNS mesh= TXT computation when peers are known),
-// or "" if the daemon has no cached mesh peers yet.
+// SetOnMeshIDChange registers a callback invoked asynchronously whenever
+// refreshMeshPeers observes the linked Pebble daemon's cluster meshId change
+// to a different non-empty value (e.g., after legacy cluster mesh_id convergence).
+func (c *PebbleDaemonClient) SetOnMeshIDChange(fn func(string)) {
+	if c == nil {
+		return
+	}
+	if fn == nil {
+		c.onMeshIDChange.Store(nil)
+		return
+	}
+	c.onMeshIDChange.Store(&fn)
+}
+
+// CachedMeshID returns the linked Pebble daemon's cluster meshId (preferring
+// the live cluster/status meshId, then last known cluster meshId, and finally
+// a deterministic peer-derived fallback for older daemons), or "" if unknown.
 func (c *PebbleDaemonClient) CachedMeshID() string {
 	if c == nil {
 		return ""
 	}
-	if snap := c.peersCache.Load(); snap != nil {
+	snap := c.peersCache.Load()
+	if snap != nil {
 		if mid := strings.TrimSpace(snap.meshID); mid != "" {
 			return mid
 		}
+	}
+	if p := c.lastMeshID.Load(); p != nil {
+		if mid := strings.TrimSpace(*p); mid != "" {
+			return mid
+		}
+	}
+	if snap != nil {
 		for _, p := range snap.peers {
 			if pid := strings.TrimSpace(p.PeerID); pid != "" {
 				if mid := mesh.MeshIDFromSeed(pid); mid != "" {
 					return mid
 				}
 			}
-		}
-	}
-	if p := c.lastMeshID.Load(); p != nil {
-		if mid := strings.TrimSpace(*p); mid != "" {
-			return mid
 		}
 	}
 	return ""
@@ -1736,8 +1755,11 @@ func (c *PebbleDaemonClient) refreshMeshPeers(ctx context.Context) ([]PebbleMesh
 		out := c.normalizeMeshPeers(&status, peerIPs)
 		nowTime := time.Now()
 		meshID := strings.TrimSpace(status.MeshID)
+		var prevMeshID string
 		if meshID != "" {
-			c.lastMeshID.Store(&meshID)
+			if prev := c.lastMeshID.Swap(&meshID); prev != nil {
+				prevMeshID = strings.TrimSpace(*prev)
+			}
 		}
 		c.peersCache.Store(&cachedPeersEntry{
 			peers:      out,
@@ -1745,6 +1767,12 @@ func (c *PebbleDaemonClient) refreshMeshPeers(ctx context.Context) ([]PebbleMesh
 			expiresAt:  nowTime.Add(meshPeersCacheTTL).UnixNano(),
 			staleUntil: nowTime.Add(meshPeersCacheStaleTTL).UnixNano(),
 		})
+		if meshID != "" && meshID != prevMeshID {
+			if cb := c.onMeshIDChange.Load(); cb != nil && *cb != nil {
+				fn := *cb
+				go fn(meshID)
+			}
+		}
 		return out, nil
 	})
 	if err != nil {

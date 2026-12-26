@@ -1,11 +1,17 @@
 package server
 
 import (
+	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
 
 func TestIsLoopbackListenAddr(t *testing.T) {
@@ -315,5 +321,80 @@ func TestSwitchMeshProfileRefreshesLANAdvertiser(t *testing.T) {
 		}
 	default:
 		t.Fatal("expected switchMeshProfile back to initial mesh to refresh LAN advertiser")
+	}
+}
+
+func TestLinkedPebbleMeshIDConvergenceRefreshesLANAdvertiser(t *testing.T) {
+	var curMeshID atomic.Value
+	curMeshID.Store("080f13819d0e")
+
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/cluster/status":
+			mid := curMeshID.Load().(string)
+			_, _ = w.Write([]byte(`{"meshId":"` + mid + `","peers":[{"peerId":"4908b6bec6d81234","name":"MBP","online":true}]}`))
+		case "/api/bootstrap":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockDaemon.Close()
+
+	pebbleClient := bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL: mockDaemon.URL,
+		Token:   "tok-mdns",
+	})
+	s := New(Config{
+		Version:      "0.2.0",
+		NodeID:       "30c02bfeee01",
+		Hostname:     "MBP.local",
+		ListenAddr:   "[::]:7890",
+		PebbleClient: pebbleClient,
+	})
+	refreshed := make(chan string, 4)
+	s.lanAdvMu.Lock()
+	s.lanAdvMeshID = "080f13819d0e"
+	s.lanAdvRefreshFn = func(meshID string) {
+		refreshed <- meshID
+	}
+	s.lanAdvMu.Unlock()
+
+	if _, err := pebbleClient.FetchMeshPeers(context.Background()); err != nil {
+		t.Fatalf("initial FetchMeshPeers: %v", err)
+	}
+
+	// Simulate linked Pebble daemon converging its legacy mesh_id.
+	curMeshID.Store("f3bb99851e18")
+	// Force fresh fetch by creating a fresh cache cycle via SetOnMeshIDChange trigger on new fetch.
+	pebbleClient2 := bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL: mockDaemon.URL,
+		Token:   "tok-mdns",
+	})
+	s2 := New(Config{
+		Version:      "0.2.0",
+		NodeID:       "30c02bfeee01",
+		Hostname:     "MBP.local",
+		ListenAddr:   "[::]:7890",
+		PebbleClient: pebbleClient2,
+	})
+	s2.lanAdvMu.Lock()
+	s2.lanAdvMeshID = "080f13819d0e"
+	s2.lanAdvRefreshFn = func(meshID string) {
+		refreshed <- meshID
+	}
+	s2.lanAdvMu.Unlock()
+
+	if _, err := pebbleClient2.FetchMeshPeers(context.Background()); err != nil {
+		t.Fatalf("converged FetchMeshPeers: %v", err)
+	}
+	select {
+	case got := <-refreshed:
+		if got != "f3bb99851e18" {
+			t.Fatalf("refreshed meshID = %q, want f3bb99851e18", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected linked Pebble daemon mesh_id convergence to refresh LAN advertiser")
 	}
 }

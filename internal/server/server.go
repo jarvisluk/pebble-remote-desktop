@@ -668,6 +668,11 @@ func New(cfg Config) *Server {
 		closeCtx:               closeCtx,
 		closeCancel:            closeCancel,
 	}
+	if s.pebbleClient != nil {
+		s.pebbleClient.SetOnMeshIDChange(func(string) {
+			s.refreshLANAdvertiser()
+		})
+	}
 	if strings.TrimSpace(s.dataDir) != "" {
 		if active, err := s.profileStore().LoadActiveProfile(); err == nil && active != nil && strings.TrimSpace(active.MeshID) != "" {
 			s.meshProfileMu.Lock()

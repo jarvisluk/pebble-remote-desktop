@@ -683,6 +683,7 @@ final class MacDaemonManager: ObservableObject {
         func pickFreshest(in baseDir: String) -> String? {
             let paths = [
                 "\(baseDir)/Pebble/config/bots.json",
+                "\(baseDir)/pebble/config/bots.json",
                 "\(baseDir)/bot-hub/config/bots.json",
             ]
             var best: (token: String, mtime: Date)?
