@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.IOException
+import java.net.URI
 import java.net.URLEncoder
 
 data class TunnelEndpoint(
@@ -97,6 +98,23 @@ object PebbleTunnel {
 
     external fun nativeStartTunnel(link: String, token: String): String
     external fun nativeStopTunnel()
+
+    fun isPrivateLanHttpUrl(raw: String): Boolean {
+        val trimmed = raw.trim()
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host == "localhost" || host == "::1" || host.startsWith("127.")) return false
+        if (host.endsWith(".local") || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.")) {
+            return true
+        }
+        if (host.startsWith("172.")) {
+            val second = host.split('.').getOrNull(1)?.toIntOrNull()
+            if (second != null && second in 16..31) return true
+        }
+        return false
+    }
 
     fun isTunnelUrl(raw: String): Boolean {
         val lower = raw.trim().lowercase()
@@ -558,14 +576,13 @@ internal class TunnelSessionController(
 
     fun cachedLoopbackFor(rawUrl: String): String? {
         val normalized = normalizeUrl(rawUrl)
-        if (!PebbleTunnel.isTunnelUrl(normalized)) return normalized.takeIf { it.isNotBlank() }
-        return synchronized(lock) {
+        synchronized(lock) {
             if (activeSourceUrl?.equals(normalized, ignoreCase = true) == true) {
-                activeLoopbackUrl?.takeIf { it.isNotBlank() }
-            } else {
-                null
+                activeLoopbackUrl?.takeIf { it.isNotBlank() }?.let { return it }
             }
         }
+        if (!PebbleTunnel.isTunnelUrl(normalized)) return normalized.takeIf { it.isNotBlank() }
+        return null
     }
 
     fun buildRaceLinks(normalized: String): List<String> {
@@ -590,13 +607,25 @@ internal class TunnelSessionController(
     ): String {
         val normalized = normalizeUrl(rawUrl)
         if (normalized.isBlank()) throw RemoteApiException("No host configured", 0)
-        if (!PebbleTunnel.isTunnelUrl(normalized)) return normalized
+        val isDirectTunnel = PebbleTunnel.isTunnelUrl(normalized)
+        val cellularOnly = isCellularOnly()
+        val isPrivateLan = !isDirectTunnel && PebbleTunnel.isPrivateLanHttpUrl(normalized)
+        if (!isDirectTunnel && !(isPrivateLan && cellularOnly)) return normalized
 
-        cachedLoopbackFor(normalized)?.let { return it }
+        synchronized(lock) {
+            if (activeSourceUrl?.equals(normalized, ignoreCase = true) == true) {
+                activeLoopbackUrl?.takeIf { it.isNotBlank() }?.let { return it }
+            }
+        }
 
         val hintKey = normalized.lowercase()
-        val cellularOnly = isCellularOnly()
-        val raceLinks = buildRaceLinks(normalized)
+        val raceLinks = if (isDirectTunnel) {
+            buildRaceLinks(normalized)
+        } else {
+            val tunnelFallbacks = buildRaceLinks(normalized).filter { PebbleTunnel.isTunnelUrl(it) }
+            if (tunnelFallbacks.isEmpty()) return normalized
+            tunnelFallbacks
+        }
 
         return try {
             val endpoint = if (raceLinks.size > 1 || cellularOnly) {

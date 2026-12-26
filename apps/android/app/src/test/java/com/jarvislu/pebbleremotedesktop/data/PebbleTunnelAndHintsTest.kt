@@ -160,4 +160,16 @@ class PebbleTunnelAndHintsTest {
         assertEquals("pebble://mesh/peer_abc?relay=relay.pebble.test%3A443&tailcat=node-x", persisted)
         assertEquals(2, store.entryHints(persisted).size)
     }
+
+    @Test
+    fun isPrivateLanHttpUrlMatchesRfc1918AndDotLocalOnly() {
+        assertTrue(PebbleTunnel.isPrivateLanHttpUrl("http://192.168.31.6:7890"))
+        assertTrue(PebbleTunnel.isPrivateLanHttpUrl("http://10.0.0.5:7890"))
+        assertTrue(PebbleTunnel.isPrivateLanHttpUrl("http://172.16.0.10:7890"))
+        assertTrue(PebbleTunnel.isPrivateLanHttpUrl("http://luks-macbook-pro.local:7890"))
+        assertFalse(PebbleTunnel.isPrivateLanHttpUrl("http://127.0.0.1:7890"))
+        assertFalse(PebbleTunnel.isPrivateLanHttpUrl("http://localhost:7890"))
+        assertFalse(PebbleTunnel.isPrivateLanHttpUrl("https://remote.pebble.example:7890"))
+        assertFalse(PebbleTunnel.isPrivateLanHttpUrl("pebble://mesh/peer_abc?tailcat=tc1"))
+    }
 }

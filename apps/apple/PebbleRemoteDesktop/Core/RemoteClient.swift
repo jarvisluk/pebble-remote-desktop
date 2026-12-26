@@ -199,14 +199,69 @@ final class RemoteClient: ObservableObject {
 
     private var effectiveBaseURLString: String {
         let normalized = Self.normalizeBaseURL(hostURLString)
-        if MobileTunnelBridge.isTunnelURL(normalized),
-           let source = activeTunnelSourceURL,
+        if let source = activeTunnelSourceURL,
            source.caseInsensitiveCompare(normalized) == .orderedSame,
            let loopback = activeTunnelLoopbackURL,
            !loopback.isEmpty {
             return loopback
         }
         return normalized
+    }
+
+    /// Returns true when `raw` is a direct HTTP(S) URL targeting a private RFC1918 / link-local / `.local`
+    /// LAN host (excluding loopback `127.0.0.1` / `localhost` / `::1`), which is unreachable on cellular.
+    nonisolated static func isPrivateLANHTTPURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        if host == "localhost" || host == "::1" || host.hasPrefix("127.") {
+            return false
+        }
+        if host.hasSuffix(".local") || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
+            return true
+        }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Collects deduplicated tunnel links (`pebble://mesh/...`, `mesh://...`, `tailcat://...`) that can
+    /// replace an unreachable private LAN HTTP host URL when roaming onto cellular (5G/LTE).
+    nonisolated static func cellularTunnelFallbackLinks(
+        entryHints: [String],
+        directHint: String?,
+        savedHostURLs: [String],
+        meshPeerHostURLs: [String]
+    ) -> [String] {
+        var links: [String] = []
+        func appendIfTunnel(_ raw: String?) {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  MobileTunnelBridge.isTunnelURL(trimmed),
+                  !links.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+                return
+            }
+            links.append(trimmed)
+        }
+        for hint in entryHints {
+            appendIfTunnel(hint)
+        }
+        appendIfTunnel(directHint)
+        for url in savedHostURLs {
+            appendIfTunnel(url)
+        }
+        for url in meshPeerHostURLs {
+            appendIfTunnel(url)
+        }
+        return links
     }
 
     nonisolated static func buildTunnelRaceLinks(
@@ -254,7 +309,11 @@ final class RemoteClient: ObservableObject {
         guard !normalized.isEmpty else {
             throw RemoteClientError.invalidURL(rawURL)
         }
-        guard MobileTunnelBridge.isTunnelURL(normalized) else {
+        let isCellularOnly = DesktopNetworkPathMonitor.shared.isCellularOnly
+        let isDirectTunnel = MobileTunnelBridge.isTunnelURL(normalized)
+        let isPrivateLAN = !isDirectTunnel && Self.isPrivateLANHTTPURL(normalized)
+
+        if !isDirectTunnel && !(isPrivateLAN && isCellularOnly) {
             return normalized
         }
         if let source = activeTunnelSourceURL,
@@ -264,17 +323,30 @@ final class RemoteClient: ObservableObject {
             return loopback
         }
         let hintKey = normalized.lowercased()
-        let isCellularOnly = DesktopNetworkPathMonitor.shared.isCellularOnly
-        let cachedLANPeers = isCellularOnly
-            ? []
-            : FastLANDiscoveryBrowser.deduplicate(lanBrowser.peers + FastLANDiscoveryBrowser.cachedPeersSnapshot())
-        let raceLinks = Self.buildTunnelRaceLinks(
-            normalized: normalized,
-            entryHints: PebbleMeshHintStore.shared.entryHints(forKey: hintKey),
-            directHint: PebbleMeshHintStore.shared.directHint(forKey: hintKey),
-            cachedLANPeers: cachedLANPeers,
-            isCellularOnly: isCellularOnly
-        )
+        let raceLinks: [String]
+        if isDirectTunnel {
+            let cachedLANPeers = isCellularOnly
+                ? []
+                : FastLANDiscoveryBrowser.deduplicate(lanBrowser.peers + FastLANDiscoveryBrowser.cachedPeersSnapshot())
+            raceLinks = Self.buildTunnelRaceLinks(
+                normalized: normalized,
+                entryHints: PebbleMeshHintStore.shared.entryHints(forKey: hintKey),
+                directHint: PebbleMeshHintStore.shared.directHint(forKey: hintKey),
+                cachedLANPeers: cachedLANPeers,
+                isCellularOnly: isCellularOnly
+            )
+        } else {
+            let fallbackLinks = Self.cellularTunnelFallbackLinks(
+                entryHints: PebbleMeshHintStore.shared.entryHints(forKey: hintKey),
+                directHint: PebbleMeshHintStore.shared.directHint(forKey: hintKey),
+                savedHostURLs: savedHosts.map(\.url),
+                meshPeerHostURLs: meshPeers.compactMap(\.hostUrl)
+            )
+            guard !fallbackLinks.isEmpty else {
+                return normalized
+            }
+            raceLinks = fallbackLinks
+        }
 
         do {
             let endpoint: MobileTunnelBridge.TunnelEndpoint
@@ -743,20 +815,31 @@ final class RemoteClient: ObservableObject {
         }
     }
 
-    /// Immediately upgrades a legacy `mesh://` or `tailcat://` persisted host URL
-    /// to canonical `pebble://mesh/...` after a successful connect/bootstrap while
+    /// Immediately upgrades a legacy `mesh://`, `tailcat://`, or private LAN `http://192.168.x.x`
+    /// persisted host URL to canonical `pebble://mesh/...` after a successful connect/bootstrap while
     /// preserving WAN reachability and migrating the host-scoped Keychain token.
     func upgradeLegacyHostAddressIfNeeded(
         meshEntryLinks: [String] = [],
         directMeshLink: String? = nil
     ) {
         let current = Self.normalizeBaseURL(hostURLString)
-        guard PebbleMeshURL.isLegacyPrefix(current),
-              let upgraded = PebbleMeshURL.preferredUpgradedAddress(
-                  currentAddress: current,
-                  meshEntryLinks: meshEntryLinks,
-                  directMeshLink: directMeshLink
-              ),
+        let upgraded: String?
+        if PebbleMeshURL.isLegacyPrefix(current) {
+            upgraded = PebbleMeshURL.preferredUpgradedAddress(
+                currentAddress: current,
+                meshEntryLinks: meshEntryLinks,
+                directMeshLink: directMeshLink
+            )
+        } else if Self.isPrivateLANHTTPURL(current) {
+            let canonicalCandidates = ([directMeshLink].compactMap { $0 } + meshEntryLinks)
+                .map { Self.normalizeBaseURL($0) }
+                .filter { $0.lowercased().hasPrefix("pebble://mesh/") }
+            upgraded = canonicalCandidates.first
+        } else {
+            upgraded = nil
+        }
+        guard let upgraded,
+              !upgraded.isEmpty,
               upgraded.caseInsensitiveCompare(current) != .orderedSame else {
             return
         }
@@ -2548,6 +2631,9 @@ final class RemoteClient: ObservableObject {
                 await self?.refreshMeshThumbnails()
             }
         } else if !primarySucceeded && !fallbackSucceeded && !meshPeers.isEmpty {
+            if !isUnauthorized, await attemptUnreachableControlPlaneFailover() {
+                return
+            }
             // Only mark peers offline if control-plane failover did NOT recover and the host is
             // genuinely unreachable rather than mid-failover on a single-host 401.
             if isUnauthorized || unauthorizedHostURLs.isEmpty {
@@ -3322,13 +3408,12 @@ final class RemoteClient: ObservableObject {
 
     private func probeControlPlaneCandidate(_ candidate: PebbleControlPlaneCandidate) async -> PebbleControlPlaneProbeResult.Outcome {
         let base = Self.normalizeBaseURL(candidate.url)
-        guard !base.isEmpty, let probeURL = URL(string: base + "/api/info") else {
+        guard !base.isEmpty else {
             return .unreachable(reason: "invalid url")
         }
-        var req = URLRequest(url: probeURL)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 2.5
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if DesktopNetworkPathMonitor.shared.isCellularOnly && Self.isPrivateLANHTTPURL(base) {
+            return .unreachable(reason: "private LAN host unreachable on cellular")
+        }
 
         var candidateToken: String? = resolvedSessionToken(for: base)
         if candidate.source == .localLoopbackDaemon,
@@ -3340,6 +3425,29 @@ final class RemoteClient: ObservableObject {
                   !direct.token.isEmpty {
             candidateToken = direct.token
         }
+
+        let effectiveBase: String
+        if MobileTunnelBridge.isTunnelURL(base) {
+            do {
+                effectiveBase = try await resolveEffectiveBaseURL(
+                    for: base,
+                    token: candidateToken ?? "",
+                    allowTransientRetry: false
+                )
+            } catch {
+                return .unreachable(reason: error.localizedDescription)
+            }
+        } else {
+            effectiveBase = base
+        }
+
+        guard let probeURL = URL(string: effectiveBase + "/api/info") else {
+            return .unreachable(reason: "invalid url")
+        }
+        var req = URLRequest(url: probeURL)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 2.5
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let candidateToken, !candidateToken.isEmpty {
             req.setValue("Bearer \(candidateToken)", forHTTPHeaderField: "Authorization")
         }
@@ -3363,6 +3471,45 @@ final class RemoteClient: ObservableObject {
         } catch {
             return .unreachable(reason: error.localizedDescription)
         }
+    }
+
+    /// Attempts control-plane failover when the current control plane times out or is unreachable
+    /// (for example, a persisted LAN IP `http://192.168.x.x:7890` after roaming onto 5G cellular).
+    /// Returns true if a healthy alternate control plane was selected and promoted.
+    private func attemptUnreachableControlPlaneFailover() async -> Bool {
+        let currentControlPlane = PebbleControlPlaneFailover.normalizeHostURL(hostURLString)
+        guard !currentControlPlane.isEmpty else { return false }
+        let (saved, peers) = buildFailoverCandidates()
+        let isCellularOnly = DesktopNetworkPathMonitor.shared.isCellularOnly
+        let candidates = (saved + peers).filter { cand in
+            let norm = PebbleControlPlaneFailover.normalizeHostURL(cand.url)
+            guard !norm.isEmpty, norm != currentControlPlane else { return false }
+            if isCellularOnly && Self.isPrivateLANHTTPURL(norm) { return false }
+            return true
+        }
+        guard !candidates.isEmpty else { return false }
+
+        for candidate in candidates {
+            if case .healthy = await probeControlPlaneCandidate(candidate) {
+                let nextURL = Self.normalizeBaseURL(candidate.url)
+                clearUnauthorizedHost(nextURL)
+                isUnauthorized = false
+                connectionError = nil
+                meshPeersSyncError = nil
+                if PebbleControlPlaneFailover.normalizeHostURL(hostURLString) != PebbleControlPlaneFailover.normalizeHostURL(nextURL) {
+                    hostURLString = nextURL
+                    UserDefaults.standard.set(nextURL, forKey: Self.hostURLDefaultsKey)
+                    upsertSavedHost(url: nextURL, name: candidate.displayName)
+                }
+                Task { [weak self] in
+                    guard let self else { return }
+                    await self.refreshInfo()
+                    await self.refreshMeshPeers()
+                }
+                return true
+            }
+        }
+        return false
     }
 
     /// Handles a 401 response with host-scoped isolation and automatic control-plane failover.

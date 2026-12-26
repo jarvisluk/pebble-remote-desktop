@@ -115,7 +115,14 @@ enum MobileTunnelBridge {
     }
 
     /// Returns the preferred canonical non-ephemeral host URL to store in Keychain/UserDefaults.
+    /// Prefers a WAN-capable `pebble://mesh/...` tunnel candidate when available (which already
+    /// carries LAN direct addresses plus relay/tailcat fallbacks for cellular roaming) instead of
+    /// locking the saved host onto a LAN-only `http://192.168.x.x` address.
     static func preferredHostURL(from invite: ParsedMeshInviteURI) -> String? {
+        let candidates = buildCandidateLinks(from: invite)
+        if let firstTunnel = candidates.first(where: { isTunnelURL($0) }) {
+            return firstTunnel
+        }
         if let firstDirect = invite.addrs.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             let trimmed = firstDirect.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
@@ -123,7 +130,6 @@ enum MobileTunnelBridge {
             }
             return "http://\(trimmed)"
         }
-        let candidates = buildCandidateLinks(from: invite)
         return candidates.first
     }
 
