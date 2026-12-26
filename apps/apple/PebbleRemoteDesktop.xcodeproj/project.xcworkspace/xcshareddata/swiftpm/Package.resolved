@@ -1,15 +1,15 @@
 {
-  "originHash" : "c9d9e03b244962d0df0d628eeb36d8e86da60fe437471602363c6816120d8e22",
-  "pins" : [
+  "originHash": "c9d9e03b244962d0df0d628eeb36d8e86da60fe437471602363c6816120d8e22",
+  "pins": [
     {
-      "identity" : "pebble-kit",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/jarvisluk/pebble-kit.git",
-      "state" : {
-        "branch" : "main",
-        "revision" : "26d12f6a33bd5c0b76ddd49b0cd18e8d809836b6"
+      "identity": "pebble-kit",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/jarvisluk/pebble-kit.git",
+      "state": {
+        "branch": "main",
+        "revision": "52d37375c1239da54a04412cfbf002a40200dc52"
       }
     }
   ],
-  "version" : 3
+  "version": 3
 }
