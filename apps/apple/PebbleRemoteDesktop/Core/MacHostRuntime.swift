@@ -109,9 +109,12 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
                 }
 
                 var resumed = false
+                var timeoutWork: DispatchWorkItem?
                 let finishStart: (Config?) -> Void = { cfg in
                     guard !resumed else { return }
                     resumed = true
+                    timeoutWork?.cancel()
+                    timeoutWork = nil
                     continuation.resume(returning: cfg)
                 }
 
@@ -150,9 +153,11 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
                 self.listener = newListener
                 newListener.start(queue: self.queue)
 
-                self.queue.asyncAfter(deadline: .now() + 2.0) {
+                let work = DispatchWorkItem {
                     finishStart(nil)
                 }
+                timeoutWork = work
+                self.queue.asyncAfter(deadline: .now() + 2.0, execute: work)
             }
         }
     }

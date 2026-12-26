@@ -983,22 +983,33 @@ export function DesktopView({
         const rawRtt = lastVideoRttMsRef.current ?? lastInputRttMsRef.current;
         const liveRtt = rawRtt !== null ? Math.round(rawRtt) : null;
         const res = lastRenderedResRef.current;
-        setHealthSnap({
-          fps: liveFps,
-          rttMs: liveRtt,
-          deltaDrops,
-          stallGapMs: measuredStallGap,
-          resolution: res.w > 0 && res.h > 0 ? `${res.w}×${res.h}` : '',
-        });
-        setHealthSamples((prev) =>
-          appendHealthSample(prev, {
-            ts: Date.now(),
-            fps: liveFps,
-            rttMs: liveRtt ?? 0,
-            droppedFrames: deltaDrops,
-            bitrateKbps: 0,
-          })
-        );
+        if (!document.hidden) {
+          const nextResolution = res.w > 0 && res.h > 0 ? `${res.w}×${res.h}` : '';
+          setHealthSnap((prev) =>
+            prev.fps === liveFps &&
+            prev.rttMs === liveRtt &&
+            prev.deltaDrops === deltaDrops &&
+            prev.stallGapMs === measuredStallGap &&
+            prev.resolution === nextResolution
+              ? prev
+              : {
+                  fps: liveFps,
+                  rttMs: liveRtt,
+                  deltaDrops,
+                  stallGapMs: measuredStallGap,
+                  resolution: nextResolution,
+                }
+          );
+          setHealthSamples((prev) =>
+            appendHealthSample(prev, {
+              ts: Date.now(),
+              fps: liveFps,
+              rttMs: liveRtt ?? 0,
+              droppedFrames: deltaDrops,
+              bitrateKbps: 0,
+            })
+          );
+        }
         try {
           curWs.send(
             encodeQoSFeedback(

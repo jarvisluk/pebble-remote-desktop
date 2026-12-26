@@ -408,7 +408,10 @@ fun RemoteDesktopScreen(
                                     if (hypot(panChange.x.toDouble(), panChange.y.toDouble()) > slopPx * 0.6) {
                                         threeFingerMoved = true
                                     }
-                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    for (i in changes.indices) {
+                                        val c = changes[i]
+                                        if (c.positionChanged()) c.consume()
+                                    }
                                     continue
                                 }
 
@@ -441,7 +444,10 @@ fun RemoteDesktopScreen(
                                     pendingScrollDy += panChange.y * 0.35
                                     flushPendingScroll(force = false)
                                 }
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                for (i in changes.indices) {
+                                    val c = changes[i]
+                                    if (c.positionChanged()) c.consume()
+                                }
                                 continue
                             }
 
