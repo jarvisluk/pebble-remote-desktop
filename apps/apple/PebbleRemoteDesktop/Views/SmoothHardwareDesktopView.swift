@@ -989,6 +989,92 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 // MARK: - iOS / iPadOS Touch Hardware Canvas
 
 #if canImport(UIKit)
+struct DesktopTouchMoveSample: Equatable {
+    let x: Double
+    let y: Double
+    let buttons: Int
+}
+
+/// Zero-allocation value-type adaptive move coalescer matching `DesktopAdaptiveMoveCoalescer`
+/// semantics for absolute touch pointer moves (eliminates per-event `[String: Any]` boxing).
+struct DesktopTouchMoveCoalescer {
+    let hoverInterval: TimeInterval
+    let dragInterval: TimeInterval
+    private(set) var lastSentAt: TimeInterval = -1000
+    private(set) var lastSentButtons: Int? = nil
+    private(set) var lastSentPoint: CGPoint? = nil
+    private(set) var pending: DesktopTouchMoveSample? = nil
+
+    init(hoverInterval: TimeInterval = 0.016, dragInterval: TimeInterval = 0.008) {
+        self.hoverInterval = hoverInterval
+        self.dragInterval = dragInterval
+    }
+
+    func interval(for buttons: Int?) -> TimeInterval {
+        ((buttons ?? 0) != 0) ? dragInterval : hoverInterval
+    }
+
+    mutating func reset() {
+        pending = nil
+        lastSentAt = -1000
+        lastSentButtons = nil
+        lastSentPoint = nil
+    }
+
+    mutating func recordSent(buttons: Int?, point: CGPoint? = nil, now: TimeInterval) {
+        pending = nil
+        lastSentAt = now
+        lastSentButtons = buttons
+        if let point {
+            lastSentPoint = point
+        }
+    }
+
+    mutating func enqueue(x: Double, y: Double, buttons: Int, now: TimeInterval) -> DesktopTouchMoveSample? {
+        let sample = DesktopTouchMoveSample(x: x, y: y, buttons: buttons)
+        let buttonTransitioned = (lastSentButtons != nil && buttons != lastSentButtons)
+            || (pending != nil && buttons != pending!.buttons)
+        let minInterval = interval(for: buttons)
+
+        if buttonTransitioned || (now - lastSentAt >= minInterval && pending == nil) {
+            pending = nil
+            lastSentAt = now
+            lastSentButtons = buttons
+            lastSentPoint = CGPoint(x: x, y: y)
+            return sample
+        }
+
+        pending = sample
+        return nil
+    }
+
+    mutating func flush(now: TimeInterval) -> DesktopTouchMoveSample? {
+        guard let item = pending else { return nil }
+        pending = nil
+        lastSentAt = now
+        lastSentButtons = item.buttons
+        lastSentPoint = CGPoint(x: item.x, y: item.y)
+        return item
+    }
+
+    mutating func flushIfMoved(to point: CGPoint, threshold: Double = 0.0005, now: TimeInterval) -> CGPoint? {
+        pending = nil
+        if let prev = lastSentPoint {
+            guard abs(Double(point.x - prev.x)) > threshold || abs(Double(point.y - prev.y)) > threshold else {
+                return nil
+            }
+        }
+        lastSentPoint = point
+        lastSentAt = now
+        return point
+    }
+
+    func nextFlushDelay(now: TimeInterval) -> TimeInterval {
+        let activeInterval = interval(for: pending?.buttons)
+        return max(0.001, activeInterval - (now - lastSentAt))
+    }
+}
+
 private struct SmoothIOSDesktopRepresentable: UIViewRepresentable {
     let displayLayer: AVSampleBufferDisplayLayer?
     let session: SmoothDesktopSession
@@ -1047,7 +1133,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
     private var currentViewport = DesktopViewportState()
     private var doubleTapTracker = DesktopDoubleTapTracker()
-    private var moveCoalescer = DesktopAdaptiveMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
+    private var moveCoalescer = DesktopTouchMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
     private var moveFlushWorkItem: DispatchWorkItem?
     private var twoFingerGesture: DesktopTwoFingerGesture = .undetermined
     private var pinchBaseScale: CGFloat = 1.0
@@ -1466,11 +1552,10 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
     private func sendCoalescedMove(x: Double, y: Double, buttons: Int) {
         let now = ProcessInfo.processInfo.systemUptime
-        let payload: [String: Any] = ["type": "mouse_move", "x": x, "y": y, "buttons": buttons]
-        if let immediate = moveCoalescer.enqueue(payload, now: now) {
+        if let immediate = moveCoalescer.enqueue(x: x, y: y, buttons: buttons, now: now) {
             moveFlushWorkItem?.cancel()
             moveFlushWorkItem = nil
-            emitMovePayload(immediate)
+            emitMoveSample(immediate)
         } else if moveFlushWorkItem == nil {
             let delay = moveCoalescer.nextFlushDelay(now: now)
             let item = DispatchWorkItem { [weak self] in
@@ -1478,7 +1563,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                 self.moveFlushWorkItem = nil
                 let flushNow = ProcessInfo.processInfo.systemUptime
                 if let pending = self.moveCoalescer.flush(now: flushNow) {
-                    self.emitMovePayload(pending)
+                    self.emitMoveSample(pending)
                 }
             }
             moveFlushWorkItem = item
@@ -1486,12 +1571,14 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         }
     }
 
-    private func emitMovePayload(_ payload: [String: Any]) {
-        guard !viewOnly,
-              let x = payload["x"] as? Double,
-              let y = payload["y"] as? Double else { return }
-        let buttons = (payload["buttons"] as? Int) ?? 0
-        session?.sendMouseMove(x: x, y: y, buttons: buttons > 0 ? buttons : nil, buttonsSet: buttons > 0)
+    private func emitMoveSample(_ sample: DesktopTouchMoveSample) {
+        guard !viewOnly else { return }
+        session?.sendMouseMove(
+            x: sample.x,
+            y: sample.y,
+            buttons: sample.buttons > 0 ? sample.buttons : nil,
+            buttonsSet: sample.buttons > 0
+        )
     }
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {

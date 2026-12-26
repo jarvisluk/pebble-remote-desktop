@@ -59,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -142,6 +143,80 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@Stable
+internal class RemoteDesktopViewportState {
+    var zoomScale by mutableFloatStateOf(1f)
+    var panOffsetX by mutableFloatStateOf(0f)
+    var panOffsetY by mutableFloatStateOf(0f)
+    var cursorNormX by mutableFloatStateOf(0.5f)
+    var cursorNormY by mutableFloatStateOf(0.5f)
+
+    val panOffset: Offset
+        get() = Offset(panOffsetX, panOffsetY)
+
+    fun setPan(offset: Offset) {
+        if (panOffsetX != offset.x) panOffsetX = offset.x
+        if (panOffsetY != offset.y) panOffsetY = offset.y
+    }
+
+    fun reset() {
+        zoomScale = 1f
+        panOffsetX = 0f
+        panOffsetY = 0f
+    }
+
+    val isZoomed: Boolean
+        get() = zoomScale > 1.03f
+
+    val isTransformed: Boolean
+        get() = zoomScale > 1.03f || (panOffsetX * panOffsetX + panOffsetY * panOffsetY) > 16f
+
+    val displayZoomScale: Float
+        get() = if (isZoomed) ((zoomScale * 10f).toInt() / 10f) else 1f
+}
+
+@Composable
+private fun RemoteDesktopChromeHost(
+    viewport: RemoteDesktopViewportState,
+    isDrawerOpen: Boolean,
+    onDrawerOpenChange: (Boolean) -> Unit,
+    colors: PebbleStageChromeColors,
+    edgeSide: PebbleStageEdgeSide,
+    statusTone: PebbleStageStatusTone,
+    compactTopPill: PebbleStageCompactTopPillConfig,
+    isKeyboardOpen: Boolean,
+    onEdgeSideChange: (PebbleStageEdgeSide) -> Unit,
+    onLongPressPill: () -> Unit,
+    healthProvider: () -> PebbleDesktopHealthMetrics,
+    onLowerQuality: () -> Unit,
+    onRefreshStream: () -> Unit,
+    drawerContent: @Composable androidx.compose.foundation.layout.ColumnScope.(Boolean) -> Unit,
+) {
+    // Scope viewport derivedStateOf reads to this thin chrome host so continuous pan/zoom/cursor
+    // motion never recomposes RemoteDesktopScreen or the HardwareDesktopSurface tree.
+    val isViewportTransformed by remember(viewport) { derivedStateOf { viewport.isTransformed } }
+    val displayZoomScale by remember(viewport) { derivedStateOf { viewport.displayZoomScale } }
+
+    PebbleStageChromeLayout(
+        isZoomed = isViewportTransformed,
+        zoomScale = displayZoomScale,
+        onResetZoom = { viewport.reset() },
+        isDrawerOpen = isDrawerOpen,
+        onDrawerOpenChange = onDrawerOpenChange,
+        colors = colors,
+        edgeSide = edgeSide,
+        statusTone = statusTone,
+        compactTopPill = compactTopPill,
+        isKeyboardOpen = isKeyboardOpen,
+        onEdgeSideChange = onEdgeSideChange,
+        onLongPressPill = onLongPressPill,
+        healthProvider = healthProvider,
+        onLowerQuality = onLowerQuality,
+        onRefreshStream = onRefreshStream,
+        drawerContent = drawerContent,
+    )
+}
+
 @Composable
 fun RemoteDesktopScreen(
     state: RemoteAppState,
@@ -210,18 +285,10 @@ fun RemoteDesktopScreen(
         }
     }
 
-    // Pinch-to-zoom & pan state
+    // Pinch-to-zoom, pan & virtual cursor state holder (primitive mutableFloatStateOf fields;
+    // reads are deferred to graphicsLayer / Canvas draw phase / RemoteDesktopChromeHost).
     val densityValue = LocalDensity.current.density
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
-    val isZoomed by remember { derivedStateOf { zoomScale > 1.03f } }
-    val isViewportTransformed by remember {
-        derivedStateOf { zoomScale > 1.03f || hypot(panOffset.x.toDouble(), panOffset.y.toDouble()) > 4.0 }
-    }
-
-    // Virtual cursor for Trackpad mode (normalized 0..1)
-    var cursorNormX by remember { mutableFloatStateOf(0.5f) }
-    var cursorNormY by remember { mutableFloatStateOf(0.5f) }
+    val viewport = remember { RemoteDesktopViewportState() }
     var lastTapMs by remember { mutableLongStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var tapStreakCount by remember { mutableIntStateOf(0) }
@@ -238,17 +305,18 @@ fun RemoteDesktopScreen(
         )
 
     LaunchedEffect(showKeyboardBar, containerSize, state.frameWidth, state.frameHeight) {
-        val clamped = clampPan(panOffset, zoomScale)
-        if (clamped != panOffset) {
-            panOffset = clamped
+        val currentPan = viewport.panOffset
+        val clamped = clampPan(currentPan, viewport.zoomScale)
+        if (clamped != currentPan) {
+            viewport.setPan(clamped)
         }
     }
 
     fun mapScreenOffsetToNormalized(screenOffset: Offset): Pair<Double, Double>? =
         RemoteDesktopZoomMath.screenOffsetToNormalized(
             screenOffset = screenOffset,
-            zoomScale = zoomScale,
-            panOffset = panOffset,
+            zoomScale = viewport.zoomScale,
+            panOffset = viewport.panOffset,
             containerWidth = containerSize.width.toFloat(),
             containerHeight = containerSize.height.toFloat(),
             frameWidth = state.frameWidth.toFloat(),
@@ -259,8 +327,8 @@ fun RemoteDesktopScreen(
         RemoteDesktopZoomMath.normalizedToScreenOffset(
             nx = nx,
             ny = ny,
-            zoomScale = zoomScale,
-            panOffset = panOffset,
+            zoomScale = viewport.zoomScale,
+            panOffset = viewport.panOffset,
             containerWidth = containerSize.width.toFloat(),
             containerHeight = containerSize.height.toFloat(),
             frameWidth = state.frameWidth.toFloat(),
@@ -419,23 +487,25 @@ fun RemoteDesktopScreen(
                                     pinchActive = true
                                 }
                                 if (pinchActive) {
-                                    val prevScale = zoomScale
+                                    val prevScale = viewport.zoomScale
                                     val nextScale = RemoteDesktopZoomMath.clampScale(prevScale * zoomChange)
                                     val ratio = nextScale / prevScale.coerceAtLeast(0.001f)
                                     val centerX = containerSize.width / 2f
                                     val centerY = containerSize.height / 2f
-                                    val relX = centroid.x - centerX - panOffset.x
-                                    val relY = centroid.y - centerY - panOffset.y
+                                    val curPanX = viewport.panOffsetX
+                                    val curPanY = viewport.panOffsetY
+                                    val relX = centroid.x - centerX - curPanX
+                                    val relY = centroid.y - centerY - curPanY
                                     val anchoredPan = Offset(
-                                        x = panOffset.x + panChange.x - relX * (ratio - 1f),
-                                        y = panOffset.y + panChange.y - relY * (ratio - 1f),
+                                        x = curPanX + panChange.x - relX * (ratio - 1f),
+                                        y = curPanY + panChange.y - relY * (ratio - 1f),
                                     )
-                                    zoomScale = nextScale
-                                    panOffset = clampPan(anchoredPan, nextScale)
+                                    viewport.zoomScale = nextScale
+                                    viewport.setPan(clampPan(anchoredPan, nextScale))
                                 } else if (panChange != Offset.Zero && !state.isReadOnly) {
                                     // Two-finger scroll works at ANY zoom level (coalesced on an 8ms window)
                                     val scrollTarget = if (state.touchMode == TouchInputMode.Trackpad) {
-                                        cursorNormX.toDouble() to cursorNormY.toDouble()
+                                        viewport.cursorNormX.toDouble() to viewport.cursorNormY.toDouble()
                                     } else {
                                         mapScreenOffsetToNormalized(centroid) ?: (0.5 to 0.5)
                                     }
@@ -460,9 +530,9 @@ fun RemoteDesktopScreen(
                                     break
                                 }
                                 // Snap scale near 1.0x while preserving free-pan offset clamped for 1.0x
-                                if (zoomScale <= 1.03f && zoomScale != 1f) {
-                                    zoomScale = 1f
-                                    panOffset = clampPan(panOffset, 1f)
+                                if (viewport.zoomScale <= 1.03f && viewport.zoomScale != 1f) {
+                                    viewport.zoomScale = 1f
+                                    viewport.setPan(clampPan(viewport.panOffset, 1f))
                                 }
                                 if (!isMultiTouch && !state.isReadOnly) {
                                     val upTime = System.currentTimeMillis()
@@ -479,7 +549,7 @@ fun RemoteDesktopScreen(
                                             ) < slopPx * 4
 
                                         val target = if (state.touchMode == TouchInputMode.Trackpad) {
-                                            cursorNormX.toDouble() to cursorNormY.toDouble()
+                                            viewport.cursorNormX.toDouble() to viewport.cursorNormY.toDouble()
                                         } else {
                                             mapScreenOffsetToNormalized(downPos)
                                         }
@@ -520,7 +590,7 @@ fun RemoteDesktopScreen(
                                     lastSinglePos = pos
                                     if (delta != Offset.Zero) {
                                         isPanningViewport = true
-                                        panOffset = clampPan(panOffset + delta, zoomScale)
+                                        viewport.setPan(clampPan(viewport.panOffset + delta, viewport.zoomScale))
                                         change.consume()
                                     }
                                     continue
@@ -555,42 +625,44 @@ fun RemoteDesktopScreen(
                                             if (dragArmedOnDown || longPressArmed) {
                                                 longPressArmed = false
                                                 isRemoteMouseDragging = true
-                                                val nx = cursorNormX.toDouble()
-                                                val ny = cursorNormY.toDouble()
+                                                val nx = viewport.cursorNormX.toDouble()
+                                                val ny = viewport.cursorNormY.toDouble()
                                                 lastDragNorm = nx to ny
                                                 state.client.sendMouseDown(nx, ny, button = "left")
                                             }
                                         }
                                         val (nextX, nextY) = RemoteDesktopZoomMath.stepTrackpadCursor(
-                                            cursorNormX = cursorNormX,
-                                            cursorNormY = cursorNormY,
+                                            cursorNormX = viewport.cursorNormX,
+                                            cursorNormY = viewport.cursorNormY,
                                             deltaPxX = delta.x,
                                             deltaPxY = delta.y,
                                             dtSeconds = dtSec,
                                             density = densityValue,
                                             sensitivity = state.trackpadSensitivity,
-                                            zoomScale = zoomScale,
+                                            zoomScale = viewport.zoomScale,
                                             containerWidth = containerSize.width.toFloat(),
                                             containerHeight = containerSize.height.toFloat(),
                                             frameWidth = state.frameWidth.toFloat(),
                                             frameHeight = state.frameHeight.toFloat(),
                                         )
-                                        cursorNormX = nextX
-                                        cursorNormY = nextY
-                                        if (zoomScale > 1.03f) {
-                                            panOffset = RemoteDesktopZoomMath.ensuringVisible(
-                                                nx = cursorNormX,
-                                                ny = cursorNormY,
-                                                zoomScale = zoomScale,
-                                                panOffset = panOffset,
-                                                containerWidth = containerSize.width.toFloat(),
-                                                containerHeight = containerSize.height.toFloat(),
-                                                frameWidth = state.frameWidth.toFloat(),
-                                                frameHeight = state.frameHeight.toFloat(),
+                                        viewport.cursorNormX = nextX
+                                        viewport.cursorNormY = nextY
+                                        if (viewport.zoomScale > 1.03f) {
+                                            viewport.setPan(
+                                                RemoteDesktopZoomMath.ensuringVisible(
+                                                    nx = viewport.cursorNormX,
+                                                    ny = viewport.cursorNormY,
+                                                    zoomScale = viewport.zoomScale,
+                                                    panOffset = viewport.panOffset,
+                                                    containerWidth = containerSize.width.toFloat(),
+                                                    containerHeight = containerSize.height.toFloat(),
+                                                    frameWidth = state.frameWidth.toFloat(),
+                                                    frameHeight = state.frameHeight.toFloat(),
+                                                ),
                                             )
                                         }
-                                        val nx = cursorNormX.toDouble()
-                                        val ny = cursorNormY.toDouble()
+                                        val nx = viewport.cursorNormX.toDouble()
+                                        val ny = viewport.cursorNormY.toDouble()
                                         if (isRemoteMouseDragging) lastDragNorm = nx to ny
                                         state.client.sendMouseMove(
                                             nx,
@@ -615,7 +687,7 @@ fun RemoteDesktopScreen(
                                             }
                                         }
                                         if (isPanningViewport) {
-                                            panOffset = clampPan(panOffset + delta, zoomScale)
+                                            viewport.setPan(clampPan(viewport.panOffset + delta, viewport.zoomScale))
                                         } else {
                                             mapScreenOffsetToNormalized(pos)?.let { (nx, ny) ->
                                                 lastDragNorm = nx to ny
@@ -654,18 +726,19 @@ fun RemoteDesktopScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val scale = viewport.zoomScale * revealScale
                         alpha = revealAlpha
-                        scaleX = zoomScale * revealScale
-                        scaleY = zoomScale * revealScale
-                        translationX = panOffset.x
-                        translationY = panOffset.y
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = viewport.panOffsetX
+                        translationY = viewport.panOffsetY
                     },
             )
 
             // Virtual cursor reticle in Trackpad mode (reads cursor/zoom in draw phase — zero recomposition)
             TrackpadCursorOverlay(
                 state = state,
-                cursorScreenProvider = { normalizedToScreenOffset(cursorNormX, cursorNormY) },
+                cursorScreenProvider = { normalizedToScreenOffset(viewport.cursorNormX, viewport.cursorNormY) },
             )
 
             AnimatedVisibility(
@@ -815,17 +888,8 @@ fun RemoteDesktopScreen(
             }
         }
 
-        val displayZoomScale by remember {
-            derivedStateOf { if (isZoomed) ((zoomScale * 10f).toInt() / 10f) else 1f }
-        }
-
-        PebbleStageChromeLayout(
-            isZoomed = isViewportTransformed,
-            zoomScale = displayZoomScale,
-            onResetZoom = {
-                zoomScale = 1f
-                panOffset = Offset.Zero
-            },
+        RemoteDesktopChromeHost(
+            viewport = viewport,
             isDrawerOpen = isDrawerOpen,
             onDrawerOpenChange = { isDrawerOpen = it },
             colors = chromeColors,
