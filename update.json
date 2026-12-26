@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "repo": "jarvisluk/pebble-remote-desktop",
+  "generatedAt": "2026-12-26T02:21:11Z",
+  "channels": {
+    "stable": {
+      "version": "1.2.24",
+      "tag": "v1.2.24",
+      "name": "v1.2.24",
+      "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/tag/v1.2.24",
+      "notes": "### Features\n- **i18n**: add 9-language SSOT, full-client switcher, and overflow fixes (`449f2f9`)\n\n### Bug Fixes\n- **desktop**: sync pebble-kit tablet mobile HUD and true clientTs RTT (`3d784ef`)\n- **ios**: verify live App Store version via iTunes Lookup and decouple update channels (`e6cc175`)\n\n### Performance\n- **remote**: cancel MacOwnerAuthBridge timer, avoid Android touch iterator allocs & guard Web health state updates (`c52bc52`)\n- **remote**: throttle Apple polling preview cache, cancel keepalive timer & fix Android stall metric races (`5686e40`)\n- **remote**: throttle Apple JPEG preview cache, fix Android visibility race & Web stale locale ref (`68821cc`)\n- **i18n**: lazy-chunk 8 non-EN web locales and cache Apple activeLocale (`afedcf5`)\n\n### Maintenance\n- **deps**: bump pebble-kit to 526c4be (`13b517b`)\n- **apple**: replace flaky 50ms RunLoop sleep with bounded polling in DesktopWindowSizingTests (`69316d7`)\n- **deps**: bump pebble-kit to 4659dc4 (`bd61d3a`)\n- **appstore**: auto-resolve rejected review items and refresh whatsNew on resubmit (`a6c0588`)\n- **ci**: auto-distribute latest valid TestFlight build to Public group (`8c1bc26`)",
+      "publishedAt": "2026-12-26T02:20:34Z",
+      "assets": [
+        {
+          "name": "pebble-remote-desktop_1.2.24_darwin_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_darwin_arm64.tar.gz",
+          "size": 6425684
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.24_linux_amd64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_linux_amd64.tar.gz",
+          "size": 6823830
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.24_linux_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_linux_arm64.tar.gz",
+          "size": 6201214
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.24_windows_amd64.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_windows_amd64.zip",
+          "size": 16067372
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.24_windows_arm64.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_windows_arm64.zip",
+          "size": 14490786
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.24_android.apk",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/PebbleRemoteDesktop_1.2.24_android.apk",
+          "size": 11112145
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.24_ios_unsigned.ipa",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/PebbleRemoteDesktop_1.2.24_ios_unsigned.ipa",
+          "size": 8266753
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.24_macos_arm64.app.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/PebbleRemoteDesktop_1.2.24_macos_arm64.app.zip",
+          "size": 11753685
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/SHA256SUMS.txt",
+          "size": 897
+        }
+      ]
+    },
+    "prerelease": {
+      "version": "1.2.24",
+      "tag": "v1.2.24",
+      "name": "v1.2.24",
+      "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/tag/v1.2.24",
+      "notes": "### Features\n- **i18n**: add 9-language SSOT, full-client switcher, and overflow fixes (`449f2f9`)\n\n### Bug Fixes\n- **desktop**: sync pebble-kit tablet mobile HUD and true clientTs RTT (`3d784ef`)\n- **ios**: verify live App Store version via iTunes Lookup and decouple update channels (`e6cc175`)\n\n### Performance\n- **remote**: cancel MacOwnerAuthBridge timer, avoid Android touch iterator allocs & guard Web health state updates (`c52bc52`)\n- **remote**: throttle Apple polling preview cache, cancel keepalive timer & fix Android stall metric races (`5686e40`)\n- **remote**: throttle Apple JPEG preview cache, fix Android visibility race & Web stale locale ref (`68821cc`)\n- **i18n**: lazy-chunk 8 non-EN web locales and cache Apple activeLocale (`afedcf5`)\n\n### Maintenance\n- **deps**: bump pebble-kit to 526c4be (`13b517b`)\n- **apple**: replace flaky 50ms RunLoop sleep with bounded polling in DesktopWindowSizingTests (`69316d7`)\n- **deps**: bump pebble-kit to 4659dc4 (`bd61d3a`)\n- **appstore**: auto-resolve rejected review items and refresh whatsNew on resubmit (`a6c0588`)\n- **ci**: auto-distribute latest valid TestFlight build to Public group (`8c1bc26`)",
+      "publishedAt": "2026-12-26T02:20:34Z",
+      "assets": [
+        {
+          "name": "pebble-remote-desktop_1.2.24_darwin_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_darwin_arm64.tar.gz",
+          "size": 6425684
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.24_linux_amd64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_linux_amd64.tar.gz",
+          "size": 6823830
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.24_linux_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_linux_arm64.tar.gz",
+          "size": 6201214
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.24_windows_amd64.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_windows_amd64.zip",
+          "size": 16067372
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.24_windows_arm64.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/pebble-remote-desktop_1.2.24_windows_arm64.zip",
+          "size": 14490786
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.24_android.apk",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/PebbleRemoteDesktop_1.2.24_android.apk",
+          "size": 11112145
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.24_ios_unsigned.ipa",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/PebbleRemoteDesktop_1.2.24_ios_unsigned.ipa",
+          "size": 8266753
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.24_macos_arm64.app.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/PebbleRemoteDesktop_1.2.24_macos_arm64.app.zip",
+          "size": 11753685
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.24/SHA256SUMS.txt",
+          "size": 897
+        }
+      ]
+    }
+  }
+}
