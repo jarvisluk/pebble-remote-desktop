@@ -816,8 +816,18 @@ final class SmoothDesktopSession: ObservableObject {
                             }
                         }
                     case .string(let text):
-                        let hasErrorKey = text.contains("\"error\"") || text.contains("\"code\"")
-                        if !hasErrorKey && (text.contains("\"pong\"") || text.contains("\"video_qos\"") || text.contains("\"input_ack\"")) {
+                        let isBenignType = text.contains("\"type\":\"pong\"")
+                            || text.contains("\"type\":\"video_qos\"")
+                            || text.contains("\"type\":\"input_ack\"")
+                        if isBenignType
+                            && !text.contains("\"error\"")
+                            && !text.contains("\"code\"")
+                            && !text.contains("\"connect_stage\"")
+                            && !text.contains("\"target_state\"")
+                            && !text.contains("\"fatal_error\"")
+                            && !text.contains("\"permissionRequired\"")
+                            && !text.contains("\"screen_recording_denied\"")
+                            && !text.contains("\"video_ready\"") {
                             break
                         }
                         if text.contains("\"connect_stage\""),
