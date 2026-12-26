@@ -54,6 +54,7 @@ object ApkSelfUpdater {
     private const val UPDATES_DIR_NAME = "updates"
     private const val IO_BUFFER_BYTES = 128 * 1024
     const val HEADER_UPDATE_SHA256 = "X-Pebble-Update-SHA256"
+    private val SAFE_FILENAME_REGEX = Regex("[^a-zA-Z0-9._-]")
 
     /**
      * Builds the authenticated Mesh Host relay URL for fetching an Android APK artifact.
@@ -315,14 +316,14 @@ object ApkSelfUpdater {
             ?.trim()
             ?.removePrefix("v")
             ?.removePrefix("V")
-            ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            ?.replace(SAFE_FILENAME_REGEX, "_")
             .orEmpty()
         val safeName = if (cleanVersion.isNotEmpty()) {
             "$cleanVersion.apk"
         } else {
             fileName
                 .substringAfterLast('/')
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .replace(SAFE_FILENAME_REGEX, "_")
                 .ifBlank { "pebble-update.apk" }
         }
         val targetFile = File(updatesDir, safeName)

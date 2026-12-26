@@ -816,6 +816,10 @@ final class SmoothDesktopSession: ObservableObject {
                             }
                         }
                     case .string(let text):
+                        let hasErrorKey = text.contains("\"error\"") || text.contains("\"code\"")
+                        if !hasErrorKey && (text.contains("\"pong\"") || text.contains("\"video_qos\"") || text.contains("\"input_ack\"")) {
+                            break
+                        }
                         if text.contains("\"connect_stage\""),
                            let jsonData = text.data(using: .utf8),
                            let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
