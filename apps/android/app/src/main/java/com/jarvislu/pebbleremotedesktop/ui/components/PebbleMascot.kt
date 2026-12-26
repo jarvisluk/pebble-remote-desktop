@@ -60,6 +60,12 @@ enum class PebbleStageExpression {
     Surprised,
 }
 
+enum class PebbleStageProp {
+    None,
+    Music,
+    Write,
+}
+
 private data class PebblePressFX(val sx: Double, val sy: Double, val dy: Double, val eye: Double)
 
 private object PebbleCanonicalIconSpec {
@@ -192,6 +198,8 @@ fun PebbleMascot(
     showStatusDot: Boolean = false,
     bodyColorOverride: Color? = null,
     stageExpression: PebbleStageExpression? = null,
+    stageProp: PebbleStageProp = PebbleStageProp.None,
+    facing: Double = 1.0,
     gazeX: Double = 0.0,
     gazeY: Double = 0.0,
     ambientAlive: Boolean = false,
@@ -222,6 +230,7 @@ fun PebbleMascot(
     val shouldAnimate = isStarted && ((!reduceMotion && (isWorking || ambientAlive)) || pressActive)
     val ambientMinIntervalNanos = when {
         !ambientAlive || isWorking || pressActive -> 0L
+        stageProp != PebbleStageProp.None -> 33_333_333L
         stageExpression == PebbleStageExpression.Sleepy -> 50_000_000L // 20fps sleepy breathing
         else -> 33_333_333L // 30fps awake ambient breathing/blink
     }
@@ -261,17 +270,8 @@ fun PebbleMascot(
     val density = LocalDensity.current
     val sizePx = with(density) { size.toPx() }
     val cachedK = sizePx / 100f
-    val cachedAuraBrush = remember(bodyColor, sizePx, bodyColorOverride != null) {
-        if (bodyColorOverride != null) {
-            Brush.radialGradient(
-                colors = listOf(bodyColor.copy(alpha = 0.24f), Color.Transparent),
-                center = Offset(50f * cachedK, 52f * cachedK),
-                radius = 58f * cachedK,
-            )
-        } else {
-            null
-        }
-    }
+    // Stage actors stay clean matte solid with zero background glow aura
+    val cachedAuraBrush: Brush? = null
     val cachedEyeStroke = remember(sizePx) {
         Stroke(width = max(1.6f, 2.8f * cachedK), cap = StrokeCap.Round)
     }
@@ -348,59 +348,186 @@ fun PebbleMascot(
                 } else {
                     pebbleFrame(params, t = t, busy = isWorking, gaze = gaze, mood = coreMood)
                 }
-                if (cachedAuraBrush != null) {
-                    drawCircle(
-                        brush = cachedAuraBrush,
-                        radius = 58f * k,
-                        center = Offset(50f * k, 52f * k),
-                    )
+                val faceDir = facing.coerceIn(-1.0, 1.0)
+                val bodyRotDeg = if (stageExpression != null) {
+                    (-faceDir * kotlin.math.abs(params.tilt) * 57.2957795).toFloat()
+                } else {
+                    frame.bodyRotDeg.toFloat()
                 }
                 bodyPath.setPebbleOutline(frame.corners, k)
-                rotate(degrees = frame.bodyRotDeg.toFloat(), pivot = Offset(50f * k, 50f * k)) {
+                rotate(degrees = bodyRotDeg, pivot = Offset(50f * k, 50f * k)) {
                     drawPath(bodyPath, color = bodyColor)
                 }
-                for (e in frame.eyes) {
-                    val cx = (e.cx * k).toFloat()
-                    val cy = (e.cy * k).toFloat()
-                    val halfW = (e.width * k * 0.56).toFloat()
-                    val halfH = (e.height * k * 0.34).toFloat()
-                    rotate(degrees = e.lean.toFloat(), pivot = Offset(cx, cy)) {
-                        when (stageExpression) {
-                            PebbleStageExpression.Sleepy -> {
-                                eyeArcPath.reset()
-                                eyeArcPath.moveTo(cx - halfW, cy - halfH * 0.15f)
-                                eyeArcPath.quadraticTo(cx, cy + halfH * 1.15f, cx + halfW, cy - halfH * 0.15f)
-                                drawPath(eyeArcPath, color = p.mascotEye, style = cachedEyeStroke)
-                            }
-                            PebbleStageExpression.Happy -> {
-                                eyeArcPath.reset()
-                                eyeArcPath.moveTo(cx - halfW, cy + halfH * 0.25f)
-                                eyeArcPath.quadraticTo(cx, cy - halfH * 1.25f, cx + halfW, cy + halfH * 0.25f)
-                                drawPath(eyeArcPath, color = p.mascotEye, style = cachedEyeStroke)
-                            }
-                            PebbleStageExpression.Surprised -> {
-                                val sw = (e.width * k * 1.15).toFloat()
-                                val sh = (e.height * k * 1.12).toFloat()
-                                val srx = min(sw, sh) * 0.5f
+                if (stageExpression != null) {
+                    // Canonical PebbleCore tilted capsule eyes + bold semicircular round-capped closed pills
+                    val blinkFactor = if (stageExpression == PebbleStageExpression.Awake && t > 0.0) {
+                        val bp = ((t + params.blinkOff) % params.blinkEvery) / params.blinkEvery
+                        if (bp > 0.968) max(0.12, kotlin.math.abs(cos(((bp - 0.968) / 0.032) * PI))) else 1.0
+                    } else {
+                        1.0
+                    }
+                    val baseOpen = when (stageExpression) {
+                        PebbleStageExpression.Sleepy -> 0.15
+                        PebbleStageExpression.Happy -> 0.36
+                        PebbleStageExpression.Surprised -> 1.14
+                        PebbleStageExpression.Awake -> 1.0
+                    }
+                    val open = (baseOpen * blinkFactor).coerceIn(0.15, 1.25)
+                    val squashAmt = 1.0 - min(1.0, open)
+                    val ew = ((10.0 + squashAmt * 6.8) * k).toFloat()
+                    val eh = max(7.2f * k, (19.0 * open * k).toFloat())
+                    val rx = min(ew, eh) * 0.5f
+                    val halfGap = ((9.5 + squashAmt * 2.4) * k).toFloat()
+                    val eyeCenterX = ((50.0 + faceDir * 4.5 + gazeX * 5.0) * k).toFloat()
+                    val eyeCenterY = ((47.0 + squashAmt * 1.6 + gazeY * 4.0) * k).toFloat()
+                    val eyeLeanDeg = (-faceDir * 14.0 * max(0.25, open)).toFloat()
+
+                    for (ox in floatArrayOf(-halfGap, halfGap)) {
+                        val cx = eyeCenterX + ox
+                        val cy = eyeCenterY
+                        rotate(degrees = eyeLeanDeg, pivot = Offset(cx, cy)) {
+                            drawRoundRect(
+                                color = p.mascotEye,
+                                topLeft = Offset(cx - ew / 2f, cy - eh / 2f),
+                                size = Size(ew, eh),
+                                cornerRadius = CornerRadius(rx, rx),
+                            )
+                        }
+                    }
+                } else {
+                    for (e in frame.eyes) {
+                        val cx = (e.cx * k).toFloat()
+                        val cy = (e.cy * k).toFloat()
+                        rotate(degrees = e.lean.toFloat(), pivot = Offset(cx, cy)) {
+                            drawRoundRect(
+                                color = p.mascotEye,
+                                topLeft = Offset((e.x * k).toFloat(), (e.y * k).toFloat()),
+                                size = Size((e.width * k).toFloat(), (e.height * k).toFloat()),
+                                cornerRadius = CornerRadius((e.rx * k).toFloat(), (e.rx * k).toFloat()),
+                            )
+                        }
+                    }
+                }
+
+                if (stageProp == PebbleStageProp.Music) {
+                    val minX = params.outline.minOfOrNull { it[0] } ?: -36.0
+                    val maxX = params.outline.maxOfOrNull { it[0] } ?: 36.0
+                    val minY = params.outline.minOfOrNull { it[1] } ?: -36.0
+                    val rxSpan = (max(kotlin.math.abs(minX), kotlin.math.abs(maxX)) + 1.5).toFloat()
+                    val archTopY = (minY - 5.5).toFloat()
+                    val earY = -1.5f
+                    val bandColor = Color(0xFF272A33)
+                    val padColor = Color(0xFF3D4252)
+                    val cupColor = Color(0xFF1E2129)
+
+                    rotate(degrees = bodyRotDeg, pivot = Offset(50f * k, 50f * k)) {
+                        translate(left = 50f * k, top = 50f * k) {
+                            eyeArcPath.reset()
+                            eyeArcPath.moveTo(-rxSpan * k, earY * k)
+                            eyeArcPath.cubicTo(
+                                -rxSpan * k, (archTopY - 8f) * k,
+                                rxSpan * k, (archTopY - 8f) * k,
+                                rxSpan * k, earY * k,
+                            )
+                            drawPath(eyeArcPath, color = bandColor, style = Stroke(width = 6.5f * k, cap = StrokeCap.Round))
+
+                            eyeArcPath.reset()
+                            eyeArcPath.moveTo(-rxSpan * 0.45f * k, (archTopY - 1.2f) * k)
+                            eyeArcPath.quadraticTo(0f, (archTopY - 4.2f) * k, rxSpan * 0.45f * k, (archTopY - 1.2f) * k)
+                            drawPath(eyeArcPath, color = padColor, style = Stroke(width = 3.0f * k, cap = StrokeCap.Round))
+
+                            for (side in floatArrayOf(-1f, 1f)) {
+                                val cx = side * (rxSpan + 1.2f) * k
+                                val cw = 11.5f * k
+                                val ch = 23.0f * k
+                                val innerX = cx - (if (side < 0f) cw * 0.35f else cw * 0.65f)
                                 drawRoundRect(
-                                    color = p.mascotEye,
-                                    topLeft = Offset(cx - sw / 2f, cy - sh / 2f),
-                                    size = Size(sw, sh),
-                                    cornerRadius = CornerRadius(srx, srx),
+                                    color = padColor,
+                                    topLeft = Offset(innerX, earY * k - ch / 2f),
+                                    size = Size(cw * 0.55f, ch),
+                                    cornerRadius = CornerRadius(4.5f * k, 4.5f * k),
                                 )
-                                drawCircle(
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    radius = max(1.1f, sw * 0.22f),
-                                    center = Offset(cx - sw * 0.18f, cy - sh * 0.22f),
+                                drawRoundRect(
+                                    color = cupColor,
+                                    topLeft = Offset(cx - cw / 2f, earY * k - ch / 2f),
+                                    size = Size(cw, ch),
+                                    cornerRadius = CornerRadius(5.5f * k, 5.5f * k),
                                 )
                             }
-                            else -> {
-                                drawRoundRect(
-                                    color = p.mascotEye,
-                                    topLeft = Offset((e.x * k).toFloat(), (e.y * k).toFloat()),
-                                    size = Size((e.width * k).toFloat(), (e.height * k).toFloat()),
-                                    cornerRadius = CornerRadius((e.rx * k).toFloat(), (e.rx * k).toFloat()),
-                                )
+                        }
+                    }
+                } else if (stageProp == PebbleStageProp.Write) {
+                    val writeDir = if (faceDir >= 0.0) 1f else -1f
+                    val cycle = t % 1.4
+                    val scribbling = cycle < 1.05
+                    val lineProgress = (cycle / 1.05).coerceIn(0.0, 1.0).toFloat()
+                    val lineIdx = (t / 1.4).toInt() % 3
+                    val padW = 30f * k
+                    val padH = 11f * k
+
+                    translate(left = (50f + writeDir * 52f) * k, top = 86f * k) {
+                        scale(scaleX = writeDir, scaleY = 1f, pivot = Offset.Zero) {
+                            drawOval(
+                                color = Color.Black.copy(alpha = 0.32f),
+                                topLeft = Offset(-padW * 0.58f, 1.5f * k),
+                                size = Size(padW * 1.16f, 6.4f * k),
+                            )
+                            eyeArcPath.reset()
+                            eyeArcPath.moveTo(-padW * 0.55f, padH * 0.35f)
+                            eyeArcPath.lineTo(-padW * 0.35f, -padH * 0.55f)
+                            eyeArcPath.lineTo(padW * 0.55f, -padH * 0.55f)
+                            eyeArcPath.lineTo(padW * 0.35f, padH * 0.35f)
+                            eyeArcPath.close()
+                            drawPath(eyeArcPath, color = Color(0xFFE6E4DF))
+                            drawPath(eyeArcPath, color = Color(0xFF94A3B8), style = Stroke(width = max(0.8f, 1.1f * k)))
+
+                            for (li in 0..lineIdx) {
+                                val ly = (-padH * 0.32f) + li * (padH * 0.26f)
+                                val lx0 = -padW * 0.28f - li * 1.4f * k
+                                val frac = if (li < lineIdx) 1f else lineProgress
+                                if (frac > 0.04f) {
+                                    drawLine(
+                                        color = Color(0xFF475569),
+                                        start = Offset(lx0, ly),
+                                        end = Offset(lx0 + padW * 0.58f * frac, ly),
+                                        strokeWidth = max(0.9f, 1.2f * k),
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                            }
+
+                            val jx = if (scribbling) (sin(t * 28.0) * 1.6 * k).toFloat() else 0f
+                            val jy = if (scribbling) (cos(t * 28.0) * 0.8 * k).toFloat() else -2.5f * k
+                            val tipX = (-padW * 0.28f - lineIdx * 1.4f * k) + padW * 0.58f * lineProgress + jx
+                            val tipY = (-padH * 0.32f) + lineIdx * (padH * 0.26f) + jy
+                            val pencilDeg = ((-PI + 0.62 + (if (scribbling) sin(t * 24.0) * 0.06 else 0.0)) * 57.2957795).toFloat()
+                            translate(left = tipX, top = tipY) {
+                                rotate(degrees = pencilDeg, pivot = Offset.Zero) {
+                                    val pLen = 26f * k
+                                    val pW = 4.6f * k
+                                    eyeArcPath.reset()
+                                    eyeArcPath.moveTo(0f, 0f)
+                                    eyeArcPath.lineTo(5.5f * k, -pW * 0.5f)
+                                    eyeArcPath.lineTo(5.5f * k, pW * 0.5f)
+                                    eyeArcPath.close()
+                                    drawPath(eyeArcPath, color = Color(0xFF1E293B))
+                                    drawRect(
+                                        color = Color(0xFFE0A96D),
+                                        topLeft = Offset(5.2f * k, -pW * 0.5f),
+                                        size = Size(pLen - 9.5f * k, pW),
+                                    )
+                                    drawRect(
+                                        color = Color(0xFF94A3B8),
+                                        topLeft = Offset(pLen - 4.5f * k, -pW * 0.5f),
+                                        size = Size(2.4f * k, pW),
+                                    )
+                                    drawRoundRect(
+                                        color = Color(0xFFD4746A),
+                                        topLeft = Offset(pLen - 2.3f * k, -pW * 0.5f),
+                                        size = Size(4.2f * k, pW),
+                                        cornerRadius = CornerRadius(2.0f * k, 2.0f * k),
+                                    )
+                                }
                             }
                         }
                     }

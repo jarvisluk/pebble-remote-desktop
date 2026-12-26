@@ -98,6 +98,7 @@ import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascot
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleMascotMood
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCast
 import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageExpression
+import com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageProp
 import com.jarvislu.pebbleremotedesktop.ui.components.StageActorAppearance
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalIsLifecycleStarted
 import com.jarvislu.pebbleremotedesktop.ui.theme.LocalPalette
@@ -132,6 +133,8 @@ private data class StagePebbleActor(
     val scaleY: Float = 1f,
     val tiltDeg: Float = 0f,
     val expression: PebbleStageExpression = PebbleStageExpression.Awake,
+    val prop: PebbleStageProp = PebbleStageProp.None,
+    val facing: Double = 1.0,
     val gazeX: Double = 0.0,
     val gazeY: Double = 0.0,
     val inFlightToCardId: String? = null,
@@ -183,6 +186,7 @@ private fun reconcileStageActors(
             scaleY = 1f,
             tiltDeg = 0f,
             expression = PebbleStageExpression.Awake,
+            prop = PebbleStageProp.None,
         )
     }.toMutableList()
 
@@ -255,13 +259,13 @@ private fun reconcileStageActors(
     val finalByCard = reconciled.groupBy { it.cardId }
     return reconciled.map { actor ->
         val peers = finalByCard[actor.cardId].orEmpty()
-        val slotX = if (peers.size >= 2) {
+        val (slotX, faceDir) = if (peers.size >= 2) {
             val rank = peers.indexOfFirst { it.id == actor.id }
-            if (rank == 0) 0.30f else 0.68f
+            if (rank == 0) 0.30f to 1.0 else 0.70f to -1.0
         } else {
-            actor.xFraction.coerceIn(0.24f, 0.76f)
+            actor.xFraction.coerceIn(0.24f, 0.76f) to actor.facing
         }
-        actor.copy(xFraction = slotX)
+        actor.copy(xFraction = slotX, facing = faceDir, prop = PebbleStageProp.None)
     }
 }
 
@@ -269,10 +273,10 @@ private fun applyCalmRestingPose(actors: List<StagePebbleActor>): List<StagePebb
     val grouped = actors.groupBy { it.cardId }
     return actors.map { actor ->
         val peers = grouped[actor.cardId].orEmpty()
-        val x = if (peers.size >= 2) {
-            if (peers.first().id == actor.id) 0.32f else 0.68f
+        val (x, faceDir) = if (peers.size >= 2) {
+            if (peers.first().id == actor.id) 0.30f to 1.0 else 0.70f to -1.0
         } else {
-            0.50f
+            0.50f to 1.0
         }
         actor.copy(
             xFraction = x,
@@ -281,6 +285,8 @@ private fun applyCalmRestingPose(actors: List<StagePebbleActor>): List<StagePebb
             scaleY = 1f,
             tiltDeg = 0f,
             expression = PebbleStageExpression.Awake,
+            prop = PebbleStageProp.None,
+            facing = faceDir,
             gazeX = 0.0,
             gazeY = 0.0,
             inFlightToCardId = null,
@@ -390,84 +396,150 @@ fun HostsScreen(
 
         suspend fun runStackBeat(cardId: String, baseId: Int, topId: Int) {
             val baseX = 0.50f
-            // Base braces, top approaches and looks at base
+            // Turn toward target & crisp 180ms anticipation crouch
             updateActor(baseId) {
-                it.copy(xFraction = baseX, elevFraction = 0f, scaleX = 1.04f, scaleY = 0.96f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = -0.35)
+                it.copy(xFraction = baseX, elevFraction = 0f, scaleX = 1.05f, scaleY = 0.95f, facing = -1.0, expression = PebbleStageExpression.Awake, prop = PebbleStageProp.None, gazeX = 0.0, gazeY = -0.35)
             }
             updateActor(topId) {
-                it.copy(xFraction = 0.24f, elevFraction = 0f, scaleX = 1.08f, scaleY = 0.88f, expression = PebbleStageExpression.Awake, gazeX = 0.65, gazeY = -0.2)
+                it.copy(xFraction = 0.24f, elevFraction = 0f, scaleX = 1.12f, scaleY = 0.86f, facing = 1.0, expression = PebbleStageExpression.Awake, prop = PebbleStageProp.None, gazeX = 0.65, gazeY = -0.2)
             }
-            delay(300L)
-            // Parabolic leap onto base's head
+            delay(180L)
+            // Snappy parabolic leap onto base's crown
             updateActor(topId) {
-                it.copy(xFraction = 0.38f, elevFraction = 0.72f, scaleX = 0.88f, scaleY = 1.15f, tiltDeg = 10f)
+                it.copy(xFraction = 0.38f, elevFraction = 0.68f, scaleX = 0.88f, scaleY = 1.14f, tiltDeg = 10f)
             }
-            delay(240L)
-            // Land & squash both
+            delay(190L)
+            // Zero-gap landing & squash both
             updateActor(topId) {
-                it.copy(xFraction = baseX, elevFraction = 0.44f, scaleX = 1.12f, scaleY = 0.86f, tiltDeg = 2f, expression = PebbleStageExpression.Happy, gazeX = 0.0, gazeY = 0.0)
+                it.copy(xFraction = baseX, elevFraction = 0.36f, scaleX = 1.12f, scaleY = 0.86f, tiltDeg = 2f, expression = PebbleStageExpression.Happy, gazeX = 0.0, gazeY = 0.0)
             }
             updateActor(baseId) {
-                it.copy(scaleX = 1.16f, scaleY = 0.84f, expression = PebbleStageExpression.Happy)
+                it.copy(scaleX = 1.14f, scaleY = 0.86f, expression = PebbleStageExpression.Happy)
             }
-            delay(240L)
-            // Balance sway gently
+            delay(180L)
+            // Balance sway cleanly with zero air gap
             updateActor(topId) { it.copy(scaleX = 1f, scaleY = 1f, tiltDeg = -5f) }
-            updateActor(baseId) { it.copy(scaleX = 1.03f, scaleY = 0.96f, tiltDeg = 2f) }
-            delay(850L)
+            updateActor(baseId) { it.copy(scaleX = 1.02f, scaleY = 0.98f, tiltDeg = 2f) }
+            delay(620L)
             updateActor(topId) { it.copy(tiltDeg = 5f) }
             updateActor(baseId) { it.copy(tiltDeg = -2f) }
-            delay(850L)
+            delay(620L)
             // Hop off smoothly to the right
             updateActor(topId) {
-                it.copy(xFraction = 0.64f, elevFraction = 0.60f, scaleX = 0.90f, scaleY = 1.12f, tiltDeg = -10f, expression = PebbleStageExpression.Awake)
+                it.copy(xFraction = 0.64f, elevFraction = 0.54f, scaleX = 0.90f, scaleY = 1.12f, tiltDeg = -10f, facing = 1.0, expression = PebbleStageExpression.Awake)
             }
             updateActor(baseId) {
-                it.copy(scaleX = 0.96f, scaleY = 1.05f, tiltDeg = 0f, expression = PebbleStageExpression.Awake, gazeX = 0.4, gazeY = 0.0)
+                it.copy(scaleX = 0.96f, scaleY = 1.04f, tiltDeg = 0f, facing = 1.0, expression = PebbleStageExpression.Awake, gazeX = 0.4, gazeY = 0.0)
             }
-            delay(240L)
+            delay(190L)
             updateActor(topId) {
-                it.copy(xFraction = 0.70f, elevFraction = 0f, scaleX = 1.08f, scaleY = 0.90f, tiltDeg = 0f)
+                it.copy(xFraction = 0.70f, elevFraction = 0f, scaleX = 1.08f, scaleY = 0.92f, tiltDeg = 0f, facing = -1.0)
             }
-            updateActor(baseId) { it.copy(xFraction = 0.30f, scaleX = 1f, scaleY = 1f, gazeX = 0.0) }
-            delay(220L)
+            updateActor(baseId) { it.copy(xFraction = 0.30f, scaleX = 1f, scaleY = 1f, facing = 1.0, gazeX = 0.0) }
+            delay(170L)
             updateActors(setOf(baseId, topId)) { it.copy(scaleX = 1f, scaleY = 1f, tiltDeg = 0f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0) }
         }
 
         suspend fun runCozyNapBeat(leftId: Int, rightId: Int) {
-            // Snuggle close together
+            // Cozy nap: keep natural body proportions (no squash) and safe ground separation
             updateActor(leftId) {
-                it.copy(xFraction = 0.41f, elevFraction = 0f, tiltDeg = 5f, scaleX = 1.06f, scaleY = 0.92f, expression = PebbleStageExpression.Sleepy, gazeX = 0.3, gazeY = 0.25)
+                it.copy(xFraction = 0.38f, elevFraction = 0f, tiltDeg = 4f, scaleX = 1f, scaleY = 1f, facing = 1.0, expression = PebbleStageExpression.Sleepy, prop = PebbleStageProp.None, gazeX = 0.25, gazeY = 0.20)
             }
             updateActor(rightId) {
-                it.copy(xFraction = 0.59f, elevFraction = 0f, tiltDeg = -6f, scaleX = 1.06f, scaleY = 0.92f, expression = PebbleStageExpression.Sleepy, gazeX = -0.3, gazeY = 0.25)
+                it.copy(xFraction = 0.62f, elevFraction = 0f, tiltDeg = -4f, scaleX = 1f, scaleY = 1f, facing = -1.0, expression = PebbleStageExpression.Sleepy, prop = PebbleStageProp.None, gazeX = -0.25, gazeY = 0.20)
             }
-            delay(2400L)
-            // Soft stretch wake-up
+            delay(2200L)
+            // Crisp wake-up
             updateActors(setOf(leftId, rightId)) {
-                it.copy(scaleX = 0.96f, scaleY = 1.06f, tiltDeg = 0f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0)
+                it.copy(scaleX = 0.97f, scaleY = 1.04f, tiltDeg = 0f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0)
             }
-            delay(260L)
-            updateActor(leftId) { it.copy(xFraction = 0.30f, scaleX = 1f, scaleY = 1f) }
-            updateActor(rightId) { it.copy(xFraction = 0.70f, scaleX = 1f, scaleY = 1f) }
+            delay(190L)
+            updateActor(leftId) { it.copy(xFraction = 0.30f, scaleX = 1f, scaleY = 1f, facing = 1.0) }
+            updateActor(rightId) { it.copy(xFraction = 0.70f, scaleX = 1f, scaleY = 1f, facing = -1.0) }
         }
 
         suspend fun runGentleBoopBeat(cardId: String, leftId: Int, rightId: Int) {
-            updateActor(leftId) { it.copy(xFraction = 0.38f, gazeX = 0.65, scaleX = 1.05f, scaleY = 0.95f) }
-            updateActor(rightId) { it.copy(xFraction = 0.62f, gazeX = -0.65, scaleX = 1.05f, scaleY = 0.95f) }
-            delay(300L)
+            updateActor(leftId) { it.copy(xFraction = 0.36f, facing = 1.0, gazeX = 0.65, scaleX = 1.08f, scaleY = 0.92f, prop = PebbleStageProp.None) }
+            updateActor(rightId) { it.copy(xFraction = 0.64f, facing = -1.0, gazeX = -0.65, scaleX = 1.08f, scaleY = 0.92f, prop = PebbleStageProp.None) }
+            delay(180L)
             // Lean in & boop!
-            updateActor(leftId) { it.copy(xFraction = 0.45f, tiltDeg = 10f, scaleX = 0.92f, scaleY = 1.08f, expression = PebbleStageExpression.Happy) }
-            updateActor(rightId) { it.copy(xFraction = 0.55f, tiltDeg = -10f, scaleX = 0.92f, scaleY = 1.08f, expression = PebbleStageExpression.Surprised) }
+            updateActor(leftId) { it.copy(xFraction = 0.43f, tiltDeg = 10f, scaleX = 0.92f, scaleY = 1.08f, expression = PebbleStageExpression.Happy) }
+            updateActor(rightId) { it.copy(xFraction = 0.57f, tiltDeg = -10f, scaleX = 0.92f, scaleY = 1.08f, expression = PebbleStageExpression.Surprised) }
             stageSparkCardId = cardId
-            delay(360L)
+            delay(280L)
             stageSparkCardId = null
             // Playful recoil hop
-            updateActor(leftId) { it.copy(xFraction = 0.32f, elevFraction = 0.16f, tiltDeg = -5f, expression = PebbleStageExpression.Happy) }
-            updateActor(rightId) { it.copy(xFraction = 0.68f, elevFraction = 0.16f, tiltDeg = 5f, expression = PebbleStageExpression.Happy) }
-            delay(240L)
+            updateActor(leftId) { it.copy(xFraction = 0.30f, elevFraction = 0.16f, tiltDeg = -5f, expression = PebbleStageExpression.Happy) }
+            updateActor(rightId) { it.copy(xFraction = 0.70f, elevFraction = 0.16f, tiltDeg = 5f, expression = PebbleStageExpression.Happy) }
+            delay(190L)
             updateActors(setOf(leftId, rightId)) {
                 it.copy(elevFraction = 0f, tiltDeg = 0f, scaleX = 1f, scaleY = 1f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0)
+            }
+        }
+
+        suspend fun runMusicBeat(ids: Set<Int>) {
+            // Put on matte over-ear headphones & bob rhythmically at ~120 BPM
+            updateActors(ids) {
+                it.copy(prop = PebbleStageProp.Music, expression = PebbleStageExpression.Happy, gazeX = 0.0, gazeY = -0.10)
+            }
+            for (beat in 0 until 6) {
+                val up = beat % 2 == 0
+                val tilt = if (beat % 4 < 2) 5f else -5f
+                updateActors(ids) {
+                    it.copy(
+                        elevFraction = if (up) 0.05f else 0f,
+                        scaleX = if (up) 0.97f else 1.05f,
+                        scaleY = if (up) 1.04f else 0.95f,
+                        tiltDeg = tilt,
+                    )
+                }
+                delay(250L)
+            }
+            updateActors(ids) {
+                it.copy(
+                    elevFraction = 0f,
+                    scaleX = 1f,
+                    scaleY = 1f,
+                    tiltDeg = 0f,
+                    prop = PebbleStageProp.None,
+                    expression = PebbleStageExpression.Awake,
+                    gazeX = 0.0,
+                    gazeY = 0.0,
+                )
+            }
+        }
+
+        suspend fun runWriteBeat(leftId: Int, rightId: Int) {
+            // Face-to-face focused writing across the notebook with >= 0.34 ground separation
+            updateActor(leftId) {
+                it.copy(xFraction = 0.33f, elevFraction = 0f, facing = 1.0, prop = PebbleStageProp.Write, expression = PebbleStageExpression.Awake, gazeX = 0.38, gazeY = 0.35, tiltDeg = 4f)
+            }
+            updateActor(rightId) {
+                it.copy(xFraction = 0.67f, elevFraction = 0f, facing = -1.0, prop = PebbleStageProp.Write, expression = PebbleStageExpression.Awake, gazeX = -0.38, gazeY = 0.35, tiltDeg = -4f)
+            }
+            for (step in 0 until 4) {
+                val lean = if (step % 2 == 0) 6f else 3f
+                updateActor(leftId) { it.copy(tiltDeg = lean, scaleX = 1.02f, scaleY = 0.98f) }
+                updateActor(rightId) { it.copy(tiltDeg = -lean, scaleX = 1.02f, scaleY = 0.98f) }
+                delay(450L)
+            }
+            updateActors(setOf(leftId, rightId)) {
+                it.copy(prop = PebbleStageProp.None, scaleX = 1f, scaleY = 1f, tiltDeg = 0f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0)
+            }
+        }
+
+        suspend fun runSoloWriteBeat(actorId: Int) {
+            val faceDir = if (Random.nextBoolean()) 1.0 else -1.0
+            updateActor(actorId) {
+                it.copy(elevFraction = 0f, facing = faceDir, prop = PebbleStageProp.Write, expression = PebbleStageExpression.Awake, gazeX = faceDir * 0.38, gazeY = 0.35, tiltDeg = (faceDir * 4.0).toFloat())
+            }
+            for (step in 0 until 4) {
+                val lean = (faceDir * (if (step % 2 == 0) 6.0 else 3.0)).toFloat()
+                updateActor(actorId) { it.copy(tiltDeg = lean, scaleX = 1.02f, scaleY = 0.98f) }
+                delay(450L)
+            }
+            updateActor(actorId) {
+                it.copy(prop = PebbleStageProp.None, scaleX = 1f, scaleY = 1f, tiltDeg = 0f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0)
             }
         }
 
@@ -477,7 +549,7 @@ fun HostsScreen(
             val exitEdge = resolveStageExitEdge(actor.cardId, targetCardId, cardBounds)
             val entryEdge = exitEdge.opposite()
 
-            // Reserve target card & anticipation crouch
+            // Turn toward exit edge BEFORE the crisp 180ms anticipation crouch
             val lookX = when (exitEdge) {
                 StageEdge.Right -> 0.8
                 StageEdge.Left -> -0.8
@@ -488,10 +560,17 @@ fun HostsScreen(
                 StageEdge.Bottom -> 0.7
                 else -> 0.0
             }
+            val hopFacing = when (exitEdge) {
+                StageEdge.Right -> 1.0
+                StageEdge.Left -> -1.0
+                else -> actor.facing
+            }
             updateActor(actor.id) {
                 it.copy(
                     inFlightToCardId = targetCardId,
                     hopToken = token,
+                    prop = PebbleStageProp.None,
+                    facing = hopFacing,
                     scaleX = 1.12f,
                     scaleY = 0.86f,
                     gazeX = lookX,
@@ -524,7 +603,7 @@ fun HostsScreen(
                     },
                 )
             }
-            delay(320L)
+            delay(240L)
 
             // Validate hopToken & target still offline and under capacity before committing
             val currentActor = stageActors.firstOrNull { it.id == actor.id }
@@ -551,15 +630,20 @@ fun HostsScreen(
                     inFlightToCardId = null,
                 )
             }
-            delay(40L)
+            delay(30L)
 
-            // Choose non-overlapping landing slot on target card
+            // Choose non-overlapping landing slot (>= 0.24 separation) on target card
             val existingOnTarget = stageActors.filter { it.cardId == targetCardId && it.id != actor.id }
             val landX = if (existingOnTarget.isNotEmpty()) {
                 val peerX = existingOnTarget.first().xFraction
                 if (peerX < 0.50f) 0.70f else 0.30f
             } else {
                 Random.nextFloat() * 0.40f + 0.30f
+            }
+            val landFacing = if (existingOnTarget.isNotEmpty()) {
+                if (landX < existingOnTarget.first().xFraction) 1.0 else -1.0
+            } else {
+                hopFacing
             }
             updateActor(actor.id) {
                 it.copy(
@@ -568,19 +652,20 @@ fun HostsScreen(
                     scaleX = 1.12f,
                     scaleY = 0.88f,
                     tiltDeg = 0f,
+                    facing = landFacing,
                     expression = PebbleStageExpression.Happy,
                 )
             }
-            delay(260L)
+            delay(200L)
             updateActor(actor.id) {
                 it.copy(scaleX = 1f, scaleY = 1f, expression = PebbleStageExpression.Awake, gazeX = 0.0, gazeY = 0.0)
             }
         }
 
         // Single Active Beat Director Loop
-        delay(Random.nextLong(650L, 1200L))
+        delay(Random.nextLong(500L, 950L))
         while (isActive) {
-            delay(Random.nextLong(1900L, 3400L))
+            delay(Random.nextLong(1400L, 2500L))
             val actorsSnapshot = stageActors
             if (actorsSnapshot.isEmpty()) continue
 
@@ -590,7 +675,7 @@ fun HostsScreen(
                 .map { it.key }
 
             val canHop = offlineCardIds.size >= 2
-            val shouldHop = canHop && (pairCards.isEmpty() || Random.nextFloat() < 0.40f)
+            val shouldHop = canHop && (pairCards.isEmpty() || Random.nextFloat() < 0.34f)
 
             if (shouldHop) {
                 val candidates = actorsSnapshot.filter { it.cardId !in probingCardIds }
@@ -630,45 +715,60 @@ fun HostsScreen(
 
             if (pairCards.isNotEmpty()) {
                 val activeCard = pairCards.random()
-                val pair = byCard[activeCard].orEmpty().take(2)
+                val pair = byCard[activeCard].orEmpty().take(2).sortedBy { it.xFraction }
                 if (pair.size == 2) {
+                    val leftActor = pair[0]
+                    val rightActor = pair[1]
                     val roll = Random.nextFloat()
                     when {
-                        roll < 0.42f -> runStackBeat(activeCard, pair[0].id, pair[1].id)
-                        roll < 0.80f -> runCozyNapBeat(pair[0].id, pair[1].id)
-                        else -> runGentleBoopBeat(activeCard, pair[0].id, pair[1].id)
+                        roll < 0.24f -> runStackBeat(activeCard, rightActor.id, leftActor.id)
+                        roll < 0.44f -> runCozyNapBeat(leftActor.id, rightActor.id)
+                        roll < 0.60f -> runGentleBoopBeat(activeCard, leftActor.id, rightActor.id)
+                        roll < 0.80f -> runMusicBeat(setOf(leftActor.id, rightActor.id))
+                        else -> runWriteBeat(leftActor.id, rightActor.id)
                     }
                     continue
                 }
             }
 
-            // Gentle solo micro-wander if no pair or hop triggered
+            // Solo beat: music, focused writing, or crisp micro-hop
             val solo = actorsSnapshot.filter { it.cardId !in probingCardIds }.randomOrNull()
             if (solo != null) {
-                val targetX = (solo.xFraction + (if (Random.nextBoolean()) 0.16f else -0.16f)).coerceIn(0.24f, 0.76f)
-                val dir = if (targetX >= solo.xFraction) 1.0 else -1.0
-                updateActor(solo.id) {
-                    it.copy(
-                        xFraction = (solo.xFraction + targetX) / 2f,
-                        elevFraction = 0.22f,
-                        scaleX = 0.92f,
-                        scaleY = 1.10f,
-                        tiltDeg = (dir * 7.0).toFloat(),
-                        gazeX = dir * 0.55,
-                    )
+                val soloRoll = Random.nextFloat()
+                when {
+                    soloRoll < 0.35f -> runMusicBeat(setOf(solo.id))
+                    soloRoll < 0.65f -> runSoloWriteBeat(solo.id)
+                    else -> {
+                        val targetX = (solo.xFraction + (if (Random.nextBoolean()) 0.16f else -0.16f)).coerceIn(0.24f, 0.76f)
+                        val dir = if (targetX >= solo.xFraction) 1.0 else -1.0
+                        // Turn before leaping + crisp 160ms crouch
+                        updateActor(solo.id) {
+                            it.copy(facing = dir, scaleX = 1.10f, scaleY = 0.88f, gazeX = dir * 0.55)
+                        }
+                        delay(160L)
+                        updateActor(solo.id) {
+                            it.copy(
+                                xFraction = (solo.xFraction + targetX) / 2f,
+                                elevFraction = 0.22f,
+                                scaleX = 0.90f,
+                                scaleY = 1.12f,
+                                tiltDeg = (dir * 8.0).toFloat(),
+                            )
+                        }
+                        delay(180L)
+                        updateActor(solo.id) {
+                            it.copy(
+                                xFraction = targetX,
+                                elevFraction = 0f,
+                                scaleX = 1.06f,
+                                scaleY = 0.94f,
+                                tiltDeg = 0f,
+                            )
+                        }
+                        delay(160L)
+                        updateActor(solo.id) { it.copy(scaleX = 1f, scaleY = 1f, gazeX = 0.0) }
+                    }
                 }
-                delay(220L)
-                updateActor(solo.id) {
-                    it.copy(
-                        xFraction = targetX,
-                        elevFraction = 0f,
-                        scaleX = 1.06f,
-                        scaleY = 0.94f,
-                        tiltDeg = 0f,
-                    )
-                }
-                delay(200L)
-                updateActor(solo.id) { it.copy(scaleX = 1f, scaleY = 1f, gazeX = 0.0) }
             }
         }
     }
@@ -1382,60 +1482,51 @@ private fun PebbleStageLayer(
     val showSpark = sparkProvider()
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Elevated warm stage horizon at ~66% card height, clear of the bottom-left pill
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = horizonFromBottomDp)
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(Color.White.copy(alpha = 0.055f)),
-        )
-
         val orderedActors = stageActors.sortedBy { it.elevFraction }
         orderedActors.forEach { actor ->
             key(actor.id) {
                 val effectiveElev = if (isLoading) maxOf(actor.elevFraction, 0.14f) else actor.elevFraction
                 val effectiveExpr = if (isLoading) PebbleStageExpression.Awake else actor.expression
+                val effectiveProp = if (isLoading) PebbleStageProp.None else actor.prop
                 // Hold State<Float> without delegating in Composition; read strictly inside graphicsLayer
                 // so spring motion causes ZERO recompositions and ZERO relayouts per frame (60-120fps).
                 val animatedX = animateFloatAsState(
                     targetValue = actor.xFraction,
                     animationSpec = spring(
-                        dampingRatio = 0.78f,
-                        stiffness = Spring.StiffnessMediumLow,
+                        dampingRatio = 0.76f,
+                        stiffness = Spring.StiffnessMedium,
                     ),
                     label = "pebbleX_${actor.id}",
                 )
                 val animatedElev = animateFloatAsState(
                     targetValue = effectiveElev,
                     animationSpec = spring(
-                        dampingRatio = 0.62f,
-                        stiffness = Spring.StiffnessMedium,
+                        dampingRatio = 0.68f,
+                        stiffness = Spring.StiffnessHigh,
                     ),
                     label = "pebbleElev_${actor.id}",
                 )
                 val animatedScaleX = animateFloatAsState(
                     targetValue = if (reduceMotion) 1f else actor.scaleX,
                     animationSpec = spring(
-                        dampingRatio = 0.58f,
-                        stiffness = Spring.StiffnessMedium,
+                        dampingRatio = 0.66f,
+                        stiffness = Spring.StiffnessHigh,
                     ),
                     label = "pebbleSx_${actor.id}",
                 )
                 val animatedScaleY = animateFloatAsState(
                     targetValue = if (reduceMotion) 1f else actor.scaleY,
                     animationSpec = spring(
-                        dampingRatio = 0.58f,
-                        stiffness = Spring.StiffnessMedium,
+                        dampingRatio = 0.66f,
+                        stiffness = Spring.StiffnessHigh,
                     ),
                     label = "pebbleSy_${actor.id}",
                 )
                 val animatedTilt = animateFloatAsState(
                     targetValue = if (reduceMotion) 0f else actor.tiltDeg,
                     animationSpec = spring(
-                        dampingRatio = 0.70f,
-                        stiffness = Spring.StiffnessMediumLow,
+                        dampingRatio = 0.72f,
+                        stiffness = Spring.StiffnessMedium,
                     ),
                     label = "pebbleTilt_${actor.id}",
                 )
@@ -1444,7 +1535,7 @@ private fun PebbleStageLayer(
                 val actorSizePx = with(density) { actorSize.toPx() }
                 val actorColor = remember(actor.colorHex) { parsePebbleHexColor(actor.colorHex) }
 
-                // Ground shadow anchored on the 66% horizon, positioned purely via graphicsLayer
+                // Ground shadow anchored on the stage floor, positioned purely via graphicsLayer
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -1482,6 +1573,8 @@ private fun PebbleStageLayer(
                         showStatusDot = false,
                         bodyColorOverride = actorColor,
                         stageExpression = effectiveExpr,
+                        stageProp = effectiveProp,
+                        facing = actor.facing,
                         gazeX = actor.gazeX,
                         gazeY = actor.gazeY,
                         ambientAlive = !reduceMotion,
@@ -1495,6 +1588,16 @@ private fun PebbleStageLayer(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .offset(x = 4.dp, y = (-6).dp),
+                        )
+                    } else if (effectiveProp == PebbleStageProp.Music && !reduceMotion) {
+                        Text(
+                            text = "♪",
+                            color = Color.White.copy(alpha = 0.66f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 6.dp, y = (-8).dp),
                         )
                     }
                 }
@@ -1541,11 +1644,7 @@ private fun ScreenTileCard(
                 onBoundsChanged(cardId, coords.boundsInRoot())
             }
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF151514), Color(0xFF0F0F0E)),
-                ),
-            )
+            .background(Color(0xFF131315))
             .border(
                 width = 0.75.dp,
                 color = Color.White.copy(alpha = 0.08f),

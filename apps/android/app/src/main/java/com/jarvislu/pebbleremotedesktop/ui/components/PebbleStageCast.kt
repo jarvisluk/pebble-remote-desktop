@@ -35,12 +35,12 @@ object PebbleStageCast {
 
     /**
      * Curated `PebbleCore` seeds grouped by polygon side count (`n ∈ {4, 5, 6}`):
-     * - 4-sided squircles: wide (`pebble-v6`), tall (`pebble-v1`), plump (`pebble-v30`)
+     * - 4-sided squircles: wide (`pebble-v6`), plump (`pebble-v37`), rounded (`pebble-v30`)
      * - 5-sided soft pentagons: broad (`pebble-v11`), tall pear (`pebble-v21`), wide (`pebble-v36`)
      * - 6-sided smooth river-stones: oval (`pebble-v17`), dome (`pebble-v15`), wide flat (`pebble-v14`)
      */
     val SHAPE_FAMILIES: List<Pair<Int, List<String>>> = listOf(
-        4 to listOf("pebble-v6", "pebble-v1", "pebble-v30"),
+        4 to listOf("pebble-v6", "pebble-v37", "pebble-v30"),
         5 to listOf("pebble-v11", "pebble-v21", "pebble-v36"),
         6 to listOf("pebble-v17", "pebble-v15", "pebble-v14"),
     )

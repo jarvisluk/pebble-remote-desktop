@@ -33,11 +33,11 @@ enum PebbleStageCast {
 
     /// Curated `PebbleCore` seeds grouped by polygon side count (`n ∈ {4, 5, 6}`).
     /// Each group contains 3 visually distinct silhouettes verified against `pebbleParams(seed).n`:
-    /// - 4-sided squircles: wide (`pebble-v6`), tall (`pebble-v1`), plump (`pebble-v30`)
+    /// - 4-sided squircles: wide (`pebble-v6`), plump (`pebble-v37`), rounded (`pebble-v30`)
     /// - 5-sided soft pentagons: broad (`pebble-v11`), tall pear (`pebble-v21`), wide (`pebble-v36`)
     /// - 6-sided smooth river-stones: oval (`pebble-v17`), dome (`pebble-v15`), wide flat (`pebble-v14`)
     static let shapeFamilies: [(sides: Int, seeds: [String])] = [
-        (4, ["pebble-v6", "pebble-v1", "pebble-v30"]),
+        (4, ["pebble-v6", "pebble-v37", "pebble-v30"]),
         (5, ["pebble-v11", "pebble-v21", "pebble-v36"]),
         (6, ["pebble-v17", "pebble-v15", "pebble-v14"]),
     ]

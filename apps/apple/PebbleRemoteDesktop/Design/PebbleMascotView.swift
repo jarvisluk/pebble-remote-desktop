@@ -20,6 +20,13 @@ enum PebbleStageExpression: String, Equatable, Sendable {
     case surprised
 }
 
+/// Optional matte minimalist prop for offline stage playground actors.
+enum PebbleStageProp: String, Equatable, Sendable {
+    case none
+    case music
+    case write
+}
+
 /// Exact canonical App Icon Pebble geometry (`scripts/generate-icons.swift` `PebbleSpec`).
 /// Used for the primary brand Pebble across opening/onboarding screens, brand headers, and status states
 /// so the main Pebble always matches the App Icon silhouette across launches.
@@ -117,6 +124,8 @@ struct PebbleMascotView: View {
     private let cachedParams: PebbleParams
     private let bodyColorOverride: Color?
     private let stageExpression: PebbleStageExpression?
+    private let stageProp: PebbleStageProp
+    private let facing: Double
     private let gazeX: Double
     private let gazeY: Double
     private let ambientAlive: Bool
@@ -128,6 +137,8 @@ struct PebbleMascotView: View {
         seed: String? = nil,
         bodyColorOverride: Color? = nil,
         stageExpression: PebbleStageExpression? = nil,
+        stageProp: PebbleStageProp = .none,
+        facing: Double = 1.0,
         gazeX: Double = 0,
         gazeY: Double = 0,
         ambientAlive: Bool = false
@@ -136,6 +147,8 @@ struct PebbleMascotView: View {
         self.mood = mood
         self.bodyColorOverride = bodyColorOverride
         self.stageExpression = stageExpression
+        self.stageProp = stageProp
+        self.facing = facing
         self.gazeX = gazeX
         self.gazeY = gazeY
         self.ambientAlive = ambientAlive
@@ -211,6 +224,7 @@ struct PebbleMascotView: View {
 
     private var ambientFrameInterval: TimeInterval? {
         guard mood == .idle && ambientAlive else { return nil }
+        if stageProp != .none { return 1.0 / 30.0 }
         return stageExpression == .sleepy ? (1.0 / 20.0) : (1.0 / 30.0)
     }
 
@@ -218,16 +232,19 @@ struct PebbleMascotView: View {
         let shouldAnimate = animationsActive && !reduceMotion && (mood != .idle || ambientAlive)
 
         ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [auraColor, auraColor.opacity(0.0)],
-                        center: .center,
-                        startRadius: size * 0.12,
-                        endRadius: size * 0.62
+            // Stage actors (bodyColorOverride != nil) stay clean matte solid with zero background glow aura
+            if bodyColorOverride == nil {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [auraColor, auraColor.opacity(0.0)],
+                            center: .center,
+                            startRadius: size * 0.12,
+                            endRadius: size * 0.62
+                        )
                     )
-                )
-                .frame(width: size * 1.24, height: size * 1.24)
+                    .frame(width: size * 1.24, height: size * 1.24)
+            }
 
             if shouldAnimate {
                 TimelineView(.animation(minimumInterval: ambientFrameInterval)) { timeline in
@@ -262,49 +279,164 @@ struct PebbleMascotView: View {
             : pebbleFrame(params, t: t, busy: mood != .idle, gaze: gaze, mood: coreMood)
         let scale = CGAffineTransform(scaleX: k, y: k)
         let bodyPath = Path(pebblePath(frame.corners, transform: scale))
+        let faceDir = max(-1.0, min(1.0, facing))
+        let bodyRotDeg = stageExpression != nil ? (-faceDir * abs(params.tilt) * 57.2957795) : frame.bodyRotDeg
 
         var bodyCtx = ctx
         bodyCtx.translateBy(x: 50.0 * k, y: 50.0 * k)
-        bodyCtx.rotate(by: .degrees(frame.bodyRotDeg))
+        bodyCtx.rotate(by: .degrees(bodyRotDeg))
         bodyCtx.translateBy(x: -50.0 * k, y: -50.0 * k)
         bodyCtx.fill(bodyPath, with: .color(bodyColor))
 
-        switch stageExpression {
-        case .sleepy:
-            for eye in frame.eyes {
-                let cx = eye.cx * k
-                let cy = (eye.cy + 1.5) * k
-                let r = max(4.2, eye.width * 0.52) * k
-                var arc = Path()
-                arc.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: .degrees(20), endAngle: .degrees(160), clockwise: false)
-                ctx.stroke(arc, with: .color(PebbleTheme.mascotEye), style: StrokeStyle(lineWidth: max(2.0, 5.2 * k), lineCap: .round))
+        if let expr = stageExpression {
+            // Canonical PebbleCore capsule eyes with bold semicircular round-capped closed pills (zero cartoon arcs)
+            let blinkFactor: Double
+            if expr == .awake && t > 0 {
+                let bp = (t + params.blinkOff).truncatingRemainder(dividingBy: params.blinkEvery) / params.blinkEvery
+                blinkFactor = bp > 0.968 ? max(0.12, abs(cos(((bp - 0.968) / 0.032) * Double.pi))) : 1.0
+            } else {
+                blinkFactor = 1.0
             }
-        case .happy:
-            for eye in frame.eyes {
-                let cx = eye.cx * k
-                let cy = (eye.cy + 2.5) * k
-                let r = max(4.2, eye.width * 0.52) * k
-                var arc = Path()
-                arc.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: .degrees(200), endAngle: .degrees(340), clockwise: false)
-                ctx.stroke(arc, with: .color(PebbleTheme.mascotEye), style: StrokeStyle(lineWidth: max(2.0, 5.4 * k), lineCap: .round))
+            let baseOpen: Double
+            switch expr {
+            case .sleepy: baseOpen = 0.15
+            case .happy: baseOpen = 0.36
+            case .surprised: baseOpen = 1.14
+            case .awake: baseOpen = 1.0
             }
-        case .surprised:
-            for eye in frame.eyes {
-                ctx.fill(Path(pebbleEyePath(eye, transform: scale)), with: .color(PebbleTheme.mascotEye))
-                let dotR = max(1.4, eye.width * 0.22) * k
-                let dotRect = CGRect(
-                    x: (eye.cx + eye.width * 0.12) * k - dotR,
-                    y: (eye.cy - eye.height * 0.22) * k - dotR,
-                    width: dotR * 2,
-                    height: dotR * 2
-                )
-                ctx.fill(Path(ellipseIn: dotRect), with: .color(Color.white.opacity(0.85)))
+            let open = max(0.15, min(1.25, baseOpen * blinkFactor))
+            let squashAmt = 1.0 - min(1.0, open)
+            let ew = (10.0 + squashAmt * 6.8) * k
+            let eh = max(7.2 * k, 19.0 * k * open)
+            let rx = min(ew, eh) * 0.5
+            let halfGap = (9.5 + squashAmt * 2.4) * k
+            let eyeCenterX = (50.0 + faceDir * 4.5 + gazeX * 5.0) * k
+            let eyeCenterY = (47.0 + squashAmt * 1.6 + gazeY * 4.0) * k
+            let eyeLeanDeg = -faceDir * 14.0 * max(0.25, open)
+
+            for ox in [-halfGap, halfGap] {
+                var eyeCtx = ctx
+                eyeCtx.translateBy(x: eyeCenterX + ox, y: eyeCenterY)
+                eyeCtx.rotate(by: .degrees(eyeLeanDeg))
+                let rect = CGRect(x: -ew / 2.0, y: -eh / 2.0, width: ew, height: eh)
+                eyeCtx.fill(Path(roundedRect: rect, cornerRadius: rx), with: .color(PebbleTheme.mascotEye))
             }
-        case .awake, .none:
+        } else {
             for eye in frame.eyes {
                 ctx.fill(Path(pebbleEyePath(eye, transform: scale)), with: .color(PebbleTheme.mascotEye))
             }
         }
+
+        if stageProp == .music {
+            drawHeadphonesProp(in: &ctx, k: k, params: params, bodyRotDeg: bodyRotDeg)
+        } else if stageProp == .write {
+            drawWriteProp(in: &ctx, k: k, t: t, writeDir: faceDir >= 0 ? 1.0 : -1.0)
+        }
+    }
+
+    private func drawHeadphonesProp(in ctx: inout GraphicsContext, k: CGFloat, params: PebbleParams, bodyRotDeg: Double) {
+        let minX = params.outline.map(\.x).min() ?? -36.0
+        let maxX = params.outline.map(\.x).max() ?? 36.0
+        let minY = params.outline.map(\.y).min() ?? -36.0
+        let rxSpan = max(abs(minX), abs(maxX)) + 1.5
+        let archTopY = minY - 5.5
+        let earY = -1.5
+
+        let bandColor = Color(hex: "#272A33")
+        let padColor = Color(hex: "#3D4252")
+        let cupColor = Color(hex: "#1E2129")
+
+        var hpCtx = ctx
+        hpCtx.translateBy(x: 50.0 * k, y: 50.0 * k)
+        hpCtx.rotate(by: .degrees(bodyRotDeg))
+
+        var band = Path()
+        band.move(to: CGPoint(x: -rxSpan * k, y: earY * k))
+        band.addCurve(
+            to: CGPoint(x: rxSpan * k, y: earY * k),
+            control1: CGPoint(x: -rxSpan * k, y: (archTopY - 8.0) * k),
+            control2: CGPoint(x: rxSpan * k, y: (archTopY - 8.0) * k)
+        )
+        hpCtx.stroke(band, with: .color(bandColor), style: StrokeStyle(lineWidth: 6.5 * k, lineCap: .round))
+
+        var cushion = Path()
+        cushion.move(to: CGPoint(x: -rxSpan * 0.45 * k, y: (archTopY - 1.2) * k))
+        cushion.addQuadCurve(
+            to: CGPoint(x: rxSpan * 0.45 * k, y: (archTopY - 1.2) * k),
+            control: CGPoint(x: 0, y: (archTopY - 4.2) * k)
+        )
+        hpCtx.stroke(cushion, with: .color(padColor), style: StrokeStyle(lineWidth: 3.0 * k, lineCap: .round))
+
+        for side in [-1.0, 1.0] {
+            let cx = side * (rxSpan + 1.2) * k
+            let cw = 11.5 * k
+            let ch = 23.0 * k
+            let innerX = cx - (side < 0 ? cw * 0.35 : cw * 0.65)
+            let innerRect = CGRect(x: innerX, y: earY * k - ch / 2.0, width: cw * 0.55, height: ch)
+            hpCtx.fill(Path(roundedRect: innerRect, cornerRadius: 4.5 * k), with: .color(padColor))
+            let cupRect = CGRect(x: cx - cw / 2.0, y: earY * k - ch / 2.0, width: cw, height: ch)
+            hpCtx.fill(Path(roundedRect: cupRect, cornerRadius: 5.5 * k), with: .color(cupColor))
+        }
+    }
+
+    private func drawWriteProp(in ctx: inout GraphicsContext, k: CGFloat, t: Double, writeDir: Double) {
+        let cycle = t.truncatingRemainder(dividingBy: 1.4)
+        let scribbling = cycle < 1.05
+        let lineProgress = min(1.0, max(0.0, cycle / 1.05))
+        let lineIdx = Int(floor(t / 1.4)) % 3
+        let padW = 30.0 * k
+        let padH = 11.0 * k
+
+        var wCtx = ctx
+        wCtx.translateBy(x: (50.0 + writeDir * 52.0) * k, y: 86.0 * k)
+        wCtx.scaleBy(x: writeDir, y: 1.0)
+
+        // Subtle notebook shadow
+        let shadowRect = CGRect(x: -padW * 0.58, y: 1.5 * k, width: padW * 1.16, height: 6.4 * k)
+        wCtx.fill(Path(ellipseIn: shadowRect), with: .color(Color.black.opacity(0.32)))
+
+        // Skewed matte paper slip
+        var sheet = Path()
+        sheet.move(to: CGPoint(x: -padW * 0.55, y: padH * 0.35))
+        sheet.addLine(to: CGPoint(x: -padW * 0.35, y: -padH * 0.55))
+        sheet.addLine(to: CGPoint(x: padW * 0.55, y: -padH * 0.55))
+        sheet.addLine(to: CGPoint(x: padW * 0.35, y: padH * 0.35))
+        sheet.closeSubpath()
+        wCtx.fill(sheet, with: .color(Color(hex: "#E6E4DF")))
+        wCtx.stroke(sheet, with: .color(Color(hex: "#94A3B8")), lineWidth: max(0.8, 1.1 * k))
+
+        // Progressive ink lines
+        for li in 0...lineIdx {
+            let ly = (-padH * 0.32) + CGFloat(li) * (padH * 0.26)
+            let lx0 = -padW * 0.28 - CGFloat(li) * 1.4 * k
+            let frac = li < lineIdx ? 1.0 : lineProgress
+            if frac > 0.04 {
+                var line = Path()
+                line.move(to: CGPoint(x: lx0, y: ly))
+                line.addLine(to: CGPoint(x: lx0 + padW * 0.58 * frac, y: ly))
+                wCtx.stroke(line, with: .color(Color(hex: "#475569")), style: StrokeStyle(lineWidth: max(0.9, 1.2 * k), lineCap: .round))
+            }
+        }
+
+        // Matte angled pencil leaning back toward the BOT (-pi + 0.62 rad)
+        let jx = scribbling ? sin(t * 28.0) * 1.6 * k : 0.0
+        let jy = scribbling ? cos(t * 28.0) * 0.8 * k : -2.5 * k
+        let tipX = (-padW * 0.28 - CGFloat(lineIdx) * 1.4 * k) + padW * 0.58 * lineProgress + jx
+        let tipY = (-padH * 0.32) + CGFloat(lineIdx) * (padH * 0.26) + jy
+        wCtx.translateBy(x: tipX, y: tipY)
+        wCtx.rotate(by: .radians(-Double.pi + 0.62 + (scribbling ? sin(t * 24.0) * 0.06 : 0.0)))
+
+        let pLen = 26.0 * k
+        let pW = 4.6 * k
+        var tip = Path()
+        tip.move(to: .zero)
+        tip.addLine(to: CGPoint(x: 5.5 * k, y: -pW * 0.5))
+        tip.addLine(to: CGPoint(x: 5.5 * k, y: pW * 0.5))
+        tip.closeSubpath()
+        wCtx.fill(tip, with: .color(Color(hex: "#1E293B")))
+        wCtx.fill(Path(CGRect(x: 5.2 * k, y: -pW * 0.5, width: pLen - 9.5 * k, height: pW)), with: .color(Color(hex: "#E0A96D")))
+        wCtx.fill(Path(CGRect(x: pLen - 4.5 * k, y: -pW * 0.5, width: 2.4 * k, height: pW)), with: .color(Color(hex: "#94A3B8")))
+        wCtx.fill(Path(roundedRect: CGRect(x: pLen - 2.3 * k, y: -pW * 0.5, width: 4.2 * k, height: pW), cornerRadius: 2.0 * k), with: .color(Color(hex: "#D4746A")))
     }
 
     private func drawAlertDot(in ctx: inout GraphicsContext, size sz: CGSize, color: Color, t: Double, reduced: Bool) {
