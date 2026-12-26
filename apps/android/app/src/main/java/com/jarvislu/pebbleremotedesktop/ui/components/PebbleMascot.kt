@@ -275,6 +275,29 @@ fun PebbleMascot(
     val cachedEyeStroke = remember(sizePx) {
         Stroke(width = max(1.6f, 2.8f * cachedK), cap = StrokeCap.Round)
     }
+    val cachedHeadphoneBandStroke = remember(sizePx) {
+        Stroke(width = 6.5f * cachedK, cap = StrokeCap.Round)
+    }
+    val cachedHeadphonePadStroke = remember(sizePx) {
+        Stroke(width = 3.0f * cachedK, cap = StrokeCap.Round)
+    }
+    val cachedWritePaperStroke = remember(sizePx) {
+        Stroke(width = max(0.8f, 1.1f * cachedK))
+    }
+    val cachedHeadphoneGeom = remember(params.outline) {
+        var minX = Double.POSITIVE_INFINITY
+        var maxX = Double.NEGATIVE_INFINITY
+        var minY = Double.POSITIVE_INFINITY
+        for (pt in params.outline) {
+            if (pt[0] < minX) minX = pt[0]
+            if (pt[0] > maxX) maxX = pt[0]
+            if (pt[1] < minY) minY = pt[1]
+        }
+        if (!minX.isFinite()) minX = -36.0
+        if (!maxX.isFinite()) maxX = 36.0
+        if (!minY.isFinite()) minY = -36.0
+        Pair((max(kotlin.math.abs(minX), kotlin.math.abs(maxX)) + 1.5).toFloat(), (minY - 5.5).toFloat())
+    }
 
     val statusColor = when (mood) {
         PebbleMascotMood.Idle -> p.mascotPrimary
@@ -382,8 +405,8 @@ fun PebbleMascot(
                     val eyeCenterY = ((47.0 + squashAmt * 1.6 + gazeY * 4.0) * k).toFloat()
                     val eyeLeanDeg = (-faceDir * 14.0 * max(0.25, open)).toFloat()
 
-                    for (ox in floatArrayOf(-halfGap, halfGap)) {
-                        val cx = eyeCenterX + ox
+                    for (i in 0..1) {
+                        val cx = eyeCenterX + if (i == 0) -halfGap else halfGap
                         val cy = eyeCenterY
                         rotate(degrees = eyeLeanDeg, pivot = Offset(cx, cy)) {
                             drawRoundRect(
@@ -410,11 +433,8 @@ fun PebbleMascot(
                 }
 
                 if (stageProp == PebbleStageProp.Music) {
-                    val minX = params.outline.minOfOrNull { it[0] } ?: -36.0
-                    val maxX = params.outline.maxOfOrNull { it[0] } ?: 36.0
-                    val minY = params.outline.minOfOrNull { it[1] } ?: -36.0
-                    val rxSpan = (max(kotlin.math.abs(minX), kotlin.math.abs(maxX)) + 1.5).toFloat()
-                    val archTopY = (minY - 5.5).toFloat()
+                    val rxSpan = cachedHeadphoneGeom.first
+                    val archTopY = cachedHeadphoneGeom.second
                     val earY = -1.5f
                     val bandColor = Color(0xFF272A33)
                     val padColor = Color(0xFF3D4252)
@@ -429,27 +449,29 @@ fun PebbleMascot(
                                 rxSpan * k, (archTopY - 8f) * k,
                                 rxSpan * k, earY * k,
                             )
-                            drawPath(eyeArcPath, color = bandColor, style = Stroke(width = 6.5f * k, cap = StrokeCap.Round))
+                            drawPath(eyeArcPath, color = bandColor, style = cachedHeadphoneBandStroke)
 
                             eyeArcPath.reset()
                             eyeArcPath.moveTo(-rxSpan * 0.45f * k, (archTopY - 1.2f) * k)
                             eyeArcPath.quadraticTo(0f, (archTopY - 4.2f) * k, rxSpan * 0.45f * k, (archTopY - 1.2f) * k)
-                            drawPath(eyeArcPath, color = padColor, style = Stroke(width = 3.0f * k, cap = StrokeCap.Round))
+                            drawPath(eyeArcPath, color = padColor, style = cachedHeadphonePadStroke)
 
-                            for (side in floatArrayOf(-1f, 1f)) {
+                            val cw = 11.5f * k
+                            val ch = 23.0f * k
+                            val earCenterY = earY * k - ch / 2f
+                            for (i in 0..1) {
+                                val side = if (i == 0) -1f else 1f
                                 val cx = side * (rxSpan + 1.2f) * k
-                                val cw = 11.5f * k
-                                val ch = 23.0f * k
                                 val innerX = cx - (if (side < 0f) cw * 0.35f else cw * 0.65f)
                                 drawRoundRect(
                                     color = padColor,
-                                    topLeft = Offset(innerX, earY * k - ch / 2f),
+                                    topLeft = Offset(innerX, earCenterY),
                                     size = Size(cw * 0.55f, ch),
                                     cornerRadius = CornerRadius(4.5f * k, 4.5f * k),
                                 )
                                 drawRoundRect(
                                     color = cupColor,
-                                    topLeft = Offset(cx - cw / 2f, earY * k - ch / 2f),
+                                    topLeft = Offset(cx - cw / 2f, earCenterY),
                                     size = Size(cw, ch),
                                     cornerRadius = CornerRadius(5.5f * k, 5.5f * k),
                                 )
@@ -479,7 +501,7 @@ fun PebbleMascot(
                             eyeArcPath.lineTo(padW * 0.35f, padH * 0.35f)
                             eyeArcPath.close()
                             drawPath(eyeArcPath, color = Color(0xFFE6E4DF))
-                            drawPath(eyeArcPath, color = Color(0xFF94A3B8), style = Stroke(width = max(0.8f, 1.1f * k)))
+                            drawPath(eyeArcPath, color = Color(0xFF94A3B8), style = cachedWritePaperStroke)
 
                             for (li in 0..lineIdx) {
                                 val ly = (-padH * 0.32f) + li * (padH * 0.26f)

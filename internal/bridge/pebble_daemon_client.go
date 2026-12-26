@@ -1260,31 +1260,49 @@ func pickFreshestConfigToken(pathsList []string) string {
 	var (
 		bestTok  string
 		bestNano int64
+		seen     [4]os.FileInfo
+		seenN    int
 	)
 	for _, p := range pathsList {
 		st, err := os.Stat(p)
 		if err != nil || st.IsDir() {
 			continue
 		}
-		tok := readCachedTokenFile(p, true)
+		dup := false
+		for i := 0; i < seenN; i++ {
+			if os.SameFile(seen[i], st) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		if seenN < len(seen) {
+			seen[seenN] = st
+			seenN++
+		}
+		mt := st.ModTime().UnixNano()
+		if bestTok != "" && mt <= bestNano {
+			continue
+		}
+		tok := readCachedTokenFileWithStat(p, st, true)
 		if tok == "" {
 			continue
 		}
-		mt := st.ModTime().UnixNano()
-		if bestTok == "" || mt > bestNano {
-			bestTok = tok
-			bestNano = mt
-		}
+		bestTok = tok
+		bestNano = mt
 	}
 	return bestTok
 }
 
 func tryBotHubConfigInBase(base string) string {
-	return pickFreshestConfigToken([]string{
+	paths := [3]string{
 		filepath.Join(base, "Pebble", "config", "bots.json"),
 		filepath.Join(base, "pebble", "config", "bots.json"),
 		filepath.Join(base, "bot-hub", "config", "bots.json"),
-	})
+	}
+	return pickFreshestConfigToken(paths[:])
 }
 
 func DiscoverPebbleAPIToken(homeDir string) string {
@@ -1369,6 +1387,10 @@ func readCachedTokenFile(path string, parseJSON bool) string {
 	if err != nil || st.IsDir() {
 		return ""
 	}
+	return readCachedTokenFileWithStat(path, st, parseJSON)
+}
+
+func readCachedTokenFileWithStat(path string, st os.FileInfo, parseJSON bool) string {
 	modNano := st.ModTime().UnixNano()
 	size := st.Size()
 

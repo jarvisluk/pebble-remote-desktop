@@ -314,13 +314,8 @@ struct PebbleMascotView: View {
             let eyeCenterY = (47.0 + squashAmt * 1.6 + gazeY * 4.0) * k
             let eyeLeanDeg = -faceDir * 14.0 * max(0.25, open)
 
-            for ox in [-halfGap, halfGap] {
-                var eyeCtx = ctx
-                eyeCtx.translateBy(x: eyeCenterX + ox, y: eyeCenterY)
-                eyeCtx.rotate(by: .degrees(eyeLeanDeg))
-                let rect = CGRect(x: -ew / 2.0, y: -eh / 2.0, width: ew, height: eh)
-                eyeCtx.fill(Path(roundedRect: rect, cornerRadius: rx), with: .color(PebbleTheme.mascotEye))
-            }
+            drawStageEye(in: ctx, x: eyeCenterX - halfGap, y: eyeCenterY, ew: ew, eh: eh, rx: rx, leanDeg: eyeLeanDeg)
+            drawStageEye(in: ctx, x: eyeCenterX + halfGap, y: eyeCenterY, ew: ew, eh: eh, rx: rx, leanDeg: eyeLeanDeg)
         } else {
             for eye in frame.eyes {
                 ctx.fill(Path(pebbleEyePath(eye, transform: scale)), with: .color(PebbleTheme.mascotEye))
@@ -334,17 +329,48 @@ struct PebbleMascotView: View {
         }
     }
 
+    private static let headphoneBandColor = Color(hex: "#272A33")
+    private static let headphonePadColor = Color(hex: "#3D4252")
+    private static let headphoneCupColor = Color(hex: "#1E2129")
+    private static let writeShadowColor = Color.black.opacity(0.32)
+    private static let writePaperColor = Color(hex: "#E6E4DF")
+    private static let writeBorderColor = Color(hex: "#94A3B8")
+    private static let writeInkColor = Color(hex: "#475569")
+    private static let writeTipColor = Color(hex: "#1E293B")
+    private static let writeWoodColor = Color(hex: "#E0A96D")
+    private static let writeEraserColor = Color(hex: "#D4746A")
+
+    private func drawStageEye(
+        in ctx: GraphicsContext,
+        x: CGFloat,
+        y: CGFloat,
+        ew: CGFloat,
+        eh: CGFloat,
+        rx: CGFloat,
+        leanDeg: Double
+    ) {
+        var eyeCtx = ctx
+        eyeCtx.translateBy(x: x, y: y)
+        eyeCtx.rotate(by: .degrees(leanDeg))
+        let rect = CGRect(x: -ew / 2.0, y: -eh / 2.0, width: ew, height: eh)
+        eyeCtx.fill(Path(roundedRect: rect, cornerRadius: rx), with: .color(PebbleTheme.mascotEye))
+    }
+
     private func drawHeadphonesProp(in ctx: inout GraphicsContext, k: CGFloat, params: PebbleParams, bodyRotDeg: Double) {
-        let minX = params.outline.map(\.x).min() ?? -36.0
-        let maxX = params.outline.map(\.x).max() ?? 36.0
-        let minY = params.outline.map(\.y).min() ?? -36.0
+        var minX = Double.infinity
+        var maxX = -Double.infinity
+        var minY = Double.infinity
+        for pt in params.outline {
+            if pt.x < minX { minX = pt.x }
+            if pt.x > maxX { maxX = pt.x }
+            if pt.y < minY { minY = pt.y }
+        }
+        if !minX.isFinite { minX = -36.0 }
+        if !maxX.isFinite { maxX = 36.0 }
+        if !minY.isFinite { minY = -36.0 }
         let rxSpan = max(abs(minX), abs(maxX)) + 1.5
         let archTopY = minY - 5.5
         let earY = -1.5
-
-        let bandColor = Color(hex: "#272A33")
-        let padColor = Color(hex: "#3D4252")
-        let cupColor = Color(hex: "#1E2129")
 
         var hpCtx = ctx
         hpCtx.translateBy(x: 50.0 * k, y: 50.0 * k)
@@ -357,7 +383,7 @@ struct PebbleMascotView: View {
             control1: CGPoint(x: -rxSpan * k, y: (archTopY - 8.0) * k),
             control2: CGPoint(x: rxSpan * k, y: (archTopY - 8.0) * k)
         )
-        hpCtx.stroke(band, with: .color(bandColor), style: StrokeStyle(lineWidth: 6.5 * k, lineCap: .round))
+        hpCtx.stroke(band, with: .color(Self.headphoneBandColor), style: StrokeStyle(lineWidth: 6.5 * k, lineCap: .round))
 
         var cushion = Path()
         cushion.move(to: CGPoint(x: -rxSpan * 0.45 * k, y: (archTopY - 1.2) * k))
@@ -365,18 +391,17 @@ struct PebbleMascotView: View {
             to: CGPoint(x: rxSpan * 0.45 * k, y: (archTopY - 1.2) * k),
             control: CGPoint(x: 0, y: (archTopY - 4.2) * k)
         )
-        hpCtx.stroke(cushion, with: .color(padColor), style: StrokeStyle(lineWidth: 3.0 * k, lineCap: .round))
+        hpCtx.stroke(cushion, with: .color(Self.headphonePadColor), style: StrokeStyle(lineWidth: 3.0 * k, lineCap: .round))
 
-        for side in [-1.0, 1.0] {
-            let cx = side * (rxSpan + 1.2) * k
-            let cw = 11.5 * k
-            let ch = 23.0 * k
-            let innerX = cx - (side < 0 ? cw * 0.35 : cw * 0.65)
-            let innerRect = CGRect(x: innerX, y: earY * k - ch / 2.0, width: cw * 0.55, height: ch)
-            hpCtx.fill(Path(roundedRect: innerRect, cornerRadius: 4.5 * k), with: .color(padColor))
-            let cupRect = CGRect(x: cx - cw / 2.0, y: earY * k - ch / 2.0, width: cw, height: ch)
-            hpCtx.fill(Path(roundedRect: cupRect, cornerRadius: 5.5 * k), with: .color(cupColor))
-        }
+        let cw = 11.5 * k
+        let ch = 23.0 * k
+        let earCenterY = earY * k - ch / 2.0
+        let leftCX = -(rxSpan + 1.2) * k
+        hpCtx.fill(Path(roundedRect: CGRect(x: leftCX - cw * 0.35, y: earCenterY, width: cw * 0.55, height: ch), cornerRadius: 4.5 * k), with: .color(Self.headphonePadColor))
+        hpCtx.fill(Path(roundedRect: CGRect(x: leftCX - cw / 2.0, y: earCenterY, width: cw, height: ch), cornerRadius: 5.5 * k), with: .color(Self.headphoneCupColor))
+        let rightCX = (rxSpan + 1.2) * k
+        hpCtx.fill(Path(roundedRect: CGRect(x: rightCX - cw * 0.65, y: earCenterY, width: cw * 0.55, height: ch), cornerRadius: 4.5 * k), with: .color(Self.headphonePadColor))
+        hpCtx.fill(Path(roundedRect: CGRect(x: rightCX - cw / 2.0, y: earCenterY, width: cw, height: ch), cornerRadius: 5.5 * k), with: .color(Self.headphoneCupColor))
     }
 
     private func drawWriteProp(in ctx: inout GraphicsContext, k: CGFloat, t: Double, writeDir: Double) {
@@ -393,7 +418,7 @@ struct PebbleMascotView: View {
 
         // Subtle notebook shadow
         let shadowRect = CGRect(x: -padW * 0.58, y: 1.5 * k, width: padW * 1.16, height: 6.4 * k)
-        wCtx.fill(Path(ellipseIn: shadowRect), with: .color(Color.black.opacity(0.32)))
+        wCtx.fill(Path(ellipseIn: shadowRect), with: .color(Self.writeShadowColor))
 
         // Skewed matte paper slip
         var sheet = Path()
@@ -402,8 +427,8 @@ struct PebbleMascotView: View {
         sheet.addLine(to: CGPoint(x: padW * 0.55, y: -padH * 0.55))
         sheet.addLine(to: CGPoint(x: padW * 0.35, y: padH * 0.35))
         sheet.closeSubpath()
-        wCtx.fill(sheet, with: .color(Color(hex: "#E6E4DF")))
-        wCtx.stroke(sheet, with: .color(Color(hex: "#94A3B8")), lineWidth: max(0.8, 1.1 * k))
+        wCtx.fill(sheet, with: .color(Self.writePaperColor))
+        wCtx.stroke(sheet, with: .color(Self.writeBorderColor), lineWidth: max(0.8, 1.1 * k))
 
         // Progressive ink lines
         for li in 0...lineIdx {
@@ -414,7 +439,7 @@ struct PebbleMascotView: View {
                 var line = Path()
                 line.move(to: CGPoint(x: lx0, y: ly))
                 line.addLine(to: CGPoint(x: lx0 + padW * 0.58 * frac, y: ly))
-                wCtx.stroke(line, with: .color(Color(hex: "#475569")), style: StrokeStyle(lineWidth: max(0.9, 1.2 * k), lineCap: .round))
+                wCtx.stroke(line, with: .color(Self.writeInkColor), style: StrokeStyle(lineWidth: max(0.9, 1.2 * k), lineCap: .round))
             }
         }
 
@@ -433,10 +458,10 @@ struct PebbleMascotView: View {
         tip.addLine(to: CGPoint(x: 5.5 * k, y: -pW * 0.5))
         tip.addLine(to: CGPoint(x: 5.5 * k, y: pW * 0.5))
         tip.closeSubpath()
-        wCtx.fill(tip, with: .color(Color(hex: "#1E293B")))
-        wCtx.fill(Path(CGRect(x: 5.2 * k, y: -pW * 0.5, width: pLen - 9.5 * k, height: pW)), with: .color(Color(hex: "#E0A96D")))
-        wCtx.fill(Path(CGRect(x: pLen - 4.5 * k, y: -pW * 0.5, width: 2.4 * k, height: pW)), with: .color(Color(hex: "#94A3B8")))
-        wCtx.fill(Path(roundedRect: CGRect(x: pLen - 2.3 * k, y: -pW * 0.5, width: 4.2 * k, height: pW), cornerRadius: 2.0 * k), with: .color(Color(hex: "#D4746A")))
+        wCtx.fill(tip, with: .color(Self.writeTipColor))
+        wCtx.fill(Path(CGRect(x: 5.2 * k, y: -pW * 0.5, width: pLen - 9.5 * k, height: pW)), with: .color(Self.writeWoodColor))
+        wCtx.fill(Path(CGRect(x: pLen - 4.5 * k, y: -pW * 0.5, width: 2.4 * k, height: pW)), with: .color(Self.writeBorderColor))
+        wCtx.fill(Path(roundedRect: CGRect(x: pLen - 2.3 * k, y: -pW * 0.5, width: 4.2 * k, height: pW), cornerRadius: 2.0 * k), with: .color(Self.writeEraserColor))
     }
 
     private func drawAlertDot(in ctx: inout GraphicsContext, size sz: CGSize, color: Color, t: Double, reduced: Bool) {

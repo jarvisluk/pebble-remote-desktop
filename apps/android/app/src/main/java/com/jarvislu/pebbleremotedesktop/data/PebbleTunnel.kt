@@ -110,7 +110,8 @@ object PebbleTunnel {
             return true
         }
         if (host.startsWith("172.")) {
-            val second = host.split('.').getOrNull(1)?.toIntOrNull()
+            val dotIdx = host.indexOf('.', 4)
+            val second = if (dotIdx > 4) host.substring(4, dotIdx).toIntOrNull() else null
             if (second != null && second in 16..31) return true
         }
         return false

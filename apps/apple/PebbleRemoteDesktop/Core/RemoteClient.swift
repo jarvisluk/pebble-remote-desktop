@@ -225,8 +225,9 @@ final class RemoteClient: ObservableObject {
             return true
         }
         if host.hasPrefix("172.") {
-            let parts = host.split(separator: ".")
-            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
+            let afterPrefix = host.dropFirst(4)
+            let secondSlice = afterPrefix.prefix(while: { $0 != "." })
+            if let second = Int(secondSlice), (16...31).contains(second) {
                 return true
             }
         }
@@ -242,14 +243,17 @@ final class RemoteClient: ObservableObject {
         meshPeerHostURLs: [String]
     ) -> [String] {
         var links: [String] = []
+        var seenLower: Set<String> = []
         func appendIfTunnel(_ raw: String?) {
             guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !trimmed.isEmpty,
-                  MobileTunnelBridge.isTunnelURL(trimmed),
-                  !links.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+                  MobileTunnelBridge.isTunnelURL(trimmed) else {
                 return
             }
-            links.append(trimmed)
+            let key = trimmed.lowercased()
+            if seenLower.insert(key).inserted {
+                links.append(trimmed)
+            }
         }
         for hint in entryHints {
             appendIfTunnel(hint)
@@ -3489,27 +3493,44 @@ final class RemoteClient: ObservableObject {
         }
         guard !candidates.isEmpty else { return false }
 
-        for candidate in candidates {
-            if case .healthy = await probeControlPlaneCandidate(candidate) {
-                let nextURL = Self.normalizeBaseURL(candidate.url)
-                clearUnauthorizedHost(nextURL)
-                isUnauthorized = false
-                connectionError = nil
-                meshPeersSyncError = nil
-                if PebbleControlPlaneFailover.normalizeHostURL(hostURLString) != PebbleControlPlaneFailover.normalizeHostURL(nextURL) {
-                    hostURLString = nextURL
-                    UserDefaults.standard.set(nextURL, forKey: Self.hostURLDefaultsKey)
-                    upsertSavedHost(url: nextURL, name: candidate.displayName)
+        let winningCandidate: PebbleControlPlaneCandidate? = await withTaskGroup(
+            of: PebbleControlPlaneCandidate?.self
+        ) { group in
+            for candidate in candidates {
+                group.addTask { [weak self] in
+                    guard let self else { return nil }
+                    if case .healthy = await self.probeControlPlaneCandidate(candidate) {
+                        return candidate
+                    }
+                    return nil
                 }
-                Task { [weak self] in
-                    guard let self else { return }
-                    await self.refreshInfo()
-                    await self.refreshMeshPeers()
-                }
-                return true
             }
+            for await result in group {
+                if let healthy = result {
+                    group.cancelAll()
+                    return healthy
+                }
+            }
+            return nil
         }
-        return false
+
+        guard let candidate = winningCandidate else { return false }
+        let nextURL = Self.normalizeBaseURL(candidate.url)
+        clearUnauthorizedHost(nextURL)
+        isUnauthorized = false
+        connectionError = nil
+        meshPeersSyncError = nil
+        if PebbleControlPlaneFailover.normalizeHostURL(hostURLString) != PebbleControlPlaneFailover.normalizeHostURL(nextURL) {
+            hostURLString = nextURL
+            UserDefaults.standard.set(nextURL, forKey: Self.hostURLDefaultsKey)
+            upsertSavedHost(url: nextURL, name: candidate.displayName)
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.refreshInfo()
+            await self.refreshMeshPeers()
+        }
+        return true
     }
 
     /// Handles a 401 response with host-scoped isolation and automatic control-plane failover.
