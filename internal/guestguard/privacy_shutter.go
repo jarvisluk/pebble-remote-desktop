@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // WindowInfo describes a desktop window inspected before video encoding.
@@ -64,13 +65,20 @@ var DefaultPrivacyRules = []PrivacyRule{
 	},
 }
 
+// privacySnapshot is an immutable, pre-normalized view of all shutter rules.
+// Writers copy-on-write and atomically swap the pointer so EvaluateWindowsWithApps
+// is both lock-free and free of concurrent map read/write races.
+type privacySnapshot struct {
+	rules           []PrivacyRule
+	customBundleIDs map[string]struct{}
+	customKeywords  []string
+}
+
 // PrivacyShutter evaluates visible windows against built-in and custom
 // sensitive application rules and returns rectangles to redact before encoding.
 type PrivacyShutter struct {
 	mu              sync.RWMutex
-	rules           []PrivacyRule
-	customBundleIDs map[string]struct{}
-	customKeywords  []string
+	snapshot        atomic.Pointer[privacySnapshot]
 	lastMatchedApps []string
 }
 
@@ -78,18 +86,28 @@ type PrivacyShutter struct {
 func NewPrivacyShutter() *PrivacyShutter {
 	rulesCopy := make([]PrivacyRule, len(DefaultPrivacyRules))
 	for i, r := range DefaultPrivacyRules {
-		rulesCopy[i] = cloneRule(r)
+		rulesCopy[i] = cloneNormalizedRule(r)
 	}
-	return &PrivacyShutter{
-		rules:           rulesCopy,
-		customBundleIDs: make(map[string]struct{}),
-	}
+	ps := &PrivacyShutter{}
+	ps.snapshot.Store(&privacySnapshot{
+		rules: rulesCopy,
+	})
+	return ps
 }
 
 // AddRule appends a custom sensitive window matching rule.
 func (p *PrivacyShutter) AddRule(rule PrivacyRule) {
+	norm := cloneNormalizedRule(rule)
 	p.mu.Lock()
-	p.rules = append(p.rules, cloneRule(rule))
+	cur := p.snapshot.Load()
+	nextRules := make([]PrivacyRule, len(cur.rules)+1)
+	copy(nextRules, cur.rules)
+	nextRules[len(cur.rules)] = norm
+	p.snapshot.Store(&privacySnapshot{
+		rules:           nextRules,
+		customBundleIDs: cur.customBundleIDs,
+		customKeywords:  cur.customKeywords,
+	})
 	p.mu.Unlock()
 }
 
@@ -100,7 +118,21 @@ func (p *PrivacyShutter) AddBlacklistBundleID(bundleID string) {
 		return
 	}
 	p.mu.Lock()
-	p.customBundleIDs[norm] = struct{}{}
+	cur := p.snapshot.Load()
+	if _, exists := cur.customBundleIDs[norm]; exists {
+		p.mu.Unlock()
+		return
+	}
+	nextBundles := make(map[string]struct{}, len(cur.customBundleIDs)+1)
+	for k := range cur.customBundleIDs {
+		nextBundles[k] = struct{}{}
+	}
+	nextBundles[norm] = struct{}{}
+	p.snapshot.Store(&privacySnapshot{
+		rules:           cur.rules,
+		customBundleIDs: nextBundles,
+		customKeywords:  cur.customKeywords,
+	})
 	p.mu.Unlock()
 }
 
@@ -111,7 +143,15 @@ func (p *PrivacyShutter) AddBlacklistKeyword(keyword string) {
 		return
 	}
 	p.mu.Lock()
-	p.customKeywords = append(p.customKeywords, norm)
+	cur := p.snapshot.Load()
+	nextKeywords := make([]string, len(cur.customKeywords)+1)
+	copy(nextKeywords, cur.customKeywords)
+	nextKeywords[len(cur.customKeywords)] = norm
+	p.snapshot.Store(&privacySnapshot{
+		rules:           cur.rules,
+		customBundleIDs: cur.customBundleIDs,
+		customKeywords:  nextKeywords,
+	})
 	p.mu.Unlock()
 }
 
@@ -128,31 +168,43 @@ func (p *PrivacyShutter) EvaluateWindows(windows []WindowInfo) []Rect {
 // EvaluateWindowsWithApps returns both the redaction rectangles and the
 // deduplicated, sorted list of sensitive app names that triggered redaction.
 func (p *PrivacyShutter) EvaluateWindowsWithApps(windows []WindowInfo) (rects []Rect, apps []string) {
-	p.mu.RLock()
-	rules := p.rules
-	customBundles := p.customBundleIDs
-	customKeywords := p.customKeywords
-	p.mu.RUnlock()
+	snap := p.snapshot.Load()
+	rules := snap.rules
+	customBundles := snap.customBundleIDs
+	customKeywords := snap.customKeywords
 
-	appSet := make(map[string]struct{})
+	var firstApp string
+	var appSet map[string]struct{}
+
 	for _, w := range windows {
 		if w.Hidden || w.Rect.IsEmpty() {
 			continue
 		}
 		if appName, matched := matchWindow(w, rules, customBundles, customKeywords); matched {
 			rects = append(rects, w.Rect)
-			if appName != "" {
+			if appName == "" {
+				continue
+			}
+			if appSet != nil {
+				appSet[appName] = struct{}{}
+			} else if firstApp == "" {
+				firstApp = appName
+			} else if appName != firstApp {
+				appSet = make(map[string]struct{}, 4)
+				appSet[firstApp] = struct{}{}
 				appSet[appName] = struct{}{}
 			}
 		}
 	}
 
-	if len(appSet) > 0 {
+	if appSet != nil {
 		apps = make([]string, 0, len(appSet))
 		for name := range appSet {
 			apps = append(apps, name)
 		}
 		sort.Strings(apps)
+	} else if firstApp != "" {
+		apps = []string{firstApp}
 	}
 	return rects, apps
 }
@@ -171,41 +223,151 @@ func (p *PrivacyShutter) MatchedApps() []string {
 }
 
 func matchWindow(w WindowInfo, rules []PrivacyRule, customBundles map[string]struct{}, customKeywords []string) (string, bool) {
-	bundle := normalizeToken(w.BundleID)
-	proc := normalizeToken(w.ProcessName)
-	title := normalizeToken(w.Title)
+	bundle := w.BundleID
+	proc := w.ProcessName
+	title := w.Title
 
 	for _, r := range rules {
-		for _, id := range r.BundleIDs {
-			if bundle != "" && bundle == normalizeToken(id) {
-				return r.Name, true
+		if bundle != "" {
+			for _, id := range r.BundleIDs {
+				if equalNormalized(bundle, id) {
+					return r.Name, true
+				}
 			}
 		}
-		for _, kw := range r.ProcessKeywords {
-			normKW := normalizeToken(kw)
-			if normKW != "" && proc != "" && strings.Contains(proc, normKW) {
-				return r.Name, true
+		if proc != "" {
+			for _, kw := range r.ProcessKeywords {
+				if containsNormalized(proc, kw) {
+					return r.Name, true
+				}
 			}
 		}
-		for _, kw := range r.TitleKeywords {
-			normKW := normalizeToken(kw)
-			if normKW != "" && title != "" && strings.Contains(title, normKW) {
-				return r.Name, true
+		if title != "" {
+			for _, kw := range r.TitleKeywords {
+				if containsNormalized(title, kw) {
+					return r.Name, true
+				}
 			}
 		}
 	}
 
-	if bundle != "" {
-		if _, ok := customBundles[bundle]; ok {
-			return displayAppName(w), true
+	if bundle != "" && len(customBundles) > 0 {
+		key := bundle
+		if !isLowerTrimmedASCII(bundle) {
+			key = normalizeToken(bundle)
+		}
+		if key != "" {
+			if _, ok := customBundles[key]; ok {
+				return displayAppName(w), true
+			}
 		}
 	}
-	for _, kw := range customKeywords {
-		if (proc != "" && strings.Contains(proc, kw)) || (title != "" && strings.Contains(title, kw)) {
-			return displayAppName(w), true
+	if len(customKeywords) > 0 && (proc != "" || title != "") {
+		for _, kw := range customKeywords {
+			if (proc != "" && containsNormalized(proc, kw)) || (title != "" && containsNormalized(title, kw)) {
+				return displayAppName(w), true
+			}
 		}
 	}
 	return "", false
+}
+
+func isLowerTrimmedASCII(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return true
+	}
+	if s[0] <= ' ' || s[n-1] <= ' ' {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func equalNormalized(raw, norm string) bool {
+	if norm == "" {
+		return false
+	}
+	start := 0
+	end := len(raw)
+	for start < end && raw[start] <= ' ' {
+		if raw[start] != ' ' && raw[start] != '\t' && raw[start] != '\n' && raw[start] != '\r' && raw[start] != '\v' && raw[start] != '\f' {
+			break
+		}
+		start++
+	}
+	for end > start && raw[end-1] <= ' ' {
+		c := raw[end-1]
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			break
+		}
+		end--
+	}
+	trimmed := raw[start:end]
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] >= 0x80 {
+			return normalizeToken(trimmed) == norm
+		}
+	}
+	if len(trimmed) != len(norm) {
+		return false
+	}
+	for i := 0; i < len(norm); i++ {
+		c := trimmed[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != norm[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func containsNormalized(raw, normNeedle string) bool {
+	if normNeedle == "" {
+		return false
+	}
+	nLen := len(normNeedle)
+	if len(raw) < nLen {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] >= 0x80 {
+			return strings.Contains(normalizeToken(raw), normNeedle)
+		}
+	}
+	first := normNeedle[0]
+	limit := len(raw) - nLen
+	for i := 0; i <= limit; i++ {
+		c := raw[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < nLen; j++ {
+			b := raw[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != normNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 func displayAppName(w WindowInfo) string {
@@ -218,16 +380,27 @@ func displayAppName(w WindowInfo) string {
 	return strings.TrimSpace(w.Title)
 }
 
-func cloneRule(r PrivacyRule) PrivacyRule {
-	out := PrivacyRule{Name: r.Name}
-	if len(r.BundleIDs) > 0 {
-		out.BundleIDs = append([]string(nil), r.BundleIDs...)
+func normalizeStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
 	}
-	if len(r.ProcessKeywords) > 0 {
-		out.ProcessKeywords = append([]string(nil), r.ProcessKeywords...)
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if norm := normalizeToken(s); norm != "" {
+			out = append(out, norm)
+		}
 	}
-	if len(r.TitleKeywords) > 0 {
-		out.TitleKeywords = append([]string(nil), r.TitleKeywords...)
+	if len(out) == 0 {
+		return nil
 	}
 	return out
+}
+
+func cloneNormalizedRule(r PrivacyRule) PrivacyRule {
+	return PrivacyRule{
+		Name:            r.Name,
+		BundleIDs:       normalizeStringSlice(r.BundleIDs),
+		ProcessKeywords: normalizeStringSlice(r.ProcessKeywords),
+		TitleKeywords:   normalizeStringSlice(r.TitleKeywords),
+	}
 }

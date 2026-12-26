@@ -1,6 +1,7 @@
 package guestguard
 
 import (
+	"fmt"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -340,7 +341,15 @@ func TestConcurrentAccess(t *testing.T) {
 			for j := 0; j < 50; j++ {
 				hg.UpdateProtectedRects([]Rect{{X: float64(id), Y: float64(j), W: 100, H: 100}})
 				_, _ = hg.ShouldBlockRemoteInput(float64(id)+1, float64(j)+1, "com.apple.Safari", true)
-				_ = ps.EvaluateWindows([]WindowInfo{{BundleID: "com.1password.1password", ProcessName: "1Password", Rect: Rect{0, 0, 10, 10}}})
+				if j%10 == 0 {
+					ps.AddBlacklistBundleID(fmt.Sprintf("com.example.dyn%d_%d", id, j))
+					ps.AddBlacklistKeyword(fmt.Sprintf("dynkw%d_%d", id, j))
+					ps.AddRule(PrivacyRule{Name: "DynRule", TitleKeywords: []string{fmt.Sprintf("secret%d_%d", id, j)}})
+				}
+				_ = ps.EvaluateWindows([]WindowInfo{
+					{BundleID: "com.1password.1password", ProcessName: "1Password", Rect: Rect{0, 0, 10, 10}},
+					{BundleID: "COM.EXAMPLE.DYN0_0", ProcessName: "DynApp", Title: "标题 Private", Rect: Rect{5, 5, 20, 20}},
+				})
 				_ = ps.MatchedApps()
 				op.OnLocalPhysicalInput()
 				_ = op.AllowRemoteInput()
@@ -349,4 +358,41 @@ func TestConcurrentAccess(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestPrivacyShutterEdgeCasesAndDedup(t *testing.T) {
+	ps := NewPrivacyShutter()
+	ps.AddRule(PrivacyRule{
+		Name:            "Unicode App",
+		BundleIDs:       []string{"  COM.EXAMPLE.UNI  "},
+		ProcessKeywords: []string{"  密钥  "},
+		TitleKeywords:   []string{"  Confidential  "},
+	})
+	ps.AddBlacklistBundleID("  com.example.custom  ")
+	ps.AddBlacklistKeyword("  ledger  ")
+
+	windows := []WindowInfo{
+		{ID: 1, BundleID: "com.example.uni", ProcessName: "App", Title: "Main", Rect: Rect{0, 0, 100, 100}},
+		{ID: 2, BundleID: "com.other", ProcessName: "我的密钥工具", Title: "Main", Rect: Rect{10, 10, 100, 100}},
+		{ID: 3, BundleID: "com.other", ProcessName: "Editor", Title: "Q4 CONFIDENTIAL Draft", Rect: Rect{20, 20, 100, 100}},
+		{ID: 4, BundleID: "  COM.EXAMPLE.CUSTOM  ", ProcessName: "CustomProc", Rect: Rect{30, 30, 100, 100}},
+		{ID: 5, BundleID: "com.other", ProcessName: "Docs", Title: "Personal LEDGER", Rect: Rect{40, 40, 100, 100}},
+	}
+	rects, apps := ps.EvaluateWindowsWithApps(windows)
+	if len(rects) != 5 {
+		t.Fatalf("expected 5 matched rects, got %d", len(rects))
+	}
+	wantApps := []string{"CustomProc", "Docs", "Unicode App"}
+	if !reflect.DeepEqual(apps, wantApps) {
+		t.Fatalf("got apps %v, want %v", apps, wantApps)
+	}
+
+	// Single matched app fast path (deduped across multiple windows).
+	rectsSingle, appsSingle := ps.EvaluateWindowsWithApps([]WindowInfo{
+		{ID: 1, BundleID: "COM.1PASSWORD.1PASSWORD", ProcessName: "1Password", Rect: Rect{0, 0, 100, 100}},
+		{ID: 2, BundleID: "com.agilebits.onepassword7", ProcessName: "1Password 7", Rect: Rect{10, 10, 100, 100}},
+	})
+	if len(rectsSingle) != 2 || !reflect.DeepEqual(appsSingle, []string{"1Password"}) {
+		t.Fatalf("unexpected single-app dedup: rects=%d apps=%v", len(rectsSingle), appsSingle)
+	}
 }
