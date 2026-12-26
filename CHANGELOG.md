@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.24] - 2026-12-26
+
+### Features
+- **i18n**: add 9-language SSOT, full-client switcher, and overflow fixes (`449f2f9`)
+
+### Bug Fixes
+- **desktop**: sync pebble-kit tablet mobile HUD and true clientTs RTT (`3d784ef`)
+- **ios**: verify live App Store version via iTunes Lookup and decouple update channels (`e6cc175`)
+
+### Performance
+- **remote**: cancel MacOwnerAuthBridge timer, avoid Android touch iterator allocs & guard Web health state updates (`c52bc52`)
+- **remote**: throttle Apple polling preview cache, cancel keepalive timer & fix Android stall metric races (`5686e40`)
+- **remote**: throttle Apple JPEG preview cache, fix Android visibility race & Web stale locale ref (`68821cc`)
+- **i18n**: lazy-chunk 8 non-EN web locales and cache Apple activeLocale (`afedcf5`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 526c4be (`13b517b`)
+- **apple**: replace flaky 50ms RunLoop sleep with bounded polling in DesktopWindowSizingTests (`69316d7`)
+- **deps**: bump pebble-kit to 4659dc4 (`bd61d3a`)
+- **appstore**: auto-resolve rejected review items and refresh whatsNew on resubmit (`a6c0588`)
+- **ci**: auto-distribute latest valid TestFlight build to Public group (`8c1bc26`)
+
 ## [v1.2.17] - 2026-12-25
 
 ### Bug Fixes
