@@ -432,16 +432,27 @@ enum GuestCodeFormatter {
         return String(format: "%02d:%02d", mins, secs)
     }
 
+    private static let isoFormatterLock = NSLock()
+    nonisolated(unsafe) private static let isoFracFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    nonisolated(unsafe) private static let isoPlainFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     static func remainingSeconds(expiresAt: String, fallback: Int = 0, now: Date = Date()) -> Int {
         let trimmed = expiresAt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return max(0, fallback)
         }
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let isoPlain = ISO8601DateFormatter()
-        isoPlain.formatOptions = [.withInternetDateTime]
-        guard let date = isoFrac.date(from: trimmed) ?? isoPlain.date(from: trimmed) else {
+        isoFormatterLock.lock()
+        let parsed = isoFracFormatter.date(from: trimmed) ?? isoPlainFormatter.date(from: trimmed)
+        isoFormatterLock.unlock()
+        guard let date = parsed else {
             return max(0, fallback)
         }
         return max(0, Int(ceil(date.timeIntervalSince(now))))

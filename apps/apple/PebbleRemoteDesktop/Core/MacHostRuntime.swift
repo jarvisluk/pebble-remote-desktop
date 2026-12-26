@@ -43,6 +43,8 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
 
     private static let proofPrefix = "pebble-owner-auth-v1:"
     private static let maxRequestBytes = 16 * 1024
+    private static let sharedJSONDecoder = JSONDecoder()
+    private static let sharedJSONEncoder = JSONEncoder()
 
     let bridgeID: String = UUID().uuidString
     private let token: String
@@ -247,7 +249,7 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
             sendHTTP(conn: conn, statusLine: "401 Unauthorized", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
             return
         }
-        guard let decoded = try? JSONDecoder().decode(BridgeRequest.self, from: req.body) else {
+        guard let decoded = try? Self.sharedJSONDecoder.decode(BridgeRequest.self, from: req.body) else {
             sendHTTP(conn: conn, statusLine: "400 Bad Request", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
             return
         }
@@ -297,7 +299,7 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
                     message: msg
                 )
             }
-            let payload = (try? JSONEncoder().encode(resp))
+            let payload = (try? Self.sharedJSONEncoder.encode(resp))
                 ?? Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8)
             self.queue.async {
                 self.sendHTTP(conn: conn, statusLine: "200 OK", body: payload)

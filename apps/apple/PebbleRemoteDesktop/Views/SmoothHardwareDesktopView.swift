@@ -530,10 +530,18 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         let y = (bounds.height - h) / 2.0 + currentViewport.offset.height
         let contentFrame = CGRect(x: x, y: y, width: w, height: h)
 
+        let layerNeedsFrame = displayLayer.map { $0.frame != contentFrame } ?? false
+        let stillNeedsFrame = stillImageView.frame != contentFrame
+        guard layerNeedsFrame || stillNeedsFrame else { return }
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        displayLayer?.frame = contentFrame
-        stillImageView.frame = contentFrame
+        if layerNeedsFrame {
+            displayLayer?.frame = contentFrame
+        }
+        if stillNeedsFrame {
+            stillImageView.frame = contentFrame
+        }
         CATransaction.commit()
     }
 
@@ -1262,10 +1270,12 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         if containerView.center != targetCenter {
             containerView.center = targetCenter
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        displayLayer?.frame = targetBounds
-        CATransaction.commit()
+        if let layer = displayLayer, layer.frame != targetBounds {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.frame = targetBounds
+            CATransaction.commit()
+        }
         if stillImageView.frame != targetBounds {
             stillImageView.frame = targetBounds
         }
