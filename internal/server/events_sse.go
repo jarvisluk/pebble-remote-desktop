@@ -169,22 +169,19 @@ func appendJSONStringValue(dst []byte, s string) []byte {
 	return append(dst, '"')
 }
 
-func buildDaemonSourceJSON(key, val, sourceEvent string) []byte {
-	buf := make([]byte, 0, len(key)+len(val)+len(sourceEvent)+24)
-	buf = append(buf, `{"`...)
-	buf = append(buf, key...)
-	buf = append(buf, `":"`...)
-	buf = append(buf, val...)
-	buf = append(buf, `","sourceEvent":`...)
-	buf = appendJSONStringValue(buf, sourceEvent)
-	buf = append(buf, '}')
-	return buf
+func appendDaemonSourceJSON(dst []byte, key, val, sourceEvent string) []byte {
+	dst = append(dst, `{"`...)
+	dst = append(dst, key...)
+	dst = append(dst, `":"`...)
+	dst = append(dst, val...)
+	dst = append(dst, `","sourceEvent":`...)
+	dst = appendJSONStringValue(dst, sourceEvent)
+	return append(dst, '}')
 }
 
-// asciiLowerTrim trims ASCII whitespace and lowercases s without allocating
-// when s is already trimmed lowercase ASCII (the common daemon SSE case).
-func asciiLowerTrim(s string) string {
-	s = strings.TrimSpace(s)
+// asciiLowerIfNeeded lowercases an already-trimmed string without allocating
+// when s is already lowercase ASCII.
+func asciiLowerIfNeeded(s string) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= 'A' && c <= 'Z' || c >= 0x80 {
@@ -192,6 +189,12 @@ func asciiLowerTrim(s string) string {
 		}
 	}
 	return s
+}
+
+// asciiLowerTrim trims ASCII whitespace and lowercases s without allocating
+// when s is already trimmed lowercase ASCII (the common daemon SSE case).
+func asciiLowerTrim(s string) string {
+	return asciiLowerIfNeeded(strings.TrimSpace(s))
 }
 
 // handleDaemonSSEEvent bridges upstream Pebble host-daemon SSE events from
@@ -205,7 +208,7 @@ func (s *Server) handleDaemonSSEEvent(event, _ string, data []byte) {
 	if ev == "" {
 		return
 	}
-	lower := asciiLowerTrim(ev)
+	lower := asciiLowerIfNeeded(ev)
 	payload := data
 	if len(payload) == 0 {
 		payload = sseEmptyJSONBytes
@@ -223,15 +226,16 @@ func (s *Server) handleDaemonSSEEvent(event, _ string, data []byte) {
 	case "ready":
 		s.broadcastRawEvent("daemon_ready", payload)
 	default:
+		var stackBuf [256]byte
 		switch {
 		case strings.Contains(lower, "vault") || strings.Contains(lower, "autofill"):
-			s.broadcastRawEvent("vault_changed", buildDaemonSourceJSON("action", "daemon_sse", ev))
+			s.broadcastRawEvent("vault_changed", appendDaemonSourceJSON(stackBuf[:0], "action", "daemon_sse", ev))
 		case strings.Contains(lower, "node") || strings.Contains(lower, "peer") || strings.Contains(lower, "cluster") ||
 			strings.Contains(lower, "mesh") || strings.Contains(lower, "host") || strings.Contains(lower, "pair") ||
 			strings.Contains(lower, "status") || strings.Contains(lower, "device") || strings.Contains(lower, "permission"):
-			s.broadcastRawEvent("peers_updated", buildDaemonSourceJSON("reason", "daemon_sse", ev))
+			s.broadcastRawEvent("peers_updated", appendDaemonSourceJSON(stackBuf[:0], "reason", "daemon_sse", ev))
 		case strings.Contains(lower, "setting"):
-			s.broadcastRawEvent("settings_changed", buildDaemonSourceJSON("reason", "daemon_sse", ev))
+			s.broadcastRawEvent("settings_changed", appendDaemonSourceJSON(stackBuf[:0], "reason", "daemon_sse", ev))
 		default:
 			// Forward any other upstream daemon event verbatim so live :3789
 			// events are never silently dropped by :7890.
