@@ -1593,7 +1593,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
         guard !viewOnly, let session else { return }
-        if !isFirstResponder {
+        if keyboardBottomInset <= 0 && !isFirstResponder {
             becomeFirstResponder()
         }
         let loc = gr.location(in: self)
