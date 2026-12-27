@@ -67,11 +67,19 @@ func (s *Server) isTrustedPeerID(peerID string) bool {
 	if s.meshPairing == nil {
 		return false
 	}
-	targetLower := strings.ToLower(target)
 	s.meshPairing.mu.RLock()
 	defer s.meshPairing.mu.RUnlock()
-	if _, ok := s.meshPairing.peerIDs[targetLower]; ok {
+	if _, ok := s.meshPairing.peerIDIndex[target]; ok {
 		return true
+	}
+	if _, ok := s.meshPairing.peerIDs[target]; ok {
+		return true
+	}
+	targetLower := asciiLowerIfNeeded(target)
+	if targetLower != target {
+		if _, ok := s.meshPairing.peerIDs[targetLower]; ok {
+			return true
+		}
 	}
 	for _, p := range s.meshPairing.peers {
 		if p != nil && strings.EqualFold(trimASCIIWhitespace(p.PeerID), targetLower) {
@@ -203,7 +211,7 @@ func (s *Server) handleMeshPeerCard(w http.ResponseWriter, r *http.Request) {
 	}
 	s.meshUpgradeStatusCache.Store(nil)
 
-	peerIDLower := strings.ToLower(trimASCIIWhitespace(card.PeerID))
+	peerIDLower := asciiLowerIfNeeded(trimASCIIWhitespace(card.PeerID))
 	bp := errorBufPool.Get().(*[]byte)
 	b := appendMeshPeerCardResponseJSON((*bp)[:0], updated, peerIDLower, card.CardSeq, canonicalURL)
 	writePreEncodedJSON(w, http.StatusOK, b)

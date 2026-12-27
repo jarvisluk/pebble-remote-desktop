@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -613,14 +614,22 @@ func isStrictAuthRequest(r *http.Request) bool {
 var unauthorizedJSON = []byte("{\"code\":\"unauthorized\",\"error\":\"unauthorized\"}\n")
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
-	protoHeaderVal := strconv.Itoa(compat.CurrentProtocol)
+	protoHeaderKey := textproto.CanonicalMIMEHeaderKey(compat.HeaderProtocol)
+	appHeaderKey := textproto.CanonicalMIMEHeaderKey(compat.HeaderApp)
+	versionHeaderKey := textproto.CanonicalMIMEHeaderKey(compat.HeaderVersion)
+	protoHeaderSlice := []string{strconv.Itoa(compat.CurrentProtocol)}
+	appHeaderSlice := []string{compat.AppPebbleDesktop}
+	var versionHeaderSlice []string
+	if s.version != "" {
+		versionHeaderSlice = []string{s.version}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h := w.Header()
-			h.Set(compat.HeaderProtocol, protoHeaderVal)
-			h.Set(compat.HeaderApp, compat.AppPebbleDesktop)
-			if s.version != "" {
-				h.Set(compat.HeaderVersion, s.version)
+			h[protoHeaderKey] = protoHeaderSlice
+			h[appHeaderKey] = appHeaderSlice
+			if versionHeaderSlice != nil {
+				h[versionHeaderKey] = versionHeaderSlice
 			}
 		}
 		if isAuthWhitelistedRequest(r) {
