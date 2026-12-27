@@ -1034,3 +1034,68 @@ drained:
 		t.Fatal("expected at least one recycled slice in wsSmallRawChan")
 	}
 }
+
+func TestWSProxyQueueOnDropRecyclesPooledSlices(t *testing.T) {
+	drainVideoRaw := func() {
+		for {
+			select {
+			case <-wsVideoRawChan:
+			default:
+				return
+			}
+		}
+	}
+	countVideoRaw := func() int {
+		n := 0
+		for {
+			select {
+			case <-wsVideoRawChan:
+				n++
+			default:
+				return n
+			}
+		}
+	}
+
+	makeRaw := func(flags byte, seq uint32, payloadLen int) []byte {
+		raw := acquireWSVideoRaw()
+		total := v2.FrameHeaderLen + payloadLen
+		raw = raw[:total]
+		raw[0] = v2.WireVersion
+		raw[1] = v2.MsgVideoFrame
+		raw[2] = v2.CodecH264
+		raw[3] = flags
+		binary.BigEndian.PutUint32(raw[16:20], seq)
+		return raw
+	}
+
+	// 1. IDR flush recycles previously queued IDR + deltas.
+	drainVideoRaw()
+	q := newWSProxyQueue(wsProxyKindVideo)
+	q.EnqueueVideoRaw(websocket.MessageBinary, makeRaw(v2.FlagKey, 1, 4096))
+	q.EnqueueVideoRaw(websocket.MessageBinary, makeRaw(0, 2, 4096))
+	q.EnqueueVideoRaw(websocket.MessageBinary, makeRaw(0, 3, 4096))
+	// New IDR flushes seq 1, 2, 3 -> 3 slices returned to wsVideoRawChan.
+	q.EnqueueVideoRaw(websocket.MessageBinary, makeRaw(v2.FlagKey, 4, 4096))
+	if got := countVideoRaw(); got != 3 {
+		t.Fatalf("IDR flush recycled %d slices, want 3", got)
+	}
+	// Close discards seq 4 -> 1 slice returned to wsVideoRawChan.
+	q.Close()
+	if got := countVideoRaw(); got != 1 {
+		t.Fatalf("Close recycled %d slices, want 1", got)
+	}
+
+	// 2. Delta overflow shedding recycles both queued deltas and the rejected incoming frame.
+	drainVideoRaw()
+	q2 := newWSProxyQueue(wsProxyKindVideo)
+	// Fill up to wsProxyVideoDeltaCap deltas, then push one more to trigger shed.
+	for i := 0; i < wsProxyVideoDeltaCap; i++ {
+		q2.EnqueueVideoRaw(websocket.MessageBinary, makeRaw(0, uint32(10+i), 4096))
+	}
+	q2.EnqueueVideoRaw(websocket.MessageBinary, makeRaw(0, 99, 4096))
+	if got := countVideoRaw(); got != wsProxyVideoDeltaCap+1 {
+		t.Fatalf("delta overflow shed recycled %d slices, want %d", got, wsProxyVideoDeltaCap+1)
+	}
+	q2.Close()
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -153,6 +154,10 @@ func acquireWSSmallRaw(n int) []byte {
 	case raw := <-wsSmallRawChan:
 		if cap(raw) >= n {
 			return raw[:n]
+		}
+		select {
+		case wsSmallRawChan <- raw[:0]:
+		default:
 		}
 	default:
 	}
@@ -499,6 +504,9 @@ func newWSProxyQueueInternal(
 			OnRequestPLI: func(reason string) {
 				q.pendingPLIReason = reason
 			},
+			OnDrop: func(frame mediaqueue.VideoFrame, _ string) {
+				releaseWSFrameRaw(frame.Data)
+			},
 		})
 	} else {
 		q.deltas = newWSFrameRing(deltaCap)
@@ -630,12 +638,10 @@ func (q *wsProxyQueue) enqueueInternal(msgType websocket.MessageType, buf *bytes
 		}
 		seq := binary.BigEndian.Uint32(data[16:20])
 		var payload []byte
-		var transferred bool
 		if buf != nil {
-			payload, transferred = wsVideoPayloadForQueue(buf, data)
+			payload, _ = wsVideoPayloadForQueue(buf, data)
 		} else if len(data) >= wsProxyZeroCopyMinBytes {
 			payload = data
-			transferred = true
 		} else {
 			payload = acquireWSSmallRaw(len(data))
 			copy(payload, data)
@@ -649,16 +655,8 @@ func (q *wsProxyQueue) enqueueInternal(msgType websocket.MessageType, buf *bytes
 			q.queuedDeltaBytes += uint64(len(payload))
 			q.signalLocked()
 		} else {
+			// payload is recycled by mediaqueue OnDrop.
 			saved := uint64(len(payload))
-			if transferred {
-				if buf != nil {
-					releaseWSFrameBuf(buf)
-				} else {
-					releaseWSFrameRaw(raw)
-				}
-			} else {
-				releaseWSFrameRaw(payload)
-			}
 			if q.queuedDeltaBytes > 0 {
 				saved += q.queuedDeltaBytes
 				q.queuedDeltaBytes = 0
@@ -1055,16 +1053,16 @@ func realClientTransportClass(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	base := desktopv2.ClassifyTransportClass(&http.Request{RemoteAddr: r.RemoteAddr})
-	sanitized := &http.Request{
+	sanitized := http.Request{
 		RemoteAddr: r.RemoteAddr,
 		URL:        r.URL,
-		Header:     make(http.Header, 1),
 	}
-	if netHint := trimASCIIWhitespaceBridge(r.Header.Get("X-Pebble-Client-Net")); netHint != "" {
-		sanitized.Header.Set("X-Pebble-Client-Net", netHint)
+	if netVals := r.Header["X-Pebble-Client-Net"]; len(netVals) > 0 {
+		if netHint := trimASCIIWhitespaceBridge(netVals[0]); netHint != "" {
+			sanitized.Header = http.Header{"X-Pebble-Client-Net": []string{netHint}}
+		}
 	}
-	return string(desktopv2.ClassifyTransportClassWithBase(sanitized, base))
+	return string(desktopv2.ClassifyTransportClass(&sanitized))
 }
 
 func clientIPFromRemoteAddr(remoteAddr string) string {
@@ -1091,7 +1089,7 @@ func resolveForwardedForHeader(r *http.Request) string {
 	if clientIP == "" {
 		return existing
 	}
-	if ip := net.ParseIP(clientIP); ip != nil && ip.IsLoopback() && existing != "" {
+	if addr, err := netip.ParseAddr(clientIP); err == nil && addr.Unmap().IsLoopback() && existing != "" {
 		return existing + ", " + clientIP
 	}
 	return clientIP
