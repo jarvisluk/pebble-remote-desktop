@@ -1162,8 +1162,25 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := s.infoFlight.Do("info|"+curMeshID, func() ([]byte, error) {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+	raw, err := s.buildInfoPayload(r.Context(), permsPtr, listPermsPtr, displaysPtr, curMeshID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writePreEncodedJSON(w, http.StatusOK, raw)
+}
+
+func (s *Server) buildInfoPayload(baseCtx context.Context, permsPtr, listPermsPtr, displaysPtr uintptr, curMeshID string) ([]byte, error) {
+	return s.infoFlight.Do("info|"+curMeshID, func() ([]byte, error) {
+		if snap := s.infoCache.Load(); snap != nil &&
+			time.Now().UnixNano() < snap.expiresAt &&
+			snap.permsFnPtr == permsPtr &&
+			snap.listPermsFnPtr == listPermsPtr &&
+			snap.displaysFnPtr == displaysPtr &&
+			snap.meshID == curMeshID {
+			return snap.jsonBytes, nil
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 3*time.Second)
 		defer cancel()
 
 		var (
@@ -1216,11 +1233,6 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		})
 		return encoded, nil
 	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writePreEncodedJSON(w, http.StatusOK, raw)
 }
 
 func (s *Server) getPermissions(ctx context.Context) PermissionsSummary {

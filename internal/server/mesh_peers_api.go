@@ -31,7 +31,24 @@ func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := s.peersRespFlight.Do("peers|"+hostPort, func() ([]byte, error) {
+	raw, err := s.buildMeshPeersResponse(r, hostPort, lanFnPtr, pebbleLinked)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writePreEncodedJSON(w, http.StatusOK, raw)
+}
+
+func (s *Server) buildMeshPeersResponse(r *http.Request, hostPort string, lanFnPtr uintptr, pebbleLinked bool) ([]byte, error) {
+	return s.peersRespFlight.Do("peers|"+hostPort, func() ([]byte, error) {
+		if snap := s.peersRespCache.Load(); snap != nil &&
+			time.Now().UnixNano() < snap.expiresAt &&
+			snap.peersVersion == s.meshPairing.peersVersion.Load() &&
+			snap.lanIPsFnPtr == lanFnPtr &&
+			snap.hostPort == hostPort &&
+			snap.pebbleLinked == pebbleLinked {
+			return snap.jsonBytes, nil
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
 		defer cancel()
 
@@ -52,11 +69,6 @@ func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
 		})
 		return encoded, nil
 	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writePreEncodedJSON(w, http.StatusOK, raw)
 }
 
 func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, localPeers []MeshPeer) []MeshPeer {

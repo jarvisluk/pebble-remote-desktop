@@ -878,6 +878,9 @@ func (c *PebbleDaemonClient) refreshPing(ctx context.Context) (bool, error) {
 		ctx = context.Background()
 	}
 	return c.pingFlight.Do("ping", func() (bool, error) {
+		if snap := c.pingCache.Load(); snap != nil && time.Now().UnixNano() < snap.expiresAt {
+			return snap.ok, nil
+		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
 
@@ -1005,6 +1008,9 @@ func (c *PebbleDaemonClient) refreshVaultStatus(ctx context.Context) (*cachedVau
 		ctx = context.Background()
 	}
 	return c.vaultStatusFlight.Do("vault_status", func() (*cachedVaultStatusEntry, error) {
+		if snap := c.vaultStatusCache.Load(); snap != nil && time.Now().UnixNano() < snap.expiresAt {
+			return snap, nil
+		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
 
@@ -1724,14 +1730,23 @@ func (c *PebbleDaemonClient) FetchMeshPeers(ctx context.Context) ([]PebbleMeshPe
 		}
 	}
 
-	return c.refreshMeshPeers(ctx)
+	return c.refreshMeshPeersInternal(ctx, true)
 }
 
 func (c *PebbleDaemonClient) refreshMeshPeers(ctx context.Context) ([]PebbleMeshPeer, error) {
+	return c.refreshMeshPeersInternal(ctx, false)
+}
+
+func (c *PebbleDaemonClient) refreshMeshPeersInternal(ctx context.Context, recheckCache bool) ([]PebbleMeshPeer, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	peers, err := c.peersFlight.Do("peers", func() ([]PebbleMeshPeer, error) {
+		if recheckCache {
+			if snap := c.peersCache.Load(); snap != nil && time.Now().UnixNano() < snap.expiresAt {
+				return snap.peers, nil
+			}
+		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
 
@@ -2039,6 +2054,16 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 
 		accept := strings.TrimSpace(r.Header.Get("Accept"))
 		entry, err := c.vaultFlight.Do(cacheKey, func() (cachedVaultResponse, error) {
+			checkNow := time.Now().UnixNano()
+			if last := c.lastVault.Load(); last != nil && last.key == cacheKey && checkNow < last.entry.expiresAt {
+				return last.entry, nil
+			}
+			c.vaultMu.RLock()
+			if cached, ok := c.vaultCache[cacheKey]; ok && checkNow < cached.expiresAt {
+				c.vaultMu.RUnlock()
+				return cached, nil
+			}
+			c.vaultMu.RUnlock()
 			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), defaultPebbleHTTPTimeout)
 			defer cancel()
 
@@ -2882,6 +2907,16 @@ func (c *PebbleDaemonClient) FetchDesktopPermissions(ctx context.Context, target
 	c.permsMu.RUnlock()
 
 	resp, err := c.permsFlight.Do(target, func() (*desktop.PermissionsResponse, error) {
+		checkNow := time.Now().UnixNano()
+		if last := c.lastPerms.Load(); last != nil && last.target == target && checkNow < last.entry.expiresAt {
+			return last.entry.resp, nil
+		}
+		c.permsMu.RLock()
+		if cached, ok := c.permsCache[target]; ok && checkNow < cached.expiresAt {
+			c.permsMu.RUnlock()
+			return cached.resp, nil
+		}
+		c.permsMu.RUnlock()
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPebbleHTTPTimeout)
 		defer cancel()
 

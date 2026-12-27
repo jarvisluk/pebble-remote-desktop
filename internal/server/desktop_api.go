@@ -31,7 +31,18 @@ func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
 		return snap.displays
 	}
 
-	displays, _ := s.displaysFlight.Do("displays", func() ([]DisplayInfo, error) {
+	displays, _ := s.fetchDisplaysSingleflight(ctx, fnPtr)
+	if displays == nil {
+		return []DisplayInfo{}
+	}
+	return displays
+}
+
+func (s *Server) fetchDisplaysSingleflight(ctx context.Context, fnPtr uintptr) ([]DisplayInfo, error) {
+	return s.displaysFlight.Do("displays", func() ([]DisplayInfo, error) {
+		if snap := s.displaysCache.Load(); snap != nil && snap.fnPtr == fnPtr && time.Now().UnixNano() < snap.expiresAt {
+			return snap.displays, nil
+		}
 		var out []DisplayInfo
 		if s.displaysFn != nil {
 			out = s.displaysFn(ctx)
@@ -108,10 +119,6 @@ func (s *Server) getDisplays(ctx context.Context) []DisplayInfo {
 		})
 		return out, nil
 	})
-	if displays == nil {
-		return []DisplayInfo{}
-	}
-	return displays
 }
 
 var (
@@ -1169,7 +1176,14 @@ func (s *Server) inspectLocalPermissionsCached(ctx context.Context) (*cachedLoca
 		return snap, nil
 	}
 
+	return s.fetchLocalPermissionsSingleflight(ctx, fnPtr)
+}
+
+func (s *Server) fetchLocalPermissionsSingleflight(ctx context.Context, fnPtr uintptr) (*cachedLocalPerms, error) {
 	return s.localPermsFlight.Do("local", func() (*cachedLocalPerms, error) {
+		if snap := s.localPermsCache.Load(); snap != nil && snap.fnPtr == fnPtr && time.Now().UnixNano() < snap.expiresAt {
+			return snap, nil
+		}
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 

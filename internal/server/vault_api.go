@@ -317,6 +317,9 @@ func (s *Server) loadVaultItemsCached() (*cachedVaultItems, error) {
 		return snap, nil
 	}
 	return s.vaultItemsFlight.Do("vault-items", func() (*cachedVaultItems, error) {
+		if snap := s.vaultItemsCache.Load(); snap != nil && time.Now().UnixNano() < snap.expiresAt {
+			return snap, nil
+		}
 		items, err := s.vault.ListItems("", "", "")
 		if err != nil {
 			return nil, err
@@ -429,6 +432,9 @@ func (s *Server) loadVaultStatusCached() (*cachedVaultStatus, error) {
 		return snap, nil
 	}
 	return s.vaultStatusFlight.Do("vault-status", func() (*cachedVaultStatus, error) {
+		if snap := s.vaultStatusCache.Load(); snap != nil && time.Now().UnixNano() < snap.expiresAt {
+			return snap, nil
+		}
 		status, err := s.vault.Status()
 		if err != nil {
 			return nil, err
