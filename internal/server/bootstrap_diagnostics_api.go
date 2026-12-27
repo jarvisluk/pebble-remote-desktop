@@ -224,8 +224,39 @@ func (s *Server) PrewarmBootstrap() {
 	}()
 }
 
+func (c *cachedBootstrapPayload) matches(peersVer, settingsVer uint64, permsPtr, listPermsPtr, displaysPtr, lanIPsPtr uintptr, hostPort string, pebbleLinked bool, meshID string) bool {
+	return c != nil &&
+		c.peersVersion == peersVer &&
+		c.settingsVersion == settingsVer &&
+		c.permsFnPtr == permsPtr &&
+		c.listPermsFnPtr == listPermsPtr &&
+		c.displaysFnPtr == displaysPtr &&
+		c.lanIPsFnPtr == lanIPsPtr &&
+		c.hostPort == hostPort &&
+		c.pebbleLinked == pebbleLinked &&
+		c.meshID == meshID
+}
+
 func (s *Server) buildBootstrapPayload(baseCtx context.Context, r *http.Request, hostPort string, permsPtr, listPermsPtr, displaysPtr, lanIPsPtr uintptr, pebbleLinked bool) ([]byte, error) {
 	return s.bootstrapFlight.Do("bootstrap|"+hostPort, func() ([]byte, error) {
+		// Re-check the cache inside singleflight: a concurrent request that
+		// saw a cold cache right before the previous flight finished and
+		// populated bootstrapCache would otherwise start a redundant second
+		// build immediately after the first flight exits.
+		if snap := s.bootstrapCache.Load(); snap.matches(
+			s.meshPairing.peersVersion.Load(),
+			s.settings.Version(),
+			permsPtr,
+			listPermsPtr,
+			displaysPtr,
+			lanIPsPtr,
+			hostPort,
+			pebbleLinked,
+			s.currentMeshID(),
+		) && time.Now().UnixNano() < snap.expiresAt {
+			return snap.jsonBytes, nil
+		}
+
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 4*time.Second)
 		defer cancel()
 
@@ -322,16 +353,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	curMeshID := s.currentMeshID()
 
 	now := time.Now().UnixNano()
-	if snap := s.bootstrapCache.Load(); snap != nil &&
-		snap.peersVersion == peersVer &&
-		snap.settingsVersion == settingsVer &&
-		snap.permsFnPtr == permsPtr &&
-		snap.listPermsFnPtr == listPermsPtr &&
-		snap.displaysFnPtr == displaysPtr &&
-		snap.lanIPsFnPtr == lanIPsPtr &&
-		snap.hostPort == hostPort &&
-		snap.pebbleLinked == pebbleLinked &&
-		snap.meshID == curMeshID {
+	if snap := s.bootstrapCache.Load(); snap.matches(peersVer, settingsVer, permsPtr, listPermsPtr, displaysPtr, lanIPsPtr, hostPort, pebbleLinked, curMeshID) {
 		if now < snap.expiresAt {
 			writePreEncodedJSON(w, http.StatusOK, snap.jsonBytes)
 			return
