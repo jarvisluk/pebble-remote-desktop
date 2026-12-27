@@ -1115,7 +1115,14 @@ final class RemoteClient: ObservableObject {
             desktopSession.seedPreviewImageData(thumbData, forKey: cacheKey)
         }
 
-        desktopSession.connect(config: config, fallbackConfig: proxyFallbackConfig)
+        let activeTunnelSource: String? = {
+            if isDirectRemoteStream { return nil }
+            if let src = activeTunnelSourceURL?.trimmingCharacters(in: .whitespacesAndNewlines), !src.isEmpty {
+                return src
+            }
+            return MobileTunnelBridge.isTunnelURL(normalized) ? normalized : nil
+        }()
+        desktopSession.connect(config: config, fallbackConfig: proxyFallbackConfig, tunnelSourceURL: activeTunnelSource)
 
         // Run REST metadata syncs concurrently so they never delay the first video frame.
         Task { [weak self] in await self?.refreshInfo() }

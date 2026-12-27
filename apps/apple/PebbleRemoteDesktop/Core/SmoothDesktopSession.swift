@@ -139,6 +139,7 @@ final class SmoothDesktopSession: ObservableObject {
     private let stillCoalescer = LatestStillJPEGCoalescer()
     private var config: PebbleDesktopConnectionConfig?
     private var fallbackConfig: PebbleDesktopConnectionConfig?
+    private var tunnelSourceURL: String? = nil
     private var activeCacheKey: String = ""
     private var generation: Int = 0
 
@@ -283,12 +284,17 @@ final class SmoothDesktopSession: ObservableObject {
         #endif
     }
 
-    func connect(config: PebbleDesktopConnectionConfig, fallbackConfig: PebbleDesktopConnectionConfig? = nil) {
+    func connect(
+        config: PebbleDesktopConnectionConfig,
+        fallbackConfig: PebbleDesktopConnectionConfig? = nil,
+        tunnelSourceURL: String? = nil
+    ) {
         disconnectInternal(resetState: false)
         generation &+= 1
         let gen = generation
         self.config = config
         self.fallbackConfig = (fallbackConfig != config) ? fallbackConfig : nil
+        self.tunnelSourceURL = tunnelSourceURL
         self.preset = config.preset
         self.viewOnly = config.viewOnly
         self.controlTakenOver = false
@@ -836,6 +842,8 @@ final class SmoothDesktopSession: ObservableObject {
                            (obj["type"] as? String)?.lowercased() == "connect_stage" {
                             let stage = (obj["stage"] as? String) ?? ""
                             let detail = (obj["detail"] as? String) ?? ""
+                            let route = (obj["route"] as? String) ?? ""
+                            let transport = (obj["transport"] as? String) ?? ""
                             if stage.lowercased() == "fatal_error" {
                                 if let parsed = SmoothDesktopSessionErrorClassifier.parseServerTextMessage(text), parsed.isFatal {
                                     await MainActor.run { [weak self] in
@@ -847,7 +855,7 @@ final class SmoothDesktopSession: ObservableObject {
                             } else if !stage.isEmpty {
                                 await MainActor.run { [weak self] in
                                     guard let self, self.generation == gen else { return }
-                                    self.handleServerConnectStage(stage, detail: detail)
+                                    self.handleServerConnectStage(stage, detail: detail, route: route, transport: transport)
                                 }
                             }
                         } else if let parsed = SmoothDesktopSessionErrorClassifier.parseServerTextMessage(text) {
@@ -872,6 +880,15 @@ final class SmoothDesktopSession: ObservableObject {
                                 guard let self, self.generation == gen else { return }
                                 if self.videoReadyMeta != readyMeta {
                                     self.videoReadyMeta = readyMeta
+                                }
+                                if !readyMeta.transportClass.isEmpty {
+                                    self.connectRoute = Self.resolveServerConnectRoute(
+                                        currentRoute: self.connectRoute,
+                                        serverRoute: "",
+                                        serverTransport: readyMeta.transportClass,
+                                        isCellular: self.networkPathMonitor.state.isCellular,
+                                        isRemoteTunnel: self.isCurrentSessionRemoteTunnel
+                                    )
                                 }
                                 if !readyMeta.codec.isEmpty {
                                     let badge = readyMeta.codec.uppercased()
@@ -1442,18 +1459,163 @@ final class SmoothDesktopSession: ObservableObject {
         }
     }
 
+    static func isLoopbackHost(_ rawHost: String) -> Bool {
+        let host = rawHost
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host.hasPrefix("127.")
+    }
+
+    static func isTailscaleHost(_ rawHost: String) -> Bool {
+        let host = rawHost
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+        if host.hasSuffix(".ts.net") {
+            return true
+        }
+        let parts = host.split(separator: ".")
+        if parts.count == 4,
+           let a = Int(parts[0]), let b = Int(parts[1]),
+           let c = Int(parts[2]), let d = Int(parts[3]),
+           a == 100, (64...127).contains(b), (0...255).contains(c), (0...255).contains(d) {
+            return true
+        }
+        return false
+    }
+
+    static func isPrivateLANHost(_ rawHost: String) -> Bool {
+        let host = rawHost
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+        guard !host.isEmpty, !isLoopbackHost(host), !isTailscaleHost(host) else {
+            return false
+        }
+        if host.hasSuffix(".local") || host.hasPrefix("10.") || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
+            return true
+        }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count == 4, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        if host.contains(":") && (host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd")) {
+            return true
+        }
+        return false
+    }
+
+    static func inferInitialConnectRoute(
+        hostURL: URL,
+        target: String?,
+        tunnelSourceURL: String? = nil,
+        isCellular: Bool,
+        hasLocalHostDaemon: Bool = platformHasLocalHostDaemon
+    ) -> String {
+        let host = (hostURL.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanTarget = (target ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasRemoteTarget = !cleanTarget.isEmpty && cleanTarget != "local"
+        let cleanTunnel = (tunnelSourceURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let loopback = isLoopbackHost(host)
+
+        if loopback && hasLocalHostDaemon && !hasRemoteTarget && cleanTunnel.isEmpty {
+            return "local"
+        }
+        if isCellular {
+            return "cellular"
+        }
+        if !cleanTunnel.isEmpty {
+            if cleanTunnel.hasPrefix("tailscale://") {
+                return "tailscale"
+            }
+            if cleanTunnel.hasPrefix("tailcat://") || cleanTunnel.hasPrefix("pebble://mesh") || cleanTunnel.hasPrefix("mesh://") {
+                return "tailcat"
+            }
+            return "ws"
+        }
+        if loopback {
+            // Loopback without a same-host local desktop target (e.g. iOS MobileTunnelBridge
+            // or macOS local daemon proxying a remote Mesh peer) must never be hardcoded as "local".
+            return "ws"
+        }
+        if isTailscaleHost(host) {
+            return "tailscale"
+        }
+        if isPrivateLANHost(host) {
+            return "lan-direct"
+        }
+        return "ws"
+    }
+
+    static func resolveServerConnectRoute(
+        currentRoute: String,
+        serverRoute: String,
+        serverTransport: String = "",
+        isCellular: Bool,
+        isRemoteTunnel: Bool
+    ) -> String {
+        let cleanRoute = serverRoute.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanTransport = serverTransport.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let candidate: String = {
+            if !cleanRoute.isEmpty { return cleanRoute }
+            switch cleanTransport {
+            case "relay": return "relay"
+            case "cellular": return "cellular"
+            case "tailscale": return "tailscale"
+            case "tailcat": return "tailcat"
+            case "wan": return "wan-direct"
+            case "lan": return "lan-direct"
+            case "local": return "local"
+            default: return ""
+            }
+        }()
+
+        let fallback = currentRoute.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if candidate == "relay" {
+            return "relay"
+        }
+        let isLocalOrLAN = candidate.isEmpty || candidate == "local" || candidate == "lan" || candidate == "lan-direct"
+        if isCellular {
+            if isLocalOrLAN || candidate == "ws" || candidate == "wan" || candidate == "wan-direct" {
+                return "cellular"
+            }
+            return candidate
+        }
+        if isRemoteTunnel && candidate == "local" {
+            return fallback.isEmpty || fallback == "local" ? "ws" : fallback
+        }
+        if !candidate.isEmpty {
+            return candidate
+        }
+        return fallback.isEmpty ? "ws" : fallback
+    }
+
+    private var isCurrentSessionRemoteTunnel: Bool {
+        if let tunnel = tunnelSourceURL?.trimmingCharacters(in: .whitespacesAndNewlines), !tunnel.isEmpty {
+            return true
+        }
+        if let target = config?.target?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !target.isEmpty, target != "local" {
+            return true
+        }
+        if let host = config?.hostURL.host, Self.isLoopbackHost(host), !platformHasLocalHostDaemon {
+            return true
+        }
+        return false
+    }
+
     private func startConnectDiagnostics(for config: PebbleDesktopConnectionConfig, tier: DesktopSessionTier, generation gen: Int) {
         connectStartedAt = ProcessInfo.processInfo.systemUptime
         connectTraceId = String(format: "%08x", UInt32.random(in: 0...UInt32.max))
-        let scheme = config.hostURL.scheme?.lowercased() ?? "ws"
-        let host = config.hostURL.host?.lowercased() ?? ""
-        if host == "127.0.0.1" || host == "localhost" {
-            connectRoute = "local"
-        } else if scheme == "ws" || scheme == "http" {
-            connectRoute = "lan-direct"
-        } else {
-            connectRoute = "ws"
-        }
+        connectRoute = Self.inferInitialConnectRoute(
+            hostURL: config.hostURL,
+            target: config.target,
+            tunnelSourceURL: tunnelSourceURL,
+            isCellular: networkPathMonitor.state.isCellular
+        )
         connectWsOpen = false
         connectVideoReady = false
         connectCodecConfigReady = false
@@ -1469,9 +1631,18 @@ final class SmoothDesktopSession: ObservableObject {
         startConnectDiagTicker(generation: gen)
     }
 
-    private func handleServerConnectStage(_ stage: String, detail: String) {
+    private func handleServerConnectStage(_ stage: String, detail: String, route: String = "", transport: String = "") {
         let cleanStage = stage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanStage.isEmpty else { return }
+        if !route.isEmpty || !transport.isEmpty {
+            connectRoute = Self.resolveServerConnectRoute(
+                currentRoute: connectRoute,
+                serverRoute: route,
+                serverTransport: transport,
+                isCellular: networkPathMonitor.state.isCellular,
+                isRemoteTunnel: isCurrentSessionRemoteTunnel
+            )
+        }
         lastServerStage = cleanStage
         if cleanStage == "capture_starting" || cleanStage == "first_frame_proxied" {
             isWaitingFirstFrame = true
