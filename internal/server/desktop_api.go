@@ -531,20 +531,42 @@ func readSmallRequestBody(body io.ReadCloser, maxBytes int64, stackBuf []byte) (
 		return nil, nil
 	}
 	defer body.Close()
-	lr := io.LimitedReader{R: body, N: maxBytes}
-	n, err := io.ReadFull(&lr, stackBuf)
-	if err == io.EOF {
+	if maxBytes <= 0 {
 		return nil, nil
 	}
-	if err == io.ErrUnexpectedEOF {
+	stackCap := len(stackBuf)
+	if int64(stackCap) > maxBytes {
+		stackCap = int(maxBytes)
+	}
+	var n int
+	for n < stackCap {
+		nr, err := body.Read(stackBuf[n:stackCap])
+		if nr > 0 {
+			n += nr
+		}
+		if err == io.EOF {
+			if n == 0 {
+				return nil, nil
+			}
+			return stackBuf[:n], nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	rem := maxBytes - int64(n)
+	if rem <= 0 {
 		return stackBuf[:n], nil
 	}
-	if err != nil {
-		return nil, err
-	}
+	var lr io.LimitedReader
+	lr.R = body
+	lr.N = rem
 	rest, readErr := io.ReadAll(&lr)
 	if readErr != nil {
 		return nil, readErr
+	}
+	if len(rest) == 0 {
+		return stackBuf[:n], nil
 	}
 	combined := make([]byte, n+len(rest))
 	copy(combined, stackBuf[:n])

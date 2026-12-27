@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -990,5 +991,46 @@ func TestWSProxyUpstreamPropagationAndSummaryAtClose(t *testing.T) {
 	}
 	if len(s.fields) > v2wire.MaxSessionSummaryFields {
 		t.Fatalf("summary fields count = %d, exceeds %d", len(s.fields), v2wire.MaxSessionSummaryFields)
+	}
+}
+
+func TestWSSmallRawPoolRecycleAndIsolation(t *testing.T) {
+	// Drain any previously pooled slices so we can assert recycle deterministically.
+	for {
+		select {
+		case <-wsSmallRawChan:
+		default:
+			goto drained
+		}
+	}
+drained:
+	q := newWSProxyQueue(wsProxyKindVideo)
+	defer q.Close()
+
+	// Enqueue and dequeue a small keyframe (< wsProxyZeroCopyMinBytes) via pooled buf.
+	for i := 0; i < 4; i++ {
+		buf := makeV2TestFrame(v2.MsgVideoFrame, v2.CodecH264, v2.FlagKey, uint32(i+1), 256)
+		q.Enqueue(websocket.MessageBinary, buf)
+		f, ok := q.PopNext()
+		if !ok {
+			t.Fatalf("iteration %d: expected popped frame", i)
+		}
+		if f.raw == nil || cap(f.raw) < wsProxyZeroCopyMinBytes || cap(f.raw) > wsProxySmallMaxPooledBytes {
+			t.Fatalf("iteration %d: expected small pooled slice cap in [%d,%d], got %d", i, wsProxyZeroCopyMinBytes, wsProxySmallMaxPooledBytes, cap(f.raw))
+		}
+		if gotSeq := binary.BigEndian.Uint32(f.raw[16:20]); gotSeq != uint32(i+1) {
+			t.Fatalf("iteration %d: got seq %d, want %d", i, gotSeq, i+1)
+		}
+		releaseWSQueuedFrame(f)
+	}
+
+	// Verify small slice was recycled into wsSmallRawChan without polluting wsVideoRawChan.
+	select {
+	case raw := <-wsSmallRawChan:
+		if cap(raw) < wsProxyZeroCopyMinBytes || cap(raw) > wsProxySmallMaxPooledBytes {
+			t.Fatalf("recycled small raw has unexpected cap %d", cap(raw))
+		}
+	default:
+		t.Fatal("expected at least one recycled slice in wsSmallRawChan")
 	}
 }

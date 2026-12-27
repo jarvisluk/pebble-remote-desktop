@@ -69,6 +69,11 @@ var (
 	// bytes.NewBuffer wrapper allocations on forwarded >=2 KiB video frames).
 	wsVideoRawChan = make(chan []byte, 64)
 
+	// wsSmallRawChan recycles small (2 KiB..16 KiB) detached video frame slices
+	// so tiny keyframes / delta P-frames avoid per-frame make([]byte) allocations
+	// while still releasing 64 KiB reader buffers immediately.
+	wsSmallRawChan = make(chan []byte, 64)
+
 	pliRequestPayload = v2wire.PLIRequestJSON
 )
 
@@ -137,10 +142,25 @@ func wsVideoPayloadForQueue(buf *bytes.Buffer, data []byte) (payload []byte, tra
 	if len(data) >= wsProxyZeroCopyMinBytes {
 		return data, true
 	}
-	payload = make([]byte, len(data))
+	payload = acquireWSSmallRaw(len(data))
 	copy(payload, data)
 	releaseWSFrameBuf(buf)
 	return payload, false
+}
+
+func acquireWSSmallRaw(n int) []byte {
+	select {
+	case raw := <-wsSmallRawChan:
+		if cap(raw) >= n {
+			return raw[:n]
+		}
+	default:
+	}
+	capBytes := wsProxySmallInitBufBytes
+	if n > capBytes {
+		capBytes = n
+	}
+	return make([]byte, n, capBytes)
 }
 
 func acquireWSVideoRaw() []byte {
@@ -153,13 +173,20 @@ func acquireWSVideoRaw() []byte {
 }
 
 // releaseWSFrameRaw returns a detached pooled backing slice (previously owned
-// by videoQ) back to wsVideoRawChan with zero heap allocations, falling back
-// to wsVideoFrameBufPool only when the bounded channel is full.
+// by videoQ) back to wsSmallRawChan or wsVideoRawChan with zero heap allocations,
+// falling back to wsVideoFrameBufPool only when the bounded channel is full.
 func releaseWSFrameRaw(raw []byte) {
 	if raw == nil {
 		return
 	}
 	capBytes := cap(raw)
+	if capBytes >= wsProxyZeroCopyMinBytes && capBytes <= wsProxySmallMaxPooledBytes {
+		select {
+		case wsSmallRawChan <- raw[:0]:
+		default:
+		}
+		return
+	}
 	if capBytes > wsProxySmallMaxPooledBytes && capBytes <= wsProxyMaxPooledBytes {
 		select {
 		case wsVideoRawChan <- raw[:0]:
@@ -579,7 +606,7 @@ func (q *wsProxyQueue) enqueueInternal(msgType websocket.MessageType, buf *bytes
 		} else if len(data) >= wsProxyZeroCopyMinBytes {
 			payload = data
 		} else {
-			payload = make([]byte, len(data))
+			payload = acquireWSSmallRaw(len(data))
 			copy(payload, data)
 			releaseWSFrameRaw(raw)
 		}
@@ -610,7 +637,7 @@ func (q *wsProxyQueue) enqueueInternal(msgType websocket.MessageType, buf *bytes
 			payload = data
 			transferred = true
 		} else {
-			payload = make([]byte, len(data))
+			payload = acquireWSSmallRaw(len(data))
 			copy(payload, data)
 			releaseWSFrameRaw(raw)
 		}
@@ -629,6 +656,8 @@ func (q *wsProxyQueue) enqueueInternal(msgType websocket.MessageType, buf *bytes
 				} else {
 					releaseWSFrameRaw(raw)
 				}
+			} else {
+				releaseWSFrameRaw(payload)
 			}
 			if q.queuedDeltaBytes > 0 {
 				saved += q.queuedDeltaBytes

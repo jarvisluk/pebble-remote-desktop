@@ -1889,3 +1889,43 @@ func TestHandleDesktopFrameCanceledOnServerClose(t *testing.T) {
 		t.Fatal("timed out waiting for handleDesktopFrame response after Server.Close()")
 	}
 }
+
+func TestReadSmallRequestBodyEdgeCases(t *testing.T) {
+	var stack [8]byte
+
+	// Empty body returns nil.
+	got, err := readSmallRequestBody(io.NopCloser(strings.NewReader("")), 64, stack[:])
+	if err != nil || got != nil {
+		t.Fatalf("empty body: got=%q err=%v, want nil, nil", got, err)
+	}
+
+	// Smaller than stackBuf stays in stackBuf.
+	got, err = readSmallRequestBody(io.NopCloser(strings.NewReader("hello")), 64, stack[:])
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("small body: got=%q err=%v, want hello, nil", got, err)
+	}
+
+	// Exact stackBuf length returns full contents without allocating overflow.
+	got, err = readSmallRequestBody(io.NopCloser(strings.NewReader("12345678")), 64, stack[:])
+	if err != nil || string(got) != "12345678" {
+		t.Fatalf("exact stackBuf body: got=%q err=%v, want 12345678, nil", got, err)
+	}
+
+	// Larger than stackBuf concatenates cleanly up to maxBytes.
+	got, err = readSmallRequestBody(io.NopCloser(strings.NewReader("1234567890abcdef")), 64, stack[:])
+	if err != nil || string(got) != "1234567890abcdef" {
+		t.Fatalf("overflow body: got=%q err=%v, want 1234567890abcdef, nil", got, err)
+	}
+
+	// Enforces maxBytes cap.
+	got, err = readSmallRequestBody(io.NopCloser(strings.NewReader("1234567890abcdef")), 10, stack[:])
+	if err != nil || string(got) != "1234567890" {
+		t.Fatalf("capped body: got=%q err=%v, want 1234567890, nil", got, err)
+	}
+
+	// maxBytes smaller than stackBuf caps at maxBytes.
+	got, err = readSmallRequestBody(io.NopCloser(strings.NewReader("12345678")), 4, stack[:])
+	if err != nil || string(got) != "1234" {
+		t.Fatalf("small cap body: got=%q err=%v, want 1234, nil", got, err)
+	}
+}

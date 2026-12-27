@@ -263,7 +263,7 @@ func BenchmarkR10ApplySnapshotToFocus(b *testing.B) {
 		refs["e"+strconv.Itoa(i)] = desktop.AXRefEntry{Role: "AXStaticText", Name: "Toolbar Label Item", Value: "Some Text Value"}
 	}
 	refs["e98"] = desktop.AXRefEntry{Role: "AXTextField", Name: "Address Bar", Value: "https://example.com/signin"}
-	refs["e99"] = desktop.AXRefEntry{Role: "AXSecureTextField", Name: "Password", Value: ""}
+	refs["e99"] = desktop.AXRefEntry{Role: "AXSecureTextField", Name: "Password", Value: "", Focused: true}
 	snap := &desktop.AXSnapshotResult{Refs: refs}
 
 	b.Run("before_toLower_allocs", func(b *testing.B) {
