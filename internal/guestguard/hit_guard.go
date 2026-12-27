@@ -5,6 +5,7 @@ package guestguard
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Rect represents a screen-space rectangle in logical points or pixels.
@@ -50,12 +51,19 @@ var DefaultProtectedBundleIDs = []string{
 	"com.apple.systempreferences",
 }
 
+// hitGuardSnapshot is an immutable view of protected rects and bundle IDs.
+// Writers copy-on-write and atomically swap the pointer so per-event input
+// checks are lock-free.
+type hitGuardSnapshot struct {
+	protectedRects     []Rect
+	protectedBundleIDs map[string]struct{}
+}
+
 // HitGuard blocks remote guest input targeting protected UI regions, protected
 // application windows, or synthetic kill-switch chords.
 type HitGuard struct {
-	mu                 sync.RWMutex
-	protectedRects     []Rect
-	protectedBundleIDs map[string]struct{}
+	mu       sync.Mutex
+	snapshot atomic.Pointer[hitGuardSnapshot]
 }
 
 // NewHitGuard creates a HitGuard initialized with DefaultProtectedBundleIDs
@@ -72,9 +80,11 @@ func NewHitGuard(extraBundleIDs ...string) *HitGuard {
 			ids[norm] = struct{}{}
 		}
 	}
-	return &HitGuard{
+	g := &HitGuard{}
+	g.snapshot.Store(&hitGuardSnapshot{
 		protectedBundleIDs: ids,
-	}
+	})
+	return g
 }
 
 // UpdateProtectedRects replaces the current set of protected window rectangles
@@ -87,19 +97,22 @@ func (g *HitGuard) UpdateProtectedRects(rects []Rect) {
 		}
 	}
 	g.mu.Lock()
-	g.protectedRects = cleaned
+	cur := g.snapshot.Load()
+	g.snapshot.Store(&hitGuardSnapshot{
+		protectedRects:     cleaned,
+		protectedBundleIDs: cur.protectedBundleIDs,
+	})
 	g.mu.Unlock()
 }
 
 // ProtectedRects returns a defensive copy of the currently protected rectangles.
 func (g *HitGuard) ProtectedRects() []Rect {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	if len(g.protectedRects) == 0 {
+	snap := g.snapshot.Load()
+	if snap == nil || len(snap.protectedRects) == 0 {
 		return nil
 	}
-	out := make([]Rect, len(g.protectedRects))
-	copy(out, g.protectedRects)
+	out := make([]Rect, len(snap.protectedRects))
+	copy(out, snap.protectedRects)
 	return out
 }
 
@@ -111,7 +124,20 @@ func (g *HitGuard) AddProtectedBundleID(bundleID string) {
 		return
 	}
 	g.mu.Lock()
-	g.protectedBundleIDs[norm] = struct{}{}
+	cur := g.snapshot.Load()
+	if _, exists := cur.protectedBundleIDs[norm]; exists {
+		g.mu.Unlock()
+		return
+	}
+	nextIDs := make(map[string]struct{}, len(cur.protectedBundleIDs)+1)
+	for k := range cur.protectedBundleIDs {
+		nextIDs[k] = struct{}{}
+	}
+	nextIDs[norm] = struct{}{}
+	g.snapshot.Store(&hitGuardSnapshot{
+		protectedRects:     cur.protectedRects,
+		protectedBundleIDs: nextIDs,
+	})
 	g.mu.Unlock()
 }
 
@@ -119,18 +145,16 @@ func (g *HitGuard) AddProtectedBundleID(bundleID string) {
 // with the given focused application bundle ID must be blocked.
 func (g *HitGuard) ShouldBlockRemoteInput(x, y float64, focusedBundleID string, isSynthetic bool) (blocked bool, reason string) {
 	_ = isSynthetic
-	normBundle := normalizeToken(focusedBundleID)
-
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-
-	if normBundle != "" {
-		if _, ok := g.protectedBundleIDs[normBundle]; ok {
-			return true, "protected_bundle"
-		}
+	snap := g.snapshot.Load()
+	if snap == nil {
+		return false, ""
 	}
 
-	for _, r := range g.protectedRects {
+	if isProtectedBundle(snap.protectedBundleIDs, focusedBundleID) {
+		return true, "protected_bundle"
+	}
+
+	for _, r := range snap.protectedRects {
 		if r.Contains(x, y) {
 			return true, "protected_rect"
 		}
@@ -145,14 +169,9 @@ func (g *HitGuard) ShouldBlockRemoteKeyEvent(ev KeyEvent, focusedBundleID string
 	if isSynthetic && IsKillSwitchChord(ev) {
 		return true, "synthetic_kill_switch"
 	}
-	normBundle := normalizeToken(focusedBundleID)
-	if normBundle != "" {
-		g.mu.RLock()
-		_, ok := g.protectedBundleIDs[normBundle]
-		g.mu.RUnlock()
-		if ok {
-			return true, "protected_bundle"
-		}
+	snap := g.snapshot.Load()
+	if snap != nil && isProtectedBundle(snap.protectedBundleIDs, focusedBundleID) {
+		return true, "protected_bundle"
 	}
 	return false, ""
 }
@@ -160,15 +179,65 @@ func (g *HitGuard) ShouldBlockRemoteKeyEvent(ev KeyEvent, focusedBundleID string
 // IsKillSwitchChord reports whether ev matches either emergency kill-switch
 // chord: Ctrl+Alt+Cmd+Esc or Ctrl+Alt+Shift+K.
 func IsKillSwitchChord(ev KeyEvent) bool {
-	key := normalizeToken(ev.Key)
+	if !ev.Ctrl || !ev.Alt {
+		return false
+	}
 	hasCmd := ev.Cmd || ev.Meta
-	if ev.Ctrl && ev.Alt && hasCmd && (key == "esc" || key == "escape") {
+	if hasCmd && (equalNormalized(ev.Key, "esc") || equalNormalized(ev.Key, "escape")) {
 		return true
 	}
-	if ev.Ctrl && ev.Alt && ev.Shift && key == "k" {
+	if ev.Shift && equalNormalized(ev.Key, "k") {
 		return true
 	}
 	return false
+}
+
+func isProtectedBundle(ids map[string]struct{}, raw string) bool {
+	if len(ids) == 0 || raw == "" {
+		return false
+	}
+	start := 0
+	end := len(raw)
+	for start < end && raw[start] <= ' ' {
+		c := raw[start]
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			break
+		}
+		start++
+	}
+	for end > start && raw[end-1] <= ' ' {
+		c := raw[end-1]
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\v' && c != '\f' {
+			break
+		}
+		end--
+	}
+	trimmed := raw[start:end]
+	if trimmed == "" {
+		return false
+	}
+	if isLowerTrimmedASCII(trimmed) {
+		_, ok := ids[trimmed]
+		return ok
+	}
+	if len(trimmed) <= 128 {
+		var buf [128]byte
+		for i := 0; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if c >= 0x80 {
+				_, ok := ids[normalizeToken(trimmed)]
+				return ok
+			}
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		_, ok := ids[string(buf[:len(trimmed)])]
+		return ok
+	}
+	_, ok := ids[normalizeToken(trimmed)]
+	return ok
 }
 
 func normalizeToken(s string) string {

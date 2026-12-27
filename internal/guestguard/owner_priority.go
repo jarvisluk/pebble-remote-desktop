@@ -1,7 +1,7 @@
 package guestguard
 
 import (
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,15 +19,14 @@ type OwnerPriorityConfig struct {
 // OwnerPriorityGuard enforces physical owner input preemption, host pause/blackout
 // toggles, emergency kill switch state, and immediate modifier-key release.
 type OwnerPriorityGuard struct {
-	mu                 sync.Mutex
 	preemptDuration    time.Duration
 	clock              func() time.Time
 	onReleaseModifiers func()
 
-	preemptUntil   time.Time
-	pausedInput    bool
-	screenBlackout bool
-	killed         bool
+	preemptUntil   atomic.Pointer[time.Time]
+	pausedInput    atomic.Bool
+	screenBlackout atomic.Bool
+	killed         atomic.Bool
 }
 
 // NewOwnerPriorityGuard constructs an OwnerPriorityGuard with sensible defaults.
@@ -50,25 +49,21 @@ func NewOwnerPriorityGuard(cfg OwnerPriorityConfig) *OwnerPriorityGuard {
 // OnLocalPhysicalInput suspends remote guest input for PreemptDuration and
 // immediately invokes onReleaseModifiers to prevent stuck modifier keys.
 func (o *OwnerPriorityGuard) OnLocalPhysicalInput() {
-	o.mu.Lock()
-	o.preemptUntil = o.clock().Add(o.preemptDuration)
-	cb := o.onReleaseModifiers
-	o.mu.Unlock()
+	until := o.clock().Add(o.preemptDuration)
+	o.preemptUntil.Store(&until)
 
-	if cb != nil {
-		cb()
+	if o.onReleaseModifiers != nil {
+		o.onReleaseModifiers()
 	}
 }
 
 // AllowRemoteInput reports whether remote guest input is currently permitted.
 // Rejected events are dropped immediately and never buffered for replay.
 func (o *OwnerPriorityGuard) AllowRemoteInput() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.killed || o.pausedInput {
+	if o.killed.Load() || o.pausedInput.Load() {
 		return false
 	}
-	if !o.preemptUntil.IsZero() && o.clock().Before(o.preemptUntil) {
+	if until := o.preemptUntil.Load(); until != nil && o.clock().Before(*until) {
 		return false
 	}
 	return true
@@ -77,19 +72,17 @@ func (o *OwnerPriorityGuard) AllowRemoteInput() bool {
 // IsPreempted reports whether remote input is currently suspended due to a
 // recent local physical HID event.
 func (o *OwnerPriorityGuard) IsPreempted() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return !o.preemptUntil.IsZero() && o.clock().Before(o.preemptUntil)
+	until := o.preemptUntil.Load()
+	return until != nil && o.clock().Before(*until)
 }
 
 // RemainingPreempt returns the remaining local-owner preemption window.
 func (o *OwnerPriorityGuard) RemainingPreempt() time.Duration {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.preemptUntil.IsZero() {
+	until := o.preemptUntil.Load()
+	if until == nil {
 		return 0
 	}
-	rem := o.preemptUntil.Sub(o.clock())
+	rem := until.Sub(o.clock())
 	if rem < 0 {
 		return 0
 	}
@@ -99,64 +92,45 @@ func (o *OwnerPriorityGuard) RemainingPreempt() time.Duration {
 // SetPausedInput toggles manual host pausing of remote input.
 // When transitioning to paused, onReleaseModifiers is triggered immediately.
 func (o *OwnerPriorityGuard) SetPausedInput(paused bool) {
-	o.mu.Lock()
-	wasPaused := o.pausedInput
-	o.pausedInput = paused
-	cb := o.onReleaseModifiers
-	o.mu.Unlock()
-
-	if paused && !wasPaused && cb != nil {
-		cb()
+	wasPaused := o.pausedInput.Swap(paused)
+	if paused && !wasPaused && o.onReleaseModifiers != nil {
+		o.onReleaseModifiers()
 	}
 }
 
 // IsPausedInput reports whether remote input is manually paused by the host.
 func (o *OwnerPriorityGuard) IsPausedInput() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.pausedInput
+	return o.pausedInput.Load()
 }
 
 // SetScreenBlackout toggles host-initiated screen blackout for the guest stream.
 func (o *OwnerPriorityGuard) SetScreenBlackout(blackout bool) {
-	o.mu.Lock()
-	o.screenBlackout = blackout
-	o.mu.Unlock()
+	o.screenBlackout.Store(blackout)
 }
 
 // IsScreenBlackout reports whether screen blackout is currently active.
 func (o *OwnerPriorityGuard) IsScreenBlackout() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.screenBlackout
+	return o.screenBlackout.Load()
 }
 
 // TriggerKillSwitch permanently locks out remote input for the current session
 // and immediately invokes onReleaseModifiers.
 func (o *OwnerPriorityGuard) TriggerKillSwitch() {
-	o.mu.Lock()
-	o.killed = true
-	o.pausedInput = true
-	cb := o.onReleaseModifiers
-	o.mu.Unlock()
-
-	if cb != nil {
-		cb()
+	o.killed.Store(true)
+	o.pausedInput.Store(true)
+	if o.onReleaseModifiers != nil {
+		o.onReleaseModifiers()
 	}
 }
 
 // IsKilled reports whether the emergency kill switch has been triggered.
 func (o *OwnerPriorityGuard) IsKilled() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.killed
+	return o.killed.Load()
 }
 
 // ResetKillSwitch clears the kill switch, pause, and preemption state for a new session.
 func (o *OwnerPriorityGuard) ResetKillSwitch() {
-	o.mu.Lock()
-	o.killed = false
-	o.pausedInput = false
-	o.preemptUntil = time.Time{}
-	o.mu.Unlock()
+	o.killed.Store(false)
+	o.pausedInput.Store(false)
+	o.preemptUntil.Store(nil)
 }
