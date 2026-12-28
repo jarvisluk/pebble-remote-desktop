@@ -1799,13 +1799,13 @@ func decodeJSON(r *http.Request, dst any, allowEmpty bool) error {
 			return err
 		}
 		if total == len(buf) {
-			rest, readErr := io.ReadAll(io.LimitReader(r.Body, int64(maxJSONBodyBytes-total)))
-			if readErr != nil {
+			overflowBuf := acquirePairingBodyBuf()
+			defer releasePairingBodyBuf(overflowBuf)
+			overflowBuf.Write(buf[:total])
+			if readErr := readLimitedBodyIntoBuf(overflowBuf, r.Body, int64(maxJSONBodyBytes-total)); readErr != nil {
 				return readErr
 			}
-			data = make([]byte, total+len(rest))
-			copy(data, buf[:total])
-			copy(data[total:], rest)
+			data = overflowBuf.Bytes()
 			break
 		}
 	}

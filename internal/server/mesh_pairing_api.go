@@ -1716,18 +1716,23 @@ var (
 	}
 )
 
-func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
-	if r == nil || limit <= 0 {
-		return nil, nil
-	}
+func acquirePairingBodyBuf() *bytes.Buffer {
 	buf := pairingBodyBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
-	defer func() {
-		if buf.Cap() <= 256*1024 {
-			buf.Reset()
-			pairingBodyBufPool.Put(buf)
-		}
-	}()
+	return buf
+}
+
+func releasePairingBodyBuf(buf *bytes.Buffer) {
+	if buf.Cap() <= 256*1024 {
+		buf.Reset()
+		pairingBodyBufPool.Put(buf)
+	}
+}
+
+func readLimitedBodyIntoBuf(buf *bytes.Buffer, r io.Reader, limit int64) error {
+	if r == nil || limit <= 0 {
+		return nil
+	}
 	var total int64
 	for total < limit {
 		rem := limit - total
@@ -1752,8 +1757,20 @@ func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
 			if err == io.EOF {
 				break
 			}
-			return nil, err
+			return err
 		}
+	}
+	return nil
+}
+
+func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
+	if r == nil || limit <= 0 {
+		return nil, nil
+	}
+	buf := acquirePairingBodyBuf()
+	defer releasePairingBodyBuf(buf)
+	if err := readLimitedBodyIntoBuf(buf, r, limit); err != nil {
+		return nil, err
 	}
 	out := make([]byte, buf.Len())
 	copy(out, buf.Bytes())

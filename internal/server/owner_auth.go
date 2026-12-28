@@ -106,7 +106,7 @@ func (s *Server) requireHostOwnerAuthCached(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) requireHostOwnerAuthPromptCached(w http.ResponseWriter, r *http.Request, prompt ownerAuthPrompt) bool {
-	if tok := strings.TrimSpace(r.Header.Get(ownerAuthTokenHeader)); tok != "" {
+	if tok := trimASCIIWhitespace(headerFirstFast(r.Header, ownerAuthTokenHeader)); tok != "" {
 		now := time.Now()
 		s.ownerAuthMu.Lock()
 		exp, ok := s.ownerAuthTokens[tok]

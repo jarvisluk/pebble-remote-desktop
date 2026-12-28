@@ -291,7 +291,8 @@ func (s *Server) handleUpdatePeerOffer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing json body"})
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPeerOfferBodyBytes+1))
+	raw, err := readLimitedBody(r.Body, maxPeerOfferBodyBytes+1)
+	_ = r.Body.Close()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "failed to read request body"})
 		return

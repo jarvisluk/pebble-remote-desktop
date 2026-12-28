@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -367,7 +368,12 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 	// Buffer the request body so local security gates (RequireSecureField and
 	// RequireBiometricAutofill) ALWAYS run before proxying to a linked daemon or
 	// remote peer, while still preserving the exact JSON payload for proxy forwarding.
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
+	if r.Body == nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: request body is required")
+		return
+	}
+	rawBody, err := readLimitedBody(r.Body, 1<<20+1)
+	_ = r.Body.Close()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "failed to read request body: "+err.Error())
 		return
@@ -376,11 +382,14 @@ func (s *Server) handleAutofillExecute(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
 		return
 	}
-	r.Body = io.NopCloser(bytes.NewReader(rawBody))
-	r.ContentLength = int64(len(rawBody))
 
 	var req autofillExecuteRequest
-	if err := decodeJSON(r, &req, false); err != nil {
+	trimmed := bytes.TrimSpace(rawBody)
+	if len(trimmed) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: EOF")
+		return
+	}
+	if err := json.Unmarshal(trimmed, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
 	}

@@ -26,18 +26,26 @@ func (c *PebbleDaemonClient) FetchTerminalTargets(ctx context.Context) ([]termin
 	return resp.Targets, nil
 }
 
+type openTerminalRequest struct {
+	Target string `json:"target"`
+	Cwd    string `json:"cwd"`
+	Shell  string `json:"shell"`
+	Cols   int    `json:"cols"`
+	Rows   int    `json:"rows"`
+}
+
 // OpenTerminal asks the linked Pebble daemon to create an interactive terminal session
 // on the specified mesh target (or local host if target is empty/"local").
 func (c *PebbleDaemonClient) OpenTerminal(ctx context.Context, target, cwd, shell string, cols, rows int) (*terminal.SessionInfo, error) {
 	if c == nil || c.baseURL == "" {
 		return nil, ErrPebbleDaemonUnreachable
 	}
-	payload := map[string]any{
-		"target": strings.TrimSpace(target),
-		"cwd":    strings.TrimSpace(cwd),
-		"shell":  strings.TrimSpace(shell),
-		"cols":   cols,
-		"rows":   rows,
+	payload := openTerminalRequest{
+		Target: strings.TrimSpace(target),
+		Cwd:    strings.TrimSpace(cwd),
+		Shell:  strings.TrimSpace(shell),
+		Cols:   cols,
+		Rows:   rows,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

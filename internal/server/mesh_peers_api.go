@@ -318,14 +318,13 @@ func decodeMeshLeaveScope(r *http.Request) (string, error) {
 	if readErr == io.EOF {
 		raw = bytes.TrimSpace(stackBuf[:n])
 	} else {
-		rest, rErr := io.ReadAll(io.LimitReader(r.Body, (2<<20)-int64(n)))
-		if rErr != nil {
+		overflowBuf := acquirePairingBodyBuf()
+		defer releasePairingBodyBuf(overflowBuf)
+		overflowBuf.Write(stackBuf[:n])
+		if rErr := readLimitedBodyIntoBuf(overflowBuf, r.Body, (2<<20)-int64(n)); rErr != nil {
 			return "", rErr
 		}
-		combined := make([]byte, n+len(rest))
-		copy(combined, stackBuf[:n])
-		copy(combined[n:], rest)
-		raw = bytes.TrimSpace(combined)
+		raw = bytes.TrimSpace(overflowBuf.Bytes())
 	}
 
 	if len(raw) == 0 || bytes.Equal(raw, leaveBodyEmptyObj) || bytes.Equal(raw, leaveBodyScopeNetwork) {

@@ -656,7 +656,7 @@ func (s *Server) proxyDesktopInputFast(w http.ResponseWriter, r *http.Request, n
 	if contentType == "" {
 		contentType = "application/json"
 	}
-	w.Header().Set("Content-Type", contentType)
+	w.Header()["Content-Type"] = []string{contentType}
 	w.WriteHeader(status)
 	if len(respBody) > 0 {
 		_, _ = w.Write(respBody)
@@ -2164,6 +2164,7 @@ func setQueryParamFast(rawQuery, key, val string) string {
 	}
 	rem := rawQuery
 	found := false
+	hasPercentInKey := false
 	for len(rem) > 0 {
 		part := rem
 		if amp := strings.IndexByte(rem, '&'); amp >= 0 {
@@ -2176,6 +2177,9 @@ func setQueryParamFast(rawQuery, key, val string) string {
 		if eq := strings.IndexByte(part, '='); eq >= 0 {
 			k = part[:eq]
 		}
+		if strings.IndexByte(k, '%') >= 0 {
+			hasPercentInKey = true
+		}
 		if k == key {
 			found = true
 			break
@@ -2184,12 +2188,64 @@ func setQueryParamFast(rawQuery, key, val string) string {
 	if !found {
 		return rawQuery + "&" + key + "=" + escaped
 	}
-	q, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return key + "=" + escaped
+	if hasPercentInKey {
+		q, err := url.ParseQuery(rawQuery)
+		if err != nil {
+			return key + "=" + escaped
+		}
+		q.Set(key, val)
+		return q.Encode()
 	}
-	q.Set(key, val)
-	return q.Encode()
+	// Replace matching key in-place without allocating url.Values or sorting.
+	var sb strings.Builder
+	sb.Grow(len(rawQuery) + len(escaped) + 1)
+	rem = rawQuery
+	replaced := false
+	first := true
+	for len(rem) > 0 {
+		part := rem
+		if amp := strings.IndexByte(rem, '&'); amp >= 0 {
+			part = rem[:amp]
+			rem = rem[amp+1:]
+		} else {
+			rem = ""
+		}
+		if part == "" {
+			continue
+		}
+		k := part
+		if eq := strings.IndexByte(part, '='); eq >= 0 {
+			k = part[:eq]
+		}
+		if strings.IndexByte(k, '%') >= 0 {
+			q, err := url.ParseQuery(rawQuery)
+			if err != nil {
+				return key + "=" + escaped
+			}
+			q.Set(key, val)
+			return q.Encode()
+		}
+		if k == key {
+			if replaced {
+				continue
+			}
+			if !first {
+				sb.WriteByte('&')
+			}
+			sb.WriteString(key)
+			sb.WriteByte('=')
+			sb.WriteString(escaped)
+			replaced = true
+			first = false
+			continue
+		}
+		if !first {
+			sb.WriteByte('&')
+		}
+		sb.WriteString(part)
+		first = false
+	}
+	return sb.String()
 }
 
 // handleDesktopV2FilesPath bridges `/api/desktop/v2/files/{name}` to `pebble-kit/desktop/v2`'s
