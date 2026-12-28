@@ -242,3 +242,79 @@ func BenchmarkR12_IsJPEGContentTypeHeader_After(b *testing.B) {
 	}
 	_ = sink
 }
+
+func TestR12RealClientTransportClassNonCanonicalAndSpoofGuard(t *testing.T) {
+	tests := []struct {
+		name       string
+		remoteAddr string
+		rawHeaders map[string]string
+		want       string
+	}{
+		{"canonical cellular", "127.0.0.1:5000", map[string]string{"X-Pebble-Client-Net": "cellular"}, "cellular"},
+		{"lowercase non-canonical cellular", "127.0.0.1:5000", map[string]string{"x-pebble-client-net": " Cellular "}, "cellular"},
+		{"spoofed transport header ignored", "127.0.0.1:5000", map[string]string{"X-Pebble-Client-Transport": "cellular"}, "lan"},
+		{"wan remote addr", "203.0.113.9:5000", nil, "wan"},
+		{"non-canonical cellular overrides wan", "203.0.113.9:5000", map[string]string{"x-pebble-client-net": "CELLULAR"}, "cellular"},
+		{"non-cellular net hint falls back to IP", "127.0.0.1:5000", map[string]string{"x-pebble-client-net": "wifi"}, "lan"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19816/ws/desktop/v2", nil)
+			req.RemoteAddr = tc.remoteAddr
+			for k, v := range tc.rawHeaders {
+				req.Header[k] = []string{v}
+			}
+			if got := realClientTransportClass(req); got != tc.want {
+				t.Fatalf("realClientTransportClass() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestR12BuildProxyWSHeadersNonCanonicalTraceAndXFF(t *testing.T) {
+	c := NewPebbleDaemonClient(PebbleDaemonConfig{BaseURL: "http://127.0.0.1:19815", Token: "secret-token"})
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19816/ws/desktop/v2", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header["x-pebble-trace-id"] = []string{"ds_noncanonical123"}
+	req.Header["x-pebble-client-net"] = []string{"cellular"}
+	req.Header["x-forwarded-for"] = []string{"198.51.100.7"}
+
+	hdr := c.buildProxyWSHeaders(req)
+	if got := hdr.Get("X-Pebble-Trace-ID"); got != "ds_noncanonical123" {
+		t.Fatalf("X-Pebble-Trace-ID = %q, want ds_noncanonical123", got)
+	}
+	if got := hdr.Get("X-Pebble-Client-Transport"); got != "cellular" {
+		t.Fatalf("X-Pebble-Client-Transport = %q, want cellular", got)
+	}
+	if got := hdr.Get("X-Forwarded-For"); got != "198.51.100.7, 127.0.0.1" {
+		t.Fatalf("X-Forwarded-For = %q, want %q", got, "198.51.100.7, 127.0.0.1")
+	}
+}
+
+func BenchmarkR12_RealClientTransportClass_Cellular(b *testing.B) {
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19816/ws/desktop/v2", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-Pebble-Client-Net", "cellular")
+	var sink string
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sink = realClientTransportClass(req)
+	}
+	_ = sink
+}
+
+func BenchmarkR12_BuildProxyWSHeaders_WithTraceID(b *testing.B) {
+	c := NewPebbleDaemonClient(PebbleDaemonConfig{BaseURL: "http://127.0.0.1:19815", Token: "secret-token"})
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19816/ws/desktop/v2?trace_id=ds_0123456789abcdef", nil)
+	req.Header.Set("User-Agent", "PebbleWeb/2.0")
+	req.Header.Set("X-Pebble-Client", "web-v2")
+	req.Header.Set("X-Pebble-Protocol", "2")
+	var sink http.Header
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sink = c.buildProxyWSHeaders(req)
+	}
+	_ = sink
+}

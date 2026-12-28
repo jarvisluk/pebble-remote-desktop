@@ -1049,18 +1049,69 @@ type wsProxyTrafficCounters struct {
 	bytes        atomic.Uint64
 }
 
+const (
+	canonicalHeaderTraceID              = "X-Pebble-Trace-Id"
+	canonicalHeaderClientTransportClass = "X-Pebble-Client-Transport"
+	canonicalHeaderClientNet            = "X-Pebble-Client-Net"
+	canonicalHeaderForwardedFor         = "X-Forwarded-For"
+)
+
+var (
+	transportSliceLAN       = []string{"lan"}
+	transportSliceTailscale = []string{"tailscale"}
+	transportSliceTailcat   = []string{"tailcat"}
+	transportSliceWAN       = []string{"wan"}
+	transportSliceCellular  = []string{"cellular"}
+)
+
+func transportClassHeaderSlice(class string) []string {
+	switch class {
+	case "lan":
+		return transportSliceLAN
+	case "tailscale":
+		return transportSliceTailscale
+	case "tailcat":
+		return transportSliceTailcat
+	case "wan":
+		return transportSliceWAN
+	case "cellular":
+		return transportSliceCellular
+	default:
+		return []string{class}
+	}
+}
+
+// headerFirstValueBridge returns the first value for canonicalKey using a
+// zero-allocation direct map lookup, falling back to a case-insensitive key
+// scan if the header map contains a non-canonical key.
+func headerFirstValueBridge(h http.Header, canonicalKey string) string {
+	if len(h) == 0 {
+		return ""
+	}
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	keyLen := len(canonicalKey)
+	for k, vals := range h {
+		if len(k) == keyLen && len(vals) > 0 && strings.EqualFold(k, canonicalKey) {
+			return vals[0]
+		}
+	}
+	return ""
+}
+
 func realClientTransportClass(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
+	if netHint := trimASCIIWhitespaceBridge(headerFirstValueBridge(r.Header, canonicalHeaderClientNet)); netHint != "" {
+		if len(netHint) == len("cellular") && strings.EqualFold(netHint, "cellular") {
+			return "cellular"
+		}
+	}
 	sanitized := http.Request{
 		RemoteAddr: r.RemoteAddr,
 		URL:        r.URL,
-	}
-	if netVals := r.Header["X-Pebble-Client-Net"]; len(netVals) > 0 {
-		if netHint := trimASCIIWhitespaceBridge(netVals[0]); netHint != "" {
-			sanitized.Header = http.Header{"X-Pebble-Client-Net": []string{netHint}}
-		}
 	}
 	return string(desktopv2.ClassifyTransportClass(&sanitized))
 }
@@ -1077,19 +1128,22 @@ func clientIPFromRemoteAddr(remoteAddr string) string {
 	if zone := strings.IndexByte(host, '%'); zone >= 0 {
 		host = host[:zone]
 	}
-	return strings.TrimSpace(host)
+	return trimASCIIWhitespaceBridge(host)
 }
 
 func resolveForwardedForHeader(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
+	existing := trimASCIIWhitespaceBridge(headerFirstValueBridge(r.Header, canonicalHeaderForwardedFor))
 	clientIP := clientIPFromRemoteAddr(r.RemoteAddr)
-	existing := trimASCIIWhitespaceBridge(r.Header.Get("X-Forwarded-For"))
 	if clientIP == "" {
 		return existing
 	}
-	if addr, err := netip.ParseAddr(clientIP); err == nil && addr.Unmap().IsLoopback() && existing != "" {
+	if existing == "" {
+		return clientIP
+	}
+	if addr, err := netip.ParseAddr(clientIP); err == nil && addr.Unmap().IsLoopback() {
 		return existing + ", " + clientIP
 	}
 	return clientIP
@@ -1107,17 +1161,19 @@ func (c *PebbleDaemonClient) buildProxyWSHeadersResolved(r *http.Request, auth *
 	upHeaders[DesktopProxyHopHeader] = hop
 	upHeaders[v2wire.HeaderDesktopProxy] = hop
 	upHeaders["Origin"] = c.originHeaderSlice
-	for _, hdr := range proxyForwardWSHeaderKeys {
-		copyTrimmedHeader(upHeaders, r.Header, hdr)
+	if r != nil {
+		for _, hdr := range proxyForwardWSHeaderKeys {
+			copyTrimmedHeader(upHeaders, r.Header, hdr)
+		}
 	}
 	if traceID != "" {
-		upHeaders.Set(v2wire.HeaderTraceID, traceID)
+		upHeaders[canonicalHeaderTraceID] = []string{traceID}
 	}
 	if transportClass != "" {
-		upHeaders.Set(v2wire.HeaderClientTransportClass, transportClass)
+		upHeaders[canonicalHeaderClientTransportClass] = transportClassHeaderSlice(transportClass)
 	}
 	if xff := resolveForwardedForHeader(r); xff != "" {
-		upHeaders.Set("X-Forwarded-For", xff)
+		upHeaders[canonicalHeaderForwardedFor] = []string{xff}
 	}
 	return upHeaders
 }
@@ -1156,7 +1212,7 @@ func (c *PebbleDaemonClient) buildProxyWSHeadersWithAuth(r *http.Request, auth *
 	}
 	var headerTraceID string
 	if r != nil {
-		headerTraceID = r.Header.Get(v2wire.HeaderTraceID)
+		headerTraceID = headerFirstValueBridge(r.Header, canonicalHeaderTraceID)
 	}
 	traceID := v2wire.ResolveTraceID(queryTraceID, headerTraceID)
 	return c.buildProxyWSHeadersResolved(r, auth, traceID, realClientTransportClass(r))
@@ -1205,7 +1261,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		return err
 	}
 
-	traceID := v2wire.ResolveTraceID(rawQueryParamBridge(r.URL.RawQuery, "trace_id"), r.Header.Get(v2wire.HeaderTraceID))
+	traceID := v2wire.ResolveTraceID(rawQueryParamBridge(r.URL.RawQuery, "trace_id"), headerFirstValueBridge(r.Header, canonicalHeaderTraceID))
 	transportClass := realClientTransportClass(r)
 	proxyStart := time.Now()
 	proxyStatus := "closed"
