@@ -295,21 +295,32 @@ func decodeMeshLeaveScope(r *http.Request) (string, error) {
 	defer r.Body.Close()
 
 	var stackBuf [256]byte
-	n, err := io.ReadFull(io.LimitReader(r.Body, 2<<20), stackBuf[:])
-	if err == io.EOF {
+	n := 0
+	var readErr error
+	for n < len(stackBuf) {
+		nr, err := r.Body.Read(stackBuf[n:])
+		if nr > 0 {
+			n += nr
+		}
+		if err != nil {
+			readErr = err
+			break
+		}
+	}
+	if readErr == io.EOF && n == 0 {
 		return "network", nil
 	}
-	if err != nil && err != io.ErrUnexpectedEOF {
-		return "", err
+	if readErr != nil && readErr != io.EOF {
+		return "", readErr
 	}
 
 	var raw []byte
-	if err == io.ErrUnexpectedEOF {
+	if readErr == io.EOF {
 		raw = bytes.TrimSpace(stackBuf[:n])
 	} else {
-		rest, readErr := io.ReadAll(io.LimitReader(r.Body, (2<<20)-int64(n)))
-		if readErr != nil {
-			return "", readErr
+		rest, rErr := io.ReadAll(io.LimitReader(r.Body, (2<<20)-int64(n)))
+		if rErr != nil {
+			return "", rErr
 		}
 		combined := make([]byte, n+len(rest))
 		copy(combined, stackBuf[:n])

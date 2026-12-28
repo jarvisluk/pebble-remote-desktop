@@ -885,7 +885,7 @@ func (c *PebbleDaemonClient) refreshPing(ctx context.Context) (bool, error) {
 		defer cancel()
 
 		resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
-			req, reqErr := http.NewRequestWithContext(fetchCtx, http.MethodGet, c.baseURL+"/api/health", nil)
+			req, reqErr := c.newDaemonRequest(fetchCtx, http.MethodGet, "/api/health", "", nil)
 			if reqErr != nil {
 				return nil, reqErr
 			}
@@ -2052,7 +2052,7 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 		}
 		c.vaultMu.RUnlock()
 
-		accept := strings.TrimSpace(r.Header.Get("Accept"))
+		accept := trimASCIIWhitespaceBridge(headerFirstValueBridge(r.Header, "Accept"))
 		entry, err := c.vaultFlight.Do(cacheKey, func() (cachedVaultResponse, error) {
 			checkNow := time.Now().UnixNano()
 			if last := c.lastVault.Load(); last != nil && last.key == cacheKey && checkNow < last.entry.expiresAt {
@@ -2068,12 +2068,14 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 			defer cancel()
 
 			resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
-				upReq, reqErr := http.NewRequestWithContext(fetchCtx, http.MethodGet, c.baseURL+cacheKey, nil)
+				upReq, reqErr := c.newDaemonRequest(fetchCtx, http.MethodGet, r.URL.Path, r.URL.RawQuery, nil)
 				if reqErr != nil {
 					return nil, reqErr
 				}
-				if accept != "" {
-					upReq.Header.Set("Accept", accept)
+				if accept == "application/json" {
+					upReq.Header["Accept"] = jsonAcceptHeader
+				} else if accept != "" {
+					upReq.Header["Accept"] = []string{accept}
 				}
 				if len(auth.authHeaderSlice) > 0 {
 					upReq.Header["Authorization"] = auth.authHeaderSlice
@@ -2098,14 +2100,17 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 			body := make([]byte, bodyBuf.Len())
 			copy(body, bodyBuf.Bytes())
 			releaseJSONReadBuf(bodyBuf)
-			ct := resp.Header.Get("Content-Type")
-			cd := resp.Header.Get("Content-Disposition")
-			cc := resp.Header.Get("Cache-Control")
+			ct := headerFirstValueBridge(resp.Header, "Content-Type")
+			cd := headerFirstValueBridge(resp.Header, "Content-Disposition")
+			cc := headerFirstValueBridge(resp.Header, "Cache-Control")
 			var ctSlice, cdSlice, ccSlice []string
-			if ct != "" {
-				ctSlice = []string{ct}
-			} else {
+			switch ct {
+			case "", "application/json; charset=utf-8":
 				ctSlice = defaultVaultContentTypeHeader
+			case "application/json":
+				ctSlice = jsonContentTypeHeader
+			default:
+				ctSlice = []string{ct}
 			}
 			if cd != "" {
 				cdSlice = []string{cd}
@@ -2718,14 +2723,14 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 }
 
 func isJPEGContentTypeHeader(h http.Header) bool {
-	if h == nil {
+	if len(h) == 0 {
 		return false
 	}
-	vals := h["Content-Type"]
-	if len(vals) == 0 {
+	raw := headerFirstValueBridge(h, "Content-Type")
+	if raw == "" {
 		return false
 	}
-	ct := trimASCIIWhitespaceBridge(vals[0])
+	ct := trimASCIIWhitespaceBridge(raw)
 	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
 		ct = trimASCIIWhitespaceBridge(ct[:semi])
 	}
@@ -3246,9 +3251,9 @@ func (c *PebbleDaemonClient) PushVaultSecurity(ctx context.Context, vaultSecurit
 		if rErr != nil {
 			return nil, rErr
 		}
-		req.Header.Set("Content-Type", "application/json")
-		if auth != nil && auth.token != "" {
-			req.Header.Set("Authorization", "Bearer "+auth.token)
+		req.Header["Content-Type"] = jsonContentTypeHeader
+		if auth != nil && len(auth.authHeaderSlice) > 0 {
+			req.Header["Authorization"] = auth.authHeaderSlice
 		}
 		return req, nil
 	})

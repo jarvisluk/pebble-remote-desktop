@@ -1307,7 +1307,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 			if upResp.Body != nil {
 				defer upResp.Body.Close()
 				if upResp.StatusCode >= 400 && upResp.StatusCode < 600 {
-					if ct := upResp.Header.Get("Content-Type"); ct != "" {
+					if ct := headerFirstValueBridge(upResp.Header, "Content-Type"); ct != "" {
 						w.Header().Set("Content-Type", ct)
 					}
 					w.WriteHeader(upResp.StatusCode)
