@@ -347,7 +347,7 @@ if [ -n "${PEBBLE_ABIS:-}" ]; then
 fi
 
 echo "Building Android APK (mode=$MODE, task=$GRADLE_TASK, JAVA_HOME=$JAVA_HOME)..."
-(cd "$ANDROID_DIR" && ./gradlew "$GRADLE_TASK" "${GRADLE_FLAGS[@]}")
+"$ROOT/scripts/android-gradle.sh" "$GRADLE_TASK" "${GRADLE_FLAGS[@]}"
 
 APK_SRC="$(find "$ANDROID_DIR/app/build/outputs/apk/$APK_SUBDIR" -maxdepth 1 -name '*.apk' -print -quit)"
 if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then

@@ -26,7 +26,7 @@ PEBBLE_ABIS ?=
 FAST_ABIS := $(or $(strip $(PEBBLE_ABIS)),arm64-v8a)
 PEBBLE_KIT_EXTRA := $(if $(wildcard ../pebble-kit/go.mod),--extra-path ../pebble-kit,)
 
-.PHONY: worktree-bootstrap ensure-web-deps build web test-web desktop-wails windows-gui verify-wails app app-fast app-ui macos-native vet test test-fast check-arch check-i18n check-web check-native check-icons check-web-layout check-ui clean ios-install ios-archive ios-export ios-testflight android-apk android-fast version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps build web test-web desktop-wails windows-gui verify-wails app app-fast app-ui macos-native vet test test-fast check-arch check-i18n check-web check-native check-icons check-web-layout check-ui clean ios-install ios-archive ios-export ios-testflight android-apk android-fast android-test version version-check version-sync version-plan bump release-prepare release-desktop release-android release-ios release-ios-ipa release-checksums
 
 worktree-bootstrap:
 	./scripts/worktree-bootstrap.sh $(BOOTSTRAP_ARGS)
@@ -297,7 +297,7 @@ android-apk:
 	if [ -x ./scripts/build-android-apk.sh ]; then \
 		PEBBLE_ABIS="$(PEBBLE_ABIS)" FORCE_REBUILD="$(FORCE_REBUILD)" ./scripts/build-android-apk.sh; \
 	else \
-		cd apps/android && ./gradlew assembleDebug; \
+		./scripts/android-gradle.sh assembleDebug; \
 	fi
 
 android-fast:
@@ -305,8 +305,11 @@ android-fast:
 	if [ -x ./scripts/build-android-apk.sh ]; then \
 		PEBBLE_ABIS="$(FAST_ABIS)" FORCE_REBUILD="$(FORCE_REBUILD)" ./scripts/build-android-apk.sh fast; \
 	else \
-		cd apps/android && ./gradlew assembleDebug; \
+		./scripts/android-gradle.sh assembleDebug; \
 	fi
+
+android-test:
+	./scripts/android-gradle.sh :app:testDebugUnitTest $(ANDROID_GRADLE_ARGS)
 
 version:
 	python3 scripts/version.py show

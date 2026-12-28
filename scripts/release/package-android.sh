@@ -40,7 +40,7 @@ else
   if [ "${GRADLE_NO_DAEMON:-0}" = "1" ] || [ "${CI:-false}" = "true" ]; then
     GRADLE_FLAGS+=(--no-daemon)
   fi
-  (cd "$ROOT/apps/android" && ./gradlew :app:assembleRelease "${GRADLE_FLAGS[@]}")
+  "$ROOT/scripts/android-gradle.sh" :app:assembleRelease "${GRADLE_FLAGS[@]}"
   APK_SRC="$(find "$ROOT/apps/android/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' -print -quit)"
 fi
 

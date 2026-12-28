@@ -15,13 +15,14 @@
 | 图标单一事实源（`scripts/generate-icons.swift`、`scripts/sync_icons.py`） | macOS 重新生成：`python3 scripts/sync_icons.py`；全平台纯 Python 校验：`make check-icons` |
 | macOS 原生应用（`apps/apple`） | `make app`（编译 Go sidecar + `xcodebuild` 构建原生 `dist/PebbleRemoteDesktop.app` 并嵌入 sidecar 与签名） |
 | iOS / iPadOS 原生应用（`apps/apple`） | `make ios-install`（真机安装）；归档与 TestFlight：`make ios-archive`、`make ios-export`、`make ios-testflight` |
-| Android 原生应用（`apps/android`） | `make android-apk`；单测：`cd apps/android && ./gradlew testDebugUnitTest` |
+| Android 原生应用（`apps/android`） | `make android-apk` / `make android-fast`；单测：`make android-test`（或 `./scripts/android-gradle.sh :app:testDebugUnitTest`）；**禁止直接裸跑 `cd apps/android && ./gradlew`** |
 
 ## 2. 隔离 Worktree 与上游 `pebble-kit` 协作
 
 - 所有并行功能开发与审查修复必须在独立 `git worktree` 中进行，严禁直接在主工作区混改或跨分支污染状态。
 - 核心桌面采集、V2 视频流、输入控制、Mesh 与 Vault 协议统一来自上游 `../pebble-kit`；修改共享协议后执行 `../pebble-kit/scripts/sync-consumers.sh --test` 确认无漂移。
 - `go.work` / `go.work.sum` 已列入 `.gitignore`，本地联调可按需使用但禁止提交。
+- **Android Gradle 并发锁与无共享 Daemon 硬约束**：[`apps/android/gradle.properties`](../../apps/android/gradle.properties) 默认禁用 Gradle Daemon 与共享 `KotlinCompileDaemon`（`org.gradle.daemon=false`、`kotlin.compiler.execution.strategy=in-process`、`-Xmx4096m -XX:MaxMetaspaceSize=1024m`、`org.gradle.workers.max=2`、`kotlin.parallel.tasks.in.project=false`）；所有 Android 构建与单测统一通过 [`scripts/android-gradle.sh`](../../scripts/android-gradle.sh) 走宿主机共享锁 `/tmp/pebble-android-gradle.lock`（Linux `flock`，无 `flock` 的 macOS 自动降级 `mkdir` 原子锁，与 `bot-hub` 共享同一宿主机锁避免跨仓并发撞车）。独立开发机（如 MBP）可通过 `~/.gradle/gradle.properties`、`apps/android/local.properties`（`pebble.gradle.*`）或环境变量（`PEBBLE_GRADLE_DAEMON=1`、`PEBBLE_KOTLIN_EXECUTION_STRATEGY=daemon`、`PEBBLE_GRADLE_WORKERS=6`）覆盖。
 
 ## 3. 版本号单一事实源与 Apple `Version.xcconfig`
 
