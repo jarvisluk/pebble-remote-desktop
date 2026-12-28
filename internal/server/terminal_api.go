@@ -217,11 +217,7 @@ func (s *Server) handleTerminalsCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		meta := sess.Info()
-		s.broadcastEvent("terminal_updated", map[string]any{
-			"action": "created",
-			"id":     meta.ID,
-			"target": meta.Target,
-		})
+		s.broadcastTerminalUpdated("created", meta.ID, meta.Target)
 		writeJSON(w, http.StatusCreated, meta)
 		return
 	}
@@ -289,11 +285,7 @@ func (s *Server) handleTerminalsCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta := sess.Info()
-	s.broadcastEvent("terminal_updated", map[string]any{
-		"action": "created",
-		"id":     meta.ID,
-		"target": meta.Target,
-	})
+	s.broadcastTerminalUpdated("created", meta.ID, meta.Target)
 	writeJSON(w, http.StatusCreated, meta)
 }
 
@@ -314,9 +306,7 @@ func (s *Server) handleTerminalsDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.broadcastEvent("terminal_closed", map[string]any{
-		"id": termID,
-	})
+	s.broadcastTerminalClosed(termID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
 		"id": termID,

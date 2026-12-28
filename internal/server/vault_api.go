@@ -492,7 +492,7 @@ func (s *Server) upsertVaultItem(w http.ResponseWriter, r *http.Request, overrid
 	}
 	if s.proxyVaultToPebble(w, r) {
 		s.invalidateVaultCaches()
-		s.broadcastEvent("vault_changed", map[string]any{"action": action})
+		s.broadcastVaultChanged(action, "")
 		return
 	}
 	if s.vault == nil {
@@ -568,7 +568,7 @@ func (s *Server) upsertVaultItem(w http.ResponseWriter, r *http.Request, overrid
 		return
 	}
 	s.invalidateVaultCaches()
-	s.broadcastEvent("vault_changed", map[string]any{"action": action, "id": item.ID})
+	s.broadcastVaultChanged(action, item.ID)
 	writeJSON(w, successStatus, toVaultItemDTO(item))
 }
 
@@ -579,7 +579,7 @@ func (s *Server) handleVaultCreateItem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleVaultUpdateItem(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
 		s.invalidateVaultCaches()
-		s.broadcastEvent("vault_changed", map[string]any{"action": "updated"})
+		s.broadcastVaultChanged("updated", "")
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
@@ -593,7 +593,7 @@ func (s *Server) handleVaultUpdateItem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
 		s.invalidateVaultCaches()
-		s.broadcastEvent("vault_changed", map[string]any{"action": "deleted"})
+		s.broadcastVaultChanged("deleted", "")
 		return
 	}
 	if s.vault == nil {
@@ -614,7 +614,7 @@ func (s *Server) handleVaultDeleteItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateVaultCaches()
-	s.broadcastEvent("vault_changed", map[string]any{"action": "deleted", "id": id})
+	s.broadcastVaultChanged("deleted", id)
 	writePreEncodedJSON(w, http.StatusOK, desktopOKJSON)
 }
 
@@ -764,7 +764,7 @@ func (s *Server) handleVaultExport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 	if s.proxyVaultToPebble(w, r) {
 		s.invalidateVaultCaches()
-		s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
+		s.broadcastVaultChanged("imported", "")
 		return
 	}
 	if s.vault == nil {
@@ -782,7 +782,7 @@ func (s *Server) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateVaultCaches()
-	s.broadcastEvent("vault_changed", map[string]any{"action": "imported"})
+	s.broadcastVaultChanged("imported", "")
 	writeJSON(w, http.StatusOK, res)
 }
 

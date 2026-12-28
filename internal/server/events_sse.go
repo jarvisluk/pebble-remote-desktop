@@ -143,6 +143,85 @@ func (s *Server) broadcastRawEventAndDisconnect(eventType string, rawJSON []byte
 	return s.events.publishRawInternal(eventType, rawJSON, true)
 }
 
+var (
+	vaultChangedCreatedJSON  = []byte(`{"action":"created"}`)
+	vaultChangedUpdatedJSON  = []byte(`{"action":"updated"}`)
+	vaultChangedDeletedJSON  = []byte(`{"action":"deleted"}`)
+	vaultChangedImportedJSON = []byte(`{"action":"imported"}`)
+)
+
+func (s *Server) broadcastVaultChanged(action, id string) {
+	if s.events == nil {
+		return
+	}
+	if id == "" {
+		switch action {
+		case "created":
+			s.events.publishRawInternal("vault_changed", vaultChangedCreatedJSON, false)
+			return
+		case "updated":
+			s.events.publishRawInternal("vault_changed", vaultChangedUpdatedJSON, false)
+			return
+		case "deleted":
+			s.events.publishRawInternal("vault_changed", vaultChangedDeletedJSON, false)
+			return
+		case "imported":
+			s.events.publishRawInternal("vault_changed", vaultChangedImportedJSON, false)
+			return
+		}
+	}
+	var stackBuf [160]byte
+	b := append(stackBuf[:0], `{"action":`...)
+	b = appendJSONString(b, action)
+	if id != "" {
+		b = append(b, `,"id":`...)
+		b = appendJSONString(b, id)
+	}
+	b = append(b, '}')
+	s.events.publishRawInternal("vault_changed", b, false)
+}
+
+func (s *Server) broadcastPeersUpdated(reason, peerID string) {
+	if s.events == nil {
+		return
+	}
+	var stackBuf [160]byte
+	b := append(stackBuf[:0], `{"reason":`...)
+	b = appendJSONString(b, reason)
+	if peerID != "" {
+		b = append(b, `,"peerId":`...)
+		b = appendJSONString(b, peerID)
+	}
+	b = append(b, '}')
+	s.events.publishRawInternal("peers_updated", b, false)
+}
+
+func (s *Server) broadcastTerminalUpdated(action, id, target string) {
+	if s.events == nil {
+		return
+	}
+	var stackBuf [224]byte
+	b := append(stackBuf[:0], `{"action":`...)
+	b = appendJSONString(b, action)
+	b = append(b, `,"id":`...)
+	b = appendJSONString(b, id)
+	b = append(b, `,"target":`...)
+	b = appendJSONString(b, target)
+	b = append(b, '}')
+	s.events.publishRawInternal("terminal_updated", b, false)
+}
+
+func (s *Server) broadcastTerminalClosed(id string) {
+	if s.events == nil {
+		return
+	}
+	var stackBuf [128]byte
+	b := append(stackBuf[:0], `{"id":`...)
+	b = appendJSONString(b, id)
+	b = append(b, '}')
+	s.events.publishRawInternal("terminal_closed", b, false)
+}
+
 // appendJSONStringValue appends a JSON-quoted string value to dst without
 // reflection or map allocations on the SSE bridge hot path.
 func appendJSONStringValue(dst []byte, s string) []byte {

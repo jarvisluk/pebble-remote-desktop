@@ -451,7 +451,7 @@ type Server struct {
 	hostPIN                string
 	ownerAuthFn            OwnerAuthFunc
 	ownerAuthBridge        *ownerAuthBridge
-	ownerAuthMu            sync.Mutex
+	ownerAuthMu            sync.RWMutex
 	ownerAuthTokens        map[string]time.Time
 	peerSessions           *peerSessionTracker
 	desktop                *desktop.Engine

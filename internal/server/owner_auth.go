@@ -108,16 +108,19 @@ func (s *Server) requireHostOwnerAuthCached(w http.ResponseWriter, r *http.Reque
 func (s *Server) requireHostOwnerAuthPromptCached(w http.ResponseWriter, r *http.Request, prompt ownerAuthPrompt) bool {
 	if tok := trimASCIIWhitespace(headerFirstFast(r.Header, ownerAuthTokenHeader)); tok != "" {
 		now := time.Now()
-		s.ownerAuthMu.Lock()
+		s.ownerAuthMu.RLock()
 		exp, ok := s.ownerAuthTokens[tok]
+		s.ownerAuthMu.RUnlock()
 		if ok && now.Before(exp) {
-			s.ownerAuthMu.Unlock()
 			return true
 		}
 		if ok {
-			delete(s.ownerAuthTokens, tok)
+			s.ownerAuthMu.Lock()
+			if curExp, stillOK := s.ownerAuthTokens[tok]; stillOK && !now.Before(curExp) {
+				delete(s.ownerAuthTokens, tok)
+			}
+			s.ownerAuthMu.Unlock()
 		}
-		s.ownerAuthMu.Unlock()
 	}
 
 	prompt.AllowSessionCache = true

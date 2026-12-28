@@ -79,19 +79,28 @@ func (c *PebbleDaemonClient) DialTerminalWebSocket(ctx context.Context, termID s
 	if termID == "" {
 		return nil, fmt.Errorf("bridge: empty terminal id")
 	}
-	wsURL := c.baseURL
-	switch {
-	case strings.HasPrefix(wsURL, "https://"):
-		wsURL = "wss://" + strings.TrimPrefix(wsURL, "https://")
-	case strings.HasPrefix(wsURL, "http://"):
-		wsURL = "ws://" + strings.TrimPrefix(wsURL, "http://")
+	escapedID := url.PathEscape(termID)
+	wsPath := "/api/terminals/" + escapedID + "/ws"
+	wsURL, err := c.buildUpstreamWSURL(wsPath, "")
+	if err != nil {
+		wsURL = c.baseURL
+		switch {
+		case strings.HasPrefix(wsURL, "https://"):
+			wsURL = "wss://" + strings.TrimPrefix(wsURL, "https://")
+		case strings.HasPrefix(wsURL, "http://"):
+			wsURL = "ws://" + strings.TrimPrefix(wsURL, "http://")
+		}
+		wsURL = strings.TrimRight(wsURL, "/") + wsPath
 	}
-	wsURL = strings.TrimRight(wsURL, "/") + "/api/terminals/" + url.PathEscape(termID) + "/ws"
 
-	headers := http.Header{}
-	headers.Set("Origin", c.baseURL)
-	if tok := c.currentToken(); tok != "" {
-		headers.Set("Authorization", "Bearer "+tok)
+	headers := make(http.Header, 2)
+	if len(c.originHeaderSlice) > 0 {
+		headers["Origin"] = c.originHeaderSlice
+	} else {
+		headers["Origin"] = []string{c.baseURL}
+	}
+	if auth := c.currentAuthState(); len(auth.authHeaderSlice) > 0 {
+		headers["Authorization"] = auth.authHeaderSlice
 	}
 	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader: headers,

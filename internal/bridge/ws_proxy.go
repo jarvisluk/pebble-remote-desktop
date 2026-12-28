@@ -1116,10 +1116,71 @@ func realClientTransportClass(r *http.Request) string {
 	return string(desktopv2.ClassifyTransportClass(&sanitized))
 }
 
+func isValidPortDigitsBridge(s string) bool {
+	if len(s) == 0 || len(s) > 5 {
+		return false
+	}
+	v := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		v = v*10 + int(c-'0')
+	}
+	return v <= 65535
+}
+
+func isCanonicalIPv4Bridge(s string) bool {
+	if len(s) < 7 || len(s) > 15 {
+		return false
+	}
+	dots := 0
+	partLen := 0
+	val := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			if partLen == 0 || dots == 3 {
+				return false
+			}
+			dots++
+			partLen = 0
+			val = 0
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+		if partLen == 1 && val == 0 {
+			return false
+		}
+		partLen++
+		if partLen > 3 {
+			return false
+		}
+		val = val*10 + int(c-'0')
+		if val > 255 {
+			return false
+		}
+	}
+	return dots == 3 && partLen > 0
+}
+
 func clientIPFromRemoteAddr(remoteAddr string) string {
 	host := trimASCIIWhitespaceBridge(remoteAddr)
 	if host == "" {
 		return ""
+	}
+	if host == "::1" || host == "[::1]" || (strings.HasPrefix(host, "[::1]:") && isValidPortDigitsBridge(host[len("[::1]:"):])) {
+		return "::1"
+	}
+	if colon := strings.LastIndexByte(host, ':'); colon > 0 {
+		if isValidPortDigitsBridge(host[colon+1:]) && isCanonicalIPv4Bridge(host[:colon]) {
+			return host[:colon]
+		}
+	} else if isCanonicalIPv4Bridge(host) {
+		return host
 	}
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -1142,6 +1203,9 @@ func resolveForwardedForHeader(r *http.Request) string {
 	}
 	if existing == "" {
 		return clientIP
+	}
+	if clientIP == "127.0.0.1" || clientIP == "::1" {
+		return existing + ", " + clientIP
 	}
 	if addr, err := netip.ParseAddr(clientIP); err == nil && addr.Unmap().IsLoopback() {
 		return existing + ", " + clientIP

@@ -277,7 +277,7 @@ func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
 		s.peerSessions.revoke(removedPeerID)
 	}
 
-	s.broadcastEvent("peers_updated", map[string]any{"reason": "peer_revoked", "peerId": targetKey})
+	s.broadcastPeersUpdated("peer_revoked", targetKey)
 
 	writePreEncodedJSON(w, http.StatusOK, desktopOKJSON)
 }
