@@ -2268,27 +2268,36 @@ func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery str
 
 	if resp.StatusCode == http.StatusOK {
 		var stack [256]byte
-		n, readErr := io.ReadFull(io.LimitReader(resp.Body, int64(len(stack))), stack[:])
-		if readErr == nil {
-			// Body >= 256 bytes; drain remainder into pooled buffer.
-			buf := acquireJSONReadBuf()
-			defer releaseJSONReadBuf(buf)
-			_, _ = buf.Write(stack[:n])
-			_, _ = buf.ReadFrom(io.LimitReader(resp.Body, 64*1024))
-			out := make([]byte, buf.Len())
-			copy(out, buf.Bytes())
-			return resp.StatusCode, out, resp.Header.Get("Content-Type"), nil
+		n := 0
+		var readErr error
+		for n < len(stack) {
+			nr, err := resp.Body.Read(stack[n:])
+			n += nr
+			if err != nil {
+				readErr = err
+				break
+			}
 		}
-		if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
-			trimmed := bytes.TrimSpace(stack[:n])
+		if readErr == io.EOF {
+			trimmed := trimASCIIBytesBridge(stack[:n])
 			if len(trimmed) == 0 || bytes.Equal(trimmed, desktopInputOKLiteral) {
 				return http.StatusOK, nil, "", nil
 			}
 			out := make([]byte, n)
 			copy(out, stack[:n])
-			return resp.StatusCode, out, resp.Header.Get("Content-Type"), nil
+			return resp.StatusCode, out, headerFirstValueBridge(resp.Header, "Content-Type"), nil
 		}
-		return 0, nil, "", fmt.Errorf("bridge: read desktop input response: %w", readErr)
+		if readErr != nil {
+			return 0, nil, "", fmt.Errorf("bridge: read desktop input response: %w", readErr)
+		}
+		// Body >= 256 bytes (filled stack without EOF); drain remainder into pooled buffer.
+		buf := acquireJSONReadBuf()
+		defer releaseJSONReadBuf(buf)
+		_, _ = buf.Write(stack[:n])
+		_, _ = buf.ReadFrom(io.LimitReader(resp.Body, 64*1024))
+		out := make([]byte, buf.Len())
+		copy(out, buf.Bytes())
+		return resp.StatusCode, out, headerFirstValueBridge(resp.Header, "Content-Type"), nil
 	}
 
 	buf := acquireJSONReadBuf()
@@ -2298,7 +2307,7 @@ func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery str
 	}
 	out := make([]byte, buf.Len())
 	copy(out, buf.Bytes())
-	return resp.StatusCode, out, resp.Header.Get("Content-Type"), nil
+	return resp.StatusCode, out, headerFirstValueBridge(resp.Header, "Content-Type"), nil
 }
 
 type revealVaultItemTOTPResponse struct {
@@ -2724,24 +2733,23 @@ func isJPEGContentTypeHeader(h http.Header) bool {
 }
 
 func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, target string, maxWidth, quality int) ([]byte, error) {
-	var urlBuf [192]byte
-	ub := append(urlBuf[:0], c.baseURL...)
-	ub = append(ub, "/api/desktop/frame?raw=1&target="...)
-	ub = appendQueryEscapedFast(ub, target)
+	var queryBuf [128]byte
+	qb := append(queryBuf[:0], "raw=1&target="...)
+	qb = appendQueryEscapedFast(qb, target)
 	if maxWidth > 0 {
-		ub = append(ub, "&maxWidth="...)
-		ub = strconv.AppendInt(ub, int64(maxWidth), 10)
-		ub = append(ub, "&maxDim="...)
-		ub = strconv.AppendInt(ub, int64(maxWidth), 10)
+		qb = append(qb, "&maxWidth="...)
+		qb = strconv.AppendInt(qb, int64(maxWidth), 10)
+		qb = append(qb, "&maxDim="...)
+		qb = strconv.AppendInt(qb, int64(maxWidth), 10)
 	}
 	if quality > 0 {
-		ub = append(ub, "&quality="...)
-		ub = strconv.AppendInt(ub, int64(quality), 10)
+		qb = append(qb, "&quality="...)
+		qb = strconv.AppendInt(qb, int64(quality), 10)
 	}
 
-	targetURL := string(ub)
+	rawQuery := string(qb)
 	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		req, reqErr := c.newDaemonRequest(ctx, http.MethodGet, "/api/desktop/frame", rawQuery, nil)
 		if reqErr != nil {
 			return nil, reqErr
 		}

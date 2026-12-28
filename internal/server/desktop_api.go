@@ -135,7 +135,7 @@ func (s *Server) requireHTTPInputControlLease(w http.ResponseWriter, r *http.Req
 	if snap.ControllerID == "" {
 		return true
 	}
-	sid := strings.TrimSpace(r.Header.Get("X-Pebble-Session-Id"))
+	sid := trimASCIIWhitespace(headerFirstFast(r.Header, "X-Pebble-Session-Id"))
 	if sid == "" {
 		sid = trimASCIIWhitespace(queryParamFast(r.URL.RawQuery, "sessionId"))
 	}
