@@ -116,7 +116,7 @@ func (t *daemonAuthTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 	nextAuth, changed := t.client.refreshTokenAfter401(auth.token)
 	if changed && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil) {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		_ = resp.Body.Close()
 
 		retryReq := req.Clone(req.Context())
@@ -142,7 +142,7 @@ func (t *daemonAuthTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	}
 
 	// Never pass upstream 127.0.0.1:3789 HTTP 401 through to :7890 clients.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	drainHTTPBody(resp.Body)
 	_ = resp.Body.Close()
 	return nil, ErrPebbleDaemonUnauthorized
 }
@@ -663,7 +663,7 @@ func (c *PebbleDaemonClient) doHTTPWithAuthRetry(buildReq func(auth *daemonAuthS
 	if !changed {
 		return resp, nil
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	drainHTTPBody(resp.Body)
 	_ = resp.Body.Close()
 
 	retryReq, err := buildReq(nextAuth)
@@ -896,7 +896,7 @@ func (c *PebbleDaemonClient) refreshPing(ctx context.Context) (bool, error) {
 		})
 		ok := false
 		if err == nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			drainHTTPBody(resp.Body)
 			_ = resp.Body.Close()
 			ok = resp.StatusCode >= 200 && resp.StatusCode < 300
 		}
@@ -1148,6 +1148,109 @@ func releaseJSONReadBuf(buf *bytes.Buffer) {
 	}
 }
 
+const daemonDrainMaxBytes = 4096
+
+var smallIOScratchPool = sync.Pool{
+	New: func() any {
+		return new([512]byte)
+	},
+}
+
+// drainHTTPBody discards up to 4 KiB from r using a pooled 512B scratch buffer so
+// HTTP keep-alive connections can be reused with zero heap allocations (no
+// io.LimitedReader escape and no 32 KiB io.Copy buffer borrow).
+func drainHTTPBody(r io.Reader) {
+	if r == nil {
+		return
+	}
+	scratch := smallIOScratchPool.Get().(*[512]byte)
+	defer smallIOScratchPool.Put(scratch)
+	rem := daemonDrainMaxBytes
+	for rem > 0 {
+		n := len(scratch)
+		if n > rem {
+			n = rem
+		}
+		nr, err := r.Read(scratch[:n])
+		rem -= nr
+		if err != nil {
+			return
+		}
+	}
+}
+
+// readFromBounded reads up to limit bytes from r directly into buf without
+// allocating an io.LimitedReader wrapper.
+func readFromBounded(buf *bytes.Buffer, r io.Reader, limit int64) (int64, error) {
+	if r == nil || limit <= 0 {
+		return 0, nil
+	}
+	var total int64
+	for total < limit {
+		rem := limit - total
+		if buf.Cap()-buf.Len() < 512 {
+			grow := 512
+			if rem < int64(grow) {
+				grow = int(rem)
+			}
+			buf.Grow(grow)
+		}
+		avail := buf.AvailableBuffer()
+		avail = avail[:cap(avail)]
+		if int64(len(avail)) > rem {
+			avail = avail[:int(rem)]
+		}
+		n, err := r.Read(avail)
+		if n > 0 {
+			buf.Write(avail[:n])
+			total += int64(n)
+		}
+		if err != nil {
+			if err == io.EOF {
+				return total, nil
+			}
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+// copyBounded copies up to limit bytes from r to w using a pooled 512B buffer,
+// avoiding io.LimitReader and scratch buffer heap allocations.
+func copyBounded(w io.Writer, r io.Reader, limit int64) (int64, error) {
+	if r == nil || w == nil || limit <= 0 {
+		return 0, nil
+	}
+	scratch := smallIOScratchPool.Get().(*[512]byte)
+	defer smallIOScratchPool.Put(scratch)
+	var total int64
+	for total < limit {
+		rem := limit - total
+		want := len(scratch)
+		if int64(want) > rem {
+			want = int(rem)
+		}
+		nr, rErr := r.Read(scratch[:want])
+		if nr > 0 {
+			nw, wErr := w.Write(scratch[:nr])
+			total += int64(nw)
+			if wErr != nil {
+				return total, wErr
+			}
+			if nw != nr {
+				return total, io.ErrShortWrite
+			}
+		}
+		if rErr != nil {
+			if rErr == io.EOF {
+				return total, nil
+			}
+			return total, rErr
+		}
+	}
+	return total, nil
+}
+
 func copyTrimmedHeader(dst, src http.Header, key string) {
 	vals := src[key]
 	if len(vals) == 0 {
@@ -1203,7 +1306,7 @@ func (c *PebbleDaemonClient) doProxyRequest(r *http.Request, method string, addH
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		_ = resp.Body.Close()
 		if bodyBytes != nil {
 			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
@@ -2087,12 +2190,12 @@ func (c *PebbleDaemonClient) ProxyVaultRequest(w http.ResponseWriter, r *http.Re
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusUnauthorized {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				drainHTTPBody(resp.Body)
 				return cachedVaultResponse{}, ErrPebbleDaemonUnauthorized
 			}
 
 			bodyBuf := acquireJSONReadBuf()
-			_, readErr := bodyBuf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
+			_, readErr := readFromBounded(bodyBuf, resp.Body, maxVaultProxyBodyBytes)
 			if readErr != nil {
 				releaseJSONReadBuf(bodyBuf)
 				return cachedVaultResponse{}, fmt.Errorf("bridge: read vault response: %w", readErr)
@@ -2267,7 +2370,7 @@ func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery str
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		return http.StatusUnauthorized, nil, "", ErrPebbleDaemonUnauthorized
 	}
 
@@ -2299,7 +2402,7 @@ func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery str
 		buf := acquireJSONReadBuf()
 		defer releaseJSONReadBuf(buf)
 		_, _ = buf.Write(stack[:n])
-		_, _ = buf.ReadFrom(io.LimitReader(resp.Body, 64*1024))
+		_, _ = readFromBounded(buf, resp.Body, 64*1024)
 		out := make([]byte, buf.Len())
 		copy(out, buf.Bytes())
 		return resp.StatusCode, out, headerFirstValueBridge(resp.Header, "Content-Type"), nil
@@ -2307,7 +2410,7 @@ func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery str
 
 	buf := acquireJSONReadBuf()
 	defer releaseJSONReadBuf(buf)
-	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, 64*1024)); err != nil {
+	if _, err := readFromBounded(buf, resp.Body, 64*1024); err != nil {
 		return 0, nil, "", fmt.Errorf("bridge: read desktop input response: %w", err)
 	}
 	out := make([]byte, buf.Len())
@@ -2345,38 +2448,24 @@ func (c *PebbleDaemonClient) RevealVaultItemTOTP(ctx context.Context, id string)
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		return "", resp.StatusCode, ErrPebbleDaemonUnauthorized
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		return "", resp.StatusCode, nil
 	}
 
-	buf := jsonReadBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	_, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes))
-	if readErr != nil {
-		if buf.Cap() <= 256*1024 {
-			buf.Reset()
-			jsonReadBufPool.Put(buf)
-		}
+	buf := acquireJSONReadBuf()
+	defer releaseJSONReadBuf(buf)
+	if _, readErr := readFromBounded(buf, resp.Body, maxVaultProxyBodyBytes); readErr != nil {
 		return "", resp.StatusCode, readErr
 	}
 	if secret, ok := extractTOTPSecretFast(buf.Bytes()); ok {
-		if buf.Cap() <= 256*1024 {
-			buf.Reset()
-			jsonReadBufPool.Put(buf)
-		}
 		return secret, resp.StatusCode, nil
 	}
 	var out revealVaultItemTOTPResponse
-	err = json.Unmarshal(buf.Bytes(), &out)
-	if buf.Cap() <= 256*1024 {
-		buf.Reset()
-		jsonReadBufPool.Put(buf)
-	}
-	if err != nil {
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
 		return "", resp.StatusCode, err
 	}
 	return out.Secret.TOTPSecret, resp.StatusCode, nil
@@ -2507,13 +2596,13 @@ func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (ma
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		return nil, resp.StatusCode, ErrPebbleDaemonUnauthorized
 	}
 
 	buf := acquireJSONReadBuf()
 	defer releaseJSONReadBuf(buf)
-	if _, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)); readErr != nil {
+	if _, readErr := readFromBounded(buf, resp.Body, maxVaultProxyBodyBytes); readErr != nil {
 		return nil, resp.StatusCode, readErr
 	}
 	var out map[string]any
@@ -2576,7 +2665,7 @@ func readProxyRequestBody(r io.Reader, limit int64) ([]byte, error) {
 		rem -= int64(probeN)
 	}
 	if probeErr == nil && rem > 0 {
-		if _, err := buf.ReadFrom(io.LimitReader(r, rem)); err != nil {
+		if _, err := readFromBounded(buf, r, rem); err != nil {
 			return nil, err
 		}
 	}
@@ -2780,7 +2869,7 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		return nil, ErrPebbleDaemonUnauthorized
 	}
 
@@ -2805,7 +2894,7 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 		}
 	}()
 
-	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, maxDesktopFrameBodyBytes)); err != nil {
+	if _, err := readFromBounded(buf, resp.Body, maxDesktopFrameBodyBytes); err != nil {
 		return nil, fmt.Errorf("bridge: read desktop frame response: %w", err)
 	}
 	body := buf.Bytes()
@@ -2877,13 +2966,13 @@ func (c *PebbleDaemonClient) doDaemonJSON(ctx context.Context, method, path, raw
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		return ErrPebbleDaemonUnauthorized
 	}
 
 	buf := acquireJSONReadBuf()
 	defer releaseJSONReadBuf(buf)
-	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)); err != nil {
+	if _, err := readFromBounded(buf, resp.Body, maxVaultProxyBodyBytes); err != nil {
 		return fmt.Errorf("bridge: read %s response: %w", op, err)
 	}
 	body := buf.Bytes()
@@ -3095,15 +3184,16 @@ func (c *PebbleDaemonClient) getRawJSON(ctx context.Context, path string) ([]byt
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		return nil, ErrPebbleDaemonUnauthorized
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		drainHTTPBody(resp.Body)
 		return nil, fmt.Errorf("bridge: pebble daemon %s returned status %d", path, resp.StatusCode)
 	}
 	buf := acquireJSONReadBuf()
 	defer releaseJSONReadBuf(buf)
-	if _, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)); readErr != nil {
+	if _, readErr := readFromBounded(buf, resp.Body, maxVaultProxyBodyBytes); readErr != nil {
 		return nil, fmt.Errorf("bridge: read %s response: %w", path, readErr)
 	}
 	out := make([]byte, buf.Len())
@@ -3135,15 +3225,16 @@ func (c *PebbleDaemonClient) getJSON(ctx context.Context, path string, dst any) 
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		drainHTTPBody(resp.Body)
 		return ErrPebbleDaemonUnauthorized
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		drainHTTPBody(resp.Body)
 		return fmt.Errorf("bridge: pebble daemon %s returned status %d", path, resp.StatusCode)
 	}
 	buf := acquireJSONReadBuf()
 	defer releaseJSONReadBuf(buf)
-	if _, readErr := buf.ReadFrom(io.LimitReader(resp.Body, maxVaultProxyBodyBytes)); readErr != nil {
+	if _, readErr := readFromBounded(buf, resp.Body, maxVaultProxyBodyBytes); readErr != nil {
 		return fmt.Errorf("bridge: read %s response: %w", path, readErr)
 	}
 	if err := json.Unmarshal(buf.Bytes(), dst); err != nil {
@@ -3261,7 +3352,7 @@ func (c *PebbleDaemonClient) PushVaultSecurity(ctx context.Context, vaultSecurit
 		return err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	drainHTTPBody(resp.Body)
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("pebble daemon vaultSecurity sync status %d", resp.StatusCode)
 	}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -558,20 +559,72 @@ func readSmallRequestBody(body io.ReadCloser, maxBytes int64, stackBuf []byte) (
 	if rem <= 0 {
 		return stackBuf[:n], nil
 	}
-	var lr io.LimitedReader
-	lr.R = body
-	lr.N = rem
-	rest, readErr := io.ReadAll(&lr)
-	if readErr != nil {
-		return nil, readErr
-	}
-	if len(rest) == 0 {
+	var probe [1]byte
+	probeN, probeErr := body.Read(probe[:])
+	if probeN == 0 && probeErr == io.EOF {
 		return stackBuf[:n], nil
 	}
-	combined := make([]byte, n+len(rest))
-	copy(combined, stackBuf[:n])
-	copy(combined[n:], rest)
-	return combined, nil
+	if probeErr != nil && probeErr != io.EOF {
+		return nil, probeErr
+	}
+	buf := acquireDesktopBodyBuf()
+	defer releaseDesktopBodyBuf(buf)
+	buf.Write(stackBuf[:n])
+	if probeN > 0 {
+		buf.Write(probe[:probeN])
+		rem -= int64(probeN)
+	}
+	if probeErr == nil && rem > 0 {
+		var total int64
+		for total < rem {
+			left := rem - total
+			if buf.Cap()-buf.Len() < 512 {
+				grow := 512
+				if left < int64(grow) {
+					grow = int(left)
+				}
+				buf.Grow(grow)
+			}
+			avail := buf.AvailableBuffer()
+			avail = avail[:cap(avail)]
+			if int64(len(avail)) > left {
+				avail = avail[:int(left)]
+			}
+			nr, err := body.Read(avail)
+			if nr > 0 {
+				buf.Write(avail[:nr])
+				total += int64(nr)
+			}
+			if err != nil {
+				if err == io.EOF {
+					break
+				}
+				return nil, err
+			}
+		}
+	}
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return out, nil
+}
+
+var desktopBodyBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+func acquireDesktopBodyBuf() *bytes.Buffer {
+	buf := desktopBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func releaseDesktopBodyBuf(buf *bytes.Buffer) {
+	if buf != nil && buf.Cap() <= 256*1024 {
+		buf.Reset()
+		desktopBodyBufPool.Put(buf)
+	}
 }
 
 func (s *Server) proxyDesktopInputFast(w http.ResponseWriter, r *http.Request, normTarget string, bodyBytes []byte, start time.Time) {

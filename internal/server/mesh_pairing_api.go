@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/compat"
@@ -1705,6 +1706,60 @@ func writePairingPreflightError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusConflict, payload)
 }
 
+var (
+	pairingJSONContentTypeHeader = []string{"application/json"}
+	pairingJSONAcceptHeader      = []string{"application/json"}
+	pairingBodyBufPool           = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, 4096))
+		},
+	}
+)
+
+func readLimitedBody(r io.Reader, limit int64) ([]byte, error) {
+	if r == nil || limit <= 0 {
+		return nil, nil
+	}
+	buf := pairingBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 256*1024 {
+			buf.Reset()
+			pairingBodyBufPool.Put(buf)
+		}
+	}()
+	var total int64
+	for total < limit {
+		rem := limit - total
+		if buf.Cap()-buf.Len() < 512 {
+			grow := 512
+			if rem < int64(grow) {
+				grow = int(rem)
+			}
+			buf.Grow(grow)
+		}
+		avail := buf.AvailableBuffer()
+		avail = avail[:cap(avail)]
+		if int64(len(avail)) > rem {
+			avail = avail[:int(rem)]
+		}
+		nr, err := r.Read(avail)
+		if nr > 0 {
+			buf.Write(avail[:nr])
+			total += int64(nr)
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, err
+		}
+	}
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return out, nil
+}
+
 var pullEnrollHTTPClient = &http.Client{
 	Timeout: 10 * time.Second,
 	Transport: &http.Transport{
@@ -1762,14 +1817,14 @@ func (s *Server) completePullEnroll(ctx context.Context, rawInviteURI, expectedT
 	if err != nil {
 		return MeshBootstrap{}, "", err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header["Content-Type"] = pairingJSONContentTypeHeader
+	httpReq.Header["Accept"] = pairingJSONAcceptHeader
 	resp, err := pullEnrollHTTPClient.Do(httpReq)
 	if err != nil {
 		return MeshBootstrap{}, "", err
 	}
 	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	respBytes, err := readLimitedBody(resp.Body, 1<<20)
 	if err != nil {
 		return MeshBootstrap{}, "", err
 	}
@@ -1815,12 +1870,12 @@ func (s *Server) verifyPulledBootstrap(ctx context.Context, targetHost string, b
 		return fmt.Errorf("build reverse /api/info request: %w", err)
 	}
 	infoReq.Header.Set("Authorization", "Bearer "+tok)
-	infoReq.Header.Set("Accept", "application/json")
+	infoReq.Header["Accept"] = pairingJSONAcceptHeader
 	infoResp, err := pullEnrollHTTPClient.Do(infoReq)
 	if err != nil {
 		return fmt.Errorf("reverse /api/info probe failed: %w", err)
 	}
-	infoBody, readErr := io.ReadAll(io.LimitReader(infoResp.Body, 512<<10))
+	infoBody, readErr := readLimitedBody(infoResp.Body, 512<<10)
 	_ = infoResp.Body.Close()
 	if readErr != nil {
 		return fmt.Errorf("read reverse /api/info response: %w", readErr)
@@ -1845,12 +1900,12 @@ func (s *Server) verifyPulledBootstrap(ctx context.Context, targetHost string, b
 		return fmt.Errorf("build reverse /api/mesh/peers request: %w", err)
 	}
 	peersReq.Header.Set("Authorization", "Bearer "+tok)
-	peersReq.Header.Set("Accept", "application/json")
+	peersReq.Header["Accept"] = pairingJSONAcceptHeader
 	peersResp, err := pullEnrollHTTPClient.Do(peersReq)
 	if err != nil {
 		return fmt.Errorf("reverse /api/mesh/peers probe failed: %w", err)
 	}
-	peersBody, readErr := io.ReadAll(io.LimitReader(peersResp.Body, 1<<20))
+	peersBody, readErr := readLimitedBody(peersResp.Body, 1<<20)
 	_ = peersResp.Body.Close()
 	if readErr != nil {
 		return fmt.Errorf("read reverse /api/mesh/peers response: %w", readErr)

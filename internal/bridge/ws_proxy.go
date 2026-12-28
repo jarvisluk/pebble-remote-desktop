@@ -1285,7 +1285,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	upstreamConn, upResp, dialErr := dialOnce(upHeaders)
 	if dialErr != nil && upResp != nil && upResp.StatusCode == http.StatusUnauthorized {
 		if upResp.Body != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(upResp.Body, 4096))
+			drainHTTPBody(upResp.Body)
 			_ = upResp.Body.Close()
 		}
 		if nextAuth, changed := c.refreshTokenAfter401(auth.token); changed {
@@ -1296,7 +1296,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		if upResp != nil {
 			if upResp.StatusCode == http.StatusUnauthorized {
 				if upResp.Body != nil {
-					_, _ = io.Copy(io.Discard, io.LimitReader(upResp.Body, 4096))
+					drainHTTPBody(upResp.Body)
 					_ = upResp.Body.Close()
 				}
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1311,7 +1311,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 						w.Header().Set("Content-Type", ct)
 					}
 					w.WriteHeader(upResp.StatusCode)
-					_, _ = io.Copy(w, io.LimitReader(upResp.Body, 64<<10))
+					_, _ = copyBounded(w, upResp.Body, 64<<10)
 					return fmt.Errorf("%w: upstream status %d", ErrPebbleDaemonUnreachable, upResp.StatusCode)
 				}
 			}
