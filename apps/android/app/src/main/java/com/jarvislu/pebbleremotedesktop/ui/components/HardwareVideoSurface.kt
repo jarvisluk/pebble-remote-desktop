@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
+import android.view.PointerIcon
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -37,15 +38,28 @@ class DesktopVideoDecoderController {
     var onHardwareDecodeFailed: ((reason: String) -> Unit)? = null
     var onDecodeStall: ((gapMs: Long, codec: String) -> Unit)? = null
     var onRequestKeyframe: (() -> Unit)? = null
+    var onDecodeLatencySample: ((decodeMs: Double) -> Unit)? = null
+    var onFramesDropped: ((count: Int) -> Unit)? = null
+    var onQueueDepthChanged: ((depth: Int) -> Unit)? = null
+
+    @Volatile
+    private var currentCursorShape: String = "default"
 
     internal fun attach(view: HardwareDesktopNativeView) {
         attachedView = view
+        view.setCursorShape(currentCursorShape)
     }
 
     internal fun detach(view: HardwareDesktopNativeView) {
         if (attachedView === view) {
             attachedView = null
         }
+    }
+
+    fun setCursorShape(shape: String) {
+        val normalized = shape.trim().ifEmpty { "default" }
+        currentCursorShape = normalized
+        attachedView?.setCursorShape(normalized)
     }
 
     fun onCodecConfig(header: DesktopV2FrameHeader, config: DesktopV2CodecConfig) {
@@ -82,6 +96,33 @@ class DesktopVideoDecoderController {
 
         internal fun selectHardwareDecoderName(mime: String): String? =
             PebbleMediaCodecTuning.selectHardwareDecoderName(mime)
+
+        /**
+         * Maps canonical `pebble-kit/desktop` cursor shape names (`cursor_darwin.m` &
+         * `DesktopCursorShape`) plus legacy underscore aliases to Android [PointerIcon] types.
+         */
+        fun mapCursorShapeToPointerIconType(shape: String?): Int {
+            val key = shape?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+            return when (key) {
+                "", "arrow", "default" -> PointerIcon.TYPE_ARROW
+                "text", "ibeam" -> PointerIcon.TYPE_TEXT
+                "pointer", "pointinghand", "hand" -> PointerIcon.TYPE_HAND
+                "crosshair" -> PointerIcon.TYPE_CROSSHAIR
+                "grab", "openhand" -> PointerIcon.TYPE_GRAB
+                "grabbing", "closedhand" -> PointerIcon.TYPE_GRABBING
+                "ew-resize", "resize_ew", "resizeleftright", "col-resize" -> PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW
+                "ns-resize", "resize_ns", "resizeupdown", "row-resize" -> PointerIcon.TYPE_VERTICAL_DOUBLE_ARROW
+                "nwse-resize", "resize_nwse" -> PointerIcon.TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW
+                "nesw-resize", "resize_nesw" -> PointerIcon.TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW
+                "not-allowed", "not_allowed", "operationnotallowed" -> PointerIcon.TYPE_NO_DROP
+                "wait", "progress" -> PointerIcon.TYPE_WAIT
+                "move", "all-scroll" -> PointerIcon.TYPE_ALL_SCROLL
+                "zoom-in" -> PointerIcon.TYPE_ZOOM_IN
+                "zoom-out" -> PointerIcon.TYPE_ZOOM_OUT
+                "hidden", "none" -> PointerIcon.TYPE_NULL
+                else -> PointerIcon.TYPE_ARROW
+            }
+        }
     }
 }
 
@@ -153,6 +194,7 @@ internal class HardwareDesktopNativeView(
 
     @Volatile
     private var isDetached: Boolean = false
+    private var appliedCursorShape: String? = null
 
     private val decoder = PebbleAsyncVideoDecoder(
         listener = object : PebbleAsyncVideoDecoder.Listener {
@@ -205,6 +247,18 @@ internal class HardwareDesktopNativeView(
 
             override fun onRequestKeyframe() {
                 controller.onRequestKeyframe?.invoke()
+            }
+
+            override fun onDecodeLatencySample(decodeMs: Double) {
+                controller.onDecodeLatencySample?.invoke(decodeMs)
+            }
+
+            override fun onFramesDropped(count: Int) {
+                controller.onFramesDropped?.invoke(count)
+            }
+
+            override fun onQueueDepthChanged(depth: Int) {
+                controller.onQueueDepthChanged?.invoke(depth)
             }
         },
         threadName = "pebble-v2-decode",
@@ -430,6 +484,22 @@ internal class HardwareDesktopNativeView(
         mainHandler.post {
             controller.onHardwareDecodeFailed?.invoke(reason)
         }
+    }
+
+    fun setCursorShape(shape: String) {
+        if (isDetached) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyCursorShapeOnMain(shape)
+        } else {
+            mainHandler.post { applyCursorShapeOnMain(shape) }
+        }
+    }
+
+    private fun applyCursorShapeOnMain(shape: String) {
+        if (isDetached || appliedCursorShape == shape) return
+        appliedCursorShape = shape
+        val iconType = DesktopVideoDecoderController.mapCursorShapeToPointerIconType(shape)
+        pointerIcon = PointerIcon.getSystemIcon(context, iconType)
     }
 
     private fun updateAspectFitTransform() {

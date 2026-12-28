@@ -54,6 +54,11 @@ import {
   parseInputAckIdFast,
   parsePongFieldsFast,
 } from '../lib/desktopVideoWorkerCore';
+import {
+  extractRemoteCursorShape,
+  mapRemoteCursorToCss,
+  WebDesktopAudioPlayer,
+} from '../lib/desktopAudio';
 import type {
   AuditEvent,
   AutofillCandidate,
@@ -182,6 +187,8 @@ export function DesktopView({
   const resStatRef = useRef<HTMLSpanElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const controlWsRef = useRef<WebSocket | null>(null);
+  const audioWsRef = useRef<WebSocket | null>(null);
+  const audioPlayerRef = useRef<WebDesktopAudioPlayer | null>(null);
   const decoderRef = useRef<V2WebCodecsDecoder | null>(null);
   const workerClientRef = useRef<DesktopVideoWorkerClient | null>(null);
   const qosTimerRef = useRef<number | null>(null);
@@ -292,6 +299,7 @@ export function DesktopView({
   const [frameRevealed, setFrameRevealed] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [remoteCursorCss, setRemoteCursorCss] = useState('default');
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [viewOnly, setViewOnly] = useState(false);
   const [controlTakenOver, setControlTakenOver] = useState(false);
@@ -572,9 +580,13 @@ export function DesktopView({
 
     const ws = wsRef.current;
     const cws = controlWsRef.current;
+    const aws = audioWsRef.current;
+    const audioPlayer = audioPlayerRef.current;
     const dec = decoderRef.current;
     wsRef.current = null;
     controlWsRef.current = null;
+    audioWsRef.current = null;
+    audioPlayerRef.current = null;
     decoderRef.current = null;
 
     if (ws) {
@@ -589,11 +601,21 @@ export function DesktopView({
       cws.onerror = null;
       cws.onclose = null;
     }
+    if (aws) {
+      aws.onopen = null;
+      aws.onmessage = null;
+      aws.onerror = null;
+      aws.onclose = null;
+    }
+    if (audioPlayer) {
+      audioPlayer.close();
+    }
     if (dec) {
       dec.close();
     }
+    setRemoteCursorCss('default');
 
-    if (ws || cws) {
+    if (ws || cws || aws) {
       queueMicrotask(() => {
         try {
           ws?.close();
@@ -602,6 +624,11 @@ export function DesktopView({
         }
         try {
           cws?.close();
+        } catch {
+          // ignore
+        }
+        try {
+          aws?.close();
         } catch {
           // ignore
         }
@@ -749,6 +776,38 @@ export function DesktopView({
         status: audioSupported && audioEnabled ? 'ready' : 'inactive',
       });
 
+      // Audio WebSocket (V2 PCM16LE streaming via Web Audio API when host supports audio)
+      if (audioSupported && audioEnabled) {
+        try {
+          const audioUrl = buildWsUrl('/ws/desktop/audio', {
+            display: selectedDisplay || undefined,
+            target: target !== 'local' ? target : undefined,
+            trace_id: traceId,
+          });
+          const player = new WebDesktopAudioPlayer();
+          audioPlayerRef.current = player;
+          const aws = new WebSocket(audioUrl);
+          aws.binaryType = 'arraybuffer';
+          audioWsRef.current = aws;
+          aws.onmessage = (ev) => {
+            if (cancelled || disconnectedRef.current || audioWsRef.current !== aws) return;
+            if (ev.data instanceof ArrayBuffer) {
+              player.enqueuePacket(ev.data);
+            } else if (ev.data instanceof Blob) {
+              void ev.data.arrayBuffer().then((buf) => {
+                if (cancelled || disconnectedRef.current || audioWsRef.current !== aws) return;
+                player.enqueuePacket(buf);
+              });
+            }
+          };
+          aws.onerror = () => {
+            // Audio stream is optional; video & control continue uninterrupted
+          };
+        } catch {
+          // Audio stream optional if unavailable
+        }
+      }
+
       // Control WebSocket
       try {
         const ctrlUrl = buildWsUrl('/ws/desktop/control', {
@@ -797,6 +856,8 @@ export function DesktopView({
             const msg = JSON.parse(ev.data) as {
               type?: string;
               text?: string;
+              shape?: string;
+              cursor?: string;
               error?: string;
               id?: number;
               ackId?: number;
@@ -810,6 +871,12 @@ export function DesktopView({
             }
             if (msg.type === 'clipboard_data' && typeof msg.text === 'string') {
               setClipboardText(msg.text);
+            } else if (msg.type === 'cursor_shape') {
+              const rawShape = extractRemoteCursorShape(msg);
+              if (rawShape !== null) {
+                const nextCss = mapRemoteCursorToCss(rawShape);
+                setRemoteCursorCss((prev) => (prev === nextCss ? prev : nextCss));
+              }
             } else if (msg.type === 'hello') {
               const isViewOnly = msg.viewOnly === true || msg.role === 'view_only';
               viewOnlyRef.current = isViewOnly;
@@ -2705,6 +2772,7 @@ export function DesktopView({
         <canvas
           ref={canvasRef}
           className={frameRevealed ? 'desktop-canvas desktop-canvas-revealed' : 'desktop-canvas'}
+          style={{ cursor: remoteCursorCss }}
           tabIndex={0}
           onContextMenu={(e) => e.preventDefault()}
           onMouseEnter={() => {
@@ -2715,13 +2783,22 @@ export function DesktopView({
             pinchControllerRef.current?.end('ended');
           }}
           onMouseMove={handleMouseMove}
-          onMouseDown={handleMouseDown}
+          onMouseDown={(e) => {
+            audioPlayerRef.current?.resume();
+            handleMouseDown(e);
+          }}
           onMouseUp={handleMouseUp}
-          onTouchStart={handleTouchStart}
+          onTouchStart={(e) => {
+            audioPlayerRef.current?.resume();
+            handleTouchStart(e);
+          }}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
           onTouchCancel={handleTouchCancel}
-          onKeyDown={handleKeyDown}
+          onKeyDown={(e) => {
+            audioPlayerRef.current?.resume();
+            handleKeyDown(e);
+          }}
           onKeyUp={handleKeyUp}
           onBlur={releaseAllDesktopInputs}
         />

@@ -55,6 +55,7 @@ data class V2StreamCallbacks(
     val onStillJpeg: (DesktopV2FrameHeader, ByteArray, Int, Int) -> Unit = { _, _, _, _ -> },
     val onTelemetry: (codec: String?, fps: Int?, bitrateKbps: Int?, width: Int?, height: Int?) -> Unit = { _, _, _, _, _ -> },
     val onRttMs: (Int) -> Unit = {},
+    val onCursorShape: (String) -> Unit = {},
     val onConnectStage: (stage: String) -> Unit = {},
     val onPermissionDenied: (String) -> Unit = {},
     val onControlRoleChanged: (viewOnly: Boolean, reason: String) -> Unit = { _, _ -> },
@@ -114,6 +115,69 @@ class RemoteClient(
             } else {
                 """{"type":"mouse_move","x":$sx,"y":$sy,"nx":$sx,"ny":$sy}"""
             }
+        }
+
+        /**
+         * Encodes a 1 Hz closed-loop `qos_feedback` JSON message matching `pebble-kit/desktop/v2`
+         * (`wire.go` / `qos.go`): uses `decodedFps` and preserves `-1` for unknown RTT.
+         */
+        fun encodeQosFeedback(
+            rttMs: Int,
+            decodeMs: Double,
+            decodedFps: Double,
+            droppedFrames: Int,
+            queueDepth: Int,
+        ): String {
+            val safeRtt = if (rttMs < 0) -1 else rttMs.coerceAtMost(60_000)
+            val safeDecode = if (decodeMs.isFinite()) {
+                kotlin.math.round(decodeMs.coerceIn(0.0, 10_000.0) * 10.0) / 10.0
+            } else {
+                0.0
+            }
+            val safeFps = if (decodedFps.isFinite()) {
+                kotlin.math.round(decodedFps.coerceIn(0.0, 240.0) * 10.0) / 10.0
+            } else {
+                0.0
+            }
+            val safeDrops = droppedFrames.coerceAtLeast(0)
+            val safeQueue = queueDepth.coerceAtLeast(0)
+            return """{"type":"qos_feedback","rttMs":$safeRtt,"decodeMs":$safeDecode,"decodedFps":$safeFps,"droppedFrames":$safeDrops,"queueDepth":$safeQueue}"""
+        }
+
+        /**
+         * Fast zero-DOM extractor for `{"type":"cursor_shape","shape":"..."}` (or `"cursor":"..."`).
+         * Returns normalized lowercase shape, or null to let callers fall back to JSON parsing.
+         */
+        fun parseCursorShapeFast(raw: String): String? {
+            if (!raw.contains("\"cursor_shape\"")) return null
+            val extracted = extractUnescapedJsonStringField(raw, "\"shape\"")
+                ?: extractUnescapedJsonStringField(raw, "\"cursor\"")
+                ?: return null
+            val normalized = extracted.trim().lowercase(Locale.ROOT)
+            return normalized.ifEmpty { null }
+        }
+
+        private fun extractUnescapedJsonStringField(raw: String, quotedKey: String): String? {
+            val keyIdx = raw.indexOf(quotedKey)
+            if (keyIdx < 0) return null
+            var i = keyIdx + quotedKey.length
+            val len = raw.length
+            while (i < len) {
+                val c = raw[i]
+                if (c == ' ' || c == '\t' || c == ':') i++ else break
+            }
+            if (i >= len || raw[i] != '"') return null
+            i++
+            val start = i
+            while (i < len) {
+                val c = raw[i]
+                if (c == '"') {
+                    return if (i > start) raw.substring(start, i) else null
+                }
+                if (c == '\\' || c.code < 0x20) return null
+                i++
+            }
+            return null
         }
     }
 
@@ -1308,6 +1372,12 @@ class RemoteClient(
                 handleIncomingPong(text, callbacks)
                 return
             }
+            "cursor_shape" -> {
+                parseCursorShapeFast(text)?.let { shape ->
+                    callbacks.onCursorShape(shape)
+                    return
+                }
+            }
             "video_qos", "video_ready" -> {
                 DesktopV2Wire.parseVideoTelemetryFast(text)?.let { tel ->
                     callbacks.onTelemetry(tel.codec, tel.fps, tel.bitrateKbps, null, null)
@@ -1389,6 +1459,16 @@ class RemoteClient(
                     callbacks.onControlRoleChanged(isViewOnly, reason)
                 }
 
+                "cursor_shape" -> {
+                    val shape = (
+                        obj["shape"]?.jsonPrimitive?.contentOrNull
+                            ?: obj["cursor"]?.jsonPrimitive?.contentOrNull
+                        )?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    if (shape.isNotEmpty()) {
+                        callbacks.onCursorShape(shape)
+                    }
+                }
+
                 "permissions" -> {
                     val platform = firstString(obj, "platform", "os").lowercase()
                     val isExplicitNonMac = platform.isNotEmpty() && platform != "darwin" && platform != "macos" && platform != "osx"
@@ -1459,6 +1539,17 @@ class RemoteClient(
 
     fun sendVideoKeyframeRequest(): Boolean {
         return videoWebSocket.get()?.send("""{"type":"keyframe"}""") == true
+    }
+
+    fun sendVideoQosFeedback(
+        rttMs: Int,
+        decodeMs: Double,
+        decodedFps: Double,
+        droppedFrames: Int,
+        queueDepth: Int,
+    ): Boolean {
+        val ws = videoWebSocket.get() ?: return false
+        return ws.send(encodeQosFeedback(rttMs, decodeMs, decodedFps, droppedFrames, queueDepth))
     }
 
     fun sendRefreshStream(): Boolean {

@@ -25,6 +25,7 @@ import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 enum class StreamStatus {
     Connecting,
@@ -203,8 +204,14 @@ class RemoteAppState(
         private set
     var bitrateKbps by mutableIntStateOf(0)
         private set
+    var remoteCursorShape by mutableStateOf("default")
+        private set
 
     private val frameCounter = AtomicInteger(0)
+    private val droppedFramesCounter = AtomicInteger(0)
+    private val decodeLatencySumMicros = AtomicLong(0L)
+    private val decodeLatencySamples = AtomicInteger(0)
+    private val latestQueueDepth = AtomicInteger(0)
     private var fpsJob: Job? = null
     private var pingJob: Job? = null
     private var steppedDownToJpeg = false
@@ -449,6 +456,13 @@ class RemoteAppState(
         hasRenderedFrame = false
         measuredFps = 0
         rttMs = -1
+        remoteCursorShape = "default"
+        frameCounter.set(0)
+        droppedFramesCounter.set(0)
+        decodeLatencySumMicros.set(0L)
+        decodeLatencySamples.set(0)
+        latestQueueDepth.set(0)
+        videoController.setCursorShape("default")
         audioPlayer.stop()
         if (releaseDecoder) {
             videoController.releaseForBackground()
@@ -514,6 +528,22 @@ class RemoteAppState(
         }
         videoController.onRequestKeyframe = {
             client.sendVideoKeyframeRequest()
+        }
+        videoController.onFramesDropped = { count ->
+            if (isInDesktopSession && count > 0) {
+                droppedFramesCounter.addAndGet(count)
+            }
+        }
+        videoController.onDecodeLatencySample = { decodeMs ->
+            if (isInDesktopSession && decodeMs.isFinite() && decodeMs >= 0.0) {
+                decodeLatencySumMicros.addAndGet((decodeMs * 1000.0).toLong())
+                decodeLatencySamples.incrementAndGet()
+            }
+        }
+        videoController.onQueueDepthChanged = { depth ->
+            if (isInDesktopSession) {
+                latestQueueDepth.set(depth.coerceAtLeast(0))
+            }
         }
         videoController.onHardwareDecodeFailed = { reason ->
             scope.launch(Dispatchers.Main.immediate) {
@@ -1342,6 +1372,13 @@ class RemoteAppState(
         activeCodec = ""
         hasRenderedFrame = false
         rttMs = -1
+        remoteCursorShape = "default"
+        frameCounter.set(0)
+        droppedFramesCounter.set(0)
+        decodeLatencySumMicros.set(0L)
+        decodeLatencySamples.set(0)
+        latestQueueDepth.set(0)
+        videoController.setCursorShape("default")
         streamConnectStartedMs = System.currentTimeMillis()
         firstFrameRecordedForSession = false
         videoController.reset(clearFrame = false)
@@ -1411,6 +1448,16 @@ class RemoteAppState(
                         rttMs = rtt
                     }
                 },
+                onCursorShape = { shape ->
+                    if (!isInDesktopSession) return@V2StreamCallbacks
+                    videoController.setCursorShape(shape)
+                    scope.launch(Dispatchers.Main.immediate) {
+                        if (!isInDesktopSession) return@launch
+                        if (remoteCursorShape != shape) {
+                            remoteCursorShape = shape
+                        }
+                    }
+                },
                 onConnectStage = { stage ->
                     if (!isInDesktopSession) return@V2StreamCallbacks
                     scope.launch(Dispatchers.Main) {
@@ -1474,7 +1521,22 @@ class RemoteAppState(
         fpsJob = scope.launch {
             while (isActive) {
                 delay(1000)
-                measuredFps = frameCounter.getAndSet(0)
+                val fps = frameCounter.getAndSet(0)
+                measuredFps = fps
+                if (isInDesktopSession && streamStatus == StreamStatus.Connected && hasRenderedFrame) {
+                    val dropped = droppedFramesCounter.getAndSet(0)
+                    val sumUs = decodeLatencySumMicros.getAndSet(0L)
+                    val samples = decodeLatencySamples.getAndSet(0)
+                    val avgDecodeMs = if (samples > 0) (sumUs / 1000.0) / samples else 0.0
+                    val qDepth = latestQueueDepth.get()
+                    client.sendVideoQosFeedback(
+                        rttMs = rttMs,
+                        decodeMs = avgDecodeMs,
+                        decodedFps = fps.toDouble(),
+                        droppedFrames = dropped,
+                        queueDepth = qDepth,
+                    )
+                }
             }
         }
     }
