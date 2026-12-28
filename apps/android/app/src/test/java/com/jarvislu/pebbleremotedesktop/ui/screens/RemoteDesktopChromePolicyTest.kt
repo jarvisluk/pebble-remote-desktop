@@ -182,4 +182,60 @@ class RemoteDesktopChromePolicyTest {
             ),
         )
     }
+
+    @Test
+    fun softKeyboardAccessoryBarRequiresVisibleImeInImeModeAndAllowsVirtualPcMode() {
+        assertTrue(
+            shouldShowSoftKeyboardAccessoryBar(
+                isReadOnly = false,
+                isWindowFocused = true,
+                isImeVisible = true,
+                isInputOwned = true,
+                isVirtualPcKeyboardMode = false,
+            ),
+        )
+        assertFalse(
+            shouldShowSoftKeyboardAccessoryBar(
+                isReadOnly = false,
+                isWindowFocused = true,
+                isImeVisible = false,
+                isInputOwned = true,
+                isVirtualPcKeyboardMode = false,
+            ),
+        )
+        assertFalse(
+            shouldShowSoftKeyboardAccessoryBar(
+                isReadOnly = false,
+                isWindowFocused = false,
+                isImeVisible = true,
+                isInputOwned = true,
+                isVirtualPcKeyboardMode = false,
+            ),
+        )
+        assertTrue(
+            shouldShowSoftKeyboardAccessoryBar(
+                isReadOnly = false,
+                isWindowFocused = true,
+                isImeVisible = false,
+                isInputOwned = true,
+                isVirtualPcKeyboardMode = true,
+            ),
+        )
+        assertTrue(
+            shouldAutoDismissImeKeyboardRequest(
+                isRequested = true,
+                isVirtualPcKeyboardMode = false,
+                wasImeVisible = true,
+                isImeVisible = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoDismissImeKeyboardRequest(
+                isRequested = true,
+                isVirtualPcKeyboardMode = true,
+                wasImeVisible = true,
+                isImeVisible = false,
+            ),
+        )
+    }
 }

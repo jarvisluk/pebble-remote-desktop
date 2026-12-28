@@ -1,5 +1,6 @@
 package com.jarvislu.pebbleremotedesktop.ui.screens
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -25,10 +26,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -75,6 +78,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -94,9 +98,14 @@ import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -226,12 +235,98 @@ fun RemoteDesktopScreen(
     val p = LocalPalette.current
     val reducedMotion = rememberPebbleReducedMotion()
     val haptic = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeVisible = imeBottomPx > 0
+    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+    val lifecycleOwner = LocalLifecycleOwner.current
     val gestureScope = rememberCoroutineScope()
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var showKeyboardBar by remember { mutableStateOf(false) }
+    var pcMode by remember { mutableStateOf(false) }
+    var hiddenImeFocused by remember { mutableStateOf(false) }
+    var wasImeVisibleForDesktop by remember { mutableStateOf(false) }
+    val hiddenImeFocusRequester = remember { FocusRequester() }
+    var modCmd by remember { mutableIntStateOf(0) }
+    var modCtrl by remember { mutableIntStateOf(0) }
+    var modAlt by remember { mutableIntStateOf(0) }
+    var modShift by remember { mutableIntStateOf(0) }
     var isDrawerOpen by remember { mutableStateOf(false) }
     var edgeSide by remember { mutableStateOf(PebbleStageEdgeSide.END) }
     var isExiting by remember { mutableStateOf(false) }
+
+    val isKeyboardBarVisiblyShown = shouldShowSoftKeyboardAccessoryBar(
+        isReadOnly = state.isReadOnly,
+        isWindowFocused = isWindowFocused,
+        isImeVisible = imeVisible,
+        isInputOwned = showKeyboardBar || hiddenImeFocused,
+        isVirtualPcKeyboardMode = pcMode && showKeyboardBar,
+    )
+
+    fun dismissKeyboardState(resetMode: Boolean = true) {
+        showKeyboardBar = false
+        hiddenImeFocused = false
+        wasImeVisibleForDesktop = false
+        if (resetMode) pcMode = false
+        modCmd = 0
+        modCtrl = 0
+        modAlt = 0
+        modShift = 0
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(showKeyboardBar, pcMode, imeVisible, isWindowFocused, state.isReadOnly) {
+        when {
+            !showKeyboardBar || state.isReadOnly -> {
+                wasImeVisibleForDesktop = false
+                if (state.isReadOnly && showKeyboardBar) {
+                    dismissKeyboardState(resetMode = true)
+                }
+            }
+            !isWindowFocused -> dismissKeyboardState(resetMode = true)
+            pcMode -> {
+                wasImeVisibleForDesktop = false
+                keyboardController?.hide()
+            }
+            imeVisible -> wasImeVisibleForDesktop = true
+            shouldAutoDismissImeKeyboardRequest(
+                isRequested = showKeyboardBar,
+                isVirtualPcKeyboardMode = pcMode,
+                wasImeVisible = wasImeVisibleForDesktop,
+                isImeVisible = imeVisible,
+            ) -> dismissKeyboardState(resetMode = false)
+        }
+    }
+
+    LaunchedEffect(showKeyboardBar, pcMode, state.isReadOnly) {
+        if (showKeyboardBar && !pcMode && !state.isReadOnly) {
+            runCatching { hiddenImeFocusRequester.requestFocus() }
+            keyboardController?.show()
+            val hasHardwareKeyboard =
+                configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
+                    configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+            if (hasHardwareKeyboard) {
+                delay(450L)
+                if (showKeyboardBar && !pcMode && !imeVisible) {
+                    dismissKeyboardState(resetMode = false)
+                }
+            }
+        } else {
+            keyboardController?.hide()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                dismissKeyboardState(resetMode = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     // System Back priority: dismiss keyboard -> collapse control drawer -> exit session (MainScreen).
     BackHandler(enabled = showKeyboardBar || isDrawerOpen) {
@@ -243,7 +338,7 @@ fun RemoteDesktopScreen(
                 isSessionOpen = false,
             )
         ) {
-            RemoteDesktopBackAction.DISMISS_KEYBOARD -> showKeyboardBar = false
+            RemoteDesktopBackAction.DISMISS_KEYBOARD -> dismissKeyboardState(resetMode = true)
             RemoteDesktopBackAction.CLOSE_DRAWER -> isDrawerOpen = false
             else -> Unit
         }
@@ -254,7 +349,7 @@ fun RemoteDesktopScreen(
             {
                 if (!isExiting) {
                     isExiting = true
-                    showKeyboardBar = false
+                    dismissKeyboardState(resetMode = true)
                     isDrawerOpen = false
                     exit()
                 }
@@ -301,10 +396,14 @@ fun RemoteDesktopScreen(
             containerHeight = containerSize.height.toFloat(),
             frameWidth = state.frameWidth.toFloat(),
             frameHeight = state.frameHeight.toFloat(),
-            bottomInsetPx = if (showKeyboardBar) containerSize.height * 0.38f else 0f,
+            bottomInsetPx = if (isKeyboardBarVisiblyShown) {
+                if (!pcMode && imeBottomPx > 0) imeBottomPx.toFloat() else containerSize.height * 0.38f
+            } else {
+                0f
+            },
         )
 
-    LaunchedEffect(showKeyboardBar, containerSize, state.frameWidth, state.frameHeight) {
+    LaunchedEffect(isKeyboardBarVisiblyShown, imeBottomPx, containerSize, state.frameWidth, state.frameHeight) {
         val currentPan = viewport.panOffset
         val clamped = clampPan(currentPan, viewport.zoomScale)
         if (clamped != currentPan) {
@@ -900,7 +999,7 @@ fun RemoteDesktopScreen(
                     isConnected = state.streamStatus == StreamStatus.Connected,
                     measuredFps = state.measuredFps,
                 ),
-                isKeyboardActive = showKeyboardBar,
+                isKeyboardActive = isKeyboardBarVisiblyShown,
                 onBack = {
                     if (handleExit != null) {
                         handleExit()
@@ -908,12 +1007,24 @@ fun RemoteDesktopScreen(
                         state.exitDesktopSession()
                     }
                 },
-                onToggleKeyboard = { showKeyboardBar = !showKeyboardBar },
+                onToggleKeyboard = {
+                    if (isKeyboardBarVisiblyShown || showKeyboardBar) {
+                        dismissKeyboardState(resetMode = true)
+                    } else if (!state.isReadOnly) {
+                        pcMode = false
+                        showKeyboardBar = true
+                    }
+                },
                 onOpenMenu = { isDrawerOpen = !isDrawerOpen },
             ),
-            isKeyboardOpen = showKeyboardBar,
+            isKeyboardOpen = isKeyboardBarVisiblyShown,
             onEdgeSideChange = { edgeSide = it },
-            onLongPressPill = { showKeyboardBar = true },
+            onLongPressPill = {
+                if (!state.isReadOnly) {
+                    pcMode = false
+                    showKeyboardBar = true
+                }
+            },
             healthProvider = {
                 val connState = when (state.streamStatus) {
                     StreamStatus.Connected -> "streaming"
@@ -1020,18 +1131,23 @@ fun RemoteDesktopScreen(
                 ) {
                     PebbleStageDrawerTile(
                         title = "Keyboard",
-                        active = showKeyboardBar,
+                        active = isKeyboardBarVisiblyShown,
                         colors = chromeColors,
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            showKeyboardBar = !showKeyboardBar
-                            if (showKeyboardBar) isDrawerOpen = false
+                            if (isKeyboardBarVisiblyShown || showKeyboardBar) {
+                                dismissKeyboardState(resetMode = true)
+                            } else if (!state.isReadOnly) {
+                                pcMode = false
+                                showKeyboardBar = true
+                                isDrawerOpen = false
+                            }
                         },
                     ) {
                         PebbleIcon(
                             iconRes = PebbleIcons.Keyboard,
                             contentDescription = "Toggle Keyboard",
-                            tint = if (showKeyboardBar) p.brand else p.text,
+                            tint = if (isKeyboardBarVisiblyShown) p.brand else p.text,
                             size = 18.dp,
                         )
                     }
@@ -1234,9 +1350,128 @@ fun RemoteDesktopScreen(
             },
         )
 
+        // Always-mounted zero-footprint IME bridge while IME typing is requested so requesting
+        // focus summons the system soft keyboard; visual accessory bar below strictly follows IME.
+        if (showKeyboardBar && !pcMode && !state.isReadOnly) {
+            val sentinel = "\u200B"
+            var hiddenField by remember {
+                mutableStateOf(TextFieldValue(text = sentinel, selection = TextRange(sentinel.length)))
+            }
+            fun consumeStickyModsForBridge() {
+                if (modCmd == 1) modCmd = 0
+                if (modCtrl == 1) modCtrl = 0
+                if (modAlt == 1) modAlt = 0
+                if (modShift == 1) modShift = 0
+            }
+            fun sendBridgeKey(key: String) {
+                if (state.isReadOnly) return
+                state.client.sendKey(key, modShift > 0, modCtrl > 0, modAlt > 0, modCmd > 0)
+                consumeStickyModsForBridge()
+            }
+            fun forwardBridgeText(committed: String) {
+                if (state.isReadOnly || committed.isEmpty()) return
+                val hasSticky = modCmd > 0 || modCtrl > 0 || modAlt > 0 || modShift > 0
+                if (hasSticky) {
+                    if (committed.length == 1 && committed[0].code in 0x20..0x7E) {
+                        val ch = committed[0]
+                        val keyName = when (ch) {
+                            '\n', '\r' -> "Enter"
+                            '\t' -> "Tab"
+                            ' ' -> " "
+                            else -> ch.toString()
+                        }
+                        state.client.sendKey(keyName, modShift > 0, modCtrl > 0, modAlt > 0, modCmd > 0)
+                        consumeStickyModsForBridge()
+                        return
+                    }
+                    consumeStickyModsForBridge()
+                }
+                val chunk = StringBuilder()
+                fun flushChunk() {
+                    if (chunk.isNotEmpty()) {
+                        state.client.sendTypeText(chunk.toString())
+                        chunk.setLength(0)
+                    }
+                }
+                for (ch in committed) {
+                    when (ch) {
+                        '\n', '\r' -> {
+                            flushChunk()
+                            state.client.sendKey("Enter")
+                        }
+                        '\t' -> {
+                            flushChunk()
+                            state.client.sendKey("Tab")
+                        }
+                        else -> chunk.append(ch)
+                    }
+                }
+                flushChunk()
+            }
+            BasicTextField(
+                value = hiddenField,
+                onValueChange = { next ->
+                    val raw = next.text
+                    if (!raw.startsWith(sentinel)) {
+                        sendBridgeKey("Backspace")
+                        hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
+                        return@BasicTextField
+                    }
+                    if (next.composition != null) {
+                        hiddenField = next
+                        return@BasicTextField
+                    }
+                    val committed = raw.removePrefix(sentinel)
+                    if (committed.isNotEmpty()) {
+                        forwardBridgeText(committed)
+                    }
+                    hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
+                },
+                singleLine = false,
+                textStyle = MaterialTheme.typography.labelSmall.copy(color = Color.Transparent),
+                cursorBrush = SolidColor(Color.Transparent),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Default,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { sendBridgeKey("Enter") },
+                    onSend = { sendBridgeKey("Enter") },
+                    onGo = { sendBridgeKey("Enter") },
+                    onSearch = { sendBridgeKey("Enter") },
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .size(1.dp)
+                    .alpha(0f)
+                    .focusRequester(hiddenImeFocusRequester)
+                    .onFocusChanged { focusState ->
+                        val wasFocused = hiddenImeFocused
+                        hiddenImeFocused = focusState.isFocused
+                        if (wasFocused && !focusState.isFocused && !imeVisible && !pcMode && showKeyboardBar) {
+                            dismissKeyboardState(resetMode = false)
+                        }
+                    }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        val mapped = resolveDirectImePreviewKey(
+                            key = ev.key,
+                            hasComposition = hiddenField.composition != null,
+                            textEqualsSentinel = hiddenField.text == sentinel,
+                        )
+                        if (mapped != null) {
+                            sendBridgeKey(mapped)
+                            true
+                        } else {
+                            false
+                        }
+                    },
+            )
+        }
+
         // Floating Direct-Input Soft Keyboard Accessory Strip with imePadding()
         AnimatedVisibility(
-            visible = showKeyboardBar,
+            visible = isKeyboardBarVisiblyShown,
             enter = fadeIn(PebbleMotion.viewTween(reducedMotion)) +
                 slideInVertically(PebbleMotion.panelTween(reducedMotion)) { it / 2 },
             exit = fadeOut(PebbleMotion.fastTween(reducedMotion)) +
@@ -1249,7 +1484,17 @@ fun RemoteDesktopScreen(
         ) {
             SoftKeyboardBar(
                 state = state,
-                onDismiss = { showKeyboardBar = false },
+                pcMode = pcMode,
+                onPcModeChange = { pcMode = it },
+                modCmd = modCmd,
+                modCtrl = modCtrl,
+                modAlt = modAlt,
+                modShift = modShift,
+                onModCmdChange = { modCmd = it },
+                onModCtrlChange = { modCtrl = it },
+                onModAltChange = { modAlt = it },
+                onModShiftChange = { modShift = it },
+                onDismiss = { dismissKeyboardState(resetMode = true) },
             )
         }
     }
@@ -1349,100 +1594,40 @@ private fun DesktopStatusPill(
 @Composable
 private fun SoftKeyboardBar(
     state: RemoteAppState,
+    pcMode: Boolean,
+    onPcModeChange: (Boolean) -> Unit,
+    modCmd: Int,
+    modCtrl: Int,
+    modAlt: Int,
+    modShift: Int,
+    onModCmdChange: (Int) -> Unit,
+    onModCtrlChange: (Int) -> Unit,
+    onModAltChange: (Int) -> Unit,
+    onModShiftChange: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalPalette.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val focusRequester = remember { FocusRequester() }
-    // 0 = off, 1 = sticky once (single tap), 2 = locked (double tap)
-    var modCmd by remember { mutableIntStateOf(0) }
-    var modCtrl by remember { mutableIntStateOf(0) }
-    var modAlt by remember { mutableIntStateOf(0) }
-    var modShift by remember { mutableIntStateOf(0) }
-    var pcMode by remember { mutableStateOf(false) }
     var pcPage by remember { mutableIntStateOf(0) }
 
-    val sentinel = "\u200B"
-    var hiddenField by remember {
-        mutableStateOf(TextFieldValue(text = sentinel, selection = TextRange(sentinel.length)))
-    }
-
     fun resetAllMods() {
-        modCmd = 0
-        modCtrl = 0
-        modAlt = 0
-        modShift = 0
+        onModCmdChange(0)
+        onModCtrlChange(0)
+        onModAltChange(0)
+        onModShiftChange(0)
     }
 
     fun consumeStickyMods() {
-        if (modCmd == 1) modCmd = 0
-        if (modCtrl == 1) modCtrl = 0
-        if (modAlt == 1) modAlt = 0
-        if (modShift == 1) modShift = 0
+        if (modCmd == 1) onModCmdChange(0)
+        if (modCtrl == 1) onModCtrlChange(0)
+        if (modAlt == 1) onModAltChange(0)
+        if (modShift == 1) onModShiftChange(0)
     }
 
     fun sendKeyDirect(key: String) {
         if (state.isReadOnly) return
         state.client.sendKey(key, modShift > 0, modCtrl > 0, modAlt > 0, modCmd > 0)
         consumeStickyMods()
-    }
-
-    fun forwardCommittedText(committed: String) {
-        if (state.isReadOnly || committed.isEmpty()) return
-        val hasSticky = modCmd > 0 || modCtrl > 0 || modAlt > 0 || modShift > 0
-        if (hasSticky) {
-            if (committed.length == 1 && committed[0].code in 0x20..0x7E) {
-                val ch = committed[0]
-                val keyName = when (ch) {
-                    '\n', '\r' -> "Enter"
-                    '\t' -> "Tab"
-                    ' ' -> " "
-                    else -> ch.toString()
-                }
-                state.client.sendKey(keyName, modShift > 0, modCtrl > 0, modAlt > 0, modCmd > 0)
-                consumeStickyMods()
-                return
-            }
-            consumeStickyMods()
-        }
-        var chunk = StringBuilder()
-        fun flushChunk() {
-            if (chunk.isNotEmpty()) {
-                state.client.sendTypeText(chunk.toString())
-                chunk = StringBuilder()
-            }
-        }
-        for (ch in committed) {
-            when (ch) {
-                '\n', '\r' -> {
-                    flushChunk()
-                    state.client.sendKey("Enter")
-                }
-                '\t' -> {
-                    flushChunk()
-                    state.client.sendKey("Tab")
-                }
-                else -> chunk.append(ch)
-            }
-        }
-        flushChunk()
-    }
-
-    LaunchedEffect(pcMode) {
-        if (!state.isReadOnly) {
-            if (pcMode) {
-                keyboardController?.hide()
-            } else {
-                runCatching { focusRequester.requestFocus() }
-                keyboardController?.show()
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            keyboardController?.hide()
-        }
     }
 
     Surface(
@@ -1475,7 +1660,7 @@ private fun SoftKeyboardBar(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(if (!pcMode) p.brand else Color.Transparent)
-                            .clickable { pcMode = false }
+                            .clickable { onPcModeChange(false) }
                             .padding(horizontal = 12.dp, vertical = 5.dp),
                     ) {
                         Text(
@@ -1489,7 +1674,7 @@ private fun SoftKeyboardBar(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(if (pcMode) p.brand else Color.Transparent)
-                            .clickable { pcMode = true }
+                            .clickable { onPcModeChange(true) }
                             .padding(horizontal = 12.dp, vertical = 5.dp),
                     ) {
                         Text(
@@ -1513,61 +1698,6 @@ private fun SoftKeyboardBar(
                     keyboardController?.hide()
                     onDismiss()
                 }
-            }
-
-            // Zero-footprint direct-input IME bridge (Tab 1 only)
-            if (!state.isReadOnly && !pcMode) {
-                BasicTextField(
-                    value = hiddenField,
-                    onValueChange = { next ->
-                        val raw = next.text
-                        if (!raw.startsWith(sentinel)) {
-                            sendKeyDirect("Backspace")
-                            hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
-                            return@BasicTextField
-                        }
-                        if (next.composition != null) {
-                            hiddenField = next
-                            return@BasicTextField
-                        }
-                        val committed = raw.removePrefix(sentinel)
-                        if (committed.isNotEmpty()) {
-                            forwardCommittedText(committed)
-                        }
-                        hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
-                    },
-                    singleLine = false,
-                    textStyle = MaterialTheme.typography.labelSmall.copy(color = Color.Transparent),
-                    cursorBrush = SolidColor(Color.Transparent),
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Default,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = { sendKeyDirect("Enter") },
-                        onSend = { sendKeyDirect("Enter") },
-                        onGo = { sendKeyDirect("Enter") },
-                        onSearch = { sendKeyDirect("Enter") },
-                    ),
-                    modifier = Modifier
-                        .size(1.dp)
-                        .alpha(0f)
-                        .focusRequester(focusRequester)
-                        .onPreviewKeyEvent { ev ->
-                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            val mapped = resolveDirectImePreviewKey(
-                                key = ev.key,
-                                hasComposition = hiddenField.composition != null,
-                                textEqualsSentinel = hiddenField.text == sentinel,
-                            )
-                            if (mapped != null) {
-                                sendKeyDirect(mapped)
-                                true
-                            } else {
-                                false
-                            }
-                        },
-                )
             }
 
             // Always-visible compact quick-nav bar
@@ -1606,29 +1736,29 @@ private fun SoftKeyboardBar(
                     label = "Ctrl",
                     lockState = modCtrl,
                     modifier = Modifier.weight(1f),
-                    onTap = { modCtrl = if (modCtrl == 0) 1 else 0 },
-                    onDoubleTap = { modCtrl = if (modCtrl == 2) 0 else 2 },
+                    onTap = { onModCtrlChange(if (modCtrl == 0) 1 else 0) },
+                    onDoubleTap = { onModCtrlChange(if (modCtrl == 2) 0 else 2) },
                 )
                 ModifierKeyChip(
                     label = "Shift",
                     lockState = modShift,
                     modifier = Modifier.weight(1f),
-                    onTap = { modShift = if (modShift == 0) 1 else 0 },
-                    onDoubleTap = { modShift = if (modShift == 2) 0 else 2 },
+                    onTap = { onModShiftChange(if (modShift == 0) 1 else 0) },
+                    onDoubleTap = { onModShiftChange(if (modShift == 2) 0 else 2) },
                 )
                 ModifierKeyChip(
                     label = "Alt",
                     lockState = modAlt,
                     modifier = Modifier.weight(1f),
-                    onTap = { modAlt = if (modAlt == 0) 1 else 0 },
-                    onDoubleTap = { modAlt = if (modAlt == 2) 0 else 2 },
+                    onTap = { onModAltChange(if (modAlt == 0) 1 else 0) },
+                    onDoubleTap = { onModAltChange(if (modAlt == 2) 0 else 2) },
                 )
                 ModifierKeyChip(
                     label = "⌘",
                     lockState = modCmd,
                     modifier = Modifier.weight(1f),
-                    onTap = { modCmd = if (modCmd == 0) 1 else 0 },
-                    onDoubleTap = { modCmd = if (modCmd == 2) 0 else 2 },
+                    onTap = { onModCmdChange(if (modCmd == 0) 1 else 0) },
+                    onDoubleTap = { onModCmdChange(if (modCmd == 2) 0 else 2) },
                 )
             }
 

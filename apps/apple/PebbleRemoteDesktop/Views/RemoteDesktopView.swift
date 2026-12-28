@@ -84,6 +84,7 @@ private struct StageResolution: Equatable {
 /// so high-frequency video telemetry and background REST/mDNS refreshes never invalidate the video stage or toolbar.
 private struct RemoteDesktopStageContent: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pebbleAnimationsActive) private var animationsActive
 
@@ -107,7 +108,62 @@ private struct RemoteDesktopStageContent: View {
     @State private var zoomSnapshot: StageZoomSnapshot
     @State private var stageResolution: StageResolution
     @State private var showKeyboardBar = ProcessInfo.processInfo.arguments.contains("--show-keybar")
+    @State private var keyBarMode: PebbleKeyboardDrawerMode = .ime
+    @State private var directKeyboardFocused = false
+    @StateObject private var softKeyboard = PebbleSoftKeyboardObserver()
     @State private var isDrawerOpen = false
+
+    private var forceShowKeyBarForTest: Bool {
+        ProcessInfo.processInfo.arguments.contains("--show-keybar")
+    }
+
+    private var isKeyBarVisiblyShown: Bool {
+        guard isStageActive && !isViewOnly && !isExitingSession && scenePhase == .active else {
+            return false
+        }
+        if forceShowKeyBarForTest && showKeyboardBar {
+            return true
+        }
+        if keyBarMode == .pcKeyboard {
+            return showKeyboardBar
+        }
+        return PebbleSoftKeyboardGeometry.shouldShowAccessoryBar(
+            isTouchPlatform: platformIsTouch,
+            isTabActive: isStageActive,
+            isReadOnly: isViewOnly,
+            isSceneActive: scenePhase == .active,
+            isSoftKeyboardVisible: softKeyboard.isVisible,
+            isInputFocused: directKeyboardFocused || showKeyboardBar
+        )
+    }
+
+    private func dismissKeyboardBar(resetMode: Bool = false) {
+        if showKeyboardBar { showKeyboardBar = false }
+        if directKeyboardFocused { directKeyboardFocused = false }
+        if resetMode && keyBarMode != .ime { keyBarMode = .ime }
+        session.stickyModifiers.clear()
+    }
+
+    private func sendDirectBridgeText(_ text: String) {
+        guard !text.isEmpty, !isViewOnly else { return }
+        if !session.stickyModifiers.isEmpty,
+           text.count == 1,
+           let ch = text.first,
+           ch.isASCII {
+            let activeMods = session.stickyModifiers.activeList
+            session.stickyModifiers.consumeSticky()
+            if ch == " " {
+                session.sendKey(key: "Space", modifiers: activeMods)
+            } else {
+                session.sendKey(key: text.lowercased(), modifiers: activeMods)
+            }
+        } else {
+            if !session.stickyModifiers.isEmpty {
+                session.stickyModifiers.consumeSticky()
+            }
+            session.sendTypeText(text)
+        }
+    }
     @State private var isExitingSession = false
     @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw: String = PebbleStageEdgeSide.trailing.rawValue
     @State private var showDiagnosticsSheet = false
@@ -218,7 +274,7 @@ private struct RemoteDesktopStageContent: View {
             case .activeStage:
                 SmoothHardwareDesktopView(
                     session: session,
-                    keyboardBottomInset: showKeyboardBar ? 280 : 0,
+                    keyboardBottomInset: isKeyBarVisiblyShown ? (keyBarMode == .ime ? max(softKeyboard.visibleHeight + 100, 280) : 280) : 0,
                     onThreeFingerTap: {
                         isDrawerOpen.toggle()
                     }
@@ -282,7 +338,7 @@ private struct RemoteDesktopStageContent: View {
                 },
                 compactTopPill: PebbleStageCompactTopPillConfig(
                     fpsText: isConnected && session.fps > 0 ? "\(Int(session.fps.rounded())) FPS" : nil,
-                    isKeyboardActive: showKeyboardBar,
+                    isKeyboardActive: isKeyBarVisiblyShown,
                     onBack: {
                         Task { @MainActor in
                             handleExit()
@@ -290,7 +346,12 @@ private struct RemoteDesktopStageContent: View {
                     },
                     onToggleKeyboard: {
                         Task { @MainActor in
-                            showKeyboardBar.toggle()
+                            if isKeyBarVisiblyShown || showKeyboardBar {
+                                dismissKeyboardBar(resetMode: true)
+                            } else if !isViewOnly {
+                                keyBarMode = .ime
+                                showKeyboardBar = true
+                            }
                         }
                     },
                     onOpenMenu: {
@@ -299,12 +360,15 @@ private struct RemoteDesktopStageContent: View {
                         }
                     }
                 ),
-                isKeyboardOpen: showKeyboardBar,
+                isKeyboardOpen: isKeyBarVisiblyShown,
                 onEdgeSideChange: { next in
                     edgeSideRaw = next.rawValue
                 },
                 onLongPressPill: {
-                    showKeyboardBar = true
+                    if !isViewOnly {
+                        keyBarMode = .ime
+                        showKeyboardBar = true
+                    }
                 },
                 topBanner: {
                     if isGuestViewer, let guest = guestViewerSession {
@@ -359,18 +423,19 @@ private struct RemoteDesktopStageContent: View {
                 },
                 keyboardOverlay: {
                     Group {
-                        if showKeyboardBar {
+                        if isKeyBarVisiblyShown {
                             SmoothMobileKeyBar(
                                 session: session,
-                                showTextInput: true,
-                                onDismiss: { showKeyboardBar = false }
+                                mode: $keyBarMode,
+                                showTextInput: false,
+                                onDismiss: { dismissKeyboardBar(resetMode: true) }
                             )
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
                     .animation(
                         PebbleMotion.resolved(PebbleMotion.panel, reduceMotion: reduceMotion),
-                        value: showKeyboardBar
+                        value: isKeyBarVisiblyShown
                     )
                 },
                 drawerContent: { isCompact in
@@ -400,6 +465,58 @@ private struct RemoteDesktopStageContent: View {
                 }
             )
             .environment(\.pebbleStageAnimationsActive, animationsActive)
+            }
+        }
+        .background(
+            PebbleDirectKeyboardBridge(
+                isActive: isStageActive && !isViewOnly && !isExitingSession && scenePhase == .active && showKeyboardBar && keyBarMode == .ime,
+                onCommitText: { text in
+                    sendDirectBridgeText(text)
+                },
+                onSpecialKey: { key in
+                    let activeMods = session.stickyModifiers.activeList
+                    if !session.stickyModifiers.isEmpty {
+                        session.stickyModifiers.consumeSticky()
+                    }
+                    session.sendKey(key: key, modifiers: activeMods)
+                },
+                onKeyboardDismissed: {
+                    DispatchQueue.main.async {
+                        if keyBarMode == .ime {
+                            dismissKeyboardBar()
+                        }
+                    }
+                },
+                onEditingChanged: { focused in
+                    DispatchQueue.main.async {
+                        directKeyboardFocused = focused
+                        if !focused && !softKeyboard.isVisible && keyBarMode == .ime && showKeyboardBar {
+                            dismissKeyboardBar()
+                        }
+                    }
+                }
+            )
+            .frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+        )
+        .onChange(of: softKeyboard.isVisible) { wasVisible, nowVisible in
+            if wasVisible && !nowVisible && keyBarMode == .ime {
+                dismissKeyboardBar()
+            }
+        }
+        .onChange(of: scenePhase) { _, next in
+            if next != .active {
+                dismissKeyboardBar(resetMode: true)
+            }
+        }
+        .onChange(of: isStageActive) { _, active in
+            if !active {
+                dismissKeyboardBar(resetMode: true)
+            }
+        }
+        .onChange(of: isViewOnly) { _, ro in
+            if ro {
+                dismissKeyboardBar(resetMode: true)
             }
         }
         .pebbleHideSystemOverlays()
@@ -461,6 +578,7 @@ private struct RemoteDesktopStageContent: View {
             )
         }
         .onDisappear {
+            dismissKeyboardBar(resetMode: true)
             ClientDiagnosticsLogger.shared.log(
                 "info",
                 category: "desktop",

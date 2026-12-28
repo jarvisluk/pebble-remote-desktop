@@ -33,6 +33,7 @@
   /* Geometry */
   --side-w: 248px;
   --bar-h: 52px;
+  --soft-kbd-offset: 0px;
   --r-xs: 6px;
   --r-sm: 8px;
   --r-md: 12px;

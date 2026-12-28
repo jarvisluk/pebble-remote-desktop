@@ -1986,14 +1986,25 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
 // MARK: - Smooth Mobile Key Bar (Dual-Mode IME | PC Keyboard Drawer)
 
 struct SmoothMobileKeyBar: View {
-    let session: SmoothDesktopSession
+    @ObservedObject var session: SmoothDesktopSession
+    @Binding var mode: PebbleKeyboardDrawerMode
     var showTextInput: Bool = true
     var onDismiss: (() -> Void)? = nil
 
-    @State private var stickyModifiers = DesktopStickyModifiers()
-    @State private var mode: PebbleKeyboardDrawerMode = .ime
     @State private var pcPage: Int = 0
     @State private var keyRemapMode: DesktopKeyRemapMode = .auto
+
+    init(
+        session: SmoothDesktopSession,
+        mode: Binding<PebbleKeyboardDrawerMode>? = nil,
+        showTextInput: Bool = true,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.session = session
+        self._mode = mode ?? .constant(.ime)
+        self.showTextInput = showTextInput
+        self.onDismiss = onDismiss
+    }
 
     private let sageAccent = Color(hex: "#7AAA98")
     private let surfaceKey = Color.white.opacity(0.10)
@@ -2020,9 +2031,10 @@ struct SmoothMobileKeyBar: View {
 
                 Spacer(minLength: 4)
 
-                if !stickyModifiers.isEmpty {
+                if !session.stickyModifiers.isEmpty {
                     Button("Release") {
                         pebbleTriggerDesktopHaptic(.tap)
+                        session.stickyModifiers.clear()
                         session.sendReleaseAll()
                     }
                     .font(.caption2.weight(.semibold))
@@ -2057,6 +2069,9 @@ struct SmoothMobileKeyBar: View {
                     },
                     onSpecialKey: { key in
                         session.sendKey(key: key)
+                    },
+                    onKeyboardDismissed: {
+                        onDismiss?()
                     }
                 )
                 .frame(width: 1, height: 1)
@@ -2094,22 +2109,22 @@ struct SmoothMobileKeyBar: View {
 
             // Unified 4 modifiers: single tap = sticky once, double tap = locked
             HStack(spacing: 6) {
-                modifierChip(controlLabel, state: stickyModifiers.controlState) {
+                modifierChip(controlLabel, state: session.stickyModifiers.controlState) {
                     session.stickyModifiers.controlState.toggleTap()
                 } onDoubleTap: {
                     session.stickyModifiers.controlState.toggleDoubleTapLock()
                 }
-                modifierChip("Shift", state: stickyModifiers.shiftState) {
+                modifierChip("Shift", state: session.stickyModifiers.shiftState) {
                     session.stickyModifiers.shiftState.toggleTap()
                 } onDoubleTap: {
                     session.stickyModifiers.shiftState.toggleDoubleTapLock()
                 }
-                modifierChip(optionLabel, state: stickyModifiers.optionState) {
+                modifierChip(optionLabel, state: session.stickyModifiers.optionState) {
                     session.stickyModifiers.optionState.toggleTap()
                 } onDoubleTap: {
                     session.stickyModifiers.optionState.toggleDoubleTapLock()
                 }
-                modifierChip(commandLabel, state: stickyModifiers.commandState) {
+                modifierChip(commandLabel, state: session.stickyModifiers.commandState) {
                     session.stickyModifiers.commandState.toggleTap()
                 } onDoubleTap: {
                     session.stickyModifiers.commandState.toggleDoubleTapLock()
@@ -2128,7 +2143,6 @@ struct SmoothMobileKeyBar: View {
                 .stroke(Color.white.opacity(0.14), lineWidth: 1)
         )
         .padding(.horizontal, 10)
-        .onReceive(session.$stickyModifiers) { stickyModifiers = $0 }
         .onReceive(session.$keyRemapMode.removeDuplicates()) { keyRemapMode = $0 }
     }
 

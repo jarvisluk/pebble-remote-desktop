@@ -1,11 +1,26 @@
+import PebbleDesktopKit
 import SwiftUI
 
 struct TerminalWorkspaceView: View {
     @EnvironmentObject var client: RemoteClient
     @ObservedObject var store: TerminalWorkspaceStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var ctrlArmed = false
+    @StateObject private var softKeyboard = PebbleSoftKeyboardObserver()
+
+    private var shouldShowAccessoryKeybar: Bool {
+        PebbleSoftKeyboardGeometry.shouldShowAccessoryBar(
+            isTouchPlatform: platformIsTouch,
+            isTabActive: !store.tabs.isEmpty,
+            isReadOnly: false,
+            isSceneActive: scenePhase == .active,
+            isSoftKeyboardVisible: softKeyboard.isVisible,
+            isInputFocused: store.activeTab?.controller.isInputFocused == true
+        )
+    }
 
     private var isCompactWidth: Bool {
         !platformDefaultWideLayout && horizontalSizeClass == .compact
@@ -52,11 +67,32 @@ struct TerminalWorkspaceView: View {
 
             terminalCanvasArea
 
-            if !store.tabs.isEmpty {
+            if shouldShowAccessoryKeybar {
                 accessoryKeybar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: softKeyboard.animationDuration), value: shouldShowAccessoryKeybar)
         .background(PebbleTheme.bgPrimary)
+        .onChange(of: softKeyboard.isVisible) { wasVisible, nowVisible in
+            if wasVisible && !nowVisible {
+                ctrlArmed = false
+                store.activeTab?.controller.blur()
+            }
+        }
+        .onChange(of: scenePhase) { _, next in
+            if next != .active {
+                ctrlArmed = false
+                store.activeTab?.controller.blur()
+            }
+        }
+        .onChange(of: store.activeTab?.id) { _, _ in
+            ctrlArmed = false
+        }
+        .onDisappear {
+            ctrlArmed = false
+            store.activeTab?.controller.blur()
+        }
         .task {
             #if DEBUG
             if AppShowcaseFixtures.isActive { return }

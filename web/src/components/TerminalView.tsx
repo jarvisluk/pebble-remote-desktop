@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson, getSessionToken } from '../lib/api';
 import { decodeBase64Bytes, TerminalWriteBatcher } from '../lib/terminalWriteBatcher';
+import { useSoftKeyboard } from '../hooks/useSoftKeyboard';
+import { shouldShowTouchAccessoryBar } from '../lib/softKeyboard';
 import type { TerminalSessionInfo, TerminalTarget } from '../types/api';
 import { IconClose, IconCopy, IconPlus, IconRefresh, IconTerminal } from './Icons';
 
@@ -92,6 +94,7 @@ interface SessionPaneHandle {
   copySelection: () => Promise<boolean>;
   reconnect: () => void;
   focus: () => void;
+  blur: () => void;
 }
 
 interface SessionPaneProps {
@@ -99,6 +102,7 @@ interface SessionPaneProps {
   visible: boolean;
   ctrlArmed: boolean;
   onConsumeCtrl: () => void;
+  onFocusChange: (id: string, focused: boolean) => void;
   onStatusChange: (id: string, state: ConnState, exitCode?: number) => void;
   registerHandle: (id: string, handle: SessionPaneHandle | null) => void;
 }
@@ -108,6 +112,7 @@ function TerminalSessionPane({
   visible,
   ctrlArmed,
   onConsumeCtrl,
+  onFocusChange,
   onStatusChange,
   registerHandle,
 }: SessionPaneProps) {
@@ -117,12 +122,14 @@ function TerminalSessionPane({
   const wsRef = useRef<WebSocket | null>(null);
   const ctrlArmedRef = useRef(ctrlArmed);
   const onConsumeCtrlRef = useRef(onConsumeCtrl);
+  const onFocusChangeRef = useRef(onFocusChange);
   const onStatusChangeRef = useRef(onStatusChange);
   const reconnectEpochRef = useRef(0);
   const [reconnectSeq, setReconnectSeq] = useState(0);
 
   ctrlArmedRef.current = ctrlArmed;
   onConsumeCtrlRef.current = onConsumeCtrl;
+  onFocusChangeRef.current = onFocusChange;
   onStatusChangeRef.current = onStatusChange;
 
   const sendJSON = useCallback((payload: Record<string, unknown>) => {
@@ -183,6 +190,12 @@ function TerminalSessionPane({
     });
     ro.observe(el);
 
+    const onTermFocus = () => onFocusChangeRef.current(session.id, true);
+    const onTermBlur = () => onFocusChangeRef.current(session.id, false);
+    const termTextarea = term.textarea ?? el.querySelector('textarea');
+    termTextarea?.addEventListener('focus', onTermFocus);
+    termTextarea?.addEventListener('blur', onTermBlur);
+
     registerHandle(session.id, {
       sendInput: (data: string) => {
         sendJSON({ type: 'input', data });
@@ -211,9 +224,15 @@ function TerminalSessionPane({
         }
         term.focus();
       },
+      blur: () => {
+        term.blur();
+      },
     });
 
     return () => {
+      termTextarea?.removeEventListener('focus', onTermFocus);
+      termTextarea?.removeEventListener('blur', onTermBlur);
+      onFocusChangeRef.current(session.id, false);
       registerHandle(session.id, null);
       mo.disconnect();
       ro.disconnect();
@@ -323,9 +342,18 @@ export function TerminalView({ t, active, launchRequest, onToast }: TerminalView
   const [statusMap, setStatusMap] = useState<Record<string, { state: ConnState; exitCode?: number }>>({});
   const [creating, setCreating] = useState(false);
   const [ctrlArmed, setCtrlArmed] = useState(false);
+  const [focusedSessionId, setFocusedSessionId] = useState<string>('');
+  const softKeyboard = useSoftKeyboard();
 
   const handlesRef = useRef<Map<string, SessionPaneHandle>>(new Map());
   const handledLaunchSeqRef = useRef<number>(0);
+
+  const handleFocusChange = useCallback((id: string, focused: boolean) => {
+    setFocusedSessionId((prev) => {
+      if (focused) return id;
+      return prev === id ? '' : prev;
+    });
+  }, []);
 
   const registerHandle = useCallback((id: string, handle: SessionPaneHandle | null) => {
     if (handle) {
@@ -365,8 +393,34 @@ export function TerminalView({ t, active, launchRequest, onToast }: TerminalView
   useEffect(() => {
     if (active) {
       void loadTargetsAndSessions();
+    } else {
+      setCtrlArmed(false);
+      setFocusedSessionId('');
+      handlesRef.current.forEach((handle) => handle.blur());
     }
   }, [active, loadTargetsAndSessions]);
+
+  useEffect(() => {
+    if (!softKeyboard.pageVisible || !softKeyboard.windowFocused || !softKeyboard.open) {
+      setCtrlArmed(false);
+    }
+    if (!softKeyboard.pageVisible || !softKeyboard.windowFocused) {
+      setFocusedSessionId('');
+      handlesRef.current.forEach((handle) => handle.blur());
+    }
+  }, [softKeyboard.pageVisible, softKeyboard.windowFocused, softKeyboard.open]);
+
+  const showAccessoryKeybar = shouldShowTouchAccessoryBar({
+    isCoarsePointer: softKeyboard.isCoarsePointer,
+    isActive: active && sessions.length > 0,
+    isPageVisible: softKeyboard.pageVisible,
+    isSoftKeyboardOpen: softKeyboard.open,
+    isInputFocused: focusedSessionId !== '' && focusedSessionId === activeId,
+  });
+  const softKbdStyle = useMemo(
+    () => ({ '--soft-kbd-offset': `${softKeyboard.offsetBottom}px` }) as React.CSSProperties,
+    [softKeyboard.offsetBottom]
+  );
 
   const openNewTerminal = useCallback(
     async (targetOverride?: string, targetLabelOverride?: string) => {
@@ -587,6 +641,7 @@ export function TerminalView({ t, active, launchRequest, onToast }: TerminalView
               visible={sess.id === activeId}
               ctrlArmed={ctrlArmed}
               onConsumeCtrl={() => setCtrlArmed(false)}
+              onFocusChange={handleFocusChange}
               onStatusChange={handleStatusChange}
               registerHandle={registerHandle}
             />
@@ -594,9 +649,13 @@ export function TerminalView({ t, active, launchRequest, onToast }: TerminalView
         )}
       </div>
 
-      {/* Accessory keybar (matches Pebble terminal keybar) */}
-      {sessions.length > 0 && (
-        <div className="terminal-keybar">
+      {/* Accessory keybar: strictly follows actual mobile soft keyboard */}
+      {showAccessoryKeybar && (
+        <div
+          className="terminal-keybar"
+          style={softKbdStyle}
+          onMouseDown={(e) => e.preventDefault()}
+        >
           <button type="button" className="terminal-key" onClick={() => sendKey('\x1b')}>Esc</button>
           <button type="button" className="terminal-key" onClick={() => sendKey('\t')}>Tab</button>
           <button

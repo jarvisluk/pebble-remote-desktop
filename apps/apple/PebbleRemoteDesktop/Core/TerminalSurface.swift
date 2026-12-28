@@ -111,6 +111,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     var connected = false
     var exitCode: Int? = nil
     var hasSelection = false
+    var isInputFocused = false
     @ObservationIgnored var onCopyFeedback: ((TerminalCopyOutcome) -> Void)?
     @ObservationIgnored var onPasteFeedback: ((TerminalPasteOutcome) -> Void)?
     @ObservationIgnored private weak var webView: PebbleTerminalWebView?
@@ -178,6 +179,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         wsTask = nil
         wsDelegate = nil
         connected = false
+        isInputFocused = false
     }
 
     #if DEBUG
@@ -273,6 +275,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     }
 
     func blur() {
+        isInputFocused = false
         evalJS("window.__pebbleTerm && window.__pebbleTerm.blur();")
         #if os(iOS) // nativecheck:allow
         webView?.endEditing(true)
@@ -287,6 +290,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
 
     func setActive(_ active: Bool) {
         desiredActive = active
+        if !active { isInputFocused = false }
         webView?.isTerminalActive = active
         evalJS("window.__pebbleTerm && window.__pebbleTerm.setActive(\(active ? "true" : "false"));")
         #if os(iOS) // nativecheck:allow
@@ -367,6 +371,8 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
                 self.clear()
             case "selection":
                 self.hasSelection = selectionFlag
+            case "focus":
+                self.isInputFocused = (body["focused"] as? Bool) ?? false
             default:
                 break
             }
@@ -726,6 +732,32 @@ private final class TerminalScriptProxy: NSObject, WKScriptMessageHandler {
     let config = WKWebViewConfiguration()
     let ucc = WKUserContentController()
     ucc.add(TerminalScriptProxy(target: controller), name: "pebbleTerm")
+    let focusBridgeJS = """
+    (function(){
+      if (window.__pebbleTermFocusWired) return;
+      window.__pebbleTermFocusWired = true;
+      function emitFocus(focused) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pebbleTerm) {
+            window.webkit.messageHandlers.pebbleTerm.postMessage({ type: 'focus', focused: !!focused });
+          }
+        } catch (e) {}
+      }
+      function isEditable(el) {
+        if (!el) return false;
+        var tag = (el.tagName || '').toUpperCase();
+        return tag === 'TEXTAREA' || tag === 'INPUT' || !!el.isContentEditable;
+      }
+      document.addEventListener('focusin', function(e) {
+        emitFocus(isEditable(e.target) || isEditable(document.activeElement));
+      }, true);
+      document.addEventListener('focusout', function() {
+        setTimeout(function() { emitFocus(isEditable(document.activeElement)); }, 0);
+      }, true);
+      window.addEventListener('blur', function() { emitFocus(false); });
+    })();
+    """
+    ucc.addUserScript(WKUserScript(source: focusBridgeJS, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     config.userContentController = ucc
     let webView = PebbleTerminalWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 420), configuration: config)
     controller.attach(webView: webView)

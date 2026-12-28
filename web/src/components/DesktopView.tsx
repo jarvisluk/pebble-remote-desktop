@@ -5,6 +5,8 @@ import { diagLogger } from '../lib/diagnosticsLogger';
 import { guestText, type GuestRestrictionReason } from '../lib/guestApi';
 import { DesktopHealthDock, type DesktopHealthDockLabels } from './DesktopHealthDock';
 import { appendHealthSample, type DesktopHealthSample } from '../lib/desktopHealthCore';
+import { useSoftKeyboard } from '../hooks/useSoftKeyboard';
+import { shouldShowTouchAccessoryBar } from '../lib/softKeyboard';
 import {
   CODEC_JPEG,
   classifyDesktopV2SocketClose,
@@ -316,7 +318,68 @@ export function DesktopView({
     }
   });
   const [showKeysPopover, setShowKeysPopover] = useState(false);
+  const [imeFocused, setImeFocused] = useState(false);
+  const softKeyboard = useSoftKeyboard();
+  const wasSoftKeyboardOpenForKeysRef = useRef(false);
   const [clipboardText, setClipboardText] = useState('');
+
+  const dismissDesktopKeysBar = useCallback(() => {
+    setShowKeysPopover(false);
+    setImeFocused(false);
+    wasSoftKeyboardOpenForKeysRef.current = false;
+    if (document.activeElement === imeInputRef.current) {
+      imeInputRef.current?.blur();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (viewOnly && showKeysPopover) {
+      dismissDesktopKeysBar();
+    }
+  }, [viewOnly, showKeysPopover, dismissDesktopKeysBar]);
+
+  useEffect(() => {
+    if (!softKeyboard.isCoarsePointer) {
+      wasSoftKeyboardOpenForKeysRef.current = false;
+      return;
+    }
+    if (!softKeyboard.pageVisible || !softKeyboard.windowFocused) {
+      if (showKeysPopover || imeFocused) {
+        dismissDesktopKeysBar();
+      }
+      return;
+    }
+    if (softKeyboard.open) {
+      if (showKeysPopover || imeFocused) {
+        wasSoftKeyboardOpenForKeysRef.current = true;
+      }
+    } else if (wasSoftKeyboardOpenForKeysRef.current) {
+      dismissDesktopKeysBar();
+    }
+  }, [
+    softKeyboard.isCoarsePointer,
+    softKeyboard.open,
+    softKeyboard.pageVisible,
+    softKeyboard.windowFocused,
+    showKeysPopover,
+    imeFocused,
+    dismissDesktopKeysBar,
+  ]);
+
+  const showKeysBarVisibly = softKeyboard.isCoarsePointer
+    ? shouldShowTouchAccessoryBar({
+        isCoarsePointer: true,
+        isActive: !viewOnly,
+        isReadOnly: viewOnly,
+        isPageVisible: softKeyboard.pageVisible,
+        isSoftKeyboardOpen: softKeyboard.open,
+        isInputFocused: showKeysPopover || imeFocused,
+      })
+    : showKeysPopover;
+  const softKbdStyle = useMemo(
+    () => ({ '--soft-kbd-offset': `${softKeyboard.offsetBottom}px` }) as React.CSSProperties,
+    [softKeyboard.offsetBottom]
+  );
   const [showAutofill, setShowAutofill] = useState(false);
   const [showInlineDiag, setShowInlineDiag] = useState(false);
   const [disconnectArmed, setDisconnectArmed] = useState(false);
@@ -2268,7 +2331,7 @@ export function DesktopView({
         viewOnly={viewOnly}
         hasAlert={status === 'error' || status === 'disconnected'}
         drawerOpen={drawerOpen}
-        keyboardOpen={showKeysPopover}
+        keyboardOpen={showKeysBarVisibly}
         samples={healthSamples}
         lowQualityActive={preset === 'low' || fps <= 30}
         anchorClassName={`stage-edge-zone stage-edge-${edgeSide}`}
@@ -2277,7 +2340,13 @@ export function DesktopView({
         labels={healthDockLabels}
         onOpenDrawer={() => setDrawerOpen(true)}
         onEdgeSideChange={setEdgeSidePersisted}
-        onLongPressPill={() => setShowKeysPopover(true)}
+        onLongPressPill={() => {
+          if (viewOnly) return;
+          setShowKeysPopover(true);
+          if (softKeyboard.isCoarsePointer) {
+            imeInputRef.current?.focus({ preventScroll: true });
+          }
+        }}
         onLowerQuality={() => {
           userOverrodePresetRef.current = true;
           userOverrodeFpsRef.current = true;
@@ -2395,12 +2464,19 @@ export function DesktopView({
           <div className="stage-drawer-tiles">
             <button
               type="button"
-              className={`stage-tile${showKeysPopover ? ' is-active' : ''}`}
-              aria-pressed={showKeysPopover}
+              className={`stage-tile${showKeysBarVisibly ? ' is-active' : ''}`}
+              aria-pressed={showKeysBarVisibly}
               onClick={() => {
-                setShowKeysPopover((v) => !v);
                 setShowAutofill(false);
                 setDrawerOpen(false);
+                if (showKeysBarVisibly || showKeysPopover) {
+                  dismissDesktopKeysBar();
+                } else if (!viewOnly) {
+                  setShowKeysPopover(true);
+                  if (softKeyboard.isCoarsePointer) {
+                    imeInputRef.current?.focus({ preventScroll: true });
+                  }
+                }
               }}
             >
               <IconKeyboard size={16} />
@@ -2536,21 +2612,26 @@ export function DesktopView({
         </div>
       </aside>
 
-      {/* Quick Keys & Clipboard Popover */}
-      {showKeysPopover && (
-        <div className="stage-popover" role="dialog" aria-label={t('deskKeys')}>
+      {/* Quick Keys & Clipboard Popover (on touch devices, strictly follows actual soft keyboard) */}
+      {showKeysBarVisibly && (
+        <div
+          className={`stage-popover${softKeyboard.isCoarsePointer ? ' is-touch-kbd' : ''}`}
+          role="dialog"
+          aria-label={t('deskKeys')}
+          style={softKeyboard.isCoarsePointer ? softKbdStyle : undefined}
+        >
           <div className="modal-header">
             <span className="section-title">{t('deskQuickKeysTitle')}</span>
             <button
               type="button"
               className="btn btn-ghost btn-icon btn-sm"
               aria-label={t('close')}
-              onClick={() => setShowKeysPopover(false)}
+              onClick={dismissDesktopKeysBar}
             >
               <IconClose size={15} />
             </button>
           </div>
-          <div className="quick-keys-grid">
+          <div className="quick-keys-grid" onMouseDown={(e) => e.preventDefault()}>
             <button type="button" className="btn btn-sm" onClick={() => sendShortcut('Escape')}>
               Esc
             </button>
@@ -2762,10 +2843,15 @@ export function DesktopView({
             onInput={handleImeInput}
             onKeyDown={handleKeyDown}
             onKeyUp={handleKeyUp}
+            onFocus={() => setImeFocused(true)}
             onBlur={(e) => {
+              setImeFocused(false);
               composingRef.current = false;
               e.currentTarget.value = '';
               releaseAllDesktopInputs();
+              if (softKeyboard.isCoarsePointer && !softKeyboard.open) {
+                setShowKeysPopover(false);
+              }
             }}
           />
         )}

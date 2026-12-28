@@ -58,3 +58,27 @@ internal fun shouldShowRemoteDesktopEmptyOverlay(
     hasRenderedFrame: Boolean,
     isExiting: Boolean,
 ): Boolean = !isExiting && !hasRenderedFrame
+
+/**
+ * Strict visibility gate for soft-keyboard accessory bars (Remote Desktop IME mode and Terminal):
+ * visible only when editable, window-focused, IME is genuinely open, and this view owns focus
+ * (or when explicit virtual PC Keyboard mode is active on Remote Desktop).
+ */
+internal fun shouldShowSoftKeyboardAccessoryBar(
+    isReadOnly: Boolean,
+    isWindowFocused: Boolean,
+    isImeVisible: Boolean,
+    isInputOwned: Boolean,
+    isVirtualPcKeyboardMode: Boolean = false,
+): Boolean {
+    if (isReadOnly || !isWindowFocused) return false
+    if (isVirtualPcKeyboardMode) return isInputOwned
+    return isImeVisible && isInputOwned
+}
+
+internal fun shouldAutoDismissImeKeyboardRequest(
+    isRequested: Boolean,
+    isVirtualPcKeyboardMode: Boolean,
+    wasImeVisible: Boolean,
+    isImeVisible: Boolean,
+): Boolean = isRequested && !isVirtualPcKeyboardMode && wasImeVisible && !isImeVisible

@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,6 +58,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,12 +94,36 @@ private class TerminalPaneHandle(
 fun TerminalScreen(state: RemoteAppState) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val darkTheme = isSystemInDarkTheme()
 
     var targetMenuExpanded by remember { mutableStateOf(false) }
     var ctrlArmed by remember { mutableStateOf(false) }
+    var terminalHasFocus by remember { mutableStateOf(false) }
     val paneHandles = remember { mutableStateMapOf<String, TerminalPaneHandle>() }
     val connectedMap = remember { mutableStateMapOf<String, Boolean>() }
+
+    LaunchedEffect(imeVisible, isWindowFocused) {
+        if (!imeVisible || !isWindowFocused) {
+            ctrlArmed = false
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                ctrlArmed = false
+                terminalHasFocus = false
+                keyboardController?.hide()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     LaunchedEffect(state.hostUrl) {
         state.refreshTerminalTargetsAndSessions()
@@ -100,6 +132,15 @@ fun TerminalScreen(state: RemoteAppState) {
     val targets = state.terminalTargets
     val sessions = state.terminalSessions
     val activeId = state.activeTerminalId
+    LaunchedEffect(activeId) {
+        ctrlArmed = false
+    }
+    val shouldShowAccessoryKeybar = shouldShowSoftKeyboardAccessoryBar(
+        isReadOnly = sessions.isEmpty(),
+        isWindowFocused = isWindowFocused,
+        isImeVisible = imeVisible,
+        isInputOwned = terminalHasFocus,
+    )
     val selectedTargetName = remember(targets, state.selectedTerminalTargetId, state.hostInfo) {
         targets.firstOrNull { it.id == state.selectedTerminalTargetId }?.name
             ?: state.hostInfo?.hostname?.takeIf { it.isNotBlank() }
@@ -399,6 +440,13 @@ fun TerminalScreen(state: RemoteAppState) {
                             visible = sess.id == activeId,
                             darkTheme = darkTheme,
                             onConnectedChange = { connectedMap[sess.id] = it },
+                            onFocusChange = { focused ->
+                                if (sess.id == activeId) {
+                                    terminalHasFocus = focused
+                                } else if (!focused) {
+                                    terminalHasFocus = false
+                                }
+                            },
                             onRegisterHandle = { handle ->
                                 if (handle != null) {
                                     paneHandles[sess.id] = handle
@@ -413,8 +461,8 @@ fun TerminalScreen(state: RemoteAppState) {
             }
         }
 
-        // Touch accessory keybar (matches Pebble terminal keybar)
-        if (sessions.isNotEmpty()) {
+        // Touch accessory keybar: strictly follows actual system IME visibility
+        if (shouldShowAccessoryKeybar) {
             HorizontalDivider(color = cs.outlineVariant)
             Row(
                 modifier = Modifier
@@ -469,6 +517,7 @@ private fun TerminalSessionWebViewPane(
     visible: Boolean,
     darkTheme: Boolean,
     onConnectedChange: (Boolean) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
     onRegisterHandle: (TerminalPaneHandle?) -> Unit,
 ) {
     val context = LocalContext.current
@@ -597,6 +646,9 @@ private fun TerminalSessionWebViewPane(
                 setBackgroundColor(AndroidColor.parseColor(if (darkTheme) "#171717" else "#F8F7F4"))
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                setOnFocusChangeListener { _, hasFocus ->
+                    mainHandler.post { onFocusChange(hasFocus) }
+                }
                 addJavascriptInterface(
                     object {
                         @JavascriptInterface
