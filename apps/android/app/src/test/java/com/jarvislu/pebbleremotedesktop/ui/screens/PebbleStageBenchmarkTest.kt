@@ -25,61 +25,84 @@ class PebbleStageBenchmarkTest {
         val gaze = PebbleGaze(k = 0.85, gx = 0.4, gy = -0.2, eye = 1.0)
         val durationSec = 10.0
 
-        // Warmup JIT
-        var sink = 0.0
-        for (i in 0 until 1500) {
-            val f = pebbleFrame(cachedParams[i % 3], t = i * 0.016, busy = false, gaze = gaze, mood = "")
-            sink += f.bodyRotDeg + f.corners.size
-        }
-
-        // 1. BASELINE: 120Hz unthrottled frame loop + per-frame Brush/Stroke proxy allocations
         val baseTicks = (durationSec * 120.0).toInt()
-        val baseAllocStart = threadAllocatedBytes()
-        val t0 = System.nanoTime()
-        for (tick in 0 until baseTicks) {
-            val t = tick / 120.0
-            for (b in 0 until 3) {
-                val frame = pebbleFrame(cachedParams[b], t = t, busy = false, gaze = gaze, mood = "")
-                // Simulates per-frame RadialGradient color list + Stroke object allocation inside Canvas
-                val brushColors = listOf(0x3D5A8EC8L, 0x00000000L)
-                val strokeWidth = floatArrayOf(2.8f, 1.6f)
-                sink += frame.bodyRotDeg + brushColors.size + strokeWidth[0]
-            }
-        }
-        val baseMs = (System.nanoTime() - t0) / 1_000_000.0
-        val baseAllocBytes = (threadAllocatedBytes() - baseAllocStart).coerceAtLeast(0L)
-        val baseDraws = baseTicks * 3
-
-        // 2. OPTIMIZED (Awake 30Hz): 30fps ambient pacing + cached Brush/Stroke
         val optAwakeTicks = (durationSec * 30.0).toInt()
+        val optSleepTicks = (durationSec * 20.0).toInt()
         val cachedBrushColors = listOf(0x3D5A8EC8L, 0x00000000L)
         val cachedStrokeWidth = floatArrayOf(2.8f, 1.6f)
-        val optAllocStart = threadAllocatedBytes()
-        val t1 = System.nanoTime()
-        for (tick in 0 until optAwakeTicks) {
-            val t = tick / 30.0
-            for (b in 0 until 3) {
-                val frame = pebbleFrame(cachedParams[b], t = t, busy = false, gaze = gaze, mood = "")
-                sink += frame.bodyRotDeg + cachedBrushColors.size + cachedStrokeWidth[0]
+
+        var sink = 0.0
+
+        fun runBaseline(): Pair<Double, Long> {
+            val allocStart = threadAllocatedBytes()
+            val t0 = System.nanoTime()
+            for (tick in 0 until baseTicks) {
+                val t = tick / 120.0
+                for (b in 0 until 3) {
+                    val frame = pebbleFrame(cachedParams[b], t = t, busy = false, gaze = gaze, mood = "")
+                    // Simulates per-frame RadialGradient color list + Stroke object allocation inside Canvas
+                    val brushColors = listOf(0x3D5A8EC8L, 0x00000000L)
+                    val strokeWidth = floatArrayOf(2.8f, 1.6f)
+                    sink += frame.bodyRotDeg + brushColors.size + strokeWidth[0]
+                }
             }
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            val allocBytes = (threadAllocatedBytes() - allocStart).coerceAtLeast(0L)
+            return elapsedMs to allocBytes
         }
-        val optAwakeMs = (System.nanoTime() - t1) / 1_000_000.0
-        val optAllocBytes = (threadAllocatedBytes() - optAllocStart).coerceAtLeast(0L)
+
+        fun runOptimized(ticks: Int, hz: Double): Pair<Double, Long> {
+            val allocStart = threadAllocatedBytes()
+            val t0 = System.nanoTime()
+            for (tick in 0 until ticks) {
+                val t = tick / hz
+                for (b in 0 until 3) {
+                    val frame = pebbleFrame(cachedParams[b], t = t, busy = false, gaze = gaze, mood = "")
+                    sink += frame.bodyRotDeg + cachedBrushColors.size + cachedStrokeWidth[0]
+                }
+            }
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+            val allocBytes = (threadAllocatedBytes() - allocStart).coerceAtLeast(0L)
+            return elapsedMs to allocBytes
+        }
+
+        // Warmup JIT for both baseline and optimized paths before sampling
+        repeat(2) {
+            runBaseline()
+            runOptimized(optAwakeTicks, 30.0)
+            runOptimized(optSleepTicks, 20.0)
+        }
+
+        // Interleaved multi-round sampling + median to resist CI VM scheduler/GC jitter
+        val rounds = 5
+        val baseTimes = mutableListOf<Double>()
+        val baseAllocs = mutableListOf<Long>()
+        val optAwakeTimes = mutableListOf<Double>()
+        val optAwakeAllocs = mutableListOf<Long>()
+        val optSleepTimes = mutableListOf<Double>()
+        val optSleepAllocs = mutableListOf<Long>()
+        repeat(rounds) {
+            val (bMs, bAlloc) = runBaseline()
+            val (aMs, aAlloc) = runOptimized(optAwakeTicks, 30.0)
+            val (sMs, sAlloc) = runOptimized(optSleepTicks, 20.0)
+            baseTimes += bMs
+            baseAllocs += bAlloc
+            optAwakeTimes += aMs
+            optAwakeAllocs += aAlloc
+            optSleepTimes += sMs
+            optSleepAllocs += sAlloc
+        }
+
+        val baseMs = baseTimes.sorted()[rounds / 2]
+        val baseAllocBytes = baseAllocs.sorted()[rounds / 2]
+        val baseDraws = baseTicks * 3
+
+        val optAwakeMs = optAwakeTimes.sorted()[rounds / 2]
+        val optAllocBytes = optAwakeAllocs.sorted()[rounds / 2]
         val optAwakeDraws = optAwakeTicks * 3
 
-        // 3. OPTIMIZED (Sleepy 20Hz): 20fps sleepy pacing + cached Brush/Stroke
-        val optSleepTicks = (durationSec * 20.0).toInt()
-        val sleepAllocStart = threadAllocatedBytes()
-        val t2 = System.nanoTime()
-        for (tick in 0 until optSleepTicks) {
-            val t = tick / 20.0
-            for (b in 0 until 3) {
-                val frame = pebbleFrame(cachedParams[b], t = t, busy = false, gaze = gaze, mood = "")
-                sink += frame.bodyRotDeg + cachedBrushColors.size + cachedStrokeWidth[0]
-            }
-        }
-        val optSleepMs = (System.nanoTime() - t2) / 1_000_000.0
-        val sleepAllocBytes = (threadAllocatedBytes() - sleepAllocStart).coerceAtLeast(0L)
+        val optSleepMs = optSleepTimes.sorted()[rounds / 2]
+        val sleepAllocBytes = optSleepAllocs.sorted()[rounds / 2]
         val optSleepDraws = optSleepTicks * 3
 
         val awakeSpeedup = baseMs / optAwakeMs.coerceAtLeast(0.001)
