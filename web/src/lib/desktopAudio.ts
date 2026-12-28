@@ -239,10 +239,46 @@ function defaultAudioContextFactory(options?: AudioContextOptions): AudioContext
   return new AudioCtx(options) as unknown as AudioContextLike;
 }
 
+function deinterleavePcm16BytesInto(
+  bytes: Uint8Array,
+  headerSize: number,
+  channels: number,
+  frameCount: number,
+  targets: readonly Float32Array[]
+): void {
+  if (IS_LITTLE_ENDIAN && ((bytes.byteOffset + headerSize) & 1) === 0) {
+    const view = new Int16Array(bytes.buffer, bytes.byteOffset + headerSize, frameCount * channels);
+    deinterleavePcm16Into(view, channels, targets);
+    return;
+  }
+  if (channels === 2) {
+    const ch0 = targets[0];
+    const ch1 = targets[1];
+    for (let f = 0, off = headerSize; f < frameCount; f += 1, off += 4) {
+      ch0[f] = (((bytes[off] | (bytes[off + 1] << 8)) << 16) >> 16) * INV_32768;
+      ch1[f] = (((bytes[off + 2] | (bytes[off + 3] << 8)) << 16) >> 16) * INV_32768;
+    }
+    return;
+  }
+  if (channels === 1) {
+    const ch0 = targets[0];
+    for (let f = 0, off = headerSize; f < frameCount; f += 1, off += 2) {
+      ch0[f] = (((bytes[off] | (bytes[off + 1] << 8)) << 16) >> 16) * INV_32768;
+    }
+    return;
+  }
+  for (let f = 0, off = headerSize; f < frameCount; f += 1) {
+    for (let ch = 0; ch < channels; ch += 1, off += 2) {
+      targets[ch][f] = (((bytes[off] | (bytes[off + 1] << 8)) << 16) >> 16) * INV_32768;
+    }
+  }
+}
+
 export class WebDesktopAudioPlayer {
   private readonly createAudioContext: (options?: AudioContextOptions) => AudioContextLike | null;
   private ctx: AudioContextLike | null = null;
   private gain: GainNodeLike | null = null;
+  private channelTargets: Float32Array[] = [];
   private nextPlayTime = 0;
   private muted = false;
   private closed = false;
@@ -302,22 +338,31 @@ export class WebDesktopAudioPlayer {
 
   enqueuePacket(raw: ArrayBuffer | Uint8Array): boolean {
     if (this.closed || this.muted) return false;
-    const frame = parseDesktopAudioFrame(raw);
-    if (!frame || frame.frameCount <= 0) return false;
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    const byteLen = bytes.byteLength;
+    if (byteLen < DESKTOP_AUDIO_HEADER_SIZE) return false;
+    if (bytes[0] !== DESKTOP_AUDIO_VERSION || bytes[1] !== DESKTOP_AUDIO_CODEC_PCM16LE) return false;
+    const channels = bytes[2];
+    if (channels < 1 || channels > 8) return false;
+    const sampleRate = ((bytes[4] << 24) | (bytes[5] << 16) | (bytes[6] << 8) | bytes[7]) >>> 0;
+    if (sampleRate < 8000 || sampleRate > 192000) return false;
+    const frameCount = Math.floor(((byteLen - DESKTOP_AUDIO_HEADER_SIZE) >> 1) / channels);
+    if (frameCount <= 0) return false;
 
-    const ctx = this.ensureContext(frame.sampleRate);
+    const ctx = this.ensureContext(sampleRate);
     if (!ctx) return false;
 
     if (ctx.state === 'suspended') {
       void ctx.resume().catch(() => {});
     }
 
-    const buf = ctx.createBuffer(frame.channels, frame.frameCount, frame.sampleRate);
-    const targets: Float32Array[] = new Array(frame.channels);
-    for (let ch = 0; ch < frame.channels; ch += 1) {
+    const buf = ctx.createBuffer(channels, frameCount, sampleRate);
+    const targets = this.channelTargets;
+    if (targets.length !== channels) targets.length = channels;
+    for (let ch = 0; ch < channels; ch += 1) {
       targets[ch] = buf.getChannelData(ch);
     }
-    deinterleavePcm16Into(frame.samples, frame.channels, targets);
+    deinterleavePcm16BytesInto(bytes, DESKTOP_AUDIO_HEADER_SIZE, channels, frameCount, targets);
 
     const now = ctx.currentTime;
     // Keep playback latency bounded: snap forward on underrun or excess >250ms backlog
@@ -335,6 +380,7 @@ export class WebDesktopAudioPlayer {
   close(): void {
     this.closed = true;
     this.nextPlayTime = 0;
+    this.channelTargets.length = 0;
     const ctx = this.ctx;
     this.ctx = null;
     this.gain = null;
