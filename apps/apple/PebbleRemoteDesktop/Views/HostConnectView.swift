@@ -567,6 +567,7 @@ struct HostConnectView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(PebbleTheme.warning.opacity(0.35), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -611,6 +612,7 @@ struct HostConnectView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -652,6 +654,7 @@ struct HostConnectView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(PebbleTheme.warning.opacity(0.35), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -718,6 +721,7 @@ struct HostConnectView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(PebbleTheme.warning.opacity(0.35), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -898,7 +902,7 @@ struct HostConnectView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(PebbleTheme.stageGlass, in: Capsule())
-                                .overlay(Capsule().stroke(Color(hex: "#E05A2B").opacity(0.45), lineWidth: 0.75))
+                                .overlay(Capsule().stroke(Color(hex: "#E05A2B").opacity(0.45), lineWidth: 0.75).allowsHitTesting(false))
                         }
                         #endif
                         HStack(spacing: 5) {
@@ -912,7 +916,7 @@ struct HostConnectView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(PebbleTheme.stageGlass, in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75).allowsHitTesting(false))
                     }
                     .padding(10)
 
@@ -931,7 +935,7 @@ struct HostConnectView: View {
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background(PebbleTheme.stageGlass, in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75).allowsHitTesting(false))
 
                         Spacer(minLength: 4)
 
@@ -942,7 +946,7 @@ struct HostConnectView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
                                 .background(PebbleTheme.stageGlass, in: Capsule())
-                                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75).allowsHitTesting(false))
                         } else if !item.osBadgeLabel.isEmpty {
                             Text(item.osBadgeLabel)
                                 .font(AppFont.mono(.caption, weight: .semibold))
@@ -950,7 +954,7 @@ struct HostConnectView: View {
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
                                 .background(PebbleTheme.stageGlass, in: Capsule())
-                                .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.75))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.75).allowsHitTesting(false))
                         }
                     }
                     .padding(10)
@@ -961,6 +965,7 @@ struct HostConnectView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                    .allowsHitTesting(false)
             )
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
@@ -1654,6 +1659,7 @@ struct HostConnectView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(PebbleTheme.accent.opacity(0.45), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -1684,6 +1690,7 @@ struct HostConnectView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(PebbleTheme.warning.opacity(0.35), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 }

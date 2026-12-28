@@ -268,6 +268,7 @@ struct TerminalWorkspaceView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .stroke(isSelected ? PebbleTheme.accent.opacity(0.6) : PebbleTheme.borderSubtle, lineWidth: 1)
+                            .allowsHitTesting(false)
                     )
                 }
             }

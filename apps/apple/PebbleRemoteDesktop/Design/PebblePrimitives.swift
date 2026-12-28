@@ -81,6 +81,7 @@ struct PebbleStatusPill: View {
         .overlay(
             Capsule()
                 .stroke(color.opacity(0.35), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 }
@@ -154,6 +155,7 @@ struct PebbleCard<Content: View>: View {
         .overlay(
             RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 }

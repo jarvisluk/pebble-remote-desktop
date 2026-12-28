@@ -267,6 +267,7 @@ struct PairingOnboardingView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -474,6 +475,7 @@ struct PairingOnboardingView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                            .allowsHitTesting(false)
                     )
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
@@ -642,6 +644,7 @@ struct PairingOnboardingView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -711,6 +714,7 @@ struct PairingOnboardingView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 

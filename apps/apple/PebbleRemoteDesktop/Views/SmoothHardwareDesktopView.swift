@@ -2141,6 +2141,7 @@ struct SmoothMobileKeyBar: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                .allowsHitTesting(false)
         )
         .padding(.horizontal, 10)
         .onReceive(session.$keyRemapMode.removeDuplicates()) { keyRemapMode = $0 }
@@ -2259,6 +2260,7 @@ struct SmoothMobileKeyBar: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .stroke(borderSubtle, lineWidth: 0.75)
+                        .allowsHitTesting(false)
                 )
         }
         .buttonStyle(.plain)
@@ -2279,6 +2281,7 @@ struct SmoothMobileKeyBar: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .stroke(borderSubtle, lineWidth: 0.75)
+                        .allowsHitTesting(false)
                 )
         }
         .buttonStyle(.plain)
@@ -2340,6 +2343,7 @@ struct SmoothMobileKeyBar: View {
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(state.isActive ? sageAccent.opacity(0.75) : borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {

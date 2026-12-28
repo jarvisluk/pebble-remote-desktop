@@ -1124,3 +1124,82 @@ func TestDesktopExitSessionGuards(t *testing.T) {
 		t.Errorf("RemoteDesktopScreen.kt must gate StreamEmptyOverlay via shouldShowRemoteDesktopEmptyOverlay")
 	}
 }
+
+func TestAppleDecorativeOverlaysDisableHitTesting(t *testing.T) {
+	root := repoRoot(t)
+	appleDir := filepath.Join(root, "apps", "apple", "PebbleRemoteDesktop")
+	if _, err := os.Stat(appleDir); os.IsNotExist(err) {
+		t.Skip("Apple app directory not present")
+	}
+
+	decorativeMarkers := []string{
+		".stroke(",
+		".strokeBorder(",
+		"LinearGradient",
+		"RadialGradient",
+		"AngularGradient",
+	}
+
+	var inspected int
+	var violations []string
+	err := filepath.WalkDir(appleDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".swift") {
+			return walkErr
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		src := checkkit.StripCommentsLineByLine(string(raw))
+		rel, _ := filepath.Rel(root, path)
+
+		for searchFrom := 0; searchFrom < len(src); {
+			relIdx := strings.Index(src[searchFrom:], ".overlay(")
+			if relIdx < 0 {
+				break
+			}
+			start := searchFrom + relIdx
+			depth := 0
+			end := len(src)
+			for i := start + len(".overlay"); i < len(src); i++ {
+				switch src[i] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+					if depth == 0 {
+						end = i + 1
+						goto matched
+					}
+				}
+			}
+		matched:
+			snippet := src[start:end]
+			isDecorative := false
+			for _, marker := range decorativeMarkers {
+				if strings.Contains(snippet, marker) {
+					isDecorative = true
+					break
+				}
+			}
+			if isDecorative {
+				inspected++
+				if !strings.Contains(snippet, ".allowsHitTesting(false)") {
+					line := strings.Count(src[:start], "\n") + 1
+					violations = append(violations, fmt.Sprintf("%s:%d", rel, line))
+				}
+			}
+			searchFrom = start + len(".overlay(")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk apple sources: %v", err)
+	}
+	if inspected < 30 {
+		t.Errorf("expected decorative overlay audit to inspect >=30 stroke/gradient overlays, got %d", inspected)
+	}
+	if len(violations) > 0 {
+		t.Errorf("decorative SwiftUI overlays must call .allowsHitTesting(false) to avoid intercepting touches: %s", strings.Join(violations, ", "))
+	}
+}

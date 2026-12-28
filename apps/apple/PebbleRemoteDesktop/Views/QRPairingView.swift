@@ -245,6 +245,7 @@ struct PebbleQRCodeView: View {
         .overlay(
             RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
         .task {
             if autoGenerateOnAppear && (client.activeInvite == nil || client.activeInvite?.isExpired() == true) {
@@ -567,6 +568,7 @@ struct PebbleQRScannerSheet: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                            .allowsHitTesting(false)
                     )
                 Text("Match this code and approve on your computer.")
                     .font(PebbleTheme.captionFont())

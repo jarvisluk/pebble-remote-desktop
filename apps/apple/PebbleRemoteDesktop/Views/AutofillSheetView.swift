@@ -134,6 +134,7 @@ struct AutofillSheetView: View {
         .overlay(
             RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -181,6 +182,7 @@ struct AutofillSheetView: View {
         .overlay(
             RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -234,6 +236,7 @@ struct AutofillSheetView: View {
         .overlay(
             RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -272,6 +275,7 @@ struct AutofillSheetView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(PebbleTheme.warning.opacity(0.45), lineWidth: 1)
+                        .allowsHitTesting(false)
                 )
             }
 
@@ -339,6 +343,7 @@ struct AutofillSheetView: View {
                         .overlay(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                                .allowsHitTesting(false)
                         )
                         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
@@ -431,6 +436,7 @@ struct AutofillSheetView: View {
         .overlay(
             RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
                 .stroke(PebbleTheme.accent.opacity(0.65), lineWidth: 1.2)
+                .allowsHitTesting(false)
         )
     }
 
@@ -480,6 +486,7 @@ struct AutofillSheetView: View {
         .overlay(
             RoundedRectangle(cornerRadius: PebbleTheme.cornerRadiusCard, style: .continuous)
                 .stroke(PebbleTheme.success.opacity(0.45), lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 

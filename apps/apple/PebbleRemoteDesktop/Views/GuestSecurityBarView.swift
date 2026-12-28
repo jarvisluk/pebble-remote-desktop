@@ -53,7 +53,7 @@ struct GuestSecurityBarView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(PebbleTheme.surfaceGlass, in: Capsule())
-            .overlay(Capsule().stroke(PebbleTheme.borderSubtle, lineWidth: 1))
+            .overlay(Capsule().stroke(PebbleTheme.borderSubtle, lineWidth: 1).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
         }
         .buttonStyle(.plain)
@@ -141,6 +141,7 @@ struct GuestSecurityBarView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(PebbleTheme.borderSubtle, lineWidth: 1)
+                .allowsHitTesting(false)
         )
         .shadow(color: .black.opacity(0.16), radius: 14, y: 6)
         .onHover { hovering in
