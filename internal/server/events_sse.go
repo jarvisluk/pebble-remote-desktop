@@ -357,7 +357,7 @@ func (s *Server) handleEventsSSE(w http.ResponseWriter, r *http.Request) {
 
 	lastID := headerFirstFast(r.Header, "Last-Event-Id")
 	if lastID == "" {
-		lastID = r.URL.Query().Get("since")
+		lastID = queryParamFast(r.URL.RawQuery, "since")
 	}
 
 	ctx := r.Context()

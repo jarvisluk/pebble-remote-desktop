@@ -168,18 +168,16 @@ internal class HardwareDesktopNativeView(
     private val jpegLock = Any()
     private var latestStillJpeg: PendingStillJpeg? = null
     private var stillJpegScheduled: Boolean = false
+    private var stillJpegLoopEpoch: Long = 0L
     private val stillJpegGen = AtomicLong(0L)
     private var stillJpegExecutor: ExecutorService? = null
-    private val drainStillJpegRunnable = Runnable { processStillJpegLoop() }
 
-    private fun ensureStillJpegExecutor(): ExecutorService {
-        synchronized(jpegLock) {
-            val cur = stillJpegExecutor
-            if (cur != null && !cur.isShutdown) return cur
-            return Executors.newSingleThreadExecutor { r ->
-                Thread(r, "pebble-still-jpeg").apply { isDaemon = true }
-            }.also { stillJpegExecutor = it }
-        }
+    private fun ensureStillJpegExecutorLocked(): ExecutorService {
+        val cur = stillJpegExecutor
+        if (cur != null && !cur.isShutdown) return cur
+        return Executors.newSingleThreadExecutor { r ->
+            Thread(r, "pebble-still-jpeg").apply { isDaemon = true }
+        }.also { stillJpegExecutor = it }
     }
 
     private var videoW: Int = 0
@@ -301,6 +299,7 @@ internal class HardwareDesktopNativeView(
         isDetached = true
         stillJpegGen.incrementAndGet()
         synchronized(jpegLock) {
+            stillJpegLoopEpoch++
             latestStillJpeg = null
             stillJpegScheduled = false
             stillJpegExecutor?.shutdownNow()
@@ -353,6 +352,7 @@ internal class HardwareDesktopNativeView(
     fun releaseForBackground() {
         stillJpegGen.incrementAndGet()
         synchronized(jpegLock) {
+            stillJpegLoopEpoch++
             latestStillJpeg = null
             stillJpegScheduled = false
             stillJpegExecutor?.shutdownNow()
@@ -434,20 +434,36 @@ internal class HardwareDesktopNativeView(
 
     fun enqueueStillJpeg(header: DesktopV2FrameHeader, raw: ByteArray, offset: Int, length: Int) {
         if (isDetached) return
-        val shouldSchedule: Boolean
+        var executorToRun: ExecutorService? = null
+        var epochToRun: Long = 0L
         synchronized(jpegLock) {
+            if (isDetached) return
             latestStillJpeg = PendingStillJpeg(header, raw, offset, length)
-            shouldSchedule = !stillJpegScheduled
-            if (shouldSchedule) stillJpegScheduled = true
+            if (!stillJpegScheduled) {
+                stillJpegScheduled = true
+                executorToRun = ensureStillJpegExecutorLocked()
+                epochToRun = stillJpegLoopEpoch
+            }
         }
-        if (shouldSchedule) {
-            runCatching { ensureStillJpegExecutor().execute(drainStillJpegRunnable) }
+        val exec = executorToRun ?: return
+        try {
+            exec.execute { processStillJpegLoop(epochToRun) }
+        } catch (_: Throwable) {
+            synchronized(jpegLock) {
+                if (stillJpegLoopEpoch == epochToRun) {
+                    stillJpegScheduled = false
+                }
+            }
         }
     }
 
-    private fun processStillJpegLoop() {
+    private fun processStillJpegLoop(ownerEpoch: Long) {
         while (true) {
+            if (isDetached || Thread.currentThread().isInterrupted) return
             val next = synchronized(jpegLock) {
+                if (stillJpegLoopEpoch != ownerEpoch) {
+                    return
+                }
                 val item = latestStillJpeg
                 latestStillJpeg = null
                 if (item == null) {
@@ -463,9 +479,19 @@ internal class HardwareDesktopNativeView(
 
             val w = next.header.width.takeIf { it > 0 } ?: bmp.width
             val h = next.header.height.takeIf { it > 0 } ?: bmp.height
-            if (isDetached || stillJpegGen.get() != genBeforeDecode) continue
-            mainHandler.post {
-                if (isDetached || stillJpegGen.get() != genBeforeDecode) return@post
+            if (isDetached || Thread.currentThread().isInterrupted) {
+                if (!bmp.isRecycled) bmp.recycle()
+                return
+            }
+            if (stillJpegGen.get() != genBeforeDecode) {
+                if (!bmp.isRecycled) bmp.recycle()
+                continue
+            }
+            val posted = mainHandler.post {
+                if (isDetached || stillJpegGen.get() != genBeforeDecode) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                    return@post
+                }
                 decodeShowingTexture = false
                 videoW = w
                 videoH = h
@@ -476,6 +502,9 @@ internal class HardwareDesktopNativeView(
                 jpegImageView.setImageBitmap(bmp)
                 checkFrameStall("JPEG", next.header.isIdleHeartbeat)
                 controller.onFrameRendered?.invoke(w, h, "JPEG", next.header.isIdleHeartbeat)
+            }
+            if (!posted && !bmp.isRecycled) {
+                bmp.recycle()
             }
         }
     }
