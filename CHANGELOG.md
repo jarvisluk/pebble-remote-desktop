@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.46] - 2026-12-29
+
+### Features
+- **desktop**: add Web audio playback, Android 1Hz qos_feedback, and Web/Android cursor_shape sync (`be074f0`)
+- **stage**: polish offline waiting animation and sync pebble-v37 across Apple, Android & Web (`283b02d`)
+
+### Bug Fixes
+- **android**: guard still-JPEG executor epoch with bitmap recycle and trim SSE query alloc (`67cdced`)
+- **apple**: sync pebble-kit 460b869 and disable hit-testing on decorative stroke overlays (`6353d4c`)
+- **desktop**: bind remote desktop and terminal keyboard bars strictly to actual soft keyboard (`c27e73d`)
+- **server**: recheck bootstrap cache inside singleflight to avoid duplicate cold builds (`edf46ef`)
+- **apple**: avoid hardcoding Local/LAN connect route on tunnel or WAN and sync pebble-kit e288753 (`b0be9b2`)
+- **apple**: avoid stealing first responder on canvas tap while soft keyboard is open (`0e7be94`)
+- **apple**: tighten benign video WS text frame fast-skip guard (`89dfd22`)
+- **compat**: preserve lastMeshID, refresh mDNS on linked mesh_id convergence, and scan lowercase pebble XDG dir (`356994c`)
+- **mobile**: prefer mesh tunnel URLs, upgrade LAN hosts, and failover on cellular timeout (`910f64e`)
+
+### Performance
+- **server**: reuse HTTP clients, drain keep-alive bodies, and track settings sync goroutine (`7f5e22a`)
+- **server**: zero-reflection SSE events, RWMutex owner auth cache, and WS proxy fast paths (`d6133d5`)
+- **server**: pool bounded body reads, replace query params in-place, and trim bridge/header allocs (`73ab866`)
+- **bridge**: eliminate io.LimitReader and scratch allocs, pool bounded body reads, drain non-2xx keep-alive bodies (`342bb6b`)
+- **bridge**: bypass url.Parse in ping/vault reads, drop LimitReader alloc and fix non-canonical Content-Type lookup (`2e39b85`)
+- **bridge**: bypass url.Parse on frame fetch, drop LimitReader alloc and fix non-canonical Content-Type lookup (`2925928`)
+- **web**: avoid per-packet PCM copy and array allocs in WebDesktopAudioPlayer.enqueuePacket (`5b196b7`)
+- **bridge**: eliminate WS proxy header canonicalization/allocs and fix non-canonical client-net lookup (`ea7c7b5`)
+- **bridge**: recycle dropped video queue slices via OnDrop and trim WS header allocs (`75bfa13`)
+- **bridge**: pool small video WS slices and avoid LimitedReader heap escape (`6f84ea8`)
+- **server**: recheck caches inside singleflight across server and bridge (`a30d075`)
+- **server**: O(1) zero-alloc isTrustedPeerID via peerIDIndex and precompute authMiddleware headers (`c6cbd0b`)
+- **server**: stack-buffer mapped daemon SSE JSON and avoid double TrimSpace (`68ceeac`)
+- **guestguard**: lock-free HitGuard, ClipboardGuard, and OwnerPriorityGuard with zero-alloc ASCII matching (`a48a112`)
+- **guestguard**: lock-free PrivacyShutter snapshots and zero-alloc ASCII matching (`645c959`)
+- **clients**: fast-skip benign video WS text frames and hoist APK filename regex (`7e21eca`)
+- **clients**: hoist mascot prop allocs, parallelize cellular failover probes, and dedupe token stats (`72666eb`)
+- **apple**: cache ISO8601DateFormatter/JSON coders and guard unchanged CATransaction frames (`0a39210`)
+- **clients**: scope Android viewport state reads & remove iOS touch-move dict allocs (`8772f8f`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 674ea41 (`e0a26d2`)
+- **deps**: bump pebble-kit to 0fbc378 (`d1e191b`)
+- **deps**: bump pebble-kit to ee8974c (`050ad0d`)
+- **deps**: bump pebble-kit to 0ac9173 (`f1e49b2`)
+- **deps**: bump pebble-kit to 4521a71 (`8d04e97`)
+- **deps**: bump pebble-kit to 599ac08 (`4370531`)
+- **deps**: bump pebble-kit to 5cc2886 (`4aa7db3`)
+- **deps**: bump pebble-kit to 6859c11 (`3f473d3`)
+- **deps**: bump pebble-kit to 0543243 (`2e2b18d`)
+- **android**: disable shared Gradle/Kotlin daemons and serialize builds via host lock (`1ed2d5f`)
+- **android**: stabilize PebbleStageBenchmarkTest with interleaved median sampling (`505f13b`)
+- **deps**: bump pebble-kit to cb1c4ef (`5182c33`)
+- **deps**: bump pebble-kit to cd4b67e (`db8687c`)
+- **deps**: bump pebble-kit to 5185d0c (`193d531`)
+- **deps**: bump pebble-kit to 37a532c (`ea2842d`)
+- **deps**: bump pebble-kit to 8496719 (`a649773`)
+- **deps**: bump pebble-kit to 9221ff1 (`1f9a228`)
+- **deps**: bump pebble-kit to 0c297de (`7be72f7`)
+- **deps**: bump pebble-kit to 01a08bf (`5a17220`)
+- **deps**: bump pebble-kit to ba51094 (`b8c89ff`)
+- **sync**: sync DesktopHealthDock from pebble-kit c9dc1ff (`8337478`)
+- **deps**: bump pebble-kit to c9dc1ff (`5d5b2f8`)
+- **apple**: bump PebbleDesktopKit SPM pin to 52d3737 (pebble-v37) (`7911746`)
+- bump version to v1.2.27 (`b2b4e16`)
+- **sync**: sync stage-chrome Android UI from pebble-kit f448d83 (`25de728`)
+- **deps**: bump pebble-kit to f448d83 (`ada1c6d`)
+- **testflight**: also attach latest valid build to internal beta groups (`0ef629a`)
+- **testflight**: trigger public sync via workflow_run after Release (`88171c3`)
+- **deps**: bump pebble-kit to 340d5e1 (`f362d3d`)
+
 ## [v1.2.24] - 2026-12-26
 
 ### Features
