@@ -3,7 +3,7 @@ import { SITE_COPY } from './i18n.js';
 export function createReleaseManager({ lang }) {
   const copy = SITE_COPY[lang] || (lang === 'zh' ? SITE_COPY['zh-CN'] : SITE_COPY.en);
   const REPO_SLUG = 'jarvisluk/pebble-remote-desktop';
-  const FALLBACK_VERSION = '1.2.3';
+  const FALLBACK_VERSION = '1.2.46';
   const IOS_APPSTORE_URL = 'https://apps.apple.com/app/id6848324567';
   const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases`;
   const LATEST_RELEASE_URL = `https://github.com/${REPO_SLUG}/releases/latest`;
