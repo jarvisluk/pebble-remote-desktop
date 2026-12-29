@@ -856,6 +856,9 @@ func (s *Server) Close() {
 		_ = lanAdv.Close()
 	}
 	s.bgWG.Wait()
+	if s.meshPairing != nil {
+		s.meshPairing.Close()
+	}
 	if s.localTokenPublished.Swap(false) {
 		removeLocalSessionTokenFile(s.dataDir, s.localSessionToken)
 	}

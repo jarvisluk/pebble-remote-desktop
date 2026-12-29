@@ -212,6 +212,7 @@ type meshPairingStore struct {
 	persistQueued  atomic.Bool
 	persistTimerMu sync.Mutex
 	persistTimer   *time.Timer
+	persistClosed  bool
 
 	// Optional overrides for deterministic testing.
 	nowFn    func() time.Time
@@ -569,16 +570,38 @@ func (st *meshPairingStore) schedulePersist() {
 	if st.dataDir == "" {
 		return
 	}
-	st.persistDirty.Store(true)
-	if !st.persistQueued.CompareAndSwap(false, true) {
+	st.persistTimerMu.Lock()
+	if st.persistClosed {
+		st.persistTimerMu.Unlock()
 		return
 	}
-	st.persistTimerMu.Lock()
+	st.persistDirty.Store(true)
+	if !st.persistQueued.CompareAndSwap(false, true) {
+		st.persistTimerMu.Unlock()
+		return
+	}
 	st.persistTimer = time.AfterFunc(peerPersistDebounce, func() {
 		st.persistQueued.Store(false)
 		_ = st.flushPeers()
 	})
 	st.persistTimerMu.Unlock()
+}
+
+// Close stops any pending coalesced persist timer, blocks new async schedules,
+// and synchronously flushes any dirty peer state to disk before returning.
+func (st *meshPairingStore) Close() {
+	if st == nil {
+		return
+	}
+	st.persistTimerMu.Lock()
+	st.persistClosed = true
+	if st.persistTimer != nil {
+		st.persistTimer.Stop()
+		st.persistTimer = nil
+	}
+	st.persistTimerMu.Unlock()
+	st.persistQueued.Store(false)
+	_ = st.flushPeers()
 }
 
 func (st *meshPairingStore) flushPeers() error {
