@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -296,6 +297,37 @@ func (s *Server) handleSyncSettingsPost(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+var sharedSettingsSyncClient = &http.Client{
+	Timeout: 3 * time.Second,
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	},
+}
+
+// drainAndCloseBody drains up to maxBytes using a stack scratch buffer so
+// HTTP/1.1 keep-alive connections remain reusable without allocating.
+func drainAndCloseBody(body io.ReadCloser, maxBytes int64) {
+	if body == nil || body == http.NoBody {
+		return
+	}
+	var scratch [512]byte
+	for remaining := maxBytes; remaining > 0; {
+		chunk := scratch[:]
+		if int64(len(chunk)) > remaining {
+			chunk = chunk[:remaining]
+		}
+		n, err := body.Read(chunk)
+		remaining -= int64(n)
+		if err != nil {
+			break
+		}
+	}
+	_ = body.Close()
+}
+
 func (s *Server) pushSettingsEnvelopeAsync(env MeshSettingsEnvelope) {
 	if s == nil {
 		return
@@ -309,28 +341,38 @@ func (s *Server) pushSettingsEnvelopeAsync(env MeshSettingsEnvelope) {
 	if !hasPeers && !hasPebble {
 		return
 	}
+	if !s.trackBG() {
+		return
+	}
 	go func() {
+		defer s.bgWG.Done()
+		parentCtx := s.closeCtx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
 		payload, err := json.Marshal(env)
 		if err != nil {
 			return
 		}
-		cli := &http.Client{Timeout: 3 * time.Second}
 		for _, p := range peers {
+			if parentCtx.Err() != nil {
+				return
+			}
 			base := strings.TrimRight(strings.TrimSpace(p.HostURL), "/")
 			if base == "" || p.IsSelf {
 				continue
 			}
-			req, rErr := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/api/sync/settings", bytes.NewReader(payload))
+			req, rErr := http.NewRequestWithContext(parentCtx, http.MethodPost, base+"/api/sync/settings", bytes.NewReader(payload))
 			if rErr != nil {
 				continue
 			}
 			req.Header.Set("Content-Type", "application/json")
-			if resp, dErr := cli.Do(req); dErr == nil {
-				_ = resp.Body.Close()
+			if resp, dErr := sharedSettingsSyncClient.Do(req); dErr == nil {
+				drainAndCloseBody(resp.Body, 4096)
 			}
 		}
-		if s.pebbleClient != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if s.pebbleClient != nil && parentCtx.Err() == nil {
+			ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
 			defer cancel()
 			_ = s.pebbleClient.PushVaultSecurity(ctx, env.VaultSecurity, env.UpdatedBy)
 		}

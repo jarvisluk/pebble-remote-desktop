@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -105,6 +104,15 @@ func isLoopbackBridgeURL(raw string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+var sharedOwnerAuthBridgeClient = &http.Client{
+	Timeout: ownerAuthBridgeTimout,
+	Transport: &http.Transport{
+		MaxIdleConns:        4,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	},
+}
+
 func loadOwnerAuthBridgeFromEnv(getenv func(string) string) *ownerAuthBridge {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -122,9 +130,7 @@ func loadOwnerAuthBridgeFromEnv(getenv func(string) string) *ownerAuthBridge {
 		endpointURL: rawURL,
 		token:       token,
 		bridgeID:    bridgeID,
-		client: &http.Client{
-			Timeout: ownerAuthBridgeTimout,
-		},
+		client:      sharedOwnerAuthBridgeClient,
 	}
 }
 
@@ -215,7 +221,7 @@ func (b *ownerAuthBridge) Verify(ctx context.Context, prompt ownerAuthPrompt) (v
 
 	client := b.client
 	if client == nil {
-		client = &http.Client{Timeout: ownerAuthBridgeTimout}
+		client = sharedOwnerAuthBridgeClient
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -229,13 +235,14 @@ func (b *ownerAuthBridge) Verify(ctx context.Context, prompt ownerAuthPrompt) (v
 		// Parent native app is unreachable (e.g. terminated while sidecar stayed alive).
 		return false, true, nil
 	}
-	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		drainAndCloseBody(resp.Body, 4096)
 		return false, true, nil
 	}
 
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	var respBuf [512]byte
+	rawResp, err := readSmallRequestBody(resp.Body, 16*1024, respBuf[:])
 	if err != nil {
 		return false, true, nil
 	}
