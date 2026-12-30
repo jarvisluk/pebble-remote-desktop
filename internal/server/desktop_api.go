@@ -1205,19 +1205,41 @@ func writeJPEGFrame(w http.ResponseWriter, imgBytes []byte) {
 	_, _ = w.Write(imgBytes)
 }
 
+const (
+	desktopFrameJSONPrefix  = `{"jpegBase64":"`
+	desktopFrameJSONSuffix  = "\"}\n"
+	maxPooledFrameJSONBytes = 2 << 20 // 2 MiB cap avoids pinning outlier frames
+)
+
+var desktopFrameJSONBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 128*1024)
+		return &b
+	},
+}
+
 func writeDesktopFrameOutput(w http.ResponseWriter, wantsJSON bool, imgBytes []byte) {
 	if !wantsJSON {
 		writeJPEGFrame(w, imgBytes)
 		return
 	}
 	b64Len := base64.StdEncoding.EncodedLen(len(imgBytes))
-	buf := make([]byte, 0, b64Len+20)
-	buf = append(buf, `{"jpegBase64":"`...)
-	start := len(buf)
-	buf = buf[:start+b64Len]
-	base64.StdEncoding.Encode(buf[start:], imgBytes)
-	buf = append(buf, "\"}\n"...)
+	need := len(desktopFrameJSONPrefix) + b64Len + len(desktopFrameJSONSuffix)
+	bufPtr := desktopFrameJSONBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	if cap(buf) < need {
+		buf = make([]byte, need)
+	} else {
+		buf = buf[:need]
+	}
+	copy(buf, desktopFrameJSONPrefix)
+	base64.StdEncoding.Encode(buf[len(desktopFrameJSONPrefix):len(desktopFrameJSONPrefix)+b64Len], imgBytes)
+	copy(buf[len(desktopFrameJSONPrefix)+b64Len:], desktopFrameJSONSuffix)
 	writePreEncodedJSON(w, http.StatusOK, buf)
+	if cap(buf) <= maxPooledFrameJSONBytes {
+		*bufPtr = buf[:0]
+		desktopFrameJSONBufPool.Put(bufPtr)
+	}
 }
 
 func cloneLocalPermissionsResponse(in *desktop.PermissionsResponse) *desktop.PermissionsResponse {

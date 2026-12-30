@@ -181,8 +181,8 @@ func (s *Server) broadcastUpdatePeerOffer(ctx context.Context, version, baseURL 
 				req.Header.Set("Authorization", "Bearer "+tok)
 			}
 			resp, doErr := sharedPeerOfferClient.Do(req)
-			if doErr == nil {
-				_ = resp.Body.Close()
+			if doErr == nil && resp != nil && resp.Body != nil {
+				drainAndCloseBody(resp.Body, 4096)
 			}
 		}()
 	}
