@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -11,10 +12,12 @@ import (
 	"github.com/jarvisluk/pebble-kit/pairing"
 )
 
+const vaultStoreFilename = "vault-store.json"
+
 // meshProfileVaultFiles lists vault state filenames in dataDir that are backed up
 // and restored alongside mesh-peers.json during per-Mesh profile switches.
 var meshProfileVaultFiles = []string{
-	"vault-store.json",
+	vaultStoreFilename,
 	"vault.json",
 }
 
@@ -44,7 +47,7 @@ func (s *Server) profileStore() *mesh.ProfileStore {
 			StateDir:             func() string { return strings.TrimSpace(s.dataDir) },
 			AllowInMemory:        true,
 			TrackedFiles:         tracked,
-			CaptureRestoredFiles: []string{meshPeersFilename},
+			CaptureRestoredFiles: []string{meshPeersFilename, vaultStoreFilename},
 			SanitizeID:           mesh.SanitizeProfileIDPermissive,
 			PreserveRawMeshID:    true,
 			CurrentMeshID:        s.currentMeshID,
@@ -64,6 +67,11 @@ func (s *Server) profileStore() *mesh.ProfileStore {
 			AfterSwitch: func(res *mesh.ProfileSwitchResult) (int, error) {
 				peerCount := 0
 				if strings.TrimSpace(s.dataDir) != "" {
+					if s.vaultStore != nil {
+						if err := s.vaultStore.ReloadFromBytes(res.RestoredFiles[vaultStoreFilename]); err != nil {
+							return 0, fmt.Errorf("reload vault store: %w", err)
+						}
+					}
 					if s.meshPairing != nil {
 						peerCount = s.meshPairing.reloadFromBytes(res.RestoredFiles[meshPeersFilename])
 					}
@@ -74,6 +82,7 @@ func (s *Server) profileStore() *mesh.ProfileStore {
 				s.activeMeshID = res.MeshID
 				s.activeMeshName = res.MeshName
 				s.meshProfileMu.Unlock()
+				s.invalidateVaultCaches()
 				return peerCount, nil
 			},
 			Now: func() time.Time {

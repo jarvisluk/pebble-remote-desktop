@@ -63,45 +63,82 @@ func NewFileVaultStore(path string) (*FileVaultStore, error) {
 	if s.path == "" {
 		return s, nil
 	}
+	if err := s.ReloadFromDisk(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// ReloadFromBytes replaces the in-memory vault state from raw JSON bytes without
+// writing to disk. When raw is empty, the in-memory state is reset to empty.
+// If JSON decoding fails, the existing in-memory state is left untouched.
+func (s *FileVaultStore) ReloadFromBytes(raw []byte) error {
+	if s == nil {
+		return nil
+	}
+	next := fileVaultState{
+		Records: make(map[string]vault.StoredRecord),
+		Meta:    make(map[string]string),
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &next); err != nil {
+			return err
+		}
+		if next.Records == nil {
+			next.Records = make(map[string]vault.StoredRecord)
+		}
+		if next.Meta == nil {
+			next.Meta = make(map[string]string)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.state = next
+	capN := s.maxAudits()
+	if n := len(next.Audits); n > 0 {
+		if n > capN {
+			n = capN
+		}
+		s.auditRing = make([]vault.AuditEntry, capN)
+		for i := 0; i < n; i++ {
+			s.auditRing[i] = next.Audits[n-1-i]
+		}
+		s.auditHead = n % capN
+		s.auditCount = n
+	} else {
+		s.auditRing = nil
+		s.auditHead = 0
+		s.auditCount = 0
+	}
+	s.snap.Store(nil)
+	return nil
+}
+
+// ReloadFromDisk reads the backing JSON file from disk and reloads the in-memory state.
+// If the file does not exist, the in-memory state is cleared.
+func (s *FileVaultStore) ReloadFromDisk() error {
+	if s == nil || s.path == "" {
+		return nil
+	}
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return s, nil
+			return s.ReloadFromBytes(nil)
 		}
-		return nil, err
+		return err
 	}
-	if len(raw) == 0 {
-		return s, nil
-	}
-	if err := json.Unmarshal(raw, &s.state); err != nil {
-		return nil, err
-	}
-	if s.state.Records == nil {
-		s.state.Records = make(map[string]vault.StoredRecord)
-	}
-	if s.state.Meta == nil {
-		s.state.Meta = make(map[string]string)
-	}
-	if n := len(s.state.Audits); n > 0 {
-		if n > maxStoredVaultAudits {
-			n = maxStoredVaultAudits
-		}
-		s.auditRing = make([]vault.AuditEntry, maxStoredVaultAudits)
-		for i := 0; i < n; i++ {
-			s.auditRing[i] = s.state.Audits[n-1-i]
-		}
-		s.auditHead = n % maxStoredVaultAudits
-		s.auditCount = n
-	}
-	return s, nil
+	return s.ReloadFromBytes(raw)
 }
 
 func (s *FileVaultStore) persistLocked() error {
 	if s.path == "" {
 		return nil
 	}
+	dir := filepath.Dir(s.path)
 	if !s.dirEnsured {
-		if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 		s.dirEnsured = true
@@ -128,11 +165,35 @@ func (s *FileVaultStore) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, ".vault-store-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	tmpPath := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func (s *FileVaultStore) buildSnapshotLocked() *vaultRecordsSnapshot {

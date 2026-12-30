@@ -34,7 +34,10 @@ func (s *Server) ensureMeshUpgradeReady() (*upgrade.Migrator, *upgrade.PeerCardS
 			return
 		}
 		m := upgrade.NewMigrator(dir)
-		_, _ = m.Run("", []string{filepath.Join(dir, "mesh-peers.json")})
+		if _, err := m.Run("", []string{filepath.Join(dir, "mesh-peers.json")}); err != nil {
+			s.meshMigrator, s.meshUpgradeInitErr = m, err
+			return
+		}
 		store, err := upgrade.NewPeerCardStore(dir)
 		s.meshMigrator, s.peerCardStore, s.meshUpgradeInitErr = m, store, err
 	})

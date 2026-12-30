@@ -148,6 +148,10 @@ func (m *Manager) HandlePeerOffer(ctx context.Context, offer PeerOffer) PeerOffe
 	}
 
 	m.mu.Lock()
+	if m.readOnly {
+		m.mu.Unlock()
+		return PeerOfferResult{Accepted: false, Reason: "read_only", TargetVersion: cleanVer}
+	}
 	cfg := m.cfg
 	curVer := m.currentVersion
 	curBuild := m.currentBuild

@@ -25,6 +25,7 @@ const (
 	StateStaging        = "staging"
 	StateReadyToInstall = "ready_to_install"
 	StateApplying       = "applying"
+	StatePendingRestart = "pending_restart"
 	StateError          = "error"
 	DefaultInterval     = "6h"
 	defaultInitWait     = 15 * time.Second
@@ -134,6 +135,8 @@ type Options struct {
 	Drain               *DrainHooks
 	OnRestart           func(RestartRequest)
 	OnChange            func(Status)
+	// ReadOnly disables all local disk writes and binary mutations (for read-only CLI inspection).
+	ReadOnly bool
 }
 
 type persistedState struct {
@@ -215,6 +218,7 @@ type Manager struct {
 	drainHooks          *DrainHooks
 	onRestart           func(RestartRequest)
 	onChange            func(Status)
+	readOnly            bool
 
 	mu            sync.Mutex
 	cfg           Config
@@ -249,9 +253,14 @@ func NewManager(opts Options) *Manager {
 		statePath = filepath.Join(stateDir, "update.json")
 	}
 	ver := cmp.Or(strings.TrimSpace(opts.CurrentVersion), "0.1.0")
-	target := DetectInstallTarget(opts.InstallTargetPath)
-	if target.Supported && target.Kind == InstallKindBinary {
-		CleanupStaleBackup(target.Path)
+	var target InstallTarget
+	if opts.ReadOnly {
+		target = DetectInstallTargetReadOnly(opts.InstallTargetPath)
+	} else {
+		target = DetectInstallTarget(opts.InstallTargetPath)
+		if target.Supported && target.Kind == InstallKindBinary {
+			CleanupStaleBackup(target.Path)
+		}
 	}
 	m := &Manager{
 		stateDir:            stateDir,
@@ -279,6 +288,7 @@ func NewManager(opts Options) *Manager {
 		drainHooks:        opts.Drain,
 		onRestart:         opts.OnRestart,
 		onChange:          opts.OnChange,
+		readOnly:          opts.ReadOnly,
 		cfg:               DefaultConfig(),
 		state:             StateIdle,
 		installTarget:     target,
@@ -321,7 +331,7 @@ func (m *Manager) load() {
 }
 
 func (m *Manager) saveLocked() error {
-	if m.statePath == "" {
+	if m.readOnly || m.statePath == "" {
 		return nil
 	}
 	dir := filepath.Dir(m.statePath)
@@ -442,6 +452,10 @@ func (m *Manager) Status() Status {
 // UpdateConfig merges patch into Config, persists it, and wakes the background loop if needed.
 func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	m.mu.Lock()
+	if m.readOnly {
+		m.mu.Unlock()
+		return Status{}, &CheckError{Code: ErrCodeUnsupported, Message: "update manager is in read-only mode"}
+	}
 	next := m.cfg
 	if patch.AutoCheck != nil {
 		next.AutoCheck = *patch.AutoCheck
@@ -578,6 +592,10 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 // StartApply begins downloading, verifying, draining active remote sessions, and swapping.
 func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, error) {
 	m.mu.Lock()
+	if m.readOnly {
+		m.mu.Unlock()
+		return Status{}, &CheckError{Code: ErrCodeUnsupported, Message: "update manager is in read-only mode"}
+	}
 	if IsApplyingState(m.state) {
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
@@ -902,7 +920,10 @@ func (m *Manager) finishApplyFromStage(
 
 	m.mu.Lock()
 	if m.applyID == myID {
-		m.state = StateReadyToInstall
+		m.state = StatePendingRestart
+		m.applyCancel = nil
+		m.applyDone = nil
+		m.drain = nil
 		m.errMsg = ""
 		m.errCode = ""
 		snap = m.snapshotLocked()

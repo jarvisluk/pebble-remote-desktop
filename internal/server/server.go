@@ -406,6 +406,7 @@ type Config struct {
 	ListenAddr     string
 	Desktop        *desktop.Engine
 	Vault          *vault.Service
+	VaultStore     *bridge.FileVaultStore
 	Autofill       *autofill.Engine
 	Prober         autofill.ContextProber
 	Audit          *bridge.RingAuditSink
@@ -458,6 +459,7 @@ type Server struct {
 	desktopSessionCoord    *desktop.SessionCoordinator
 	desktopV2              *v2.Handler
 	vault                  *vault.Service
+	vaultStore             *bridge.FileVaultStore
 	autofill               *autofill.Engine
 	prober                 autofill.ContextProber
 	audit                  *bridge.RingAuditSink
@@ -645,6 +647,7 @@ func New(cfg Config) *Server {
 		desktop:                cfg.Desktop,
 		terminals:              terminal.NewManager(nil),
 		vault:                  cfg.Vault,
+		vaultStore:             cfg.VaultStore,
 		autofill:               cfg.Autofill,
 		prober:                 cfg.Prober,
 		audit:                  cfg.Audit,
@@ -674,6 +677,7 @@ func New(cfg Config) *Server {
 		})
 	}
 	if strings.TrimSpace(s.dataDir) != "" {
+		_, _, _ = s.ensureMeshUpgradeReady()
 		if active, err := s.profileStore().LoadActiveProfile(); err == nil && active != nil && strings.TrimSpace(active.MeshID) != "" {
 			s.meshProfileMu.Lock()
 			s.activeMeshID = strings.TrimSpace(active.MeshID)

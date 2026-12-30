@@ -24,7 +24,9 @@ import (
 	"github.com/jarvisluk/pebble-kit/procutil"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/datalock"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/server"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/update"
 	"github.com/jarvisluk/pebble-remote-desktop/ui"
 )
 
@@ -139,19 +141,36 @@ func main() {
 
 	server.ConfigureDefaultMemoryTuning()
 
-	// Bind the listening socket before touching stateDir/vault/token files so a
-	// failing or duplicate process exits cleanly without overwriting live tokens.
+	stateDir := expandHome(*dataDir)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		log.Fatalf("create data dir %q: %v", stateDir, err)
+	}
+
+	// Acquire the exclusive OS-level dataDir lock before opening any state files
+	// or binding sockets. Wait briefly to absorb graceful restart handoff, then fail-closed.
+	dirLock, err := datalock.Acquire(stateDir, datalock.Options{
+		WaitTimeout: datalock.DefaultWaitTimeout,
+		Label:       "daemon",
+	})
+	if err != nil {
+		log.Fatalf("acquire dataDir lock %q: %v", stateDir, err)
+	}
+	defer func() { _ = dirLock.Close() }()
+
+	if rolledBack, rbErr := update.CheckPendingRollback(""); rbErr != nil {
+		log.Printf("warning: update rollback check failed: %v", rbErr)
+	} else if rolledBack {
+		log.Fatalf("previous update failed health verification; rolled back to backup binary and exiting for restart")
+	}
+
+	// Bind the listening socket before touching vault/token files so a
+	// failing process exits cleanly without overwriting live state.
 	rawLn, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", *addr, err)
 	}
 	ln := tcpNoDelayListener{Listener: rawLn}
 	defer ln.Close()
-
-	stateDir := expandHome(*dataDir)
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		log.Fatalf("create data dir %q: %v", stateDir, err)
-	}
 
 	hostname, err := os.Hostname()
 	if err != nil || strings.TrimSpace(hostname) == "" {
@@ -239,22 +258,33 @@ func main() {
 
 
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	srv := server.New(server.Config{
-		Version:      version,
-		NodeID:       nodeID,
-		Hostname:     hostname,
-		DataDir:      stateDir,
-		ListenAddr:   ln.Addr().String(),
-		Desktop:      desktopEngine,
-		Vault:        vaultSvc,
-		Autofill:     autofillEngine,
-		Prober:       prober,
-		Audit:        auditSink,
+		Version:             version,
+		NodeID:              nodeID,
+		Hostname:            hostname,
+		DataDir:             stateDir,
+		ListenAddr:          ln.Addr().String(),
+		Desktop:             desktopEngine,
+		Vault:               vaultSvc,
+		VaultStore:          vaultStore,
+		Autofill:            autofillEngine,
+		Prober:              prober,
+		Audit:               auditSink,
 		PebbleClient:        pebbleClient,
 		LocalPebbleDetected: discoveredPebble.Detected,
 		MeshIdentity:        meshID,
-		UI:            ui.Assets,
-		RendezvousURL: strings.TrimSpace(*rendezvousURL),
+		UI:                  ui.Assets,
+		RendezvousURL:       strings.TrimSpace(*rendezvousURL),
+		OnRestart: func(req update.RestartRequest) {
+			log.Printf("auto-update applied (%s -> %s); initiating graceful shutdown for restart", version, req.Version)
+			go func() {
+				time.Sleep(150 * time.Millisecond)
+				stop()
+			}()
+		},
 	})
 	defer srv.Close()
 	defaultAddr := strings.TrimPrefix(paths.DefaultLocalRemoteDesktopURL, "http://")
@@ -267,6 +297,7 @@ func main() {
 		log.Printf("local-session.token: skipping publish for non-primary listener %s in default data dir %s", ln.Addr().String(), stateDir)
 	}
 	srv.StartDaemonEventSync()
+	update.ConfirmHealthy("")
 
 	httpServer := &http.Server{
 		Handler:           srv.Handler(),
@@ -290,9 +321,6 @@ func main() {
 			openBrowser(uiURL)
 		}()
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Start lightweight periodic archive sync when linked to a local Pebble-Bot shared archive.
 	var archiveSyncDone <-chan struct{}

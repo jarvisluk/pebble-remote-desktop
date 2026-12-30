@@ -231,6 +231,7 @@ func TestPullEnrollBacksUpOldProfileBeforeSwitching(t *testing.T) {
 		PebbleClient: newMockPebbleLinkClient(t),
 		OwnerAuthFn:  allowTestOwnerAuth,
 	})
+	defer srv1.Close()
 	ts1 := httptest.NewServer(srv1.Handler())
 	defer ts1.Close()
 	srv1.listenAddr = strings.TrimPrefix(ts1.URL, "http://")
@@ -243,6 +244,7 @@ func TestPullEnrollBacksUpOldProfileBeforeSwitching(t *testing.T) {
 		PebbleClient: newMockPebbleLinkClient(t),
 		OwnerAuthFn:  allowTestOwnerAuth,
 	})
+	defer srv2.Close()
 	ts2 := httptest.NewServer(srv2.Handler())
 	defer ts2.Close()
 	srv2.listenAddr = strings.TrimPrefix(ts2.URL, "http://")

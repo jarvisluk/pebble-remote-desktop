@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/jarvisluk/pebble-kit/procutil"
@@ -45,6 +46,16 @@ func AppBundleRoot(p string) (string, bool) {
 
 // DetectInstallTarget inspects overridePath (or os.Executable()) and checks writability.
 func DetectInstallTarget(overridePath string) InstallTarget {
+	return detectInstallTarget(overridePath, false)
+}
+
+// DetectInstallTargetReadOnly inspects overridePath (or os.Executable()) without
+// performing any filesystem writes (no write-probe temp files).
+func DetectInstallTargetReadOnly(overridePath string) InstallTarget {
+	return detectInstallTarget(overridePath, true)
+}
+
+func detectInstallTarget(overridePath string, readOnly bool) InstallTarget {
 	p := strings.TrimSpace(overridePath)
 	if p == "" {
 		if env := strings.TrimSpace(os.Getenv("PEBBLE_SELF_UPDATE_TARGET")); env != "" {
@@ -66,16 +77,38 @@ func DetectInstallTarget(overridePath string) InstallTarget {
 	}
 	if appRoot, ok := AppBundleRoot(p); ok && runtime.GOOS == "darwin" {
 		parent := filepath.Dir(appRoot)
+		if readOnly {
+			if st, err := os.Stat(parent); err != nil || !st.IsDir() {
+				return InstallTarget{Path: appRoot, Kind: InstallKindAppBundle, Supported: false, Reason: "app bundle parent directory is not accessible"}
+			}
+			return InstallTarget{Path: appRoot, Kind: InstallKindAppBundle, Supported: true}
+		}
 		if !isDirWritable(parent) {
 			return InstallTarget{Path: appRoot, Kind: InstallKindAppBundle, Supported: false, Reason: "app bundle parent directory is not writable"}
 		}
 		return InstallTarget{Path: appRoot, Kind: InstallKindAppBundle, Supported: true}
 	}
 	dir := filepath.Dir(p)
+	if readOnly {
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			return InstallTarget{Path: p, Kind: InstallKindBinary, Supported: false, Reason: "install directory is not accessible"}
+		}
+		return InstallTarget{Path: p, Kind: InstallKindBinary, Supported: true}
+	}
 	if !isDirWritable(dir) {
 		return InstallTarget{Path: p, Kind: InstallKindBinary, Supported: false, Reason: "install directory is not writable"}
 	}
 	return InstallTarget{Path: p, Kind: InstallKindBinary, Supported: true}
+}
+
+// ResolveExecutablePath returns the resolved executable path for self-update
+// health/rollback bookkeeping, or "" when running via go run or unresolvable.
+func ResolveExecutablePath(overridePath string) string {
+	t := DetectInstallTargetReadOnly(overridePath)
+	if !t.Supported || t.Kind != InstallKindBinary {
+		return ""
+	}
+	return t.Path
 }
 
 // ExtractAppBundleFromZip extracts a macOS .app bundle zip into destDir,
@@ -274,29 +307,46 @@ func AtomicSwapBinary(targetPath, stagedPath string) (backupPath string, err err
 	markerPath := targetPath + ".updating"
 	dir := filepath.Dir(targetPath)
 
-	// Stage into the target directory so rename stays on the same filesystem.
-	localStage := filepath.Join(dir, "."+filepath.Base(targetPath)+".new")
-	if stagedPath != localStage {
-		data, rErr := os.ReadFile(stagedPath)
-		if rErr != nil {
-			return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("read staged binary: %v", rErr), Err: rErr}
-		}
-		if wErr := os.WriteFile(localStage, data, 0o755); wErr != nil {
-			return "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("stage binary in target dir: %v", wErr), Err: wErr}
-		}
+	// Stage into the target directory using a unique temp file so rename stays on the
+	// same filesystem without racing on a fixed .new filename.
+	data, rErr := os.ReadFile(stagedPath)
+	if rErr != nil {
+		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("read staged binary: %v", rErr), Err: rErr}
+	}
+	tmpFile, cErr := os.CreateTemp(dir, "."+filepath.Base(targetPath)+".new-*")
+	if cErr != nil {
+		return "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("stage binary in target dir: %v", cErr), Err: cErr}
+	}
+	localStage := tmpFile.Name()
+	cleanupStage := func() {
+		_ = os.Remove(localStage)
+	}
+	if _, wErr := tmpFile.Write(data); wErr != nil {
+		_ = tmpFile.Close()
+		cleanupStage()
+		return "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("write staged binary: %v", wErr), Err: wErr}
+	}
+	if sErr := tmpFile.Sync(); sErr != nil {
+		_ = tmpFile.Close()
+		cleanupStage()
+		return "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("sync staged binary: %v", sErr), Err: sErr}
+	}
+	if clErr := tmpFile.Close(); clErr != nil {
+		cleanupStage()
+		return "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("close staged binary: %v", clErr), Err: clErr}
 	}
 	if err := os.Chmod(localStage, 0o755); err != nil && runtime.GOOS != "windows" {
-		_ = os.Remove(localStage)
+		cleanupStage()
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
 	}
 
 	_ = os.Remove(backupPath)
-	if err := os.WriteFile(markerPath, []byte("pending\n"), 0o600); err != nil {
-		_ = os.Remove(localStage)
+	if err := os.WriteFile(markerPath, []byte("0\n"), 0o600); err != nil {
+		cleanupStage()
 		return "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("write rollback marker: %v", err), Err: err}
 	}
 	if err := os.Rename(targetPath, backupPath); err != nil {
-		_ = os.Remove(localStage)
+		cleanupStage()
 		_ = os.Remove(markerPath)
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("backup current binary: %v", err), Err: err}
 	}
@@ -304,7 +354,7 @@ func AtomicSwapBinary(targetPath, stagedPath string) (backupPath string, err err
 		// Restore original immediately.
 		_ = os.Rename(backupPath, targetPath)
 		_ = os.Remove(markerPath)
-		_ = os.Remove(localStage)
+		cleanupStage()
 		return "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("swap staged binary into place: %v", err), Err: err}
 	}
 	return backupPath, nil
@@ -348,4 +398,55 @@ func HasPendingRollback(targetPath string) bool {
 	}
 	_, err := os.Stat(targetPath + ".bak")
 	return err == nil
+}
+
+// CheckPendingRollback guards daemon startup after a self-update swap.
+// On the first boot of a newly swapped binary (attempts == 0), it records attempt=1
+// and allows startup to proceed; once healthy, the daemon must call ConfirmHealthy.
+// If the binary restarts while the marker still exists with attempts >= 1, it failed
+// to reach a healthy state and CheckPendingRollback restores the .bak binary.
+func CheckPendingRollback(overridePath string) (rolledBack bool, err error) {
+	targetPath := strings.TrimSpace(overridePath)
+	if targetPath == "" {
+		targetPath = ResolveExecutablePath("")
+	}
+	if targetPath == "" || !HasPendingRollback(targetPath) {
+		return false, nil
+	}
+	markerPath := targetPath + ".updating"
+	raw, rErr := os.ReadFile(markerPath)
+	if rErr != nil {
+		return false, nil
+	}
+	attempts := 0
+	text := strings.TrimSpace(string(raw))
+	if text != "" && !strings.EqualFold(text, "pending") {
+		if n, pErr := strconv.Atoi(text); pErr == nil && n >= 0 {
+			attempts = n
+		}
+	}
+	if attempts >= 1 {
+		if rbErr := RollbackFromBackup(targetPath); rbErr != nil {
+			return false, rbErr
+		}
+		return true, nil
+	}
+	if wErr := os.WriteFile(markerPath, []byte("1\n"), 0o600); wErr != nil {
+		return false, wErr
+	}
+	return false, nil
+}
+
+// ConfirmHealthy clears any pending update rollback marker and cleans up the stale
+// backup binary once the daemon has booted and bound its service successfully.
+func ConfirmHealthy(overridePath string) {
+	targetPath := strings.TrimSpace(overridePath)
+	if targetPath == "" {
+		targetPath = ResolveExecutablePath("")
+	}
+	if targetPath == "" {
+		return
+	}
+	MarkUpdateHealthy(targetPath)
+	CleanupStaleBackup(targetPath)
 }

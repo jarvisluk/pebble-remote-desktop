@@ -23,6 +23,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/vault"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/datalock"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/server"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/update"
 	"github.com/jarvisluk/pebble-remote-desktop/ui"
@@ -314,6 +315,34 @@ func main() {
 		defer instanceGuard.Close()
 	}
 
+	// Acquire the exclusive OS-level dataDir lock before opening Vault/Mesh state or
+	// binding HTTP sockets so Wails never runs a second embedded daemon on the same dataDir.
+	dirLock, lockErr := datalock.Acquire(stateDir, datalock.Options{
+		WaitTimeout: datalock.DefaultWaitTimeout,
+		Label:       "wails",
+	})
+	if lockErr != nil {
+		log.Fatalf("acquire dataDir lock %q: %v", stateDir, lockErr)
+	}
+	defer func() { _ = dirLock.Close() }()
+
+	if rolledBack, rbErr := update.CheckPendingRollback(""); rbErr != nil {
+		log.Printf("warning: update rollback check failed: %v", rbErr)
+	} else if rolledBack {
+		log.Fatalf("previous update failed health verification; rolled back to backup binary and exiting for restart")
+	}
+
+	boundPrimary := true
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil && *addr == defaultListenAddr {
+		boundPrimary = false
+		ln, err = net.Listen("tcp", "0.0.0.0:0")
+	}
+	if err != nil {
+		log.Fatalf("listen %s: %v", *addr, err)
+	}
+	defer ln.Close()
+
 	hostname, err := os.Hostname()
 	if err != nil || strings.TrimSpace(hostname) == "" {
 		hostname = "localhost"
@@ -376,17 +405,6 @@ func main() {
 		pebbleClient.WarmMeshPeersCache(context.Background())
 	}
 
-	boundPrimary := true
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil && *addr == defaultListenAddr {
-		boundPrimary = false
-		ln, err = net.Listen("tcp", "0.0.0.0:0")
-	}
-	if err != nil {
-		log.Fatalf("listen %s: %v", *addr, err)
-	}
-	defer ln.Close()
-
 	var app *application.App
 	var hibernator *windowHibernateController
 	winState := newWindowStateStore(stateDir)
@@ -398,6 +416,7 @@ func main() {
 		ListenAddr:          ln.Addr().String(),
 		Desktop:             desktopEngine,
 		Vault:               vaultSvc,
+		VaultStore:          vaultStore,
 		Autofill:            autofillEngine,
 		Prober:              prober,
 		Audit:               auditSink,
@@ -424,6 +443,7 @@ func main() {
 		}
 	}
 	srv.StartDaemonEventSync()
+	update.ConfirmHealthy("")
 
 	httpServer := &http.Server{
 		Handler:           srv.Handler(),
@@ -472,6 +492,9 @@ func main() {
 			defer cancel()
 			_ = httpServer.Shutdown(shutdownCtx)
 			srv.Close()
+			vaultSvc.Close()
+			_ = ln.Close()
+			_ = dirLock.Close()
 			if instanceGuard != nil {
 				instanceGuard.Close()
 			}
