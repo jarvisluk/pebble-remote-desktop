@@ -1351,6 +1351,7 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		if upResp.Body != nil {
 			drainHTTPBody(upResp.Body)
 			_ = upResp.Body.Close()
+			upResp.Body = nil
 		}
 		if nextAuth, changed := c.refreshTokenAfter401(auth.token); changed {
 			upstreamConn, upResp, dialErr = dialOnce(c.buildProxyWSHeadersResolved(r, nextAuth, traceID, transportClass))
