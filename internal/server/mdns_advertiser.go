@@ -187,6 +187,11 @@ func (s *Server) refreshLANAdvertiser() {
 		PreferNativeBonjourOnly: runtime.GOOS == "darwin",
 	})
 	if err != nil {
+		s.lanAdvMu.Lock()
+		if s.lanAdv == oldAdv {
+			s.lanAdvMeshID = ""
+		}
+		s.lanAdvMu.Unlock()
 		return
 	}
 	s.lanAdvMu.Lock()
