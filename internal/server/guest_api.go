@@ -27,7 +27,7 @@ type guestHostState struct {
 	session            *guest.Session
 	ownerGuard         *guestguard.OwnerPriorityGuard
 	rendezvousClient   *rendezvous.Client
-	onReleaseModifiers func()
+	onReleaseModifiers atomic.Pointer[func()]
 	releaseCount       atomic.Int64
 
 	sessionID     string
@@ -73,11 +73,8 @@ func (g *guestHostState) now() time.Time {
 
 func (g *guestHostState) releaseAllModifiers() {
 	g.releaseCount.Add(1)
-	g.mu.Lock()
-	fn := g.onReleaseModifiers
-	g.mu.Unlock()
-	if fn != nil {
-		fn()
+	if ptr := g.onReleaseModifiers.Load(); ptr != nil && *ptr != nil {
+		(*ptr)()
 	}
 }
 
@@ -106,9 +103,11 @@ func (g *guestHostState) getRendezvousClient() *rendezvous.Client {
 }
 
 func (g *guestHostState) setOnReleaseModifiers(fn func()) {
-	g.mu.Lock()
-	g.onReleaseModifiers = fn
-	g.mu.Unlock()
+	if fn == nil {
+		g.onReleaseModifiers.Store(nil)
+		return
+	}
+	g.onReleaseModifiers.Store(&fn)
 }
 
 type guestCapabilitiesJSON struct {

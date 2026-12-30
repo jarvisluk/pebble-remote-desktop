@@ -219,10 +219,11 @@ func main() {
 		log.Fatalf("init vault store: %v", err)
 	}
 	vaultSvc, err := vault.NewService(vault.ServiceOptions{
-		StateDir:         stateDir,
-		Store:            vaultStore,
-		IdentityProvider: func() *mesh.Identity { return meshID },
-		HostIDProvider:   func() string { return hostname },
+		StateDir:           stateDir,
+		Store:              vaultStore,
+		IdentityProvider:   func() *mesh.Identity { return meshID },
+		HostIDProvider:     func() string { return hostname },
+		RequireRuntimeLock: true,
 	})
 	if err != nil {
 		log.Fatalf("init vault service: %v", err)

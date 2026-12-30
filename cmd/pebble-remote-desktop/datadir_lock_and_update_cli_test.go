@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/procutil"
+	"github.com/jarvisluk/pebble-kit/vault"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/datalock"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/update"
 )
@@ -60,6 +63,23 @@ func TestDaemonRejectsDuplicateDataDirEvenOnDifferentPort(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(rawTok)); got != tok1 {
 		t.Fatalf("primary local-session.token mutated: got %q want %q", got, tok1)
+	}
+
+	// Primary daemon must also hold the Vault runtime lock so rival processes cannot
+	// overwrite agent-vault.token or hijack vault-ssh.sock.
+	rivalStore, err := bridge.NewFileVaultStore("")
+	if err != nil {
+		t.Fatalf("NewFileVaultStore: %v", err)
+	}
+	if rivalSvc, err := vault.NewService(vault.ServiceOptions{
+		StateDir:           dataDir,
+		Store:              rivalStore,
+		RequireRuntimeLock: true,
+	}); !errors.Is(err, vault.ErrRuntimeLockHeld) {
+		if rivalSvc != nil {
+			rivalSvc.Close()
+		}
+		t.Fatalf("expected vault.ErrRuntimeLockHeld while primary daemon holds dataDir, got %v", err)
 	}
 }
 
