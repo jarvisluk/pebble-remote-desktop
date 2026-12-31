@@ -929,3 +929,65 @@ func TestCachedMeshIDPreservesLastKnownClusterIDAndFiresOnChange(t *testing.T) {
 		t.Fatal("timed out waiting for converged onMeshIDChange")
 	}
 }
+
+func TestPebbleDaemonClientFetchDesktopFrameNoFallbackOnAsleepOrLocked(t *testing.T) {
+	liveJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 'O', 'K', 0xff, 0xd9}
+	var mode atomic.Value
+	mode.Store("live")
+
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load().(string) {
+		case "display_asleep":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": "host display is asleep",
+				"code":  "display_asleep",
+			})
+		case "screen_locked":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": "host screen is locked",
+				"code":  "screen_locked",
+			})
+		default:
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(liveJPEG)
+		}
+	}))
+	defer mock.Close()
+
+	client := NewPebbleDaemonClient(PebbleDaemonConfig{
+		BaseURL:    mock.URL,
+		Token:      "tok-frame",
+		HTTPClient: mock.Client(),
+	})
+
+	for _, wantCode := range []string{"display_asleep", "screen_locked"} {
+		mode.Store("live")
+		got, err := client.FetchDesktopFrameJPEG(context.Background(), "host:mac-mini", 1280, 65)
+		if err != nil || !bytes.Equal(got, liveJPEG) {
+			t.Fatalf("prime (%s) err=%v bytes=%x", wantCode, err, got)
+		}
+
+		// Expire fresh & stale TTLs while keeping storedAt well within daemonFrameFallbackMaxAge.
+		past := time.Now().Add(-2 * time.Second).UnixNano()
+		key := daemonFrameKey{target: "host:mac-mini", maxWidth: 1280, quality: 65}
+		client.frameMu.Lock()
+		if entry, ok := client.frameCache[key]; ok {
+			entry.expiresAt = past
+			entry.staleUntil = past
+			client.frameCache[key] = entry
+			client.lastFrame.Store(&lastDaemonFrameEntry{key: key, entry: entry})
+		}
+		client.frameMu.Unlock()
+
+		mode.Store(wantCode)
+		_, err = client.FetchDesktopFrameJPEG(context.Background(), "host:mac-mini", 1280, 65)
+		var httpErr *PebbleDaemonHTTPError
+		if !errors.As(err, &httpErr) || httpErr.Code != wantCode {
+			t.Fatalf("%s expected PebbleDaemonHTTPError(code=%q), got %v", wantCode, wantCode, err)
+		}
+	}
+}

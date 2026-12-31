@@ -35,6 +35,11 @@ enum class StreamStatus {
     Disconnected,
 }
 
+enum class PreviewDisplayState {
+    ASLEEP,
+    LOCKED,
+}
+
 enum class TouchInputMode(val wireValue: String, val label: String) {
     Direct("direct", "Direct"),
     Trackpad("trackpad", "Trackpad");
@@ -301,7 +306,11 @@ class RemoteAppState(
 
     // Live JPEG Desktop Preview Cache (keyed by cardId: "primary" or "mesh-<peerKey>")
     val previewFrames = mutableStateMapOf<String, ImageBitmap>()
+    val previewStatus = mutableStateMapOf<String, PreviewDisplayState>()
     private var previewRefreshJob: Job? = null
+    var isAppForeground by mutableStateOf(true)
+        private set
+    private var pausedForBackground = false
 
     val localPeerId: String
         get() = client.getOrCreateLocalPeerId()
@@ -350,11 +359,13 @@ class RemoteAppState(
     }
 
     fun onAppBackground() {
+        isAppForeground = false
         // Reset the 5-minute biometric unlock window whenever the app moves to background (ON_STOP).
         BiometricSessionCache.invalidate()
         totpTickerJob?.cancel()
         totpTickerJob = null
         if (isInDesktopSession) {
+            pausedForBackground = true
             disconnectStreamsKeepSessionFlag(releaseDecoder = true)
         }
         previewRefreshJob?.cancel()
@@ -364,16 +375,20 @@ class RemoteAppState(
     }
 
     fun onAppForeground() {
+        isAppForeground = true
         if (totpTickerJob == null || totpTickerJob?.isActive != true) {
             startTotpTicker()
         }
-        if (isInDesktopSession && hostUrl.isNotBlank()) {
+        if (pausedForBackground && isInDesktopSession && hostUrl.isNotBlank()) {
+            pausedForBackground = false
             startFpsMonitor()
             startPingLoop()
             connectStream()
             if (sessionAudioEnabled) {
                 connectAudioStream()
             }
+        } else {
+            pausedForBackground = false
         }
     }
 
@@ -429,6 +444,7 @@ class RemoteAppState(
         }
         val wasInSession = isInDesktopSession
         isInDesktopSession = false
+        pausedForBackground = false
         if (wasInSession && sessionOpenedAtMs > 0L) {
             val durationMs = (System.currentTimeMillis() - sessionOpenedAtMs).coerceAtLeast(0L)
             sessionOpenedAtMs = 0L
@@ -735,6 +751,7 @@ class RemoteAppState(
                 meshPeers = emptyList()
                 vaultItems = emptyList()
                 previewFrames.clear()
+                previewStatus.clear()
                 hostError = null
             }
         }
@@ -749,6 +766,7 @@ class RemoteAppState(
         activeDesktopTarget = null
         activeComputerName = displayName
         previewFrames.clear()
+        previewStatus.clear()
         hostUrl = client.saveHostUrl(newUrl, name = displayName)
         savedHosts = storage.getSavedHosts()
         if (hostUrl.isNotBlank()) {
@@ -1916,9 +1934,11 @@ class RemoteAppState(
     }
 
     fun refreshDesktopPreviews() {
+        if (!isAppForeground) return
         val baseUrl = hostUrl
         if (baseUrl.isBlank()) {
             previewFrames.clear()
+            previewStatus.clear()
             return
         }
         val primaryOnline = hostError == null && (streamStatus == StreamStatus.Connected || hostInfo != null)
@@ -1934,6 +1954,8 @@ class RemoteAppState(
         }
         val staleKeys = previewFrames.keys.filterNot { it in validOnlineKeys }
         staleKeys.forEach { previewFrames.remove(it) }
+        val staleStatusKeys = previewStatus.keys.filterNot { it in validOnlineKeys }
+        staleStatusKeys.forEach { previewStatus.remove(it) }
 
         if (validOnlineKeys.isEmpty()) return
 
@@ -1961,16 +1983,38 @@ class RemoteAppState(
         cacheKey: String,
         target: String,
     ) {
-        val bytes = client.fetchDesktopFrame(baseUrl = baseUrl, target = target, quality = 65) ?: return
-        val imageBitmap = withContext(Dispatchers.Default) {
-            runCatching {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
-        } ?: return
-        withContext(Dispatchers.Main) {
-            if (hostUrl == baseUrl) {
-                previewFrames[cacheKey] = imageBitmap
+        if (!isAppForeground) return
+        when (val result = client.fetchDesktopFrameResult(baseUrl = baseUrl, target = target, quality = 65)) {
+            is DesktopFrameFetchResult.Bytes -> {
+                val imageBitmap = withContext(Dispatchers.Default) {
+                    runCatching {
+                        BitmapFactory.decodeByteArray(result.data, 0, result.data.size)?.asImageBitmap()
+                    }.getOrNull()
+                } ?: return
+                withContext(Dispatchers.Main) {
+                    if (hostUrl == baseUrl && isAppForeground) {
+                        previewFrames[cacheKey] = imageBitmap
+                        previewStatus.remove(cacheKey)
+                    }
+                }
             }
+            DesktopFrameFetchResult.DisplayAsleep -> {
+                withContext(Dispatchers.Main) {
+                    if (hostUrl == baseUrl) {
+                        previewFrames.remove(cacheKey)
+                        previewStatus[cacheKey] = PreviewDisplayState.ASLEEP
+                    }
+                }
+            }
+            DesktopFrameFetchResult.ScreenLocked -> {
+                withContext(Dispatchers.Main) {
+                    if (hostUrl == baseUrl) {
+                        previewFrames.remove(cacheKey)
+                        previewStatus[cacheKey] = PreviewDisplayState.LOCKED
+                    }
+                }
+            }
+            DesktopFrameFetchResult.Error -> Unit
         }
     }
 
@@ -2030,6 +2074,7 @@ class RemoteAppState(
                 if (shouldOverrideControlPlane) {
                     activeStreamHostUrl = null
                     previewFrames.clear()
+                    previewStatus.clear()
                     hostUrl = client.saveHostUrl(targetUrl, name = peer.displayName)
                     savedHosts = storage.getSavedHosts()
                     hostInfo = info
@@ -2109,6 +2154,7 @@ class RemoteAppState(
                 vaultItems = emptyList()
                 auditEvents = emptyList()
                 previewFrames.clear()
+                previewStatus.clear()
                 activeDesktopTarget = null
                 activeComputerName = null
                 hostError = null

@@ -330,6 +330,13 @@ func (s *Server) captureFrameBase64(ctx context.Context, windowID string, maxWid
 	if s.frameFn != nil {
 		return s.frameFn(ctx, windowID, maxWidth, quality)
 	}
+	if windowID == "" {
+		frame, _, _, err := s.desktop.FrameIfAwake(ctx, maxWidth, quality)
+		if err != nil {
+			return "", err
+		}
+		return frame.JPEGBase64, nil
+	}
 	frame, err := s.desktop.Frame(ctx, windowID, maxWidth, quality)
 	if err != nil {
 		return "", err
@@ -1177,6 +1184,32 @@ func isPermissionDeniedError(err error) bool {
 	return false
 }
 
+func displayUnavailableErrorCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	if desktop.IsScreenLockedError(err) {
+		return v2.ErrCodeScreenLocked
+	}
+	if desktop.IsDisplayAsleepError(err) {
+		return v2.ErrCodeDisplayAsleep
+	}
+	var httpErr *bridge.PebbleDaemonHTTPError
+	if errors.As(err, &httpErr) {
+		if strings.EqualFold(httpErr.Code, v2.ErrCodeScreenLocked) {
+			return v2.ErrCodeScreenLocked
+		}
+		if strings.EqualFold(httpErr.Code, v2.ErrCodeDisplayAsleep) {
+			return v2.ErrCodeDisplayAsleep
+		}
+	}
+	return ""
+}
+
+func isDisplayUnavailableError(err error) bool {
+	return displayUnavailableErrorCode(err) != ""
+}
+
 func pebbleDaemonErrorStatus(err error) int {
 	if errors.Is(err, bridge.ErrPebbleDaemonUnreachable) {
 		return http.StatusServiceUnavailable
@@ -1421,6 +1454,19 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	s.lastFrame.Store(&lastFrameCacheEntry{key: key, entry: entry})
 }
 
+func (s *Server) evictTargetFrameCache(normTarget string) {
+	s.frameCacheMu.Lock()
+	for k := range s.frameCache {
+		if k.target == normTarget {
+			delete(s.frameCache, k)
+		}
+	}
+	s.frameCacheMu.Unlock()
+	if last := s.lastFrame.Load(); last != nil && last.key.target == normTarget {
+		s.lastFrame.CompareAndSwap(last, nil)
+	}
+}
+
 func (s *Server) lookupAnyTargetFrameCacheLocked(normTarget string, frameFnPtr uintptr, now int64, maxAge time.Duration) *cachedFrameEntry {
 	var best *cachedFrameEntry
 	maxAgeNano := maxAge.Nanoseconds()
@@ -1453,8 +1499,12 @@ func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID
 	if s.pebbleClient != nil && !hasHop && windowID == "" && s.frameFn == nil && s.desktop != nil {
 		if snap, pErr := s.inspectLocalPermissionsCached(ctx); pErr == nil && snap != nil && snap.summary.Required && !snap.summary.ScreenRecording {
 			triedPebbleFirst = true
-			if imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(ctx, "local", maxWidth, quality); proxyErr == nil && len(imgBytes) > 0 {
+			imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(ctx, "local", maxWidth, quality)
+			if proxyErr == nil && len(imgBytes) > 0 {
 				return imgBytes, nil
+			}
+			if isDisplayUnavailableError(proxyErr) {
+				return nil, proxyErr
 			}
 		}
 	}
@@ -1475,12 +1525,20 @@ func (s *Server) fetchDesktopFrameUncached(ctx context.Context, target, windowID
 		localErr = errors.New("desktop engine is not configured")
 	}
 
+	if isDisplayUnavailableError(localErr) {
+		return nil, localErr
+	}
+
 	// Automatic fallback to linked local Pebble host-daemon when local capture fails
 	// (e.g., unsigned CLI binary lacks macOS Screen Recording TCC grant) or is unavailable.
 	// Skip fallback if X-Pebble-Desktop-Hop is already present to prevent proxy loops.
 	if s.pebbleClient != nil && !hasHop && !triedPebbleFirst {
-		if imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(ctx, "local", maxWidth, quality); proxyErr == nil && len(imgBytes) > 0 {
+		imgBytes, proxyErr := s.pebbleClient.FetchDesktopFrameJPEG(ctx, "local", maxWidth, quality)
+		if proxyErr == nil && len(imgBytes) > 0 {
 			return imgBytes, nil
+		}
+		if isDisplayUnavailableError(proxyErr) {
+			return nil, proxyErr
 		}
 	}
 
@@ -1656,6 +1714,9 @@ func (s *Server) refreshFrameAsync(entry *cachedFrameEntry, key frameCacheKey, t
 			defer cancel()
 			imgBytes, err := s.fetchDesktopFrameUncached(bgCtx, target, windowID, maxWidth, quality, hasHop)
 			if err != nil || len(imgBytes) == 0 {
+				if isDisplayUnavailableError(err) || isPermissionDeniedError(err) {
+					s.evictTargetFrameCache(key.target)
+				}
 				return nil, err
 			}
 			s.storeFrameCache(key, imgBytes)
@@ -1817,8 +1878,12 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		return img, nil
 	})
 	if err != nil {
-		// Instant cached fallback on transient upstream timeout/error (never mask auth or TCC denials).
-		if !isPermissionDeniedError(err) && !errors.Is(err, bridge.ErrPebbleDaemonUnauthorized) {
+		unavailCode := displayUnavailableErrorCode(err)
+		if unavailCode != "" {
+			s.evictTargetFrameCache(normTarget)
+		}
+		// Instant cached fallback on transient upstream timeout/error (never mask auth, TCC denials, or locked/asleep displays).
+		if unavailCode == "" && !isPermissionDeniedError(err) && !errors.Is(err, bridge.ErrPebbleDaemonUnauthorized) {
 			fallback := entry
 			if fallback == nil {
 				s.frameCacheMu.RLock()
@@ -1831,10 +1896,14 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		resp := map[string]any{
 			"error":              err.Error(),
 			"permissionRequired": isPermissionDeniedError(err),
-		})
+		}
+		if unavailCode != "" {
+			resp["code"] = unavailCode
+		}
+		writeJSON(w, http.StatusServiceUnavailable, resp)
 		return
 	}
 	writeDesktopFrameOutput(w, wantsJSON, imgBytes)

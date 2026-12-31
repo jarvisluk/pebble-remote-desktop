@@ -164,5 +164,12 @@ assertEq(macRuntimeSource.contains("MainWindowFrameSizing.resolveFrame"), true, 
 assertEq(macRuntimeSource.contains("NSApplication.willTerminateNotification"), true, "MacHostRuntime saves main window frame before app termination")
 assertEq(macRuntimeSource.contains("NSWindow.didEndLiveResizeNotification"), true, "MacHostRuntime captures main window live resize")
 assertEq(macRuntimeSource.contains("NSWindow.didMoveNotification"), true, "MacHostRuntime captures main window moves")
+assertEq(macRuntimeSource.contains("com.apple.screenIsLocked"), true, "MacHostRuntime observes macOS screen lock")
+assertEq(macRuntimeSource.contains("screensDidSleepNotification"), true, "MacHostRuntime observes macOS display sleep")
+assertEq(platformSource.contains("var pebbleThumbnailsActive: Bool"), true, "Platform.swift defines pebbleThumbnailsActive")
+assertEq(sessionSource.contains("func pauseForBackground()"), true, "SmoothDesktopSession defines pauseForBackground")
+assertEq(sessionSource.contains("func resumeFromBackground()"), true, "SmoothDesktopSession defines resumeFromBackground")
+assertEq(clientSource.contains("func pauseDesktopForBackground()"), true, "RemoteClient defines pauseDesktopForBackground")
+assertEq(clientSource.contains("func resumeDesktopFromBackground()"), true, "RemoteClient defines resumeDesktopFromBackground")
 
-print("PASS: BackgroundMemoryLifecycleTests (10/10 assertions passed)")
+print("PASS: BackgroundMemoryLifecycleTests (17/17 assertions passed)")

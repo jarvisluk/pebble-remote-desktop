@@ -31,6 +31,7 @@ private enum RootDestination: String, CaseIterable, Hashable, Identifiable {
 struct RootView: View {
     @EnvironmentObject var client: RemoteClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.pebbleThumbnailsActive) private var thumbnailsActive
     @StateObject private var terminalStore = TerminalWorkspaceStore()
 
     @State private var isSessionPresented = false
@@ -224,7 +225,7 @@ struct RootView: View {
                 async let audit: Void = client.refreshAudit()
                 async let settings: Void = client.refreshSettings()
                 _ = await (info, peers, vault, audit, settings)
-                if !client.isConnected && client.connectionState == .disconnected {
+                if thumbnailsActive && !client.isConnected && client.connectionState == .disconnected {
                     await client.refreshMeshThumbnails()
                 }
             }

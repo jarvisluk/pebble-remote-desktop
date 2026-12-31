@@ -1929,3 +1929,173 @@ func TestReadSmallRequestBodyEdgeCases(t *testing.T) {
 		t.Fatalf("small cap body: got=%q err=%v, want 1234, nil", got, err)
 	}
 }
+
+func TestHandleDesktopFrameDisplayAsleepAndScreenLockedNoStaleFallback(t *testing.T) {
+	liveJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 'L', 'I', 'V', 'E', 0xff, 0xd9}
+	liveB64 := base64.StdEncoding.EncodeToString(liveJPEG)
+
+	// 1. Local capture: once cached, screen_locked and display_asleep must bypass
+	// frameErrorFallbackMaxAge and return structured 503 JSON instead of stale JPEG.
+	var mode atomic.Value
+	mode.Store("live")
+
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "mac-mini",
+		Hostname: "mac-mini.local",
+	})
+	srv.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
+		switch mode.Load().(string) {
+		case "locked":
+			return "", desktop.ErrScreenLocked
+		case "asleep":
+			return "", desktop.ErrDisplayAsleep
+		default:
+			return liveB64, nil
+		}
+	}
+	h := hostTestHandler(srv)
+
+	// Prime cache with a valid frame.
+	recPrime := httptest.NewRecorder()
+	reqPrime := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?quality=75", nil)
+	reqPrime.RemoteAddr = "127.0.0.1:12345"
+	h.ServeHTTP(recPrime, reqPrime)
+	if recPrime.Code != http.StatusOK || !bytes.Equal(recPrime.Body.Bytes(), liveJPEG) {
+		t.Fatalf("prime frame status=%d body=%x", recPrime.Code, recPrime.Body.Bytes())
+	}
+
+	expireFrameCacheEntries := func(s *Server) {
+		past := time.Now().Add(-2 * time.Second).UnixNano()
+		s.frameCacheMu.Lock()
+		for _, v := range s.frameCache {
+			v.freshUntil = past
+			v.staleUntil = past
+		}
+		s.frameCacheMu.Unlock()
+		if last := s.lastFrame.Load(); last != nil && last.entry != nil {
+			last.entry.freshUntil = past
+			last.entry.staleUntil = past
+		}
+	}
+
+	for _, tc := range []struct {
+		mode     string
+		wantCode string
+	}{
+		{mode: "locked", wantCode: "screen_locked"},
+		{mode: "asleep", wantCode: "display_asleep"},
+	} {
+		// Re-prime cache before each unavailability transition so storedAt is well inside frameErrorFallbackMaxAge.
+		mode.Store("live")
+		recLive := httptest.NewRecorder()
+		reqLive := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?quality=75", nil)
+		reqLive.RemoteAddr = "127.0.0.1:12345"
+		h.ServeHTTP(recLive, reqLive)
+		if recLive.Code != http.StatusOK {
+			t.Fatalf("re-prime (%s) status=%d", tc.mode, recLive.Code)
+		}
+
+		expireFrameCacheEntries(srv)
+		mode.Store(tc.mode)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?quality=75", nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s status = %d, want 503; body=%s", tc.mode, rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get("X-Pebble-Frame-Stale") != "" {
+			t.Fatalf("%s must not serve stale cached frame header", tc.mode)
+		}
+		if strings.Contains(rec.Header().Get("Content-Type"), "image/jpeg") {
+			t.Fatalf("%s must not serve JPEG Content-Type, got %q", tc.mode, rec.Header().Get("Content-Type"))
+		}
+		var payload struct {
+			Error              string `json:"error"`
+			Code               string `json:"code"`
+			PermissionRequired bool   `json:"permissionRequired"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("%s unmarshal JSON: %v (body=%s)", tc.mode, err, rec.Body.String())
+		}
+		if payload.Code != tc.wantCode {
+			t.Fatalf("%s code = %q, want %q", tc.mode, payload.Code, tc.wantCode)
+		}
+		if payload.PermissionRequired {
+			t.Fatalf("%s permissionRequired = true, want false", tc.mode)
+		}
+	}
+
+	// 2. Proxied remote target via PebbleDaemonClient: upstream screen_locked / display_asleep
+	// must propagate structured code without falling back to cached daemon or server JPEG.
+	var remoteMode atomic.Value
+	remoteMode.Store("live")
+	mockDaemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch remoteMode.Load().(string) {
+		case "locked":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": "host screen is locked",
+				"code":  "screen_locked",
+			})
+		case "asleep":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": "host display is asleep",
+				"code":  "display_asleep",
+			})
+		default:
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(liveJPEG)
+		}
+	}))
+	defer mockDaemon.Close()
+
+	pebbleClient := bridge.NewPebbleDaemonClient(bridge.PebbleDaemonConfig{
+		BaseURL:    mockDaemon.URL,
+		Token:      "test-token",
+		HTTPClient: mockDaemon.Client(),
+	})
+	proxiedSrv := New(Config{
+		Version:      "0.1.0",
+		NodeID:       "mac-mini",
+		Hostname:     "mac-mini.local",
+		PebbleClient: pebbleClient,
+	})
+	ph := hostTestHandler(proxiedSrv)
+
+	recRemotePrime := httptest.NewRecorder()
+	reqRemotePrime := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:peer-1&quality=70", nil)
+	reqRemotePrime.RemoteAddr = "127.0.0.1:12345"
+	ph.ServeHTTP(recRemotePrime, reqRemotePrime)
+	if recRemotePrime.Code != http.StatusOK || !bytes.Equal(recRemotePrime.Body.Bytes(), liveJPEG) {
+		t.Fatalf("remote prime status=%d", recRemotePrime.Code)
+	}
+
+	expireFrameCacheEntries(proxiedSrv)
+	remoteMode.Store("asleep")
+
+	// Request a fresh quality so daemon cache also misses fresh TTL and hits upstream asleep response.
+	recRemoteAsleep := httptest.NewRecorder()
+	reqRemoteAsleep := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=host:peer-1&quality=71", nil)
+	reqRemoteAsleep.RemoteAddr = "127.0.0.1:12345"
+	ph.ServeHTTP(recRemoteAsleep, reqRemoteAsleep)
+	if recRemoteAsleep.Code != http.StatusServiceUnavailable {
+		t.Fatalf("remote asleep status=%d, want 503; body=%s", recRemoteAsleep.Code, recRemoteAsleep.Body.String())
+	}
+	var remotePayload struct {
+		Code               string `json:"code"`
+		PermissionRequired bool   `json:"permissionRequired"`
+	}
+	if err := json.Unmarshal(recRemoteAsleep.Body.Bytes(), &remotePayload); err != nil {
+		t.Fatalf("remote asleep unmarshal: %v", err)
+	}
+	if remotePayload.Code != "display_asleep" || remotePayload.PermissionRequired {
+		t.Fatalf("remote asleep payload = %+v, want code=display_asleep permissionRequired=false", remotePayload)
+	}
+}

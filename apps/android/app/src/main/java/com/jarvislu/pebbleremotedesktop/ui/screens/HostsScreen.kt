@@ -83,10 +83,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jarvislu.pebbleremotedesktop.data.DiscoveredLanHost
 import com.jarvislu.pebbleremotedesktop.data.HostReachabilityState
 import com.jarvislu.pebbleremotedesktop.data.MeshPeer
 import com.jarvislu.pebbleremotedesktop.data.ParsedPairingUri
+import com.jarvislu.pebbleremotedesktop.data.PreviewDisplayState
 import com.jarvislu.pebbleremotedesktop.data.RemoteAppState
 import com.jarvislu.pebbleremotedesktop.data.StreamStatus
 import com.jarvislu.pebbleremotedesktop.data.cleanDeviceLabel
@@ -295,6 +299,22 @@ private fun applyCalmRestingPose(actors: List<StagePebbleActor>): List<StagePebb
 }
 
 @Composable
+private fun rememberIsLifecycleResumed(): Boolean {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return isResumed
+}
+
+@Composable
 fun HostsScreen(
     state: RemoteAppState,
     onOpenDesktop: () -> Unit,
@@ -315,39 +335,44 @@ fun HostsScreen(
             hNorm == activeNorm || hNorm in syncedMeshUrls
         }
     }
-    // Periodically refresh live JPEG thumbnails for online Mesh computers
-    LaunchedEffect(state.hostUrl, state.streamStatus, syncedMeshComputers) {
+    val reduceMotion = LocalReduceMotion.current
+    val isLifecycleStarted = LocalIsLifecycleStarted.current
+    val isLifecycleResumed = rememberIsLifecycleResumed()
+
+    // Periodically refresh live JPEG thumbnails only while resumed/focused (45s interval, immediate on return)
+    LaunchedEffect(state.hostUrl, state.streamStatus, syncedMeshComputers, isLifecycleResumed) {
+        if (!isLifecycleResumed) return@LaunchedEffect
         while (isActive) {
             state.refreshDesktopPreviews()
-            delay(5000L)
+            delay(45_000L)
         }
     }
 
     val primaryPreview = state.previewFrames["primary"]
+    val primaryPreviewStatus = state.previewStatus["primary"]
     val offlineCardIds = remember(
         state.hostUrl,
         state.streamStatus,
         primaryPreview,
+        primaryPreviewStatus,
         syncedMeshComputers,
         secondarySavedHosts,
         state.previewFrames.keys.toSet(),
+        state.previewStatus.keys.toSet(),
     ) {
         buildList {
-            if (state.hostUrl.isNotBlank() && primaryPreview == null && state.streamStatus != StreamStatus.Connected) {
+            if (state.hostUrl.isNotBlank() && primaryPreview == null && primaryPreviewStatus == null && state.streamStatus != StreamStatus.Connected) {
                 add("primary")
             }
             syncedMeshComputers.forEach { peer ->
                 val cardId = "mesh-${peer.canonicalId.ifBlank { peer.normalizedHostUrl }}"
-                if (!peer.online || state.previewFrames[cardId] == null) {
+                if (!peer.online || (state.previewFrames[cardId] == null && state.previewStatus[cardId] == null)) {
                     add(cardId)
                 }
             }
             secondarySavedHosts.forEach { add("saved-${it.id}") }
         }
     }
-
-    val reduceMotion = LocalReduceMotion.current
-    val isLifecycleStarted = LocalIsLifecycleStarted.current
     val probingCardIds = remember(state.streamStatus, state.connectingPeerId, syncedMeshComputers) {
         buildSet {
             if (state.streamStatus == StreamStatus.Connecting) add("primary")
@@ -990,6 +1015,10 @@ fun HostsScreen(
                     state.streamStatus == StreamStatus.Connecting -> "Connecting"
                     state.streamStatus == StreamStatus.PermissionDenied -> "Permission Needed"
                     state.streamStatus == StreamStatus.Error -> "Offline"
+                    primaryPreview == null && primaryPreviewStatus == PreviewDisplayState.LOCKED ->
+                        PebbleI18n.t("status_locked", "Locked")
+                    primaryPreview == null && primaryPreviewStatus == PreviewDisplayState.ASLEEP ->
+                        PebbleI18n.t("status_asleep", "Asleep")
                     else -> if (state.hostInfo != null && state.hostError == null) "Online" else "Offline"
                 }
                 val primaryDotColor = when {
@@ -998,6 +1027,7 @@ fun HostsScreen(
                     state.streamStatus == StreamStatus.Connecting -> p.busy
                     state.streamStatus == StreamStatus.PermissionDenied -> p.busy
                     state.streamStatus == StreamStatus.Error -> p.danger
+                    primaryPreview == null && primaryPreviewStatus != null -> p.busy
                     else -> if (state.hostInfo != null && state.hostError == null) p.brand else p.mute
                 }
                 ScreenTileCard(
@@ -1007,6 +1037,7 @@ fun HostsScreen(
                     statusLabel = primaryStatusLabel,
                     dotColor = primaryDotColor,
                     previewBitmap = primaryPreview,
+                    previewDisplayState = if (primaryPreview == null && state.hostInfo != null && state.hostError == null) primaryPreviewStatus else null,
                     stageActorsProvider = { stageActors.filter { it.cardId == "primary" } },
                     isLoading = state.streamStatus == StreamStatus.Connecting,
                     showSparkProvider = { stageSparkCardId == "primary" },
@@ -1080,15 +1111,20 @@ fun HostsScreen(
                         val isConnecting = state.connectingPeerId == peerKey
                         val reachability = state.hostReachability(peer.normalizedHostUrl, peer.online)
                         val effectiveOnline = reachability == HostReachabilityState.ONLINE
+                        val peerPreviewBitmap = if (effectiveOnline) state.previewFrames[cardId] else null
+                        val peerPreviewStatus = if (effectiveOnline && peerPreviewBitmap == null) state.previewStatus[cardId] else null
                         val dotColor = when {
                             isConnecting -> p.busy
                             reachability == HostReachabilityState.AUTH_EXPIRED -> p.busy
+                            peerPreviewStatus != null -> p.busy
                             effectiveOnline -> p.brand
                             else -> p.mute
                         }
                         val statusLabel = when {
                             isConnecting -> "Connecting"
                             reachability == HostReachabilityState.AUTH_EXPIRED -> "Auth Expired"
+                            peerPreviewStatus == PreviewDisplayState.LOCKED -> PebbleI18n.t("status_locked", "Locked")
+                            peerPreviewStatus == PreviewDisplayState.ASLEEP -> PebbleI18n.t("status_asleep", "Asleep")
                             effectiveOnline -> "Online"
                             else -> "Offline"
                         }
@@ -1098,7 +1134,8 @@ fun HostsScreen(
                             osLabel = peer.osBadge,
                             statusLabel = statusLabel,
                             dotColor = dotColor,
-                            previewBitmap = if (effectiveOnline) state.previewFrames[cardId] else null,
+                            previewBitmap = peerPreviewBitmap,
+                            previewDisplayState = peerPreviewStatus,
                             stageActorsProvider = { stageActors.filter { it.cardId == cardId } },
                             isLoading = isConnecting,
                             showSparkProvider = { stageSparkCardId == cardId },
@@ -1626,6 +1663,7 @@ private fun ScreenTileCard(
     statusLabel: String,
     dotColor: Color,
     previewBitmap: ImageBitmap?,
+    previewDisplayState: PreviewDisplayState? = null,
     stageActorsProvider: () -> List<StagePebbleActor>,
     isLoading: Boolean = false,
     showSparkProvider: () -> Boolean = { false },
@@ -1659,6 +1697,33 @@ private fun ScreenTileCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+        } else if (previewDisplayState != null) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                PebbleIcon(
+                    iconRes = if (previewDisplayState == PreviewDisplayState.LOCKED) {
+                        PebbleIcons.Lock
+                    } else {
+                        PebbleIcons.VisibilityOff
+                    },
+                    contentDescription = null,
+                    tint = Color(0xFFCCC7C1),
+                    size = 28.dp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = if (previewDisplayState == PreviewDisplayState.LOCKED) {
+                        PebbleI18n.t("status_locked", "Locked")
+                    } else {
+                        PebbleI18n.t("status_asleep", "Asleep")
+                    },
+                    color = Color(0xFFB5B0AA),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
         } else {
             PebbleStageLayer(
                 maxWidthDp = maxWidth,

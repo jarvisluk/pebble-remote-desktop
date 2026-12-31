@@ -2692,8 +2692,25 @@ func isDaemonFrameNoFallbackError(err error) bool {
 	if errors.Is(err, ErrPebbleDaemonUnauthorized) {
 		return true
 	}
+	if desktop.IsDisplayAsleepOrLockedError(err) {
+		return true
+	}
 	var httpErr *PebbleDaemonHTTPError
-	return errors.As(err, &httpErr) && strings.EqualFold(httpErr.Code, "screen_recording_denied")
+	if errors.As(err, &httpErr) {
+		return strings.EqualFold(httpErr.Code, "screen_recording_denied") ||
+			strings.EqualFold(httpErr.Code, "display_asleep") ||
+			strings.EqualFold(httpErr.Code, "screen_locked")
+	}
+	return false
+}
+
+func (c *PebbleDaemonClient) evictDaemonFrame(key daemonFrameKey) {
+	c.frameMu.Lock()
+	delete(c.frameCache, key)
+	c.frameMu.Unlock()
+	if last := c.lastFrame.Load(); last != nil && last.key == key {
+		c.lastFrame.CompareAndSwap(last, nil)
+	}
 }
 
 func (c *PebbleDaemonClient) storeDaemonFrame(key daemonFrameKey, imgBytes []byte) cachedDaemonFrame {
@@ -2733,6 +2750,9 @@ func (c *PebbleDaemonClient) refreshDaemonFrameAsync(entry cachedDaemonFrame, ke
 			defer cancel()
 			imgBytes, err := c.fetchDesktopFrameJPEGUncached(fetchCtx, target, maxWidth, quality)
 			if err != nil || len(imgBytes) == 0 {
+				if isDaemonFrameNoFallbackError(err) {
+					c.evictDaemonFrame(key)
+				}
 				return nil, err
 			}
 			c.storeDaemonFrame(key, imgBytes)
@@ -2801,9 +2821,12 @@ func (c *PebbleDaemonClient) FetchDesktopFrameJPEG(ctx context.Context, target s
 		return img, nil
 	})
 	if err != nil {
+		if isDaemonFrameNoFallbackError(err) {
+			c.evictDaemonFrame(key)
+			return nil, err
+		}
 		if hasCached && len(cached.jpeg) > 0 && cached.storedAt > 0 &&
-			now-cached.storedAt <= daemonFrameFallbackMaxAge.Nanoseconds() &&
-			!isDaemonFrameNoFallbackError(err) {
+			now-cached.storedAt <= daemonFrameFallbackMaxAge.Nanoseconds() {
 			return cached.jpeg, nil
 		}
 		return nil, err

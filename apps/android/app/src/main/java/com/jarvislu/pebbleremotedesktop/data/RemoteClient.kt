@@ -46,6 +46,13 @@ class RemoteApiException(
     val errorCode: String? = null,
 ) : IOException(message)
 
+sealed interface DesktopFrameFetchResult {
+    data class Bytes(val data: ByteArray) : DesktopFrameFetchResult
+    data object DisplayAsleep : DesktopFrameFetchResult
+    data object ScreenLocked : DesktopFrameFetchResult
+    data object Error : DesktopFrameFetchResult
+}
+
 data class V2StreamCallbacks(
     val onVideoOpen: () -> Unit = {},
     val onControlOpen: () -> Unit = {},
@@ -755,14 +762,15 @@ class RemoteClient(
         return "$normalized/api/desktop/frame?target=$encTarget&quality=$clampedQuality"
     }
 
-    suspend fun fetchDesktopFrame(
+    suspend fun fetchDesktopFrameResult(
         baseUrl: String,
         target: String = "local",
         quality: Int = 65,
-    ): ByteArray? = withContext(Dispatchers.IO) {
+    ): DesktopFrameFetchResult = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
-        if (normalized.isBlank()) return@withContext null
-        val effectiveBase = runCatching { resolveEffectiveBaseUrlBlocking(normalized) }.getOrNull() ?: return@withContext null
+        if (normalized.isBlank()) return@withContext DesktopFrameFetchResult.Error
+        val effectiveBase = runCatching { resolveEffectiveBaseUrlBlocking(normalized) }.getOrNull()
+            ?: return@withContext DesktopFrameFetchResult.Error
         val url = buildDesktopFrameUrl(effectiveBase, target = target, quality = quality)
         val req = Request.Builder()
             .url(url)
@@ -772,11 +780,30 @@ class RemoteClient(
             .build()
         runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val bytes = resp.body?.bytes() ?: return@use null
-                bytes.takeIf { it.isNotEmpty() }
+                if (!resp.isSuccessful) {
+                    val raw = resp.body?.string().orEmpty()
+                    val code = runCatching {
+                        json.parseToJsonElement(raw).jsonObject["code"]?.jsonPrimitive?.content?.trim()?.lowercase()
+                    }.getOrNull()
+                    return@use when (code) {
+                        DesktopV2WireCore.ERR_DISPLAY_ASLEEP -> DesktopFrameFetchResult.DisplayAsleep
+                        DesktopV2WireCore.ERR_SCREEN_LOCKED -> DesktopFrameFetchResult.ScreenLocked
+                        else -> DesktopFrameFetchResult.Error
+                    }
+                }
+                val bytes = resp.body?.bytes() ?: return@use DesktopFrameFetchResult.Error
+                if (bytes.isEmpty()) DesktopFrameFetchResult.Error else DesktopFrameFetchResult.Bytes(bytes)
             }
-        }.getOrNull()
+        }.getOrDefault(DesktopFrameFetchResult.Error)
+    }
+
+    suspend fun fetchDesktopFrame(
+        baseUrl: String,
+        target: String = "local",
+        quality: Int = 65,
+    ): ByteArray? = when (val result = fetchDesktopFrameResult(baseUrl = baseUrl, target = target, quality = quality)) {
+        is DesktopFrameFetchResult.Bytes -> result.data
+        else -> null
     }
 
     suspend fun listVaultItems(baseUrl: String, kind: String = "", query: String = ""): List<VaultItem> {

@@ -73,6 +73,9 @@ struct PebbleRemoteDesktopApp: App {
         return c
     }()
     @Environment(\.scenePhase) private var scenePhase
+    #if !os(macOS)
+    @State private var inactivePauseTask: Task<Void, Never>? = nil
+    #endif
 
     init() {
         #if os(macOS)
@@ -147,6 +150,7 @@ struct PebbleRemoteDesktopApp: App {
                 .environment(\.pebbleAnimationsActive, scenePhase == .active)
                 .environment(\.pebbleStageAnimationsActive, scenePhase == .active)
                 .environment(\.pebbleMainContentVisible, scenePhase == .active)
+                .environment(\.pebbleThumbnailsActive, scenePhase == .active)
                 .tint(PebbleTheme.accent)
                 .pebbleApplyAppearance(client.appAppearance)
                 .environment(\.locale, Locale(identifier: client.effectiveLocaleIdentifier))
@@ -164,12 +168,35 @@ struct PebbleRemoteDesktopApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     client.trimIdleMemory(aggressive: true)
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    inactivePauseTask?.cancel()
+                    inactivePauseTask = nil
+                    client.pauseDesktopForBackground()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+                    inactivePauseTask?.cancel()
+                    inactivePauseTask = nil
+                    client.pauseDesktopForBackground()
+                }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
+                        inactivePauseTask?.cancel()
+                        inactivePauseTask = nil
                         ClientDiagnosticsLogger.shared.markActive()
+                        client.resumeDesktopFromBackground()
+                    case .inactive:
+                        inactivePauseTask?.cancel()
+                        inactivePauseTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 2_000_000_000)
+                            guard !Task.isCancelled else { return }
+                            client.pauseDesktopForBackground()
+                        }
                     case .background:
+                        inactivePauseTask?.cancel()
+                        inactivePauseTask = nil
                         ClientDiagnosticsLogger.shared.markCleanBackground()
+                        client.pauseDesktopForBackground()
                         client.trimIdleMemory(aggressive: true)
                     default:
                         break
@@ -203,6 +230,7 @@ private struct RemoteDesktopWindowSceneView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.pebbleAnimationsActive) private var animationsActive
+    @StateObject private var desktopWindowMonitor = MacRemoteDesktopWindowMonitor()
     let hostKey: String
     @State private var isFullscreen = false
     @State private var showAutofillSheet = false
@@ -234,6 +262,7 @@ private struct RemoteDesktopWindowSceneView: View {
         )
         .environmentObject(client)
         .environment(\.pebbleStageAnimationsActive, animationsActive)
+        .background(MacRemoteDesktopWindowAttachView(monitor: desktopWindowMonitor))
         .sheet(isPresented: $showAutofillSheet) {
             AutofillSheetView()
                 .environmentObject(client)
@@ -241,8 +270,16 @@ private struct RemoteDesktopWindowSceneView: View {
         }
         .onAppear {
             didDisconnectOnExit = false
+            desktopWindowMonitor.onPauseChanged = { [weak client] paused in
+                if paused {
+                    client?.pauseDesktopForBackground()
+                } else {
+                    client?.resumeDesktopFromBackground()
+                }
+            }
         }
         .onDisappear {
+            desktopWindowMonitor.onPauseChanged = nil
             showAutofillSheet = false
             if !didDisconnectOnExit {
                 client.disconnect()
@@ -264,6 +301,7 @@ private struct MacWindowHostView: View {
                     .environment(\.pebbleAnimationsActive, visibility.snapshot.isAnimationsActive)
                     .environment(\.pebbleStageAnimationsActive, visibility.snapshot.isAnimationsActive)
                     .environment(\.pebbleMainContentVisible, visibility.snapshot.isMainContentVisible)
+                    .environment(\.pebbleThumbnailsActive, visibility.snapshot.isThumbnailsActive)
             } else {
                 // Main window is closed to the menu bar or launched windowless:
                 // unmount the SwiftUI view hierarchy so GPU/CoreAnimation surfaces and caches stay minimal.

@@ -37,6 +37,18 @@ enum RemoteConnectionState: Equatable, Sendable {
     case connected
 }
 
+enum PeerThumbnailStatus: Equatable, Sendable {
+    case asleep
+    case locked
+}
+
+enum PeerThumbnailFetchResult: Sendable {
+    case image(Data)
+    case displayAsleep
+    case screenLocked
+    case unavailable
+}
+
 /// Pure-Swift iOS/iPadOS client for `pebble-remote-desktop` backed by `PebbleDesktopKit` V2 hardware streaming.
 @MainActor
 final class RemoteClient: ObservableObject {
@@ -93,6 +105,7 @@ final class RemoteClient: ObservableObject {
     @Published var pairedPeers: [MeshPeer] = []
     @Published var meshPeers: [MeshPeer] = []
     @Published var peerThumbnails: [String: Data] = [:]
+    @Published var peerThumbnailStatus: [String: PeerThumbnailStatus] = [:]
     @Published var reachableHostURLs: Set<String> = []
     @Published var pairingStatusMessage: String?
     @Published var pendingPairingSASCode: String?
@@ -189,6 +202,9 @@ final class RemoteClient: ObservableObject {
     private var activeTunnelSourceURL: String? = nil
     private var tunnelStartTask: Task<Void, Never>? = nil
     private var isRefreshingThumbnails: Bool = false
+    private var lastThumbnailRefreshAt: Date = .distantPast
+    private var wasStreamingBeforeBackground: Bool = false
+    private var wasAudioEnabledBeforeBackground: Bool = false
     private var memoryPressureSource: DispatchSourceMemoryPressure? = nil
 
     /// True when the configured host has failed to respond (timeout/network error) and no live session exists.
@@ -721,6 +737,8 @@ final class RemoteClient: ObservableObject {
         isUnauthorized = false
         clearUnauthorizedHost(normalized)
         meshPeersSyncError = nil
+        peerThumbnails.removeAll(keepingCapacity: false)
+        peerThumbnailStatus.removeAll(keepingCapacity: false)
         UserDefaults.standard.set(normalized, forKey: Self.hostURLDefaultsKey)
 
         if let cleanToken = token?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanToken.isEmpty {
@@ -1155,6 +1173,8 @@ final class RemoteClient: ObservableObject {
         lastInputRttLogAt = 0
         lastInputRttWasHigh = false
         shouldStayConnected = false
+        wasStreamingBeforeBackground = false
+        wasAudioEnabledBeforeBackground = false
         tunnelStartTask?.cancel()
         tunnelStartTask = nil
         if activeTunnelLoopbackURL != nil {
@@ -1172,6 +1192,48 @@ final class RemoteClient: ObservableObject {
             desktopSession.setAudioEnabled(false)
         }
         desktopSession.disconnect()
+    }
+
+    /// Cleanly pauses an active Remote Desktop livestream when the app enters background,
+    /// the device locks, or the macOS desktop window is hidden/minimized/occluded/asleep,
+    /// immediately dropping active host viewer count while keeping the view mounted.
+    func pauseDesktopForBackground() {
+        guard !wasStreamingBeforeBackground else { return }
+        guard shouldStayConnected || isConnected || connectionState == .connecting || desktopSession.isConnected else {
+            return
+        }
+        wasStreamingBeforeBackground = true
+        wasAudioEnabledBeforeBackground = desktopSession.audioEnabled
+        desktopSession.pauseForBackground()
+        if isConnected {
+            isConnected = false
+        }
+        if connectionState != .disconnected {
+            connectionState = .disconnected
+        }
+    }
+
+    /// Smoothly restores a background-paused Remote Desktop livestream when returning to foreground.
+    func resumeDesktopFromBackground() {
+        guard wasStreamingBeforeBackground else { return }
+        wasStreamingBeforeBackground = false
+        let restoreAudio = wasAudioEnabledBeforeBackground
+        wasAudioEnabledBeforeBackground = false
+        guard shouldStayConnected else { return }
+
+        if desktopSession.resumeFromBackground() {
+            if connectionState != .connecting {
+                connectionState = .connecting
+            }
+            if restoreAudio && !desktopSession.audioEnabled {
+                setRemoteAudioEnabled(true)
+            }
+        } else if hasConfiguredHost {
+            connect(force: true)
+            if restoreAudio && !desktopSession.audioEnabled {
+                setRemoteAudioEnabled(true)
+            }
+        }
     }
 
     /// Configures audio playback before toggling remote desktop audio on touch platforms.
@@ -1762,9 +1824,6 @@ final class RemoteClient: ObservableObject {
             }
             if isConnected {
                 connectionError = nil
-            }
-            Task { [weak self] in
-                await self?.refreshMeshThumbnails()
             }
         } catch {
             let elapsedMs = max(0, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
@@ -2639,7 +2698,6 @@ final class RemoteClient: ObservableObject {
             applyPairedPeers(resolvedPeers)
             Task { [weak self] in
                 await self?.probeMeshComputerReachability()
-                await self?.refreshMeshThumbnails()
             }
         } else if !primarySucceeded && !fallbackSucceeded && !meshPeers.isEmpty {
             if !isUnauthorized, await attemptUnreachableControlPlaneFailover() {
@@ -2913,6 +2971,8 @@ final class RemoteClient: ObservableObject {
         hostDiagnostics = nil
         pairedPeers = []
         meshPeers = []
+        peerThumbnails = [:]
+        peerThumbnailStatus = [:]
         vaultItems = []
         activeDesktopTarget = nil
         activeComputerName = ""
@@ -2925,8 +2985,9 @@ final class RemoteClient: ObservableObject {
     }
 
     /// Fetches a live 16:9 screen thumbnail for a single Mesh target (`local` or `peer.desktopTarget`)
-    /// via `GET /api/desktop/frame?target=<desktopTarget>&quality=65`.
-    func fetchPeerThumbnail(peerID: String, desktopTarget: String, quality: Int = 65) async -> Data? {
+    /// via `GET /api/desktop/frame?target=<desktopTarget>&quality=65`, distinguishing structured
+    /// `display_asleep` / `screen_locked` responses from live JPEG frames.
+    func fetchPeerThumbnailResult(peerID: String, desktopTarget: String, quality: Int = 65) async -> PeerThumbnailFetchResult {
         let target = desktopTarget.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty,
               let url = makeHTTPURL(
@@ -2936,7 +2997,7 @@ final class RemoteClient: ObservableObject {
                       URLQueryItem(name: "quality", value: "\(quality)")
                   ]
               ) else {
-            return nil
+            return .unavailable
         }
 
         var req = URLRequest(url: url)
@@ -2952,26 +3013,50 @@ final class RemoteClient: ObservableObject {
                await recoverLoopbackRequestToken(&req) {
                 (data, response) = try await session.data(for: req)
             }
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  !data.isEmpty else {
-                return nil
+            guard let http = response as? HTTPURLResponse else {
+                return .unavailable
             }
-            return data
+            if (200..<300).contains(http.statusCode), !data.isEmpty {
+                return .image(data)
+            }
+            if let code = Self.extractErrorCode(from: data)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                if code == "display_asleep" {
+                    return .displayAsleep
+                }
+                if code == "screen_locked" {
+                    return .screenLocked
+                }
+            }
+            return .unavailable
         } catch {
-            return nil
+            return .unavailable
         }
     }
 
+    func fetchPeerThumbnail(peerID: String, desktopTarget: String, quality: Int = 65) async -> Data? {
+        if case .image(let data) = await fetchPeerThumbnailResult(
+            peerID: peerID,
+            desktopTarget: desktopTarget,
+            quality: quality
+        ) {
+            return data
+        }
+        return nil
+    }
+
     /// Concurrently fetches live 16:9 screen thumbnails for all online Mesh computers (self + remote peers)
-    /// and stores them in `peerThumbnails` keyed by peer ID.
-    func refreshMeshThumbnails(quality: Int = 65) async {
+    /// and stores them in `peerThumbnails` keyed by peer ID, coalescing rapid redundant triggers.
+    func refreshMeshThumbnails(quality: Int = 65, force: Bool = false) async {
         guard hasConfiguredHost, !isRefreshingThumbnails else { return }
+        if !force && Date().timeIntervalSince(lastThumbnailRefreshAt) < 2.0 {
+            return
+        }
         // Avoid futile 8s frame timeouts when the configured host is known unreachable.
         if !isConnected && hostInfo == nil && meshPeersSyncError != nil {
             return
         }
         isRefreshingThumbnails = true
+        lastThumbnailRefreshAt = Date()
         defer { isRefreshingThumbnails = false }
         var targets: [(peerID: String, desktopTarget: String)] = []
         var seenPeerIDs = Set<String>()
@@ -3005,23 +3090,42 @@ final class RemoteClient: ObservableObject {
 
         guard !targets.isEmpty else { return }
 
-        await withTaskGroup(of: (String, Data?).self) { group in
+        await withTaskGroup(of: (String, PeerThumbnailFetchResult).self) { group in
             for item in targets {
                 group.addTask { [weak self] in
-                    let data = await self?.fetchPeerThumbnail(
+                    let result = await self?.fetchPeerThumbnailResult(
                         peerID: item.peerID,
                         desktopTarget: item.desktopTarget,
                         quality: quality
-                    )
-                    return (item.peerID, data)
+                    ) ?? .unavailable
+                    return (item.peerID, result)
                 }
             }
-            for await (peerID, data) in group {
-                if let data {
+            for await (peerID, result) in group {
+                switch result {
+                case .image(let data):
                     peerThumbnails[peerID] = data
+                    peerThumbnailStatus.removeValue(forKey: peerID)
                     if peerID == localID {
                         peerThumbnails["local"] = data
+                        peerThumbnailStatus.removeValue(forKey: "local")
                     }
+                case .displayAsleep:
+                    peerThumbnails.removeValue(forKey: peerID)
+                    peerThumbnailStatus[peerID] = .asleep
+                    if peerID == localID {
+                        peerThumbnails.removeValue(forKey: "local")
+                        peerThumbnailStatus["local"] = .asleep
+                    }
+                case .screenLocked:
+                    peerThumbnails.removeValue(forKey: peerID)
+                    peerThumbnailStatus[peerID] = .locked
+                    if peerID == localID {
+                        peerThumbnails.removeValue(forKey: "local")
+                        peerThumbnailStatus["local"] = .locked
+                    }
+                case .unavailable:
+                    break
                 }
             }
         }

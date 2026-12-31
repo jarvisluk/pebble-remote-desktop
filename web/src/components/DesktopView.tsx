@@ -133,6 +133,8 @@ function localizedServerStageLabel(stage: string, t: (k: MessageKey) => string):
 
 const LOCALIZED_DESKTOP_ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
   desktop_err_ffmpeg_missing: 'desktop_err_ffmpeg_missing',
+  desktop_err_display_asleep: 'desktop_err_display_asleep',
+  desktop_err_screen_locked: 'desktop_err_screen_locked',
   desktop_err_screen_recording_denied: 'desktop_err_screen_recording_denied',
   desktop_err_permission_denied: 'desktop_err_permission_denied',
   desktop_err_unsupported_slot: 'desktop_err_unsupported_slot',
@@ -303,6 +305,11 @@ export function DesktopView({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [remoteCursorCss, setRemoteCursorCss] = useState('default');
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [pausedForHidden, setPausedForHidden] = useState<boolean>(
+    () => typeof document !== 'undefined' && document.hidden
+  );
+  const pausedForHiddenRef = useRef<boolean>(pausedForHidden);
+  const wasAudioEnabledRef = useRef<boolean>(false);
   const [viewOnly, setViewOnly] = useState(false);
   const [controlTakenOver, setControlTakenOver] = useState(false);
   const viewOnlyRef = useRef(false);
@@ -750,10 +757,14 @@ export function DesktopView({
             }
           }
         } else if (res.status === 503) {
-          const payload = (await res.json().catch(() => ({}))) as { error?: string };
-          if (!disconnectedRef.current && !hasFrameRef.current) {
+          const payload = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+          const errCode = (payload.code || '').trim().toLowerCase();
+          if (
+            !disconnectedRef.current &&
+            (!hasFrameRef.current || errCode === 'display_asleep' || errCode === 'screen_locked')
+          ) {
             setStatus('error');
-            setErrorText(payload.error || 'Capture unavailable');
+            setErrorText(localizedDesktopError(errCode, payload.error || 'Capture unavailable', tRef.current));
           }
         }
       } catch {
@@ -777,8 +788,57 @@ export function DesktopView({
     document.addEventListener('visibilitychange', onVisChange);
   }, [fps, renderJpegBytes, selectedDisplay, target]);
 
+  // Auto-pause livestream when the browser tab becomes hidden so the host immediately
+  // stops capture/encoding and extinguishes the macOS screen-recording indicator, then
+  // smoothly reconnect when returning to foreground without destroying canvas ownership.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (disconnectedRef.current) return;
+      if (document.hidden) {
+        if (!pausedForHiddenRef.current) {
+          wasAudioEnabledRef.current = Boolean(
+            audioWsRef.current ||
+              audioPlayerRef.current ||
+              (capabilities?.audio && (settings?.audioEnabled ?? true))
+          );
+          pausedForHiddenRef.current = true;
+          try {
+            if (wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send('{"type":"pause"}');
+            }
+          } catch {
+            // ignore best-effort pause signal before socket teardown
+          }
+          try {
+            if (audioWsRef.current?.readyState === WebSocket.OPEN) {
+              audioWsRef.current.send('{"type":"pause"}');
+            }
+          } catch {
+            // ignore best-effort pause signal before socket teardown
+          }
+          detachAndCloseStreams();
+          setPausedForHidden(true);
+        }
+      } else if (pausedForHiddenRef.current) {
+        pausedForHiddenRef.current = false;
+        setPausedForHidden(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [capabilities?.audio, detachAndCloseStreams, settings?.audioEnabled]);
+
   // Connect Video + Control WebSockets with WebCodecs -> JPEG automatic downgrade
   useEffect(() => {
+    if (pausedForHidden) {
+      detachAndCloseStreams();
+      setStatus('disconnected');
+      setErrorText(tRef.current('desktop_stream_paused'));
+      return;
+    }
+
     let cancelled = false;
     disconnectedRef.current = false;
     hasFrameRef.current = false;
@@ -831,7 +891,8 @@ export function DesktopView({
       });
 
       const audioSupported = Boolean(capabilities?.audio);
-      const audioEnabled = settings?.audioEnabled ?? true;
+      const audioEnabled = (settings?.audioEnabled ?? true) || wasAudioEnabledRef.current;
+      wasAudioEnabledRef.current = false;
       diagLogger.log('info', 'desktop', `desktop_audio_perf target=${target} supported=${audioSupported} enabled=${audioEnabled}`, {
         target,
         supported: String(audioSupported),
@@ -1396,6 +1457,7 @@ export function DesktopView({
     drawSourceToCanvas,
     forcedJpeg,
     fps,
+    pausedForHidden,
     preset,
     reconnectNonce,
     recordRenderedFrame,
@@ -2944,7 +3006,11 @@ export function DesktopView({
             ) : (
               <>
                 <div className="desktop-overlay-title">
-                  {status === 'error' ? errorText || t('deskDisconnected') : t('deskWaitingFrame')}
+                  {pausedForHidden
+                    ? t('desktop_stream_paused')
+                    : status === 'error'
+                    ? errorText || t('deskDisconnected')
+                    : t('deskWaitingFrame')}
                 </div>
                 <div className="desktop-overlay-desc">{targetLabel}</div>
               </>

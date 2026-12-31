@@ -143,6 +143,13 @@ final class SmoothDesktopSession: ObservableObject {
     private var activeCacheKey: String = ""
     private var generation: Int = 0
 
+    // Background auto-pause state (preserves connection config & audio preference across background/lock)
+    @Published private(set) var isPausedForBackground: Bool = false
+    private var pausedConfig: PebbleDesktopConnectionConfig? = nil
+    private var pausedFallbackConfig: PebbleDesktopConnectionConfig? = nil
+    private var pausedTunnelSourceURL: String? = nil
+    private var wasAudioEnabledBeforeBackground: Bool = false
+
     // Video WebSocket
     private var videoTask: URLSessionWebSocketTask?
     private var videoDelegate: PebbleWebSocketTaskDelegate?
@@ -289,6 +296,7 @@ final class SmoothDesktopSession: ObservableObject {
         fallbackConfig: PebbleDesktopConnectionConfig? = nil,
         tunnelSourceURL: String? = nil
     ) {
+        clearBackgroundPauseState()
         disconnectInternal(resetState: false)
         generation &+= 1
         let gen = generation
@@ -338,7 +346,61 @@ final class SmoothDesktopSession: ObservableObject {
     }
 
     func disconnect() {
+        clearBackgroundPauseState()
         disconnectInternal(resetState: true)
+    }
+
+    private func clearBackgroundPauseState() {
+        isPausedForBackground = false
+        pausedConfig = nil
+        pausedFallbackConfig = nil
+        pausedTunnelSourceURL = nil
+        wasAudioEnabledBeforeBackground = false
+    }
+
+    /// Cleanly tears down video/control/audio sockets, reconnect/ping tasks, and idle decoder
+    /// resources while preserving connection config and audio preference for foreground resume.
+    func pauseForBackground() {
+        guard !isPausedForBackground else { return }
+        guard let activeCfg = config,
+              isConnected || videoTask != nil || pollingTask != nil || state.activeTier != nil else {
+            return
+        }
+        pausedConfig = activeCfg
+        pausedFallbackConfig = fallbackConfig
+        pausedTunnelSourceURL = tunnelSourceURL
+        wasAudioEnabledBeforeBackground = audioEnabled
+        isPausedForBackground = true
+
+        disconnectInternal(resetState: false)
+        decoderWorker?.releaseIdleResources()
+        decoderWorker = nil
+        displayLayer?.removeFromSuperlayer()
+        displayLayer = nil
+        isConnected = false
+        hasLiveVideoFrame = false
+        state = .idle
+        errorMessage = nil
+        clearConnectDiagnostics()
+    }
+
+    /// Smoothly reconnects video/control sockets (and restores remote audio if previously enabled)
+    /// after returning from background/lock/sleep. Returns true when a paused session was resumed.
+    @discardableResult
+    func resumeFromBackground() -> Bool {
+        guard isPausedForBackground, let cfg = pausedConfig else {
+            return false
+        }
+        let fb = pausedFallbackConfig
+        let tunnel = pausedTunnelSourceURL
+        let restoreAudio = wasAudioEnabledBeforeBackground
+        clearBackgroundPauseState()
+
+        connect(config: cfg, fallbackConfig: fb, tunnelSourceURL: tunnel)
+        if restoreAudio {
+            setAudioEnabled(true)
+        }
+        return true
     }
 
     private func disconnectInternal(resetState: Bool) {

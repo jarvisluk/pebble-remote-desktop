@@ -2396,6 +2396,7 @@ struct PebbleVisibilitySnapshot: Equatable, Sendable {
     let isMainWindowOpen: Bool
     let isMainContentVisible: Bool
     let isAnimationsActive: Bool
+    let isThumbnailsActive: Bool
 }
 
 enum PebbleVisibilityPolicy {
@@ -2405,15 +2406,19 @@ enum PebbleVisibilityPolicy {
         isMiniaturized: Bool,
         isOccluded: Bool,
         isAppHidden: Bool,
-        isAppActive: Bool
+        isAppActive: Bool,
+        isScreenLocked: Bool = false,
+        isSystemOrScreenAsleep: Bool = false
     ) -> PebbleVisibilitySnapshot {
         let open = !isWindowlessSession && hasVisibleWindow
-        let visible = open && !isMiniaturized && !isOccluded && !isAppHidden
+        let awakeAndUnlocked = !isScreenLocked && !isSystemOrScreenAsleep
+        let visible = open && !isMiniaturized && !isOccluded && !isAppHidden && awakeAndUnlocked
         let animate = visible && isAppActive
         return PebbleVisibilitySnapshot(
             isMainWindowOpen: open,
             isMainContentVisible: visible,
-            isAnimationsActive: animate
+            isAnimationsActive: animate,
+            isThumbnailsActive: animate
         )
     }
 }
@@ -2423,6 +2428,10 @@ private struct PebbleAnimationsActiveKey: EnvironmentKey {
 }
 
 private struct PebbleMainContentVisibleKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+private struct PebbleThumbnailsActiveKey: EnvironmentKey {
     static let defaultValue: Bool = true
 }
 
@@ -2439,5 +2448,12 @@ extension EnvironmentValues {
     var pebbleMainContentVisible: Bool {
         get { self[PebbleMainContentVisibleKey.self] }
         set { self[PebbleMainContentVisibleKey.self] = newValue }
+    }
+
+    /// True only when the main window is visible, focused, unlocked, and awake so thumbnail
+    /// polling stops immediately on window blur, hide, minimize, occlusion, lock, or display sleep.
+    var pebbleThumbnailsActive: Bool {
+        get { self[PebbleThumbnailsActiveKey.self] }
+        set { self[PebbleThumbnailsActiveKey.self] = newValue }
     }
 }

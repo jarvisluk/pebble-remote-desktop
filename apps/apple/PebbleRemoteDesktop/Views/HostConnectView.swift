@@ -24,6 +24,7 @@ struct HostConnectView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.pebbleMainContentVisible) private var isContentVisible
     @Environment(\.pebbleAnimationsActive) private var animationsActive
+    @Environment(\.pebbleThumbnailsActive) private var thumbnailsActive
     var onOpenDesktop: (() -> Void)? = nil
     var onOpenTerminal: ((String, String) -> Void)? = nil
     var onOpenAddDevice: (() -> Void)? = nil
@@ -333,7 +334,7 @@ struct HostConnectView: View {
         .refreshable {
             await client.refreshInfo()
             await client.refreshMeshPeers()
-            await client.refreshMeshThumbnails()
+            await client.refreshMeshThumbnails(force: true)
         }
         .onAppear {
             if let pending = client.pendingGuestAssistInput, !pending.isEmpty {
@@ -401,6 +402,10 @@ struct HostConnectView: View {
                 if !decodedThumbnailData.isEmpty { decodedThumbnailData.removeAll(keepingCapacity: false) }
                 return
             }
+            for key in decodedThumbnails.keys where rawSnapshots[key] == nil {
+                decodedThumbnails.removeValue(forKey: key)
+                decodedThumbnailData.removeValue(forKey: key)
+            }
             let existingRaw = decodedThumbnailData
             let changed = rawSnapshots.filter { existingRaw[$0.key] != $0.value }
             guard !changed.isEmpty else { return }
@@ -419,11 +424,11 @@ struct HostConnectView: View {
                 decodedThumbnailData[key] = changed[key]
             }
         }
-        .task(id: isContentVisible) {
+        .task(id: thumbnailsActive) {
             #if DEBUG
             if AppShowcaseFixtures.isActive { return }
             #endif
-            guard isContentVisible else { return }
+            guard thumbnailsActive else { return }
             if !(client.isLocalHostLoopback && platformIsLocalDaemonStarting()) {
                 async let infoTask: Void = client.refreshInfo()
                 async let peersTask: Void = client.refreshMeshPeers()
@@ -434,7 +439,7 @@ struct HostConnectView: View {
             }
 
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try? await Task.sleep(nanoseconds: 45_000_000_000)
                 guard !Task.isCancelled else { break }
                 guard !client.isConnected && client.connectionState == .disconnected else { continue }
                 if client.hostInfo == nil || client.isUnauthorized {
@@ -639,7 +644,7 @@ struct HostConnectView: View {
                     async let peersTask: Void = client.refreshMeshPeers()
                     _ = await (infoTask, peersTask)
                     if !client.isHostUnreachable {
-                        await client.refreshMeshThumbnails()
+                        await client.refreshMeshThumbnails(force: true)
                     }
                 }
             } label: {
@@ -822,9 +827,32 @@ struct HostConnectView: View {
         return nil
     }
 
-    private func statusLabel(for item: ComputerTileItem, reachability: PebbleHostReachabilityState, hasLivePreview: Bool) -> String {
+    private func cachedThumbnailStatus(for item: ComputerTileItem) -> PeerThumbnailStatus? {
+        if let status = client.peerThumbnailStatus[item.peerID] {
+            return status
+        }
+        if item.isCurrentConfigured, let localStatus = client.peerThumbnailStatus["local"] {
+            return localStatus
+        }
+        return nil
+    }
+
+    private func statusLabel(
+        for item: ComputerTileItem,
+        reachability: PebbleHostReachabilityState,
+        hasLivePreview: Bool,
+        thumbnailStatus: PeerThumbnailStatus?
+    ) -> String {
         if reachability == .authExpired {
             return "AUTH EXPIRED"
+        }
+        if let thumbnailStatus {
+            switch thumbnailStatus {
+            case .locked:
+                return PebbleI18n.t("status_locked", fallback: "Locked")
+            case .asleep:
+                return PebbleI18n.t("status_asleep", fallback: "Asleep")
+            }
         }
         if hasLivePreview || (item.isCurrentConfigured && client.isConnected && client.activeStreamHostURL == nil) {
             return "LIVE"
@@ -836,11 +864,20 @@ struct HostConnectView: View {
         let reachability = client.hostReachability(for: item.url, peerOnline: item.isOnline)
         let isEffectiveOnline = (reachability == .online)
         let liveImage = isEffectiveOnline ? cachedThumbnailImage(for: item) : nil
-        let statusText = statusLabel(for: item, reachability: reachability, hasLivePreview: liveImage != nil)
+        let thumbnailStatus = (isEffectiveOnline && liveImage == nil) ? cachedThumbnailStatus(for: item) : nil
+        let statusText = statusLabel(
+            for: item,
+            reachability: reachability,
+            hasLivePreview: liveImage != nil,
+            thumbnailStatus: thumbnailStatus
+        )
         let statusDotColor: Color = switch reachability {
-        case .online: PebbleTheme.success
-        case .authExpired: PebbleTheme.warning
-        case .offline: Color(hex: "#948e88")
+        case .online:
+            thumbnailStatus != nil ? PebbleTheme.warning : PebbleTheme.success
+        case .authExpired:
+            PebbleTheme.warning
+        case .offline:
+            Color(hex: "#948e88")
         }
 
         return Button {
@@ -854,6 +891,22 @@ struct HostConnectView: View {
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let thumbnailStatus {
+                    VStack(spacing: 6) {
+                        Image(systemName: thumbnailStatus == .locked ? "lock.fill" : "moon.zzz.fill")
+                            .font(AppFont.font(.hero, weight: .medium))
+                            .foregroundStyle(Color(hex: "#ccc7c1"))
+                            .accessibilityHidden(true)
+                        Text(
+                            thumbnailStatus == .locked
+                                ? PebbleI18n.t("status_locked", fallback: "Locked")
+                                : PebbleI18n.t("status_asleep", fallback: "Asleep")
+                        )
+                        .font(PebbleTheme.captionFont(.semibold))
+                        .foregroundStyle(Color(hex: "#b5b0aa"))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
                 }
 
                 if !isEffectiveOnline {

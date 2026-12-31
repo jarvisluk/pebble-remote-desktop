@@ -1366,7 +1366,11 @@ final class MacWindowVisibilityMonitor: ObservableObject {
     private weak var window: NSWindow?
     private var appObservers: [NSObjectProtocol] = []
     private var windowObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var hasOpenWindow: Bool
+    private var isScreenLocked: Bool = false
+    private var isSystemOrScreenAsleep: Bool = false
     private var needsFrameRestore: Bool = true
     private var hasPresentedMainWindow: Bool = false
     private var isApplyingProgrammaticFrame: Bool = false
@@ -1395,6 +1399,14 @@ final class MacWindowVisibilityMonitor: ObservableObject {
         }
         for obs in windowObservers {
             NotificationCenter.default.removeObserver(obs)
+        }
+        let dnc = DistributedNotificationCenter.default()
+        for obs in distributedObservers {
+            dnc.removeObserver(obs)
+        }
+        let wsnc = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            wsnc.removeObserver(obs)
         }
     }
 
@@ -1543,6 +1555,40 @@ final class MacWindowVisibilityMonitor: ObservableObject {
             }
             appObservers.append(token)
         }
+
+        let dnc = DistributedNotificationCenter.default()
+        let lockNames: [(Notification.Name, Bool)] = [
+            (Notification.Name("com.apple.screenIsLocked"), true),
+            (Notification.Name("com.apple.screenIsUnlocked"), false)
+        ]
+        for (name, locked) in lockNames {
+            let token = dnc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isScreenLocked = locked
+                    self.recompute()
+                }
+            }
+            distributedObservers.append(token)
+        }
+
+        let wsnc = NSWorkspace.shared.notificationCenter
+        let powerNames: [(Notification.Name, Bool)] = [
+            (NSWorkspace.screensDidSleepNotification, true),
+            (NSWorkspace.screensDidWakeNotification, false),
+            (NSWorkspace.willSleepNotification, true),
+            (NSWorkspace.didWakeNotification, false)
+        ]
+        for (name, asleep) in powerNames {
+            let token = wsnc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isSystemOrScreenAsleep = asleep
+                    self.recompute()
+                }
+            }
+            workspaceObservers.append(token)
+        }
     }
 
     private func removeWindowObservers() {
@@ -1661,7 +1707,9 @@ final class MacWindowVisibilityMonitor: ObservableObject {
             isMiniaturized: isMini,
             isOccluded: isOccluded,
             isAppHidden: NSApp.isHidden,
-            isAppActive: NSApp.isActive
+            isAppActive: NSApp.isActive,
+            isScreenLocked: isScreenLocked,
+            isSystemOrScreenAsleep: isSystemOrScreenAsleep
         )
         let prev = snapshot
         if next != prev {
@@ -1701,6 +1749,150 @@ struct MacWindowVisibilityAttachView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         MacWindowVisibilityAttachNSView(monitor: monitor)
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let win = nsView.window {
+            monitor.attachWindow(win)
+        }
+    }
+}
+
+/// Observes a standalone macOS Remote Desktop window for miniaturize, app hide, occlusion,
+/// screen lock, and display/system sleep so live capture/streaming pauses immediately while
+/// keeping dual-monitor unfocused visible windows running smoothly.
+@MainActor
+final class MacRemoteDesktopWindowMonitor: ObservableObject {
+    @Published private(set) var shouldPauseStream: Bool = false
+
+    var onPauseChanged: ((Bool) -> Void)?
+
+    private weak var window: NSWindow?
+    private var appObservers: [NSObjectProtocol] = []
+    private var windowObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var isScreenLocked: Bool = false
+    private var isSystemOrScreenAsleep: Bool = false
+
+    init() {
+        let nc = NotificationCenter.default
+        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+            let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.recompute() }
+            }
+            appObservers.append(token)
+        }
+
+        let dnc = DistributedNotificationCenter.default()
+        for (name, locked) in [
+            (Notification.Name("com.apple.screenIsLocked"), true),
+            (Notification.Name("com.apple.screenIsUnlocked"), false)
+        ] {
+            let token = dnc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isScreenLocked = locked
+                    self.recompute()
+                }
+            }
+            distributedObservers.append(token)
+        }
+
+        let wsnc = NSWorkspace.shared.notificationCenter
+        for (name, asleep) in [
+            (NSWorkspace.screensDidSleepNotification, true),
+            (NSWorkspace.screensDidWakeNotification, false),
+            (NSWorkspace.willSleepNotification, true),
+            (NSWorkspace.didWakeNotification, false)
+        ] {
+            let token = wsnc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isSystemOrScreenAsleep = asleep
+                    self.recompute()
+                }
+            }
+            workspaceObservers.append(token)
+        }
+    }
+
+    deinit {
+        for obs in appObservers { NotificationCenter.default.removeObserver(obs) }
+        for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
+        let dnc = DistributedNotificationCenter.default()
+        for obs in distributedObservers { dnc.removeObserver(obs) }
+        let wsnc = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers { wsnc.removeObserver(obs) }
+    }
+
+    func attachWindow(_ nextWindow: NSWindow) {
+        if window === nextWindow {
+            recompute()
+            return
+        }
+        for obs in windowObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        windowObservers.removeAll()
+        window = nextWindow
+
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didChangeOcclusionStateNotification
+        ]
+        for name in names {
+            let token = nc.addObserver(forName: name, object: nextWindow, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.recompute() }
+            }
+            windowObservers.append(token)
+        }
+        recompute()
+    }
+
+    private func recompute() {
+        let isMini = window?.isMiniaturized ?? false
+        let isOccluded: Bool = {
+            guard let w = window else { return false }
+            return !w.occlusionState.contains(.visible)
+        }()
+        let next = isMini || isOccluded || NSApp.isHidden || isScreenLocked || isSystemOrScreenAsleep
+        if next != shouldPauseStream {
+            shouldPauseStream = next
+            onPauseChanged?(next)
+        }
+    }
+}
+
+private final class MacRemoteDesktopWindowAttachNSView: NSView {
+    let monitor: MacRemoteDesktopWindowMonitor
+
+    init(monitor: MacRemoteDesktopWindowMonitor) {
+        self.monitor = monitor
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        MainActor.assumeIsolated {
+            monitor.attachWindow(window)
+        }
+    }
+}
+
+struct MacRemoteDesktopWindowAttachView: NSViewRepresentable {
+    let monitor: MacRemoteDesktopWindowMonitor
+
+    func makeNSView(context: Context) -> NSView {
+        MacRemoteDesktopWindowAttachNSView(monitor: monitor)
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
