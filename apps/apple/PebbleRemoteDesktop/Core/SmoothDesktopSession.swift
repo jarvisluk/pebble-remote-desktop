@@ -1097,6 +1097,37 @@ final class SmoothDesktopSession: ObservableObject {
         isConnected = false
         errorMessage = resolved
         state = .failed(message: resolved)
+
+        // Auto-reconnect once controlled host recovers from target_offline.
+        let lowerErr = resolved.lowercased()
+        let isOfflineErr = lowerErr.contains("target_offline")
+            || lowerErr.contains("offline")
+            || lowerErr.contains("unreachable")
+        if isOfflineErr, let cfg = self.config {
+            let expectedGen = self.generation
+            let fb = self.fallbackConfig
+            let tunnel = self.tunnelSourceURL
+            reconnectTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    guard let self, !Task.isCancelled, self.generation == expectedGen, !self.isPausedForBackground else { break }
+                    if let url = self.buildHTTPURL(baseURL: cfg.hostURL, path: cfg.stillSnapshotPath, queryItems: self.baseQueryItems(config: cfg)) {
+                        var req = URLRequest(url: url)
+                        req.timeoutInterval = 3.0
+                        if let token = cfg.token, !token.isEmpty {
+                            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                        }
+                        if let (_, resp) = try? await PebbleWebSocketSession.probe.data(for: req),
+                           let http = resp as? HTTPURLResponse,
+                           (200..<300).contains(http.statusCode) {
+                            guard !Task.isCancelled, self.generation == expectedGen else { break }
+                            self.connect(config: cfg, fallbackConfig: fb, tunnelSourceURL: tunnel)
+                            break
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func scheduleVideoReconnect(config: PebbleDesktopConnectionConfig, generation gen: Int, reason: String) {

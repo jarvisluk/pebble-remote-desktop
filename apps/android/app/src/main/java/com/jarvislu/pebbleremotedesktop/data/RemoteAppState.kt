@@ -218,6 +218,7 @@ class RemoteAppState(
     private val decodeLatencySamples = AtomicInteger(0)
     private val latestQueueDepth = AtomicInteger(0)
     private var fpsJob: Job? = null
+    private var offlineRecoveryJob: Job? = null
     private var pingJob: Job? = null
     private var steppedDownToJpeg = false
     private var sessionOpenedAtMs: Long = 0L
@@ -464,6 +465,8 @@ class RemoteAppState(
     private fun disconnectStreamsKeepSessionFlag(releaseDecoder: Boolean = false) {
         fpsJob?.cancel()
         fpsJob = null
+        offlineRecoveryJob?.cancel()
+        offlineRecoveryJob = null
         pingJob?.cancel()
         pingJob = null
         // Update observable UI state immediately (<0.1ms) before non-blocking IO teardown
@@ -1521,6 +1524,13 @@ class RemoteAppState(
                         }
                         streamStatus = StreamStatus.Error
                         streamError = err
+                        val lower = err.lowercase()
+                        val isOffline = lower.contains("target_offline") ||
+                            lower.contains("offline") ||
+                            lower.contains("unreachable")
+                        if (!authRequired && isOffline) {
+                            scheduleOfflineHostRecovery()
+                        }
                     }
                 },
                 onClosed = {
@@ -1532,6 +1542,24 @@ class RemoteAppState(
                 },
             ),
         )
+    }
+
+    private fun scheduleOfflineHostRecovery() {
+        offlineRecoveryJob?.cancel()
+        offlineRecoveryJob = scope.launch {
+            while (isActive && isInDesktopSession && streamStatus == StreamStatus.Error && !authRequired) {
+                delay(3_500L)
+                if (!isActive || !isInDesktopSession || streamStatus != StreamStatus.Error || authRequired) break
+                val ok = runCatching {
+                    refreshHostInfo()
+                    hostError == null && hostInfo != null
+                }.getOrDefault(false)
+                if (ok && isInDesktopSession && streamStatus == StreamStatus.Error && !authRequired) {
+                    refreshAllAndConnect()
+                    break
+                }
+            }
+        }
     }
 
     private fun startFpsMonitor() {

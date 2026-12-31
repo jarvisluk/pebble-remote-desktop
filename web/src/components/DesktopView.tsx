@@ -302,6 +302,7 @@ export function DesktopView({
   const [serverStage, setServerStage] = useState<string>('');
   const [frameRevealed, setFrameRevealed] = useState(false);
   const [errorText, setErrorText] = useState('');
+  const [errorCode, setErrorCode] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [remoteCursorCss, setRemoteCursorCss] = useState('default');
   const [reconnectNonce, setReconnectNonce] = useState(0);
@@ -764,6 +765,7 @@ export function DesktopView({
             (!hasFrameRef.current || errCode === 'display_asleep' || errCode === 'screen_locked')
           ) {
             setStatus('error');
+            setErrorCode(errCode);
             setErrorText(localizedDesktopError(errCode, payload.error || 'Capture unavailable', tRef.current));
           }
         }
@@ -1301,7 +1303,7 @@ export function DesktopView({
 
       let fatalStreamError = false;
       let lastFatalErrorMsg = '';
-      const failStreamFast = (message: string) => {
+      const failStreamFast = (message: string, code = '') => {
         fatalStreamError = true;
         lastFatalErrorMsg = message;
         stopHttpFallback();
@@ -1314,6 +1316,7 @@ export function DesktopView({
           pingTimerRef.current = null;
         }
         setStatus('error');
+        setErrorCode(code);
         setErrorText(message);
         try {
           ws.close();
@@ -1350,9 +1353,10 @@ export function DesktopView({
           if (parsedErr) {
             const localizedMsg = localizedDesktopError(parsedErr.code, parsedErr.message, tRef.current);
             if (parsedErr.isFatal) {
-              failStreamFast(localizedMsg);
+              failStreamFast(localizedMsg, parsedErr.code || '');
             } else if (!hasFrameRef.current) {
               setStatus('error');
+              setErrorCode(parsedErr.code || '');
               setErrorText(localizedMsg);
             }
             return;
@@ -1413,7 +1417,7 @@ export function DesktopView({
         if (fatalStreamError) return;
         const classifiedClose = classifyDesktopV2SocketClose(ev.code, ev.reason, lastFatalErrorMsg);
         if (classifiedClose) {
-          failStreamFast(localizedDesktopError(classifiedClose.code, classifiedClose.message, tRef.current));
+          failStreamFast(localizedDesktopError(classifiedClose.code, classifiedClose.message, tRef.current), classifiedClose.code || '');
           return;
         }
         startHttpFallback();
@@ -1468,6 +1472,44 @@ export function DesktopView({
     stopHttpFallback,
     target,
   ]);
+
+  // Auto-reconnect when controlled host recovers from target_offline.
+  useEffect(() => {
+    if (status !== 'error' || errorCode !== 'target_offline' || pausedForHidden) return;
+    let cancelled = false;
+    const probeRecovery = async () => {
+      if (cancelled || disconnectedRef.current || document.hidden) return;
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 2500);
+      try {
+        const params = new URLSearchParams();
+        if (target && target !== 'local') params.set('target', target);
+        params.set('maxDim', '320');
+        params.set('quality', '40');
+        const tok = getSessionToken();
+        const headers: Record<string, string> = tok ? { Authorization: `Bearer ${tok}` } : {};
+        const res = await fetch(`/api/desktop/frame?${params.toString()}`, {
+          cache: 'no-store',
+          headers,
+          signal: ctrl.signal,
+        });
+        if (!cancelled && !disconnectedRef.current && res.ok) {
+          setErrorCode('');
+          setErrorText('');
+          setReconnectNonce((n) => n + 1);
+        }
+      } catch {
+        // controlled host still offline; keep polling
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+    const interval = window.setInterval(() => void probeRecovery(), 3500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [status, errorCode, target, pausedForHidden]);
 
   // Terminate worker cleanly on real unmount (preserving OffscreenCanvas ownership on StrictMode double-invoke)
   useEffect(() => {
