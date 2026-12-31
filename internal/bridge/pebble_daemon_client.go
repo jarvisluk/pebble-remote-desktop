@@ -2542,9 +2542,12 @@ func decodeDesktopFrameJSONFast(body []byte) ([]byte, error) {
 	var src []byte
 	if rawB64Bytes, ok := extractJSONBytesFieldFast(body, `"jpegBase64"`); ok {
 		src = trimASCIIBytesBridge(rawB64Bytes)
-		if idx := bytes.IndexByte(src, ','); idx >= 5 &&
+		// Check 5-byte "data:" prefix before scanning the whole base64 payload for ','.
+		if len(src) >= 6 &&
 			(src[0]|0x20) == 'd' && (src[1]|0x20) == 'a' && (src[2]|0x20) == 't' && (src[3]|0x20) == 'a' && src[4] == ':' {
-			src = trimASCIIBytesBridge(src[idx+1:])
+			if idx := bytes.IndexByte(src[5:], ','); idx >= 0 {
+				src = trimASCIIBytesBridge(src[5+idx+1:])
+			}
 		}
 	} else {
 		var payload struct {
@@ -2554,27 +2557,208 @@ func decodeDesktopFrameJSONFast(body []byte) ([]byte, error) {
 			return nil, fmt.Errorf("bridge: decode desktop frame json: %w", err)
 		}
 		rawB64 := trimASCIIWhitespaceBridge(payload.JPEGBase64)
-		if idx := strings.IndexByte(rawB64, ','); idx >= 5 && strings.EqualFold(rawB64[:5], "data:") {
-			rawB64 = trimASCIIWhitespaceBridge(rawB64[idx+1:])
+		if len(rawB64) >= 6 && strings.EqualFold(rawB64[:5], "data:") {
+			if idx := strings.IndexByte(rawB64[5:], ','); idx >= 0 {
+				rawB64 = trimASCIIWhitespaceBridge(rawB64[5+idx+1:])
+			}
 		}
 		src = unsafe.Slice(unsafe.StringData(rawB64), len(rawB64))
 	}
 	if len(src) == 0 {
 		return nil, errors.New("bridge: pebble daemon returned empty jpegBase64")
 	}
-	dst := make([]byte, base64.StdEncoding.DecodedLen(len(src)))
-	n, err := base64.StdEncoding.Decode(dst, src)
-	if err != nil {
+
+	var (
+		dst []byte
+		n   int
+		err error
+	)
+	if len(src)%4 == 0 {
+		// Exact decoded length avoids over-allocating padding bytes (which can
+		// bump a 64 KiB JPEG from the 64 KiB allocator class into 72 KiB).
+		decodedLen := (len(src) / 4) * 3
+		if src[len(src)-1] == '=' {
+			decodedLen--
+			if len(src) >= 2 && src[len(src)-2] == '=' {
+				decodedLen--
+			}
+		}
+		dst = make([]byte, decodedLen)
+		n, err = base64.StdEncoding.Decode(dst, src)
+		if err != nil {
+			rawLen := base64.RawStdEncoding.DecodedLen(len(src))
+			if rawLen > len(dst) {
+				dst = make([]byte, rawLen)
+			}
+			n, err = base64.RawStdEncoding.Decode(dst, src)
+		}
+	} else {
+		// Non-multiple of 4: decode as RawStdEncoding first with the right
+		// buffer size (StdEncoding.DecodedLen under-allocates unpadded inputs).
+		dst = make([]byte, base64.RawStdEncoding.DecodedLen(len(src)))
 		n, err = base64.RawStdEncoding.Decode(dst, src)
 		if err != nil {
-			return nil, fmt.Errorf("bridge: decode desktop frame base64: %w", err)
+			// Rare fallback for line-wrapped padded base64 containing CR/LF.
+			stdLen := base64.StdEncoding.DecodedLen(len(src))
+			if stdLen > len(dst) {
+				dst = make([]byte, stdLen)
+			}
+			n, err = base64.StdEncoding.Decode(dst, src)
 		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("bridge: decode desktop frame base64: %w", err)
 	}
 	imgBytes := dst[:n]
 	if len(imgBytes) == 0 {
 		return nil, errors.New("bridge: pebble daemon returned empty decoded jpeg")
 	}
 	return imgBytes, nil
+}
+
+type revealVaultItemSecret struct {
+	Password     *string           `json:"password,omitempty"`
+	Env          map[string]string `json:"env,omitempty"`
+	PrivateKey   *string           `json:"privateKey,omitempty"`
+	Passphrase   *string           `json:"passphrase,omitempty"`
+	TOTPSecret   *string           `json:"totpSecret,omitempty"`
+	CustomFields map[string]string `json:"customFields,omitempty"`
+	Note         *string           `json:"note,omitempty"`
+}
+
+type revealVaultItemMeta struct {
+	ID       *string  `json:"id,omitempty"`
+	Kind     *string  `json:"kind,omitempty"`
+	Subtype  *string  `json:"subtype,omitempty"`
+	Title    *string  `json:"title,omitempty"`
+	Username *string  `json:"username,omitempty"`
+	URL      *string  `json:"url,omitempty"`
+	Hosts    []string `json:"hosts,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+}
+
+type revealVaultItemResponse struct {
+	ID               *string                `json:"id,omitempty"`
+	OK               *bool                  `json:"ok,omitempty"`
+	Item             *revealVaultItemMeta   `json:"item,omitempty"`
+	Secret           *revealVaultItemSecret `json:"secret,omitempty"`
+	TOTPCode         *string                `json:"totpCode,omitempty"`
+	TOTPRemainingSec *float64               `json:"totpRemainingSec,omitempty"`
+	Error            *string                `json:"error,omitempty"`
+	Code             *string                `json:"code,omitempty"`
+	Message          *string                `json:"message,omitempty"`
+}
+
+func stringSliceToAny(in []string) []any {
+	out := make([]any, len(in))
+	for i, s := range in {
+		out[i] = s
+	}
+	return out
+}
+
+func stringMapToAny(in map[string]string) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+var revealVaultItemReaderPool = sync.Pool{
+	New: func() any {
+		return &bytes.Reader{}
+	},
+}
+
+func decodeRevealVaultItemTyped(raw []byte) (map[string]any, bool) {
+	var typed revealVaultItemResponse
+	r := revealVaultItemReaderPool.Get().(*bytes.Reader)
+	r.Reset(raw)
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&typed)
+	r.Reset(nil)
+	revealVaultItemReaderPool.Put(r)
+	if err != nil {
+		return nil, false
+	}
+	out := make(map[string]any, 6)
+	if typed.ID != nil {
+		out["id"] = *typed.ID
+	}
+	if typed.OK != nil {
+		out["ok"] = *typed.OK
+	}
+	if typed.Item != nil {
+		m := make(map[string]any, 8)
+		if typed.Item.ID != nil {
+			m["id"] = *typed.Item.ID
+		}
+		if typed.Item.Kind != nil {
+			m["kind"] = *typed.Item.Kind
+		}
+		if typed.Item.Subtype != nil {
+			m["subtype"] = *typed.Item.Subtype
+		}
+		if typed.Item.Title != nil {
+			m["title"] = *typed.Item.Title
+		}
+		if typed.Item.Username != nil {
+			m["username"] = *typed.Item.Username
+		}
+		if typed.Item.URL != nil {
+			m["url"] = *typed.Item.URL
+		}
+		if typed.Item.Hosts != nil {
+			m["hosts"] = stringSliceToAny(typed.Item.Hosts)
+		}
+		if typed.Item.Tags != nil {
+			m["tags"] = stringSliceToAny(typed.Item.Tags)
+		}
+		out["item"] = m
+	}
+	if typed.Secret != nil {
+		s := make(map[string]any, 7)
+		if typed.Secret.Password != nil {
+			s["password"] = *typed.Secret.Password
+		}
+		if typed.Secret.Env != nil {
+			s["env"] = stringMapToAny(typed.Secret.Env)
+		}
+		if typed.Secret.PrivateKey != nil {
+			s["privateKey"] = *typed.Secret.PrivateKey
+		}
+		if typed.Secret.Passphrase != nil {
+			s["passphrase"] = *typed.Secret.Passphrase
+		}
+		if typed.Secret.TOTPSecret != nil {
+			s["totpSecret"] = *typed.Secret.TOTPSecret
+		}
+		if typed.Secret.CustomFields != nil {
+			s["customFields"] = stringMapToAny(typed.Secret.CustomFields)
+		}
+		if typed.Secret.Note != nil {
+			s["note"] = *typed.Secret.Note
+		}
+		out["secret"] = s
+	}
+	if typed.TOTPCode != nil {
+		out["totpCode"] = *typed.TOTPCode
+	}
+	if typed.TOTPRemainingSec != nil {
+		out["totpRemainingSec"] = *typed.TOTPRemainingSec
+	}
+	if typed.Error != nil {
+		out["error"] = *typed.Error
+	}
+	if typed.Code != nil {
+		out["code"] = *typed.Code
+	}
+	if typed.Message != nil {
+		out["message"] = *typed.Message
+	}
+	return out, true
 }
 
 // RevealVaultItem calls POST /api/vault/items/{id}/reveal on the linked Pebble daemon.
@@ -2607,8 +2791,12 @@ func (c *PebbleDaemonClient) RevealVaultItem(ctx context.Context, id string) (ma
 	if _, readErr := readFromBounded(buf, resp.Body, maxVaultProxyBodyBytes); readErr != nil {
 		return nil, resp.StatusCode, readErr
 	}
+	raw := buf.Bytes()
+	if out, ok := decodeRevealVaultItemTyped(raw); ok {
+		return out, resp.StatusCode, nil
+	}
 	var out map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, resp.StatusCode, err
 	}
 	return out, resp.StatusCode, nil
