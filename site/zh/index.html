@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pebble Desktop — 120Hz 自托管低延迟远程桌面与后量子密码库</title>
-<meta name="description" content="超低延迟 120Hz HEVC 硬件加速自托管远程桌面，支持局域网直连与纯 Go QUIC P2P 网格、Touch ID / Face ID 零信任配对、后量子加密密码库与零剪贴板 TOTP 自动填充，覆盖 macOS、iOS、Android、Windows、Linux 与 Web。">
+<meta name="description" content="由 Jarvis Luk 打造的独立 120Hz HEVC 硬件加速、源码可见（个人及非商业用途免费）自托管远程桌面，区别于 Pebble Bot 内置 4K60 协同视图，支持局域网直连与纯 Go 多协议网格、Touch ID / Face ID 零信任配对与后量子密码库自动填充，覆盖 macOS、iOS、Android、Windows、Linux 与 Web。">
 <meta name="author" content="Jarvis Luk">
 <meta name="keywords" content="Pebble Desktop, 远程桌面, 120Hz远程桌面, 自托管远程桌面, QUIC P2P网格, HEVC硬件串流, 低延迟远程控制, Parsec替代, macOS远程桌面, iOS远程桌面, 后量子密码库, 零剪贴板自动填充">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
@@ -20,7 +20,7 @@
 <meta property="og:locale" content="zh_CN">
 <meta property="og:locale:alternate" content="en_US">
 <meta property="og:title" content="Pebble Desktop — 120Hz 自托管低延迟远程桌面与后量子密码库">
-<meta property="og:description" content="局域网直连 + QUIC P2P 网格的 120Hz HEVC 硬件加速自托管远程桌面，内置 Touch ID / Face ID 零信任配对与后量子零剪贴板自动填充。">
+<meta property="og:description" content="由 Jarvis Luk 打造的独立 120Hz HEVC 硬件加速、源码可见自托管远程桌面，局域网直连 + 纯 Go 多协议网格，内置 Touch ID / Face ID 零信任配对与后量子零剪贴板自动填充。">
 <meta property="og:url" content="https://jarvisluk.github.io/pebble-remote-desktop/zh/">
 <meta property="og:image" content="https://jarvisluk.github.io/pebble-remote-desktop/og-image.png">
 <meta property="og:image:type" content="image/png">
@@ -29,7 +29,7 @@
 <meta property="og:image:alt" content="Pebble Desktop — 覆盖 macOS、iOS、Android、Windows、Linux 与 Web 的 120Hz 自托管硬件加速远程桌面">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Pebble Desktop — 120Hz 自托管低延迟远程桌面与后量子密码库">
-<meta name="twitter:description" content="超低延迟 120Hz HEVC 硬件加速自托管远程桌面、QUIC P2P 网格与后量子零剪贴板密码库。">
+<meta name="twitter:description" content="由 Jarvis Luk 打造的独立 120Hz HEVC 硬件加速、源码可见自托管远程桌面、纯 Go 多协议网格与后量子零剪贴板密码库。">
 <meta name="twitter:image" content="https://jarvisluk.github.io/pebble-remote-desktop/og-image.png">
 <meta name="twitter:image:alt" content="Pebble Desktop — 覆盖 macOS、iOS、Android、Windows、Linux 与 Web 的 120Hz 自托管硬件加速远程桌面">
 <link rel="manifest" href="../site.webmanifest">
@@ -52,7 +52,7 @@
       "inLanguage": ["zh-Hans", "en"],
       "isAccessibleForFree": true,
       "license": "https://github.com/jarvisluk/pebble-remote-desktop/blob/main/LICENSE",
-      "description": "超低延迟 120Hz HEVC 硬件加速自托管远程桌面，支持局域网直连与纯 Go QUIC P2P 网格、Touch ID / Face ID 零信任配对、后量子加密密码库与零剪贴板 TOTP 自动填充。",
+      "description": "由 Jarvis Luk 打造的独立 120Hz HEVC 硬件加速、源码可见（个人及非商业用途免费）自托管远程桌面——区别于 Pebble（Pebble-Bot）内置 4K60 协同视图——支持局域网直连与纯 Go 多协议网格、Touch ID / Face ID 零信任配对、后量子加密密码库与零剪贴板 TOTP 自动填充。与 pebble.bot 无关。",
       "keywords": "Pebble Desktop, 远程桌面, 120Hz远程桌面, 自托管远程桌面, QUIC P2P网格, HEVC, 低延迟, 跨平台, 后量子密码库, Parsec替代",
       "url": "https://jarvisluk.github.io/pebble-remote-desktop/zh/",
       "image": "https://jarvisluk.github.io/pebble-remote-desktop/og-image.png",
@@ -135,7 +135,15 @@
           "name": "Pebble Desktop 与 Pebble（Pebble-Bot）是什么关系？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "两者均基于共享的 pebble-kit 核心协议、动效体系与后量子密码库打造。你可以独立运行 Pebble Desktop，也可通过 --link-pebble 与本机 Pebble 多智能体宿主无缝联动。"
+            "text": "Pebble Desktop（jarvisluk/pebble-remote-desktop）是由 Jarvis Luk 打造的独立 120Hz 超低延迟远程桌面与后量子密码库应用；其同源姐妹应用 Pebble（jarvisluk/Pebble-Bot）则是本地优先的多 Agent 编程编排主应用（统一编排 14+ 本地编程引擎，内置面向 Agent 协作与 2FA 人工接管的非侵入式 4K60 远程桌面视图）。两者共享 pebble-kit，并可通过 --link-pebble 无缝桥接。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Pebble Desktop 采用什么许可协议？是否与 pebble.bot 或 Pebble Cloud 有关？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Pebble Desktop 为源码可见（source-available）项目，采用 MIT-NC + No Claude 协议——个人与非商业用途免费使用、修改与分发；商业用途须先获得作者 Jarvis Luk 书面授权，明确排除 Anthropic/Claude 相关系统与抓取（含 EU TDM 保留声明）。本项目无任何云端付费订阅（如 Pebble Cloud），且与 Tomek Group LLC 运营的 pebble.bot / pebble.chat / Pebble Cloud 无任何关联。"
           }
         }
       ]
@@ -238,12 +246,12 @@
     <div>
       <div class="hero-eyebrow">
         <span class="status-dot" aria-hidden="true"></span>
-        <span>120Hz 硬件串流 · 局域网与 QUIC 网格 · 后量子密码库</span>
+        <span>独立 120Hz 远程桌面 · 源码可见 · 后量子密码库</span>
       </div>
     </div>
     <h1>超低延迟 120Hz 远程桌面，生而零信任。</h1>
     <p class="hero-sub">
-      通过局域网/USB 直连或内置纯 Go 多协议网格（QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 与 L7 自动回落），在 macOS、iOS、Android 与 Web 间流畅串流硬件加速桌面——配合 Touch ID / Face ID 配对与零剪贴板后量子密码库自动填充。
+      独立 120Hz、源码可见（个人及非商业用途免费）远程桌面应用——区别于 Pebble Bot 内置 4K60 协同视图。通过局域网/USB 直连或内置纯 Go 多协议网格（QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 与 L7 自动回落），在 macOS、iOS、Android、Windows、Linux 与 Web 间流畅串流硬件加速桌面。由 Jarvis Luk 打造 · Pebble（jarvisluk/Pebble-Bot）姐妹应用 · 与 pebble.bot 无关。
     </p>
     <div class="hero-cta">
       <a id="hero-download-btn" class="btn btn-primary" href="https://github.com/jarvisluk/pebble-remote-desktop/releases">下载最新 Release</a>
@@ -999,7 +1007,7 @@
         <div>
           <div class="ecosystem-kicker">Pebble 生态家族</div>
           <h2>需要多智能体 AI 编程编排？</h2>
-          <p>了解同源姊妹产品 <strong>Pebble（Pebble-Bot）</strong>——在同一套私有 QUIC 网格、Git Worktree 并行分身与后量子密码库上，统筹 Claude Code、Codex、OpenCode 等 10 款编码智能体。</p>
+          <p>了解由 Jarvis Luk 打造的同源姐妹应用 <strong>Pebble（Pebble-Bot）</strong>——在同一套纯 Go 多协议私有网格、Git Worktree 并行分身与后量子密码库上，统一编排 Claude Code、Codex、OpenCode 等 <strong>14+ 本地编程引擎</strong>（14 款内置 + Custom ACP），并内置面向 Agent 协作与 2FA 人工接管的非侵入式 4K60 远程桌面。</p>
         </div>
       </div>
       <div class="ecosystem-actions">
@@ -1036,8 +1044,12 @@
         <div class="faq-a"><p>自动更新会验证 Ed25519 签名清单与资产 SHA-256 校验和，并启用防降级校验。Go 主机会等待当前活跃远程会话结束后再重启安装，Android 端支持校验签名证书固定的应用内 APK 自更新；版本存在差异的主机与客户端仍可正常配对连接，界面会显示跨版本兼容模式提示横幅并列出待升级后可用的新功能。</p></div>
       </details>
       <details class="faq-item">
-        <summary class="faq-q">Pebble Desktop 与 Pebble（Pebble-Bot）是什么关系？</summary>
-        <div class="faq-a"><p>两者均基于共享的 <code>pebble-kit</code> 核心协议、动效体系与后量子密码库打造。你可以独立运行 Pebble Desktop，也可通过 <code>--link-pebble</code> 与本机 Pebble 多智能体宿主无缝联动。</p></div>
+        <summary class="faq-q">Pebble Desktop 与 Pebble（Pebble-Bot）有何区别？可以一起使用吗？</summary>
+        <div class="faq-a"><p><strong>Pebble Desktop</strong>（<code>jarvisluk/pebble-remote-desktop</code>）是独立的 <strong>120Hz</strong> 超低延迟远程桌面与后量子密码库应用；其姐妹应用 <a href="https://jarvisluk.github.io/Pebble-Bot/zh/" target="_blank" rel="noopener noreferrer"><strong>Pebble（<code>jarvisluk/Pebble-Bot</code>）</strong></a> 则是本地优先的多 Agent 编程编排主应用（统一编排 14+ 本地编程引擎，内置面向 Agent 协作与 2FA/验证码人工接管的非侵入式 <strong>4K60</strong> 远程桌面视图）。两者共享 <code>pebble-kit</code>，既可独立运行，也可通过 <code>--link-pebble</code> 无缝联动。</p></div>
+      </details>
+      <details class="faq-item">
+        <summary class="faq-q">Pebble Desktop 采用什么许可协议？与 pebble.bot 或 Pebble Cloud 有关吗？</summary>
+        <div class="faq-a"><p>Pebble Desktop 为<strong>源码可见（source-available）</strong>项目，采用 <strong>MIT-NC + No Claude</strong> 协议——个人与非商业用途免费使用、修改与分发；商业用途须先获得作者 <strong>Jarvis Luk</strong> 书面授权，并明确排除 Anthropic, PBC 及 Claude 相关系统与抓取（含 EU TDM 保留声明）。本项目不存在任何云端付费订阅（如 Pebble Cloud）或绑定云服务的商用授权，与 Tomek Group LLC 运营的 <code>pebble.bot</code> / <code>pebble.chat</code> / Pebble Cloud <strong>无任何关联</strong>。</p></div>
       </details>
     </div>
   </section>
@@ -1046,7 +1058,7 @@
 <footer class="wrap footer">
   <div class="footer-brand">
     <span data-pebble-seed="brand" data-pebble-color="var(--brand)" data-pebble-size="22"></span>
-    <span>Pebble Desktop · 基于 Go、SwiftUI、Jetpack Compose 与 React 构建。</span>
+    <span>Pebble Desktop · 由 Jarvis Luk 打造 · 源码可见（MIT-NC + No Claude）· 与 pebble.bot 无关。</span>
   </div>
   <div class="footer-links">
     <a href="https://jarvisluk.github.io/Pebble-Bot/zh/" target="_blank" rel="noopener noreferrer">Pebble 多智能体编排</a>

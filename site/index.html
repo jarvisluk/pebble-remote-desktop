@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pebble Desktop — 120Hz Self-Hosted Remote Desktop &amp; Post-Quantum Vault</title>
-<meta name="description" content="Ultra-low-latency 120Hz HEVC hardware-accelerated, self-hosted remote desktop over LAN direct &amp; QUIC P2P mesh, with Touch ID / Face ID pairing and post-quantum Vault across macOS, iOS, Android, Windows, Linux, and Web.">
+<meta name="description" content="Standalone 120Hz HEVC hardware-accelerated, source-available (free for personal &amp; non-commercial use) self-hosted remote desktop by Jarvis Luk over LAN direct &amp; pure-Go multi-protocol mesh, with Touch ID / Face ID pairing and post-quantum Vault across macOS, iOS, Android, Windows, Linux, and Web.">
 <meta name="author" content="Jarvis Luk">
 <meta name="keywords" content="Pebble Desktop, remote desktop, 120Hz remote desktop, self-hosted remote desktop, QUIC P2P mesh, HEVC screen sharing, low-latency remote desktop, Parsec alternative, macOS remote desktop, iOS remote desktop, post-quantum vault, zero-clipboard autofill">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
@@ -20,7 +20,7 @@
 <meta property="og:locale" content="en_US">
 <meta property="og:locale:alternate" content="zh_CN">
 <meta property="og:title" content="Pebble Desktop — 120Hz Self-Hosted Remote Desktop &amp; Post-Quantum Vault">
-<meta property="og:description" content="120Hz HEVC hardware-accelerated, self-hosted remote desktop over LAN direct &amp; QUIC P2P mesh, zero-trust Touch ID / Face ID pairing, and post-quantum Vault with zero-clipboard autofill.">
+<meta property="og:description" content="Standalone 120Hz HEVC hardware-accelerated, source-available self-hosted remote desktop by Jarvis Luk over LAN direct &amp; QUIC P2P mesh, zero-trust Touch ID / Face ID pairing, and post-quantum Vault with zero-clipboard autofill.">
 <meta property="og:url" content="https://jarvisluk.github.io/pebble-remote-desktop/">
 <meta property="og:image" content="https://jarvisluk.github.io/pebble-remote-desktop/og-image.png">
 <meta property="og:image:type" content="image/png">
@@ -29,7 +29,7 @@
 <meta property="og:image:alt" content="Pebble Desktop — 120Hz hardware-accelerated self-hosted remote desktop across macOS, iOS, Android, Windows, Linux, and Web">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Pebble Desktop — 120Hz Self-Hosted Remote Desktop &amp; Post-Quantum Vault">
-<meta name="twitter:description" content="120Hz HEVC hardware-accelerated, self-hosted remote desktop over LAN direct &amp; QUIC P2P mesh, zero-trust biometric pairing, and post-quantum Vault autofill.">
+<meta name="twitter:description" content="Standalone 120Hz HEVC hardware-accelerated, source-available self-hosted remote desktop by Jarvis Luk over LAN direct &amp; QUIC P2P mesh, zero-trust biometric pairing, and post-quantum Vault autofill.">
 <meta name="twitter:image" content="https://jarvisluk.github.io/pebble-remote-desktop/og-image.png">
 <meta name="twitter:image:alt" content="Pebble Desktop — 120Hz hardware-accelerated self-hosted remote desktop across macOS, iOS, Android, Windows, Linux, and Web">
 <link rel="manifest" href="site.webmanifest">
@@ -52,7 +52,7 @@
       "inLanguage": ["en", "zh-Hans"],
       "isAccessibleForFree": true,
       "license": "https://github.com/jarvisluk/pebble-remote-desktop/blob/main/LICENSE",
-      "description": "Ultra-low-latency 120Hz HEVC hardware-accelerated, self-hosted remote desktop over LAN direct and QUIC P2P mesh, with zero-trust Touch ID / Face ID pairing, post-quantum encrypted Vault, and zero-clipboard TOTP autofill.",
+      "description": "Standalone 120Hz HEVC hardware-accelerated, source-available (free for personal & non-commercial use) self-hosted remote desktop created by Jarvis Luk—distinct from Pebble (Pebble-Bot)'s built-in 4K60 agent collaboration view—over LAN direct and pure-Go multi-protocol mesh, with zero-trust Touch ID / Face ID pairing, post-quantum encrypted Vault, and zero-clipboard TOTP autofill. Not affiliated with pebble.bot.",
       "keywords": "remote desktop, 120Hz remote desktop, self-hosted, QUIC P2P mesh, HEVC, low-latency, cross-platform, post-quantum vault, Parsec alternative",
       "url": "https://jarvisluk.github.io/pebble-remote-desktop/",
       "image": "https://jarvisluk.github.io/pebble-remote-desktop/og-image.png",
@@ -135,7 +135,15 @@
           "name": "How does Pebble Desktop relate to Pebble (Pebble-Bot)?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Both are sibling apps built on the shared pebble-kit protocol, motion system, and post-quantum vault. You can run Pebble Desktop standalone or pass --link-pebble to bridge seamlessly with your Pebble multi-agent host."
+            "text": "Pebble Desktop (jarvisluk/pebble-remote-desktop) is a standalone 120Hz ultra-low-latency remote desktop and post-quantum vault app created by Jarvis Luk. Its sister app Pebble (jarvisluk/Pebble-Bot) is a local-first multi-agent coding orchestrator unifying 14+ local coding harnesses with a built-in non-intrusive 4K60 remote desktop for agent collaboration and 2FA/CAPTCHA takeover. Both share pebble-kit and can bridge seamlessly via --link-pebble."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What license does Pebble Desktop use, and is it affiliated with pebble.bot or Pebble Cloud?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Pebble Desktop is source-available under MIT-NC + No Claude—free for personal and non-commercial use, modification, and redistribution; any commercial use requires prior written permission from Jarvis Luk, and Anthropic/Claude systems and crawlers are excluded (with an express EU TDM reservation). There is no paid cloud tier or Pebble Cloud subscription, and this project is not affiliated with pebble.bot, pebble.chat, or Pebble Cloud (Tomek Group LLC)."
           }
         }
       ]
@@ -258,12 +266,12 @@
     <div>
       <div class="hero-eyebrow">
         <span class="status-dot" aria-hidden="true"></span>
-        <span>120Hz Hardware Video · LAN &amp; QUIC Mesh · Post-Quantum Vault</span>
+        <span>Standalone 120Hz Remote Desktop · Source-Available · Post-Quantum Vault</span>
       </div>
     </div>
     <h1>Ultra-low-latency 120Hz remote desktop, built for zero trust.</h1>
     <p class="hero-sub">
-      Stream hardware-accelerated desktops across macOS, iOS, Android, and Web over LAN direct or pure-Go QUIC P2P mesh—paired with Touch ID / Face ID and zero-clipboard post-quantum Vault autofill.
+      Standalone 120Hz, source-available (free for personal &amp; non-commercial use) remote desktop—distinct from Pebble Bot's built-in 4K60 agent view. Stream across macOS, iOS, Android, Windows, Linux, and Web over LAN direct or pure-Go multi-protocol mesh with Touch ID / Face ID and post-quantum Vault autofill. Created by Jarvis Luk · Sister app to Pebble (jarvisluk/Pebble-Bot) · Not affiliated with pebble.bot.
     </p>
     <div class="hero-cta">
       <a id="hero-download-btn" class="btn btn-primary" href="https://github.com/jarvisluk/pebble-remote-desktop/releases">Download Latest Release</a>
@@ -1014,7 +1022,7 @@
         <div>
           <div class="ecosystem-kicker">Part of the Pebble Ecosystem</div>
           <h2>Looking for multi-agent AI orchestration?</h2>
-          <p>Meet <strong>Pebble (Pebble-Bot)</strong>—orchestrate Claude Code, Codex, OpenCode, and 10 coding agents over the same private QUIC mesh, Git worktree Ripples, and post-quantum Vault.</p>
+          <p>Meet <strong>Pebble (Pebble-Bot)</strong>—the sister multi-agent coding orchestrator by Jarvis Luk unifying <strong>14+ local coding harnesses</strong> (14 built-in + Custom ACP) over the same pure-Go multi-protocol private mesh, Git worktree Ripples, post-quantum Vault, and a built-in non-intrusive 4K60 remote desktop for agent collaboration and 2FA takeover.</p>
         </div>
       </div>
       <div class="ecosystem-actions">
@@ -1051,8 +1059,12 @@
         <div class="faq-a"><p>Updates verify Ed25519-signed manifests and SHA-256 asset digests with anti-downgrade checks. Go hosts defer restarts until active remote sessions end, Android supports certificate-pinned in-app APK self-updates, and newer or older peers still pair and connect smoothly with a clear compatibility banner noting any unavailable features until upgraded.</p></div>
       </details>
       <details class="faq-item">
-        <summary class="faq-q">Can I use Pebble Desktop alongside Pebble (Pebble-Bot)?</summary>
-        <div class="faq-a"><p>Yes. Both apps share <code>pebble-kit</code>. You can run Pebble Desktop standalone or pass <code>--link-pebble</code> to share your paired mesh identity and vault with your local Pebble host daemon.</p></div>
+        <summary class="faq-q">How does Pebble Desktop differ from Pebble (Pebble-Bot), and can I use them together?</summary>
+        <div class="faq-a"><p><strong>Pebble Desktop</strong> (<code>jarvisluk/pebble-remote-desktop</code>) is a standalone <strong>120Hz</strong> ultra-low-latency remote desktop and post-quantum vault app. Its sister app <a href="https://jarvisluk.github.io/Pebble-Bot/" target="_blank" rel="noopener noreferrer"><strong>Pebble (<code>jarvisluk/Pebble-Bot</code>)</strong></a> is a local-first multi-agent coding orchestrator (14+ local coding harnesses) with a built-in non-intrusive <strong>4K60</strong> remote desktop view for agent collaboration and 2FA/CAPTCHA takeover. Both share <code>pebble-kit</code>—run Pebble Desktop standalone or pass <code>--link-pebble</code> to bridge with your local Pebble host daemon.</p></div>
+      </details>
+      <details class="faq-item">
+        <summary class="faq-q">What license does Pebble Desktop use, and is it affiliated with pebble.bot or Pebble Cloud?</summary>
+        <div class="faq-a"><p>Pebble Desktop is <strong>source-available</strong> under <strong>MIT-NC + No Claude</strong>—free for personal and non-commercial use, modification, and redistribution; any commercial use requires prior written permission from <strong>Jarvis Luk</strong>, and Anthropic, PBC / Claude-related systems and crawlers are excluded (including an express EU TDM reservation). There is no hosted cloud subscription ("Pebble Cloud") and no paid cloud commercial bundle, and this project is <strong>not affiliated with</strong> <code>pebble.bot</code>, <code>pebble.chat</code>, or Pebble Cloud (Tomek Group LLC).</p></div>
       </details>
     </div>
   </section>
@@ -1061,7 +1073,7 @@
 <footer class="wrap footer">
   <div class="footer-brand">
     <span data-pebble-seed="brand" data-pebble-color="var(--brand)" data-pebble-size="22"></span>
-    <span>Pebble Desktop · Built with Go, SwiftUI, Jetpack Compose, and React.</span>
+    <span>Pebble Desktop by Jarvis Luk · Source-available (MIT-NC + No Claude) · Not affiliated with pebble.bot.</span>
   </div>
   <div class="footer-links">
     <a href="https://jarvisluk.github.io/Pebble-Bot/" target="_blank" rel="noopener noreferrer">Pebble Bot</a>

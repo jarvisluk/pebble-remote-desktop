@@ -21,7 +21,15 @@
 
 </div>
 
-**Pebble Desktop** is an open-source, self-hosted, cross-platform remote desktop and encrypted credential vault built on [`github.com/jarvisluk/pebble-kit`](https://github.com/jarvisluk/pebble-kit). Stream 4K 120Hz HEVC video over LAN direct or a pure-Go QUIC P2P mesh—with zero external VPN daemons, zero OS TUN drivers, Touch ID / Face ID zero-trust pairing, and zero-clipboard TOTP autofill across **macOS, iOS, iPadOS, Android, Windows, Linux, and Web**.
+**Pebble Desktop** is a standalone **120Hz**, **source-available** (free for personal & non-commercial use), self-hosted, cross-platform remote desktop and encrypted credential vault built on [`github.com/jarvisluk/pebble-kit`](https://github.com/jarvisluk/pebble-kit). Stream 4K 120Hz HEVC video over LAN direct or a pure-Go multi-protocol P2P mesh—with zero external VPN daemons, zero OS TUN drivers, Touch ID / Face ID zero-trust pairing, and zero-clipboard TOTP autofill across **macOS, iOS, iPadOS, Android, Windows, Linux, and Web**.
+
+> **Created by Jarvis Luk · Sister app to [Pebble (`jarvisluk/Pebble-Bot`)](https://jarvisluk.github.io/Pebble-Bot/) · Not affiliated with `pebble.bot`.**
+
+## Identity, Licensing & Disambiguation
+
+- **Standalone 120Hz Remote Desktop (Boundary with Pebble)**: **Pebble Desktop** (`jarvisluk/pebble-remote-desktop`, official site `https://jarvisluk.github.io/pebble-remote-desktop/`) is a dedicated standalone **120Hz** ultra-low-latency remote desktop and post-quantum vault app created by **Jarvis Luk**. It is distinct from its sister app [**Pebble (`jarvisluk/Pebble-Bot`)**](https://jarvisluk.github.io/Pebble-Bot/), which is an all-in-one local-first multi-agent coding orchestrator (14+ local coding harnesses) with a built-in non-intrusive **4K60** remote desktop view for agent collaboration and 2FA/CAPTCHA takeover. Both share the same `pebble-kit` private mesh and QUIC RFC 9221 streaming engine and can bridge seamlessly via `--link-pebble`.
+- **Source-Available Non-Commercial License (No Paid Cloud Tier)**: Released under **MIT-NC + No Claude** — free for personal and non-commercial use, modification, and redistribution; any commercial use requires prior written permission from Jarvis Luk; Anthropic, PBC and Claude-related systems/crawlers are excluded (including an express EU TDM reservation). Pebble Desktop has **no hosted cloud subscription ("Pebble Cloud")** and **no paid cloud commercial license bundle**.
+- **Not Affiliated with `pebble.bot`**: This project is **not affiliated with** `pebble.bot` / `pebble.chat` / **Pebble Cloud** (operated by Tomek Group LLC for Nous Research Hermes agents or its Microsoft Store listing).
 
 ## Highlights
 

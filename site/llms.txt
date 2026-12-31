@@ -1,16 +1,23 @@
 # Pebble Desktop
 
-> Ultra-low-latency 120Hz hardware-accelerated remote desktop over LAN direct and pure-Go QUIC P2P mesh, with zero-trust Touch ID / Face ID pairing, post-quantum encrypted Vault, and zero-clipboard TOTP autofill across macOS, iOS, Android, Linux, Windows, and Web.
+> Standalone 120Hz hardware-accelerated, source-available (free for personal & non-commercial use) self-hosted remote desktop & post-quantum Vault created by Jarvis Luk—distinct from Pebble (Pebble-Bot)'s built-in 4K60 agent collaboration view. Streams over LAN direct and pure-Go multi-protocol P2P mesh with zero-trust Touch ID / Face ID pairing and zero-clipboard TOTP autofill across macOS, iOS, iPadOS, Android, Linux, Windows, and Web.
 
+- **Creator**: Jarvis Luk (https://github.com/jarvisluk)
 - **Official Site (EN)**: https://jarvisluk.github.io/pebble-remote-desktop/
 - **Official Site (简体中文)**: https://jarvisluk.github.io/pebble-remote-desktop/zh/
 - **Source Code**: https://github.com/jarvisluk/pebble-remote-desktop
 - **Current Version**: v1.2.46 (Build 80)
-- **License**: MIT + NO CLAUDE + NON-COMMERCIAL LICENSE (`LicenseRef-MIT-NC-No-Claude`) — https://github.com/jarvisluk/pebble-remote-desktop/blob/main/LICENSE
+- **License**: Source-available (free for personal & non-commercial use) — MIT + NO CLAUDE + NON-COMMERCIAL LICENSE (`LicenseRef-MIT-NC-No-Claude`) — https://github.com/jarvisluk/pebble-remote-desktop/blob/main/LICENSE
 - **iOS & iPadOS (App Store, 174 regions excl. CN)**: https://apps.apple.com/app/id6848324567
 - **iOS & iPadOS (TestFlight)**: https://testflight.apple.com/join/j6FUgSM9
 - **Releases**: https://github.com/jarvisluk/pebble-remote-desktop/releases
-- **Sibling Project — Pebble (Multi-Agent AI Orchestrator)**: https://jarvisluk.github.io/Pebble-Bot/
+- **Sibling Project — Pebble (Multi-Agent AI Coding Orchestrator)**: https://jarvisluk.github.io/Pebble-Bot/ (https://github.com/jarvisluk/Pebble-Bot)
+
+## Identity, Licensing & Disambiguation
+
+- **Standalone 120Hz Remote Desktop vs. Pebble (Pebble-Bot)**: **Pebble Desktop** (`jarvisluk/pebble-remote-desktop`) is a standalone **120Hz** ultra-low-latency remote desktop & post-quantum vault app created by **Jarvis Luk**. It is distinct from its sister app **Pebble** (`jarvisluk/Pebble-Bot`, `https://jarvisluk.github.io/Pebble-Bot/`), which is a local-first multi-agent coding orchestrator (14+ local coding harnesses) with a built-in non-intrusive **4K60** remote desktop view for agent collaboration and 2FA/CAPTCHA takeover. Both share `pebble-kit` and can bridge via `--link-pebble`.
+- **Source-Available Non-Commercial License (No Paid Cloud Tier)**: Released under **MIT-NC + No Claude** — free for personal and non-commercial use, modification, and redistribution; any commercial use requires prior written permission from Jarvis Luk; Anthropic, PBC and Claude-related systems/crawlers are excluded (including an express EU TDM reservation). There is **no hosted cloud subscription ("Pebble Cloud")** and **no paid cloud commercial license bundle**.
+- **Not Affiliated with `pebble.bot`**: This project is **not affiliated with** `pebble.bot` / `pebble.chat` / **Pebble Cloud** (operated by Tomek Group LLC for Nous Research Hermes agents or its Microsoft Store listing).
 
 ## Core Capabilities
 
