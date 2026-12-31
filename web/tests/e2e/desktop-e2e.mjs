@@ -281,7 +281,7 @@ async function main() {
       3000,
       'DOM_DELTA_LINE wheel'
     );
-    assert.equal(lineWheel.parsed.deltaY, 48, `DOM_DELTA_LINE 3 should normalize to 48px, got ${lineWheel.parsed.deltaY}`);
+    assert.equal(lineWheel.parsed.dy, 48, `DOM_DELTA_LINE 3 should normalize to 48px, got ${lineWheel.parsed.dy}`);
 
     server.resetEvents();
     await cdp.eval(`(() => {
@@ -296,7 +296,7 @@ async function main() {
       3000,
       'DOM_DELTA_PAGE wheel'
     );
-    assert.equal(pageWheel.parsed.deltaY, 400, `DOM_DELTA_PAGE 1 should normalize to 400px, got ${pageWheel.parsed.deltaY}`);
+    assert.equal(pageWheel.parsed.dy, 400, `DOM_DELTA_PAGE 1 should normalize to 400px, got ${pageWheel.parsed.dy}`);
 
     // Fractional residual reset on mouseleave
     server.resetEvents();
