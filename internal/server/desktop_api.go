@@ -1341,6 +1341,24 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 		freshUntil: now.Add(frameFreshTTL).UnixNano(),
 		staleUntil: now.Add(frameStaleTTL).UnixNano(),
 	}
+	s.frameCacheMu.Lock()
+	if s.frameCache == nil {
+		s.frameCache = make(map[frameCacheKey]*cachedFrameEntry, 8)
+		s.frameCache[key] = entry
+		s.frameCacheMu.Unlock()
+		s.lastFrame.Store(&lastFrameCacheEntry{key: key, entry: entry})
+		return
+	}
+	if _, exists := s.frameCache[key]; exists || len(s.frameCache) < maxFrameCacheItems {
+		s.frameCache[key] = entry
+		s.frameCacheMu.Unlock()
+		s.lastFrame.Store(&lastFrameCacheEntry{key: key, entry: entry})
+		return
+	}
+	s.frameCacheMu.Unlock()
+
+	// Eviction path only: snapshot active video targets outside frameCacheMu
+	// to preserve strict lock ordering and avoid allocating on cache hits/inserts.
 	activeTargets := s.snapshotActiveVideoTargets()
 	isTargetActive := func(target string) bool {
 		if len(activeTargets) == 0 {
@@ -1352,6 +1370,7 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 		}
 		return activeTargets[norm]
 	}
+
 	s.frameCacheMu.Lock()
 	if s.frameCache == nil {
 		s.frameCache = make(map[frameCacheKey]*cachedFrameEntry, 8)
