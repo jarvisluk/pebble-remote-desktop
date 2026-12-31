@@ -383,6 +383,11 @@ func main() {
 	}
 	defer vaultSvc.Close()
 
+	if recovered, rErr := desktop.RecoverStaleCurtain(context.Background()); rErr != nil {
+		log.Printf("curtain recovery warning: %v", rErr)
+	} else if recovered {
+		log.Printf("curtain: restored display brightness after prior abnormal exit")
+	}
 	desktopEngine := desktop.NewEngine()
 	defer desktopEngine.Close()
 
