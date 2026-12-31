@@ -263,7 +263,7 @@ func TestDesktopV2RoutesVideoControlAudioAndFiles(t *testing.T) {
 			defer conn.Close(websocket.StatusNormalClosure, "done")
 
 			// Verify ping/pong or binary audio frame works on audio WS.
-			pingRaw, _ := json.Marshal(map[string]any{"type": "ping", "ts": 67890})
+			pingRaw, _ := json.Marshal(map[string]any{"type": "ping", "ts": 67890, "clientTs": 67890})
 			if err := conn.Write(ctx, websocket.MessageText, pingRaw); err != nil {
 				t.Fatalf("write audio ping: %v", err)
 			}
@@ -278,7 +278,7 @@ func TestDesktopV2RoutesVideoControlAudioAndFiles(t *testing.T) {
 					break
 				}
 				var pong v2.PongMsg
-				if json.Unmarshal(data, &pong) == nil && pong.Type == "pong" && pong.TS == 67890 {
+				if json.Unmarshal(data, &pong) == nil && pong.Type == "pong" && pong.TS > 0 && pong.ClientTS == 67890 {
 					gotPongOrAudio = true
 					break
 				}

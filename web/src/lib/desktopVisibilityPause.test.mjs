@@ -17,13 +17,15 @@ test('desktopV2WireCore maps display_asleep and screen_locked to canonical i18n 
   assert.equal(desktopV2ErrorMessageKey('display_asleep'), 'desktop_err_display_asleep');
   assert.equal(desktopV2ErrorMessageKey('screen_locked'), 'desktop_err_screen_locked');
 
-  const asleep = parseDesktopV2ServerTextError('{"type":"error","code":"display_asleep","error":"Host display is asleep."}');
+  const asleep = parseDesktopV2ServerTextError('{"type":"error","code":"display_asleep","error":"Host display is asleep.","retryable":false}');
   assert.ok(asleep);
   assert.equal(asleep.code, 'display_asleep');
+  assert.equal(asleep.isFatal, true);
 
-  const locked = parseDesktopV2ServerTextError('{"type":"error","code":"screen_locked","error":"Host screen is locked."}');
+  const locked = parseDesktopV2ServerTextError('{"type":"error","code":"screen_locked","error":"Host screen is locked.","retryable":false}');
   assert.ok(locked);
   assert.equal(locked.code, 'screen_locked');
+  assert.equal(locked.isFatal, true);
 });
 
 test('DesktopView pauses livestream on hidden tab without disposing canvas worker and localizes asleep/locked errors', () => {
