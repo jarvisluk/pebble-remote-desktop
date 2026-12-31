@@ -548,12 +548,13 @@ type Server struct {
 
 	healthJSON []byte
 
-	activeStreamsMu     sync.Mutex
-	activeStreams       map[uint64]activeStreamEntry
-	activeStreamTargets map[string]int
-	activeStreamsCount  atomic.Int64
-	activeVideoStreams  atomic.Int64
-	nextStreamID        uint64
+	activeStreamsMu        sync.Mutex
+	activeStreams          map[uint64]activeStreamEntry
+	activeStreamTargets    map[string]int
+	activeVideoTargetsSnap atomic.Pointer[map[string]bool]
+	activeStreamsCount     atomic.Int64
+	activeVideoStreams     atomic.Int64
+	nextStreamID           uint64
 
 	frameCacheMu sync.RWMutex
 	frameCache   map[frameCacheKey]*cachedFrameEntry
@@ -1019,8 +1020,26 @@ func (s *Server) registerActiveStream(cancel context.CancelFunc) uint64 {
 	return s.registerActiveStreamForTarget("", "", cancel)
 }
 
+func (s *Server) rebuildActiveVideoTargetsLocked() {
+	if len(s.activeStreamTargets) == 0 {
+		s.activeVideoTargetsSnap.Store(nil)
+		return
+	}
+	snap := make(map[string]bool, len(s.activeStreamTargets))
+	for target, count := range s.activeStreamTargets {
+		if count > 0 {
+			snap[target] = true
+		}
+	}
+	if len(snap) == 0 {
+		s.activeVideoTargetsSnap.Store(nil)
+		return
+	}
+	s.activeVideoTargetsSnap.Store(&snap)
+}
+
 func (s *Server) registerActiveStreamForTarget(target, mode string, cancel context.CancelFunc) uint64 {
-	normTarget := strings.TrimSpace(target)
+	normTarget := trimASCIIWhitespace(target)
 	s.activeStreamsMu.Lock()
 	if s.activeStreams == nil {
 		s.activeStreams = make(map[uint64]activeStreamEntry)
@@ -1037,7 +1056,11 @@ func (s *Server) registerActiveStreamForTarget(target, mode string, cancel conte
 			s.activeStreamTargets = make(map[string]int, 4)
 		}
 		if normTarget != "" {
-			s.activeStreamTargets[normTarget]++
+			prev := s.activeStreamTargets[normTarget]
+			s.activeStreamTargets[normTarget] = prev + 1
+			if prev == 0 {
+				s.rebuildActiveVideoTargetsLocked()
+			}
 		}
 		s.activeVideoStreams.Add(1)
 	}
@@ -1056,6 +1079,7 @@ func (s *Server) unregisterActiveStream(id uint64) {
 			if entry.target != "" && s.activeStreamTargets != nil {
 				if n := s.activeStreamTargets[entry.target] - 1; n <= 0 {
 					delete(s.activeStreamTargets, entry.target)
+					s.rebuildActiveVideoTargetsLocked()
 				} else {
 					s.activeStreamTargets[entry.target] = n
 				}
@@ -1076,40 +1100,32 @@ func (s *Server) hasActiveVideoStreamForTarget(target string) bool {
 	if s.activeVideoStreams.Load() <= 0 {
 		return false
 	}
-	normTarget := strings.TrimSpace(target)
+	snapPtr := s.activeVideoTargetsSnap.Load()
+	if snapPtr == nil {
+		return false
+	}
+	normTarget := trimASCIIWhitespace(target)
 	if normTarget == "" {
 		normTarget = "local"
 	}
-	s.activeStreamsMu.Lock()
-	active := s.activeStreamTargets[normTarget] > 0
-	s.activeStreamsMu.Unlock()
-	return active
+	return (*snapPtr)[normTarget]
 }
 
 func (s *Server) hasAnyActiveVideoStream() bool {
 	return s.activeVideoStreams.Load() > 0
 }
 
+// snapshotActiveVideoTargets returns an immutable point-in-time snapshot of
+// active video stream targets. Callers must not mutate the returned map.
 func (s *Server) snapshotActiveVideoTargets() map[string]bool {
 	if s.activeVideoStreams.Load() <= 0 {
 		return nil
 	}
-	s.activeStreamsMu.Lock()
-	if len(s.activeStreamTargets) == 0 {
-		s.activeStreamsMu.Unlock()
+	snapPtr := s.activeVideoTargetsSnap.Load()
+	if snapPtr == nil || len(*snapPtr) == 0 {
 		return nil
 	}
-	snap := make(map[string]bool, len(s.activeStreamTargets))
-	for target, count := range s.activeStreamTargets {
-		if count > 0 {
-			snap[target] = true
-		}
-	}
-	s.activeStreamsMu.Unlock()
-	if len(snap) == 0 {
-		return nil
-	}
-	return snap
+	return *snapPtr
 }
 
 func (s *Server) disconnectActiveStreams() int {
@@ -1121,12 +1137,14 @@ func (s *Server) disconnectActiveStreams() int {
 		s.activeStreamsCount.Store(0)
 		s.activeVideoStreams.Store(0)
 		clear(s.activeStreamTargets)
+		s.activeVideoTargetsSnap.Store(nil)
 		s.activeStreamsMu.Unlock()
 		return 0
 	}
 	old := s.activeStreams
 	s.activeStreams = nil
 	clear(s.activeStreamTargets)
+	s.activeVideoTargetsSnap.Store(nil)
 	s.activeStreamsCount.Store(0)
 	s.activeVideoStreams.Store(0)
 	s.activeStreamsMu.Unlock()
