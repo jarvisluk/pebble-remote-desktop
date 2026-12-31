@@ -1736,8 +1736,9 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	wantsJSON := params.wantsJSON
 	hasHop := hasDesktopProxyHop(r)
 
+	isRemote := isRemoteDesktopTarget(target)
 	// Reject remote proxy loops immediately before touching cache or singleflight.
-	if isRemoteDesktopTarget(target) && (s.pebbleClient == nil || hasHop) {
+	if isRemote && (s.pebbleClient == nil || hasHop) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error":              "pebble host-daemon is not linked for remote target",
 			"permissionRequired": false,
@@ -1750,7 +1751,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		normTarget = "local"
 	}
 	windowID := ""
-	if !isRemoteDesktopTarget(target) {
+	if !isRemote {
 		if d := params.display; d != "" && d != "main" && d != "primary" && d != "0" {
 			windowID = d
 		}
@@ -1766,15 +1767,15 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().UnixNano()
-	activeForTarget := s.hasActiveVideoStreamForTarget(normTarget)
-	anyActiveVideo := activeForTarget || s.hasAnyActiveVideoStream()
+	activeMaxAgeNano := activeStreamFrameMaxAge.Nanoseconds()
+	activeForTarget, anyActiveVideo := s.activeVideoStreamState(normTarget)
 
 	var entry *cachedFrameEntry
 	if last := s.lastFrame.Load(); last != nil && last.entry != nil {
 		if last.key == key {
 			entry = last.entry
 		} else if activeForTarget && last.key.target == normTarget && last.key.frameFnPtr == key.frameFnPtr &&
-			now-last.entry.storedAt <= activeStreamFrameMaxAge.Nanoseconds() {
+			now-last.entry.storedAt <= activeMaxAgeNano {
 			entry = last.entry
 		}
 	}
@@ -1783,7 +1784,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		entry = s.frameCache[key]
 		if entry == nil && activeForTarget {
 			entry = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, now, activeStreamFrameMaxAge)
-		} else if entry == nil && anyActiveVideo && isRemoteDesktopTarget(target) {
+		} else if entry == nil && anyActiveVideo && isRemote {
 			entry = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, now, otherTargetActiveStreamStaleTTL)
 		}
 		s.frameCacheMu.RUnlock()
@@ -1791,7 +1792,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 
 	// Pause background /api/desktop/frame polling for any target with an active live V2 video
 	// stream so thumbnail captures never contend with the live hardware encoder or QUIC stream.
-	if activeForTarget && entry != nil && now-entry.storedAt <= activeStreamFrameMaxAge.Nanoseconds() {
+	if activeForTarget && entry != nil && now-entry.storedAt <= activeMaxAgeNano {
 		w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledActiveHeader
 		writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 		return
@@ -1799,7 +1800,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 
 	// While another target has an active live V2 video stream, throttle background remote
 	// thumbnail polling (10s fresh / 30s stale) to avoid saturating the local host-daemon or LAN.
-	if !activeForTarget && anyActiveVideo && isRemoteDesktopTarget(target) && entry != nil {
+	if !activeForTarget && anyActiveVideo && isRemote && entry != nil {
 		age := now - entry.storedAt
 		if age <= otherTargetActiveStreamFreshTTL.Nanoseconds() {
 			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader

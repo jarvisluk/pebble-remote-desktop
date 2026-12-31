@@ -1577,28 +1577,44 @@ func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn
 				break
 			}
 			dl.arm(writeTimeout, shutdown)
+			var batchBytes, batchActive, batchIdle uint64
+			flushCounters := func() {
+				if counters == nil {
+					return
+				}
+				if batchBytes > 0 {
+					counters.bytes.Add(batchBytes)
+				}
+				if batchActive > 0 {
+					counters.activeFrames.Add(batchActive)
+				}
+				if batchIdle > 0 {
+					counters.idleFrames.Add(batchIdle)
+				}
+			}
 			for i := 0; i < n; i++ {
 				item := batch[i]
 				batch[i] = wsQueuedFrame{}
 				payload := item.bytes()
 				err := conn.Write(ctx, item.msgType, payload)
 				if err == nil && counters != nil {
-					counters.bytes.Add(uint64(len(payload)))
+					batchBytes += uint64(len(payload))
 					if item.msgType == websocket.MessageBinary && len(payload) >= v2wire.FrameHeaderLen && payload[0] == v2wire.WireVersion {
 						switch payload[1] {
 						case v2wire.MsgVideoFrame:
 							if (payload[3] & v2wire.FlagIdleHeartbeat) != 0 {
-								counters.idleFrames.Add(1)
+								batchIdle++
 							} else {
-								counters.activeFrames.Add(1)
+								batchActive++
 							}
 						case v2wire.MsgStillJPEG:
-							counters.activeFrames.Add(1)
+							batchActive++
 						}
 					}
 				}
 				releaseWSQueuedFrame(item)
 				if err != nil {
+					flushCounters()
 					dl.disarm()
 					for j := i + 1; j < n; j++ {
 						releaseWSQueuedFrame(batch[j])
@@ -1607,6 +1623,7 @@ func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn
 					return
 				}
 			}
+			flushCounters()
 			dl.disarm()
 		}
 		select {

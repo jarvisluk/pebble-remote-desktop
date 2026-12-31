@@ -2896,7 +2896,9 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 		return nil, ErrPebbleDaemonUnauthorized
 	}
 
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 && isJPEGContentTypeHeader(resp.Header) {
+	isOK := resp.StatusCode >= 200 && resp.StatusCode < 300
+	isJPEG := isOK && isJPEGContentTypeHeader(resp.Header)
+	if isJPEG {
 		// Zero-copy fast path: when Content-Length is known, read directly into the
 		// exact output slice instead of buffering in frameReadBufPool and copying twice.
 		if resp.ContentLength > 0 && resp.ContentLength <= maxDesktopFrameBodyBytes {
@@ -2921,11 +2923,11 @@ func (c *PebbleDaemonClient) fetchDesktopFrameJPEGUncached(ctx context.Context, 
 		return nil, fmt.Errorf("bridge: read desktop frame response: %w", err)
 	}
 	body := buf.Bytes()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !isOK {
 		return nil, parseDaemonHTTPError(resp.StatusCode, body)
 	}
 
-	if isJPEGContentTypeHeader(resp.Header) {
+	if isJPEG {
 		if len(body) == 0 {
 			return nil, errors.New("bridge: pebble daemon returned empty jpeg frame")
 		}

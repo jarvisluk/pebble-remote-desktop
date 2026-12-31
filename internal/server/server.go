@@ -1115,6 +1115,23 @@ func (s *Server) hasAnyActiveVideoStream() bool {
 	return s.activeVideoStreams.Load() > 0
 }
 
+// activeVideoStreamState returns whether normTarget (already trimmed) has an
+// active video stream and whether any video stream is active overall, using a
+// single atomic load of activeVideoStreams and activeVideoTargetsSnap.
+func (s *Server) activeVideoStreamState(normTarget string) (activeForTarget, anyActive bool) {
+	if s.activeVideoStreams.Load() <= 0 {
+		return false, false
+	}
+	snapPtr := s.activeVideoTargetsSnap.Load()
+	if snapPtr == nil {
+		return false, true
+	}
+	if normTarget == "" {
+		normTarget = "local"
+	}
+	return (*snapPtr)[normTarget], true
+}
+
 // snapshotActiveVideoTargets returns an immutable point-in-time snapshot of
 // active video stream targets. Callers must not mutate the returned map.
 func (s *Server) snapshotActiveVideoTargets() map[string]bool {
