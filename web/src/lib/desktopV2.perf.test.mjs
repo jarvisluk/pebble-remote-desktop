@@ -264,11 +264,11 @@ test('R7: normalizeCanvasCoordsInto and fast-path control encoders match JSON.st
   );
   assert.deepEqual(
     JSON.parse(encodeMouseWheelControl(43, 0.5, 0.5, 12, -24)),
-    { id: 43, type: 'mouse_wheel', nx: 0.5, ny: 0.5, deltaX: 12, deltaY: -24, scrollUnit: 'pixel' }
+    { id: 43, type: 'mouse_wheel', nx: 0.5, ny: 0.5, dx: 12, dy: -24, scrollUnit: 'pixel' }
   );
   assert.deepEqual(
     JSON.parse(encodeMouseWheelControl(44, undefined, undefined, 0, 15)),
-    { id: 44, type: 'mouse_wheel', deltaX: 0, deltaY: 15, scrollUnit: 'pixel' }
+    { id: 44, type: 'mouse_wheel', dx: 0, dy: 15, scrollUnit: 'pixel' }
   );
 
   // Microbenchmark: fast template encoding vs object spread + JSON.stringify (200k HID events)
