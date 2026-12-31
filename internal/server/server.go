@@ -258,6 +258,7 @@ func (k frameCacheKey) flightKey() string {
 }
 
 type cachedFrameEntry struct {
+	key        frameCacheKey
 	jpeg       []byte
 	storedAt   int64
 	freshUntil int64
@@ -558,7 +559,7 @@ type Server struct {
 
 	frameCacheMu sync.RWMutex
 	frameCache   map[frameCacheKey]*cachedFrameEntry
-	lastFrame    atomic.Pointer[lastFrameCacheEntry]
+	lastFrame    atomic.Pointer[cachedFrameEntry]
 	frameFlight  flightGroup[[]byte]
 
 	localTokenPublished    atomic.Bool

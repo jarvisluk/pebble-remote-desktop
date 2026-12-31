@@ -2402,7 +2402,9 @@ func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery str
 		buf := acquireJSONReadBuf()
 		defer releaseJSONReadBuf(buf)
 		_, _ = buf.Write(stack[:n])
-		_, _ = readFromBounded(buf, resp.Body, 64*1024)
+		if _, err := readFromBounded(buf, resp.Body, 64*1024); err != nil {
+			return 0, nil, "", fmt.Errorf("bridge: read desktop input response: %w", err)
+		}
 		out := make([]byte, buf.Len())
 		copy(out, buf.Bytes())
 		return resp.StatusCode, out, headerFirstValueBridge(resp.Header, "Content-Type"), nil

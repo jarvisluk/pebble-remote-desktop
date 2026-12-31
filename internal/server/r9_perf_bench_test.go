@@ -120,7 +120,7 @@ func TestR9DesktopFrameLastFrameFastPath(t *testing.T) {
 	jpegBytes := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0xFF, 0xD9}
 	srv.storeFrameCache(key, jpegBytes)
 
-	if last := srv.lastFrame.Load(); last == nil || last.key != key || !bytes.Equal(last.entry.jpeg, jpegBytes) {
+	if last := srv.lastFrame.Load(); last == nil || last.key != key || !bytes.Equal(last.jpeg, jpegBytes) {
 		t.Fatalf("lastFrame fast-path not populated")
 	}
 
@@ -296,8 +296,8 @@ func BenchmarkR9DesktopFrameCacheHit_Parallel(b *testing.B) {
 	// Extend TTL so cache hits stay deterministic across any -benchtime.
 	if last := srv.lastFrame.Load(); last != nil {
 		future := time.Now().Add(time.Hour).UnixNano()
-		last.entry.freshUntil = future
-		last.entry.staleUntil = future
+		last.freshUntil = future
+		last.staleUntil = future
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7890/api/desktop/frame", nil)

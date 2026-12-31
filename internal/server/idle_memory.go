@@ -96,7 +96,7 @@ func (s *Server) trimIdleMemoryAt(nowNano int64, forceGC bool) TrimIdleMemorySta
 	s.frameCacheMu.Unlock()
 
 	if last := s.lastFrame.Load(); last != nil {
-		if last.entry == nil || nowNano >= last.entry.staleUntil || nowNano-last.entry.storedAt >= frameMaxAgeNano {
+		if nowNano >= last.staleUntil || nowNano-last.storedAt >= frameMaxAgeNano {
 			if s.lastFrame.CompareAndSwap(last, nil) {
 				stats.FrameEntriesEvicted++
 			}

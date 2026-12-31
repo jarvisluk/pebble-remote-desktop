@@ -660,10 +660,13 @@ func (s *Server) proxyDesktopInputFast(w http.ResponseWriter, r *http.Request, n
 		writePreEncodedJSON(w, http.StatusOK, desktopOKJSON)
 		return
 	}
-	if contentType == "" {
-		contentType = "application/json"
+	if contentType == "" || contentType == "application/json" {
+		w.Header()["Content-Type"] = pairingJSONContentTypeHeader
+	} else if contentType == "application/json; charset=utf-8" {
+		w.Header()["Content-Type"] = jsonContentTypeHeader
+	} else {
+		w.Header()["Content-Type"] = []string{contentType}
 	}
-	w.Header()["Content-Type"] = []string{contentType}
 	w.WriteHeader(status)
 	if len(respBody) > 0 {
 		_, _ = w.Write(respBody)
@@ -1360,15 +1363,11 @@ func (s *Server) requestLocalPermission(ctx context.Context, opts desktop.Permis
 	return desktop.RequestSystemPermissionWithOptions(ctx, opts)
 }
 
-type lastFrameCacheEntry struct {
-	key   frameCacheKey
-	entry *cachedFrameEntry
-}
-
 func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	now := time.Now()
 	nowNano := now.UnixNano()
 	entry := &cachedFrameEntry{
+		key:        key,
 		jpeg:       imgBytes,
 		storedAt:   nowNano,
 		freshUntil: now.Add(frameFreshTTL).UnixNano(),
@@ -1379,13 +1378,13 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 		s.frameCache = make(map[frameCacheKey]*cachedFrameEntry, 8)
 		s.frameCache[key] = entry
 		s.frameCacheMu.Unlock()
-		s.lastFrame.Store(&lastFrameCacheEntry{key: key, entry: entry})
+		s.lastFrame.Store(entry)
 		return
 	}
 	if _, exists := s.frameCache[key]; exists || len(s.frameCache) < maxFrameCacheItems {
 		s.frameCache[key] = entry
 		s.frameCacheMu.Unlock()
-		s.lastFrame.Store(&lastFrameCacheEntry{key: key, entry: entry})
+		s.lastFrame.Store(entry)
 		return
 	}
 	s.frameCacheMu.Unlock()
@@ -1397,7 +1396,7 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 		if len(activeTargets) == 0 {
 			return false
 		}
-		norm := strings.TrimSpace(target)
+		norm := trimASCIIWhitespace(target)
 		if norm == "" {
 			norm = "local"
 		}
@@ -1451,7 +1450,7 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	}
 	s.frameCache[key] = entry
 	s.frameCacheMu.Unlock()
-	s.lastFrame.Store(&lastFrameCacheEntry{key: key, entry: entry})
+	s.lastFrame.Store(entry)
 }
 
 func (s *Server) evictTargetFrameCache(normTarget string) {
@@ -1703,8 +1702,8 @@ func (s *Server) refreshFrameAsync(entry *cachedFrameEntry, key frameCacheKey, t
 				return entry.jpeg, nil
 			}
 			now := time.Now().UnixNano()
-			if last := s.lastFrame.Load(); last != nil && last.key == key && now < last.entry.freshUntil {
-				return last.entry.jpeg, nil
+			if last := s.lastFrame.Load(); last != nil && last.key == key && now < last.freshUntil {
+				return last.jpeg, nil
 			}
 			parentCtx := s.closeCtx
 			if parentCtx == nil {
@@ -1771,12 +1770,12 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	activeForTarget, anyActiveVideo := s.activeVideoStreamState(normTarget)
 
 	var entry *cachedFrameEntry
-	if last := s.lastFrame.Load(); last != nil && last.entry != nil {
+	if last := s.lastFrame.Load(); last != nil {
 		if last.key == key {
-			entry = last.entry
+			entry = last
 		} else if activeForTarget && last.key.target == normTarget && last.key.frameFnPtr == key.frameFnPtr &&
-			now-last.entry.storedAt <= activeMaxAgeNano {
-			entry = last.entry
+			now-last.storedAt <= activeMaxAgeNano {
+			entry = last
 		}
 	}
 	if entry == nil {
@@ -1830,13 +1829,13 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	flightKey := desktopFrameFlightKey(key, activeForTarget)
 	imgBytes, err := s.frameFlight.Do(flightKey, func() ([]byte, error) {
 		checkNow := time.Now().UnixNano()
-		if last := s.lastFrame.Load(); last != nil && last.entry != nil {
-			if last.key == key && checkNow < last.entry.freshUntil {
-				return last.entry.jpeg, nil
+		if last := s.lastFrame.Load(); last != nil {
+			if last.key == key && checkNow < last.freshUntil {
+				return last.jpeg, nil
 			}
 			if activeForTarget && last.key.target == normTarget && last.key.frameFnPtr == key.frameFnPtr &&
-				checkNow-last.entry.storedAt <= activeStreamFrameMaxAge.Nanoseconds() {
-				return last.entry.jpeg, nil
+				checkNow-last.storedAt <= activeMaxAgeNano {
+				return last.jpeg, nil
 			}
 		}
 		s.frameCacheMu.RLock()
@@ -1845,7 +1844,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 			cur = s.lookupAnyTargetFrameCacheLocked(normTarget, key.frameFnPtr, checkNow, activeStreamFrameMaxAge)
 		}
 		s.frameCacheMu.RUnlock()
-		if cur != nil && len(cur.jpeg) > 0 && (checkNow < cur.freshUntil || (activeForTarget && checkNow-cur.storedAt <= activeStreamFrameMaxAge.Nanoseconds())) {
+		if cur != nil && len(cur.jpeg) > 0 && (checkNow < cur.freshUntil || (activeForTarget && checkNow-cur.storedAt <= activeMaxAgeNano)) {
 			return cur.jpeg, nil
 		}
 

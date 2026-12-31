@@ -1973,9 +1973,9 @@ func TestHandleDesktopFrameDisplayAsleepAndScreenLockedNoStaleFallback(t *testin
 			v.staleUntil = past
 		}
 		s.frameCacheMu.Unlock()
-		if last := s.lastFrame.Load(); last != nil && last.entry != nil {
-			last.entry.freshUntil = past
-			last.entry.staleUntil = past
+		if last := s.lastFrame.Load(); last != nil {
+			last.freshUntil = past
+			last.staleUntil = past
 		}
 	}
 
