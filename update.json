@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "repo": "jarvisluk/pebble-remote-desktop",
+  "generatedAt": "2027-01-01T11:47:19Z",
+  "channels": {
+    "stable": {
+      "version": "1.2.63",
+      "tag": "v1.2.63",
+      "name": "v1.2.63",
+      "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/tag/v1.2.63",
+      "notes": "### Features\n- **server**: add sync/cache/mDNS telemetry and live E2E smoke script (`0f0859b`)\n- **desktop**: integrate discrete line scroll and trackpad phase mapping across Go, Web, Apple, and Android (`f4294f3`)\n- **desktop**: auto-reconnect Web/Apple/Android when offline host recovers (`92cf5dd`)\n- **desktop**: recover macOS privacy curtain brightness after abnormal exit (`ddd2100`)\n\n### Bug Fixes\n- **android**: revert generated PebbleStageChromeLayout mirror edit to satisfy sync guard (`afa40e1`)\n- **ci**: pin pebble-kit checkout to go.mod SHA and drop redundant web build (`f6bd11d`)\n- **mesh**: preserve cached peers or return 503 when pebble host-daemon is unreachable (`180188c`)\n- **apple**: guard decoder callbacks by generation and stream epoch (`6a22f48`)\n- **deps**: sync pebble-kit to 0cfdcd9 (lock-screen fail-fast, LAN routing, ABR) (`ffed83f`)\n- **desktop**: pause background streams/thumbnails and sync pebble-kit 3aead7b (`bc96ac9`)\n- **desktop**: bump pebble-kit to 511472d to stop passive display wake loops (`42c8cf5`)\n- **server**: clear cached lanAdvMeshID when mDNS advertiser restart fails (`d92050c`)\n- **bridge**: avoid double drain/close of 401 WS proxy response body (`b37cc24`)\n- **deps**: bump pebble-kit to 0614a3b (AVX2 cross-lane permute fix) (`4a5689e`)\n- **deps**: bump pebble-kit to c40c1d5 (`d5aad63`)\n- **daemon**: add exclusive dataDir lock, reload vault on profile switch, and harden update CLI/state (`9bf326c`)\n- **site**: publish .well-known files and auto-sync static versions to latest public release (`7927cfa`)\n- **server**: stop and flush mesh peer persist timer on Server.Close (`49a64bc`)\n\n### Performance\n- **android**: isolate high-frequency Compose state and enable R8 + profileinstaller (`3ba801b`)\n- **web**: split xterm chunk, lazy modal, parallel E2E, and precomputed health headers (`3bff829`)\n- **apple**: make shared JSON codecs thread-safe and cut redundant main-thread hops (`21f2a6b`)\n- **server**: precompute frame Content-Length and reuse daemon input URL (`8e58109`)\n- **apple**: cancel keepalive ping timeout immediately and reuse shared JSONDecoder (`3532724`)\n- **internal**: single-pass frame cache eviction, fast concurrent settings sync, direct-read input proxy (`bf1d937`)\n- **server**: eliminate envelopeDigestHex reflection allocs and add SSE nil fast path (`6b927d6`)\n- **bridge**: move small video copy/release outside mutex and optimize frame/vault decode (`cb9ae23`)\n- **server**: eliminate lastFrame wrapper alloc, reuse input JSON header, and fix truncated proxy read (`844a3d3`)\n- **server**: consolidate frame target checks and batch ws proxy counters (`baa41b9`)\n- **server**: make active video stream target lookups lock-free via atomic snapshot (`17d1438`)\n- **server**: snapshot active video targets only on frame cache eviction (`062f799`)\n- **deps**: bump pebble-kit to 67b85cd (C++20 SIMD color conversion & RAII audio DSP) (`3826b5b`)\n- **server**: pool JSON desktop frame buffers and drain peer offer bodies (`9a10178`)\n\n### Documentation\n- add first-principles testing rules and AGENTS routing (`a382d45`)\n- **seo**: align source-available wording and Pebble disambiguation (`5086619`)\n\n### Maintenance\n- **deps**: bump pebble-kit to 0.14.7 (2b7e4dc) (`702c7c9`)\n- land P0/P1/P2 first-principles tests across Apple, Android, and Go (`4560aef`)\n- **server**: use ticker instead of time.Sleep in settings sync poll (`c363358`)\n- **desktop**: extract offline reconnect state machine with diagnostics and unit tests (Web/Android) (`e64d93b`)\n- **apple**: add guard unit tests, diagnostics, thread-safe decoder lock, and wire CI (`72dbc98`)\n- **chaos**: add host-daemon disconnect and recovery test for mesh peers (`9353099`)\n- **deps**: bump pebble-kit to e8f5706c74d9 (0.14.5) (`2812173`)\n- **deps**: bump pebble-kit to cd2f36d33f3c (0.14.3) (`1b8f782`)\n- **deps**: bump pebble-kit to 59493f6b485e (0.14.2) (`e6a0b43`)\n- **e2e**: align mouse_wheel deltaMode assertions with dy wire field (`8611436`)\n- **web**: align mouse_wheel encoder expectations with dx/dy wire fields (`8d3b896`)\n- **sync**: sync generated pebble-kit mirrors (b108bc4) (`b4888a7`)\n- **deps**: bump pebble-kit to b108bc442feb (0.14.1) (`c80775e`)\n- **deps**: bump pebble-kit to 2363461 (`252f53e`)\n- **deps**: bump pebble-kit to 646d7ce (`4950158`)\n- **deps**: bump pebble-kit to 50def04 (`d025566`)\n- **deps**: bump pebble-kit to 8c835b9 (relayserver/pathmgr/mediaqueue perf) (`c414c2a`)\n- **deps**: bump pebble-kit to 3dfbb18 (mesh/desktop perf + AVX2 fix) (`ea5be17`)\n- **deps**: bump pebble-kit to 2b9ddc2 (`df3e263`)\n- **deps**: sync pebble-kit@49f0794389f0 and enable Vault RequireRuntimeLock (`6ada488`)",
+      "publishedAt": "2027-01-01T11:47:03Z",
+      "assets": [
+        {
+          "name": "pebble-remote-desktop_1.2.63_darwin_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_darwin_arm64.tar.gz",
+          "size": 6627308
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.63_linux_amd64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_linux_amd64.tar.gz",
+          "size": 7013513
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.63_linux_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_linux_arm64.tar.gz",
+          "size": 6376642
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.63_windows_amd64.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_windows_amd64.zip",
+          "size": 16671879
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.63_windows_arm64.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_windows_arm64.zip",
+          "size": 15035335
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.63_android.apk",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/PebbleRemoteDesktop_1.2.63_android.apk",
+          "size": 2636976
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.63_ios_unsigned.ipa",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/PebbleRemoteDesktop_1.2.63_ios_unsigned.ipa",
+          "size": 8315281
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.63_macos_arm64.app.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/PebbleRemoteDesktop_1.2.63_macos_arm64.app.zip",
+          "size": 12076416
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/SHA256SUMS.txt",
+          "size": 897
+        }
+      ]
+    },
+    "prerelease": {
+      "version": "1.2.63",
+      "tag": "v1.2.63",
+      "name": "v1.2.63",
+      "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/tag/v1.2.63",
+      "notes": "### Features\n- **server**: add sync/cache/mDNS telemetry and live E2E smoke script (`0f0859b`)\n- **desktop**: integrate discrete line scroll and trackpad phase mapping across Go, Web, Apple, and Android (`f4294f3`)\n- **desktop**: auto-reconnect Web/Apple/Android when offline host recovers (`92cf5dd`)\n- **desktop**: recover macOS privacy curtain brightness after abnormal exit (`ddd2100`)\n\n### Bug Fixes\n- **android**: revert generated PebbleStageChromeLayout mirror edit to satisfy sync guard (`afa40e1`)\n- **ci**: pin pebble-kit checkout to go.mod SHA and drop redundant web build (`f6bd11d`)\n- **mesh**: preserve cached peers or return 503 when pebble host-daemon is unreachable (`180188c`)\n- **apple**: guard decoder callbacks by generation and stream epoch (`6a22f48`)\n- **deps**: sync pebble-kit to 0cfdcd9 (lock-screen fail-fast, LAN routing, ABR) (`ffed83f`)\n- **desktop**: pause background streams/thumbnails and sync pebble-kit 3aead7b (`bc96ac9`)\n- **desktop**: bump pebble-kit to 511472d to stop passive display wake loops (`42c8cf5`)\n- **server**: clear cached lanAdvMeshID when mDNS advertiser restart fails (`d92050c`)\n- **bridge**: avoid double drain/close of 401 WS proxy response body (`b37cc24`)\n- **deps**: bump pebble-kit to 0614a3b (AVX2 cross-lane permute fix) (`4a5689e`)\n- **deps**: bump pebble-kit to c40c1d5 (`d5aad63`)\n- **daemon**: add exclusive dataDir lock, reload vault on profile switch, and harden update CLI/state (`9bf326c`)\n- **site**: publish .well-known files and auto-sync static versions to latest public release (`7927cfa`)\n- **server**: stop and flush mesh peer persist timer on Server.Close (`49a64bc`)\n\n### Performance\n- **android**: isolate high-frequency Compose state and enable R8 + profileinstaller (`3ba801b`)\n- **web**: split xterm chunk, lazy modal, parallel E2E, and precomputed health headers (`3bff829`)\n- **apple**: make shared JSON codecs thread-safe and cut redundant main-thread hops (`21f2a6b`)\n- **server**: precompute frame Content-Length and reuse daemon input URL (`8e58109`)\n- **apple**: cancel keepalive ping timeout immediately and reuse shared JSONDecoder (`3532724`)\n- **internal**: single-pass frame cache eviction, fast concurrent settings sync, direct-read input proxy (`bf1d937`)\n- **server**: eliminate envelopeDigestHex reflection allocs and add SSE nil fast path (`6b927d6`)\n- **bridge**: move small video copy/release outside mutex and optimize frame/vault decode (`cb9ae23`)\n- **server**: eliminate lastFrame wrapper alloc, reuse input JSON header, and fix truncated proxy read (`844a3d3`)\n- **server**: consolidate frame target checks and batch ws proxy counters (`baa41b9`)\n- **server**: make active video stream target lookups lock-free via atomic snapshot (`17d1438`)\n- **server**: snapshot active video targets only on frame cache eviction (`062f799`)\n- **deps**: bump pebble-kit to 67b85cd (C++20 SIMD color conversion & RAII audio DSP) (`3826b5b`)\n- **server**: pool JSON desktop frame buffers and drain peer offer bodies (`9a10178`)\n\n### Documentation\n- add first-principles testing rules and AGENTS routing (`a382d45`)\n- **seo**: align source-available wording and Pebble disambiguation (`5086619`)\n\n### Maintenance\n- **deps**: bump pebble-kit to 0.14.7 (2b7e4dc) (`702c7c9`)\n- land P0/P1/P2 first-principles tests across Apple, Android, and Go (`4560aef`)\n- **server**: use ticker instead of time.Sleep in settings sync poll (`c363358`)\n- **desktop**: extract offline reconnect state machine with diagnostics and unit tests (Web/Android) (`e64d93b`)\n- **apple**: add guard unit tests, diagnostics, thread-safe decoder lock, and wire CI (`72dbc98`)\n- **chaos**: add host-daemon disconnect and recovery test for mesh peers (`9353099`)\n- **deps**: bump pebble-kit to e8f5706c74d9 (0.14.5) (`2812173`)\n- **deps**: bump pebble-kit to cd2f36d33f3c (0.14.3) (`1b8f782`)\n- **deps**: bump pebble-kit to 59493f6b485e (0.14.2) (`e6a0b43`)\n- **e2e**: align mouse_wheel deltaMode assertions with dy wire field (`8611436`)\n- **web**: align mouse_wheel encoder expectations with dx/dy wire fields (`8d3b896`)\n- **sync**: sync generated pebble-kit mirrors (b108bc4) (`b4888a7`)\n- **deps**: bump pebble-kit to b108bc442feb (0.14.1) (`c80775e`)\n- **deps**: bump pebble-kit to 2363461 (`252f53e`)\n- **deps**: bump pebble-kit to 646d7ce (`4950158`)\n- **deps**: bump pebble-kit to 50def04 (`d025566`)\n- **deps**: bump pebble-kit to 8c835b9 (relayserver/pathmgr/mediaqueue perf) (`c414c2a`)\n- **deps**: bump pebble-kit to 3dfbb18 (mesh/desktop perf + AVX2 fix) (`ea5be17`)\n- **deps**: bump pebble-kit to 2b9ddc2 (`df3e263`)\n- **deps**: sync pebble-kit@49f0794389f0 and enable Vault RequireRuntimeLock (`6ada488`)",
+      "publishedAt": "2027-01-01T11:47:03Z",
+      "assets": [
+        {
+          "name": "pebble-remote-desktop_1.2.63_darwin_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_darwin_arm64.tar.gz",
+          "size": 6627308
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.63_linux_amd64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_linux_amd64.tar.gz",
+          "size": 7013513
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.63_linux_arm64.tar.gz",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_linux_arm64.tar.gz",
+          "size": 6376642
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.63_windows_amd64.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_windows_amd64.zip",
+          "size": 16671879
+        },
+        {
+          "name": "pebble-remote-desktop_1.2.63_windows_arm64.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/pebble-remote-desktop_1.2.63_windows_arm64.zip",
+          "size": 15035335
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.63_android.apk",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/PebbleRemoteDesktop_1.2.63_android.apk",
+          "size": 2636976
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.63_ios_unsigned.ipa",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/PebbleRemoteDesktop_1.2.63_ios_unsigned.ipa",
+          "size": 8315281
+        },
+        {
+          "name": "PebbleRemoteDesktop_1.2.63_macos_arm64.app.zip",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/PebbleRemoteDesktop_1.2.63_macos_arm64.app.zip",
+          "size": 12076416
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "url": "https://github.com/jarvisluk/pebble-remote-desktop/releases/download/v1.2.63/SHA256SUMS.txt",
+          "size": 897
+        }
+      ]
+    }
+  }
+}
