@@ -12,6 +12,34 @@ import AppKit
 import UIKit
 #endif
 
+/// Non-conflicting macOS remote desktop keyboard shortcuts for one-shot remote Space switching
+/// and Mission Control triggers. Only active while the remote desktop window/canvas is focused
+/// and never intercepts local macOS 3/4-finger trackpad gestures or Ctrl+Arrow local Spaces.
+enum DesktopRemoteSystemShortcut {
+    static let spaceLeftDisplay = "⌃⌥⌘←"
+    static let spaceRightDisplay = "⌃⌥⌘→"
+    static let missionControlDisplay = "⌃⌥⌘↑"
+
+    static func match(key: String, modifiers: [String]) -> DesktopRemoteSystemAction? {
+        guard modifiers.count == 3,
+              modifiers.contains("Control"),
+              modifiers.contains("Alt"),
+              modifiers.contains("Meta") else {
+            return nil
+        }
+        switch key {
+        case "ArrowLeft":
+            return .spaceLeft
+        case "ArrowRight":
+            return .spaceRight
+        case "ArrowUp":
+            return .missionControl
+        default:
+            return nil
+        }
+    }
+}
+
 // MARK: - Lightweight Guard Diagnostics (Headless Testable)
 
 enum SmoothKeepaliveOutcome: String, Equatable, Sendable {
@@ -638,6 +666,37 @@ final class SmoothDesktopSession: ObservableObject {
         scrollUnit: String? = nil,
         phase: String? = nil,
         momentumPhase: String? = nil,
+        directionInverted: Bool? = nil,
+        ctrl: Bool = false,
+        meta: Bool = false,
+        alt: Bool = false,
+        shift: Bool = false
+    ) {
+        sendScroll(
+            x: x,
+            y: y,
+            dx: Double(dx),
+            dy: Double(dy),
+            scrollUnit: scrollUnit,
+            phase: phase,
+            momentumPhase: momentumPhase,
+            directionInverted: directionInverted,
+            ctrl: ctrl,
+            meta: meta,
+            alt: alt,
+            shift: shift
+        )
+    }
+
+    func sendScroll(
+        x: Double,
+        y: Double,
+        dx: Double,
+        dy: Double,
+        scrollUnit: String? = nil,
+        phase: String? = nil,
+        momentumPhase: String? = nil,
+        directionInverted: Bool? = nil,
         ctrl: Bool = false,
         meta: Bool = false,
         alt: Bool = false,
@@ -651,11 +710,12 @@ final class SmoothDesktopSession: ObservableObject {
                 dy: dy,
                 scrollUnit: scrollUnit,
                 phase: phase,
-                momentumPhase: momentumPhase
+                momentumPhase: momentumPhase,
+                directionInverted: directionInverted
             )
             return
         }
-        var payload = Dictionary<String, Any>(minimumCapacity: 12)
+        var payload = Dictionary<String, Any>(minimumCapacity: 13)
         payload["type"] = "scroll"
         payload["nx"] = x
         payload["ny"] = y
@@ -664,6 +724,7 @@ final class SmoothDesktopSession: ObservableObject {
         if let scrollUnit, !scrollUnit.isEmpty { payload["scrollUnit"] = scrollUnit }
         if let phase, !phase.isEmpty { payload["phase"] = phase }
         if let momentumPhase, !momentumPhase.isEmpty { payload["momentumPhase"] = momentumPhase }
+        if let directionInverted { payload["directionInverted"] = directionInverted }
         if ctrl { payload["ctrl"] = true }
         if meta { payload["meta"] = true }
         if alt { payload["alt"] = true }
@@ -674,6 +735,27 @@ final class SmoothDesktopSession: ObservableObject {
     func sendPinch(x: Double, y: Double, scale: Double, phase: String? = nil) {
         guard !viewOnly else { return }
         controlClient.sendPinch(x: x, y: y, scale: scale, phase: phase)
+    }
+
+    func sendSystemAction(_ action: DesktopRemoteSystemAction) {
+        guard !viewOnly else { return }
+        controlClient.sendSystemAction(action)
+    }
+
+    func switchRemoteSpaceLeft() {
+        sendSystemAction(.spaceLeft)
+    }
+
+    func switchRemoteSpaceRight() {
+        sendSystemAction(.spaceRight)
+    }
+
+    func triggerRemoteMissionControl() {
+        sendSystemAction(.missionControl)
+    }
+
+    func triggerRemoteAppExpose() {
+        sendSystemAction(.appExpose)
     }
 
     nonisolated static func mergeKeyModifiers(_ modifiers: [String], sticky: [String]) -> [String] {

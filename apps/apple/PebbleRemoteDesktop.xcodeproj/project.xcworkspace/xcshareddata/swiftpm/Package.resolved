@@ -6,8 +6,8 @@
       "kind": "remoteSourceControl",
       "location": "https://github.com/jarvisluk/pebble-kit.git",
       "state": {
-        "branch": "main",
-        "revision": "59493f6b485e748304a2f1147664aff6d953cb91"
+        "branch" : "main",
+        "revision" : "7b141f9a9061167701267cd57ec1d9fabc190360"
       }
     }
   ],

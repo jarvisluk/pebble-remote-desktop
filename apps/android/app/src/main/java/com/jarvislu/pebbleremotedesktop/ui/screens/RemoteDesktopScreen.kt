@@ -1186,6 +1186,42 @@ fun RemoteDesktopScreen(
                     }
                 }
 
+                // Remote Spaces & Mission Control one-shot triggers (macOS/desktop host workspaces)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val spaceActions = listOf(
+                        "space_left" to PebbleI18n.t("desktop_space_left", "Previous Space"),
+                        "mission_control" to PebbleI18n.t("desktop_mission_control", "Mission Control"),
+                        "space_right" to PebbleI18n.t("desktop_space_right", "Next Space"),
+                    )
+                    spaceActions.forEach { (gesture, label) ->
+                        OutlinedButton(
+                            onClick = {
+                                state.sendRemoteSystemAction(gesture)
+                                if (gesture == "mission_control") {
+                                    isDrawerOpen = false
+                                }
+                            },
+                            enabled = !state.isReadOnly,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
                 // L3 Inline Segmented Controls (0 submenus)
                 val codecOptions = remember {
                     listOf("auto" to "Auto", "hevc" to "HEVC", "h264" to "H.264", "jpeg" to "JPEG")

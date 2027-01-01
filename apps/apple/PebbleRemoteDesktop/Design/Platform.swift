@@ -727,6 +727,53 @@ extension View {
     }
 
     @ViewBuilder
+    func pebbleRemoteDesktopWindowToolbar(
+        isConnected: Bool,
+        isViewOnly: Bool,
+        onSpaceLeft: @escaping () -> Void,
+        onMissionControl: @escaping () -> Void,
+        onSpaceRight: @escaping () -> Void
+    ) -> some View {
+        #if os(macOS)
+        let disabled = !isConnected || isViewOnly
+        let spaceLeftLabel = PebbleI18n.t("desktop_space_left", fallback: "Previous Space")
+        let missionControlLabel = PebbleI18n.t("desktop_mission_control", fallback: "Mission Control")
+        let spaceRightLabel = PebbleI18n.t("desktop_space_right", fallback: "Next Space")
+        self.toolbar {
+            ToolbarItem(placement: .principal) {
+                ControlGroup {
+                    Button(action: onSpaceLeft) {
+                        Image(systemName: "chevron.left")
+                    }
+                    .accessibilityLabel(spaceLeftLabel)
+                    .help("\(spaceLeftLabel) (\(DesktopRemoteSystemShortcut.spaceLeftDisplay))")
+                    .keyboardShortcut(.leftArrow, modifiers: [.control, .option, .command])
+                    .disabled(disabled)
+
+                    Button(action: onMissionControl) {
+                        Image(systemName: "rectangle.3.group")
+                    }
+                    .accessibilityLabel(missionControlLabel)
+                    .help("\(missionControlLabel) (\(DesktopRemoteSystemShortcut.missionControlDisplay))")
+                    .keyboardShortcut(.upArrow, modifiers: [.control, .option, .command])
+                    .disabled(disabled)
+
+                    Button(action: onSpaceRight) {
+                        Image(systemName: "chevron.right")
+                    }
+                    .accessibilityLabel(spaceRightLabel)
+                    .help("\(spaceRightLabel) (\(DesktopRemoteSystemShortcut.spaceRightDisplay))")
+                    .keyboardShortcut(.rightArrow, modifiers: [.control, .option, .command])
+                    .disabled(disabled)
+                }
+            }
+        }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
     func pebbleMacHideSessionToolbar() -> some View {
         #if os(macOS)
         // Never apply `.toolbar(.hidden, for: .windowToolbar)` to SwiftUI `Window` / `WindowGroup` scenes:
@@ -1481,17 +1528,24 @@ enum DesktopWindowSizing {
     }
 
     /// Configures a windowed (non-fullscreen) remote-desktop `NSWindow` so the titlebar stays opaque
-    /// and strictly above `contentView`, any `NSToolbar` and text title are hidden, and the standard
+    /// and strictly above `contentView`, text title is hidden, the native toolbar stays visible in
+    /// compact unified style when session controls are present (hiding empty toolbars), and the standard
     /// macOS close/minimize/zoom traffic-light buttons remain visible and interactive.
     @MainActor
-    static func applyWindowedRemoteDesktopChrome(to window: NSWindow) {
+    static func applyWindowedRemoteDesktopChrome(to window: NSWindow, keepToolbarVisible: Bool = false) {
         guard !window.styleMask.contains(.fullScreen) else { return }
         let requiredControls: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         if !window.styleMask.isSuperset(of: requiredControls) {
             window.styleMask.formUnion(requiredControls)
         }
-        if window.toolbar?.isVisible == true {
-            window.toolbar?.isVisible = false
+        if let toolbar = window.toolbar {
+            let shouldShowToolbar = keepToolbarVisible || !toolbar.items.isEmpty
+            if toolbar.isVisible != shouldShowToolbar {
+                toolbar.isVisible = shouldShowToolbar
+            }
+            if shouldShowToolbar && window.toolbarStyle != .unifiedCompact {
+                window.toolbarStyle = .unifiedCompact
+            }
         }
         if window.titleVisibility != .hidden {
             window.titleVisibility = .hidden
@@ -2035,7 +2089,7 @@ private final class PebbleMacDesktopWindowFitView: NSView {
 
     private func applyImmersiveChrome(to window: NSWindow) {
         guard !isTransitioningFullScreen, !window.styleMask.contains(.fullScreen) else { return }
-        DesktopWindowSizing.applyWindowedRemoteDesktopChrome(to: window)
+        DesktopWindowSizing.applyWindowedRemoteDesktopChrome(to: window, keepToolbarVisible: true)
     }
 
     private func applyResolvedSize(

@@ -1347,6 +1347,11 @@ class RemoteAppState(
         }
     }
 
+    fun sendRemoteSystemAction(gesture: String) {
+        if (isReadOnly) return
+        client.sendSystemAction(gesture)
+    }
+
     private fun connectAudioStream() {
         val streamBase = effectiveStreamHostUrl
         if (!isInDesktopSession || streamBase.isBlank()) return

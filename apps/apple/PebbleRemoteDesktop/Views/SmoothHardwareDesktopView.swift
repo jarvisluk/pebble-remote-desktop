@@ -288,8 +288,10 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     private var trackingAreaRef: NSTrackingArea?
     private let cursorController = DesktopSafeCursorController()
     private var activeModifierFlags: NSEvent.ModifierFlags = []
+    private var suppressedModifierFlags: NSEvent.ModifierFlags = []
     private var markedTextStorage = NSAttributedString()
-    private var scrollAccumulator = DesktopMacScrollAccumulator()
+    private var activeTrackpadScroll: Bool = false
+    private var lastTrackpadScrollPoint: (Double, Double) = (0.5, 0.5)
     private var moveCoalescer = DesktopAdaptiveMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
     private var moveFlushWorkItem: DispatchWorkItem?
     private var heldButtonsMask: Int = 0
@@ -317,12 +319,13 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             cursorController.isInputActive = !viewOnly
             window?.invalidateCursorRects(for: self)
             if viewOnly {
+                cancelActiveTrackpadScrollIfNeeded(emitCancel: false)
                 releaseHeldModifiers()
+                suppressedModifierFlags = []
                 cancelPendingMoveFlush()
                 moveCoalescer.reset()
                 heldButtonsMask = 0
                 handledKeyEquivalentCodes.removeAll()
-                scrollAccumulator.reset()
                 session?.sendReleaseAll()
             }
         }
@@ -423,13 +426,29 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         windowExitFullScreenObserver = nil
     }
 
+    private func cancelActiveTrackpadScrollIfNeeded(emitCancel: Bool) {
+        guard activeTrackpadScroll else { return }
+        activeTrackpadScroll = false
+        if emitCancel && !viewOnly {
+            session?.sendScroll(
+                x: lastTrackpadScrollPoint.0,
+                y: lastTrackpadScrollPoint.1,
+                dx: 0.0,
+                dy: 0.0,
+                scrollUnit: "pixel",
+                phase: "cancelled"
+            )
+        }
+    }
+
     private func resetInputStateOnResign() {
+        cancelActiveTrackpadScrollIfNeeded(emitCancel: true)
         releaseHeldModifiers()
+        suppressedModifierFlags = []
         cancelPendingMoveFlush()
         moveCoalescer.reset()
         heldButtonsMask = 0
         handledKeyEquivalentCodes.removeAll()
-        scrollAccumulator.reset()
         cursorController.mouseExited()
         session?.sendReleaseAll()
     }
@@ -652,7 +671,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func mouseExited(with event: NSEvent) {
         cursorController.mouseExited()
-        scrollAccumulator.reset()
+        cancelActiveTrackpadScrollIfNeeded(emitCancel: true)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -743,7 +762,7 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func scrollWheel(with event: NSEvent) {
         guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else {
-            scrollAccumulator.reset()
+            cancelActiveTrackpadScrollIfNeeded(emitCancel: false)
             return
         }
         let cgDeltaX = event.cgEvent.map { Int($0.getIntegerValueField(.scrollWheelEventDeltaAxis2)) }
@@ -760,7 +779,8 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             cgDeltaY: cgDeltaY,
             phase: event.phase,
             momentumPhase: event.momentumPhase,
-            modifierFlags: event.modifierFlags
+            modifierFlags: event.modifierFlags,
+            isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice
         )
     }
 
@@ -776,10 +796,11 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
         cgDeltaY: Int? = nil,
         phase: NSEvent.Phase = [],
         momentumPhase: NSEvent.Phase = [],
-        modifierFlags flags: NSEvent.ModifierFlags = []
+        modifierFlags flags: NSEvent.ModifierFlags = [],
+        isDirectionInvertedFromDevice: Bool? = nil
     ) {
         guard !viewOnly else {
-            scrollAccumulator.reset()
+            cancelActiveTrackpadScrollIfNeeded(emitCancel: false)
             return
         }
 
@@ -807,6 +828,11 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             return
         }
 
+        // Continuous trackpad / Magic Mouse: preserve exact floating-point micro-deltas
+        // (zero lossy integer quantization on client), forward full gesture & momentum lifecycle
+        // phases (may_begin, began, changed, ended, cancelled; momentum began/changed/ended)
+        // plus device direction inversion so remote macOS restores native rubber-band bounce,
+        // deceleration tail smoothness, and Safari/AppKit two-finger horizontal edge swipe.
         let phaseStr = DesktopMacScrollHelper.phaseString(
             mayBegin: phase.contains(.mayBegin),
             began: phase.contains(.began),
@@ -820,29 +846,37 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             ended: momentumPhase.contains(.ended),
             cancelled: momentumPhase.contains(.cancelled)
         )
-        let isTerminalPhase = phase.contains(.ended)
-            || phase.contains(.cancelled)
-            || momentumPhase.contains(.ended)
-            || momentumPhase.contains(.cancelled)
-
-        let delta = scrollAccumulator.accumulate(
-            deltaX: scrollingDeltaX,
-            deltaY: scrollingDeltaY,
-            hasPreciseScrollingDeltas: true
+        let isLifecycleBoundary = DesktopMacScrollHelper.isLifecycleBoundary(
+            phase: phaseStr,
+            momentumPhase: momentumStr
         )
-        if isTerminalPhase {
-            scrollAccumulator.reset()
+
+        // Negate macOS scrollingDelta (+Y up, +X left) to Web convention (+dy down, +dx right)
+        // while retaining full fractional precision.
+        let dx = DesktopMacScrollHelper.normalizePreciseDelta(-scrollingDeltaX)
+        let dy = DesktopMacScrollHelper.normalizePreciseDelta(-scrollingDeltaY)
+
+        if phase.contains(.mayBegin) || phase.contains(.began) || phase.contains(.changed)
+            || momentumPhase.contains(.began) || momentumPhase.contains(.changed) {
+            activeTrackpadScroll = true
+            lastTrackpadScrollPoint = (nx, ny)
+        } else if phase.contains(.cancelled) || momentumPhase.contains(.ended) || momentumPhase.contains(.cancelled) {
+            activeTrackpadScroll = false
+        } else if phase.contains(.ended) && momentumPhase.isEmpty {
+            lastTrackpadScrollPoint = (nx, ny)
         }
-        guard delta != nil || isTerminalPhase else { return }
+
+        guard (dx != 0 || dy != 0) || isLifecycleBoundary else { return }
 
         session?.sendScroll(
             x: nx,
             y: ny,
-            dx: delta?.dx ?? 0,
-            dy: delta?.dy ?? 0,
+            dx: dx,
+            dy: dy,
             scrollUnit: "pixel",
             phase: phaseStr,
             momentumPhase: momentumStr,
+            directionInverted: isDirectionInvertedFromDevice,
             ctrl: flags.contains(.control),
             meta: flags.contains(.command),
             alt: flags.contains(.option),
@@ -902,6 +936,12 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             characters: event.characters,
             charactersIgnoringModifiers: event.charactersIgnoringModifiers
         ) {
+            if let systemAction = DesktopRemoteSystemShortcut.match(key: key, modifiers: mods) {
+                handledKeyEquivalentCodes.insert(event.keyCode)
+                suppressAndReleaseHeldModifiers(currentFlags: event.modifierFlags)
+                session?.sendSystemAction(systemAction)
+                return true
+            }
             let lowerKey = key.lowercased()
             if mods.contains("Meta") && (lowerKey == "q" || lowerKey == "h") {
                 return super.performKeyEquivalent(with: event)
@@ -944,6 +984,14 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
             characters: event.characters,
             charactersIgnoringModifiers: event.charactersIgnoringModifiers
         ) {
+            if let systemAction = DesktopRemoteSystemShortcut.match(key: key, modifiers: mods) {
+                if !event.isARepeat {
+                    handledKeyEquivalentCodes.insert(event.keyCode)
+                    suppressAndReleaseHeldModifiers(currentFlags: event.modifierFlags)
+                    session?.sendSystemAction(systemAction)
+                }
+                return
+            }
             session?.sendKeyDown(key: key, modifiers: mods, isRepeat: event.isARepeat)
         }
     }
@@ -965,7 +1013,11 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
 
     override func flagsChanged(with event: NSEvent) {
         guard !viewOnly else { return }
-        let nextFlags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let rawFlags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // Keep suppressing any modifier that was already released for a local-to-remote
+        // system action shortcut until the user physically lifts that key.
+        suppressedModifierFlags.formIntersection(rawFlags)
+        let nextFlags = rawFlags.subtracting(suppressedModifierFlags)
         let changed = nextFlags.symmetricDifference(activeModifierFlags)
         activeModifierFlags = nextFlags
 
@@ -976,6 +1028,11 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
                 session?.sendKeyUp(key: name, modifiers: [])
             }
         }
+    }
+
+    private func suppressAndReleaseHeldModifiers(currentFlags: NSEvent.ModifierFlags) {
+        suppressedModifierFlags.formUnion(currentFlags.intersection([.command, .control, .option, .shift]))
+        releaseHeldModifiers()
     }
 
     private func releaseHeldModifiers() {
@@ -1954,8 +2011,8 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                 applyViewport(next)
                 session.viewport = next
             } else if !viewOnly {
-                let dx = Int(trans.x.rounded())
-                let dy = Int(trans.y.rounded())
+                let dx = DesktopMacScrollHelper.normalizePreciseDelta(Double(trans.x))
+                let dy = DesktopMacScrollHelper.normalizePreciseDelta(Double(trans.y))
                 if dx != 0 || dy != 0 {
                     let x = pointerMode == .trackpad
                         ? Double(session.virtualCursor.normalizedPosition.x)

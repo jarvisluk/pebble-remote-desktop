@@ -160,6 +160,22 @@ build_xcode() {
   if [ "$APP_CONFIG" = "Release" ] && [ "$WHOLE_MODULE" != "1" ]; then
     extra_args+=(SWIFT_COMPILATION_MODE=incremental SWIFT_OPTIMIZATION_LEVEL=-O)
   fi
+  case "$ROOT" in
+    *[[:space:]]*)
+      # Xcode splits SWIFT_OTHER_PREFIX_MAPPINGS / CLANG_OTHER_PREFIX_MAPPINGS on spaces.
+      extra_args+=(SWIFT_ENABLE_PREFIX_MAPPING=NO CLANG_ENABLE_PREFIX_MAPPING=NO)
+      ;;
+    *)
+      extra_args+=(
+        SWIFT_ENABLE_PREFIX_MAPPING=YES
+        SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES
+        "SWIFT_OTHER_PREFIX_MAPPINGS=$ROOT=/^repo"
+        CLANG_ENABLE_PREFIX_MAPPING=YES
+        CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES
+        "CLANG_OTHER_PREFIX_MAPPINGS=$ROOT=/^repo"
+      )
+      ;;
+  esac
   echo "Building native macOS PebbleRemoteDesktop.app (${BUNDLE_ID}, config=${APP_CONFIG}, arch=${ARCH})..."
   nice -n 10 xcodebuild -jobs "$PEBBLE_XCODE_JOBS" \
     -project "$ROOT/apps/apple/PebbleRemoteDesktop.xcodeproj" \
@@ -177,12 +193,6 @@ build_xcode() {
     COMPILATION_CACHE_ENABLE_CACHING=YES \
     COMPILATION_CACHE_CAS_PATH="$CAS_PATH" \
     COMPILATION_CACHE_LIMIT_SIZE="$PEBBLE_CAS_LIMIT_MB" \
-    SWIFT_ENABLE_PREFIX_MAPPING=YES \
-    SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
-    SWIFT_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
-    CLANG_ENABLE_PREFIX_MAPPING=YES \
-    CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES \
-    CLANG_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
     SDK_STAT_CACHE_DIR="$XCODE_SHARED_CACHE" \
     MODULE_CACHE_DIR="$XCODE_SHARED_CACHE/ModuleCache.noindex" \
     CODE_SIGNING_ALLOWED=NO \

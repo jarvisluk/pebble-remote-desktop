@@ -393,7 +393,11 @@
     "guest_scan_or_type_hint": "Escanea con tu cámara o introduce el código en otro ordenador.",
     "guest_join_placeholder": "Código o enlace de invitación",
     "guest_rendezvous_ready": "Listo entre redes",
-    "guest_lan_only_ready": "Red local"
+    "guest_lan_only_ready": "Red local",
+    "desktop_remote_spaces": "Espacios remotos",
+    "desktop_space_left": "Espacio anterior",
+    "desktop_space_right": "Espacio siguiente",
+    "desktop_mission_control": "Mission Control"
   },
   "web": {
     "web_open_in_window": "Abrir ventana de escritorio",

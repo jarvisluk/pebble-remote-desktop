@@ -2099,3 +2099,130 @@ func TestHandleDesktopFrameDisplayAsleepAndScreenLockedNoStaleFallback(t *testin
 		t.Fatalf("remote asleep payload = %+v, want code=display_asleep permissionRequired=false", remotePayload)
 	}
 }
+
+func TestDesktopPreciseScrollAndRemoteSystemActionsPassthrough(t *testing.T) {
+	t.Parallel()
+
+	// 1. Fast HTTP parser preserves fractional scroll deltas, lifecycle phases, directionInverted, and system actions.
+	var scrollOut desktop.UnifiedInput
+	var target string
+	var coords [4]float64
+	scrollBody := []byte(`{"kind":"scroll","nx":0.42,"ny":0.63,"dx":-0.35,"dy":0.25,"scrollUnit":"pixel","phase":"changed","momentumPhase":"none","directionInverted":true,"meta":true}`)
+	if !parseDesktopInputRequestFast(scrollBody, &scrollOut, &target, &coords) {
+		t.Fatalf("parseDesktopInputRequestFast returned false for precise scroll payload")
+	}
+	if scrollOut.Kind != "scroll" || scrollOut.ScrollUnit != "pixel" || scrollOut.Phase != "changed" || scrollOut.MomentumPhase != "none" {
+		t.Fatalf("unexpected scroll metadata: %+v", scrollOut)
+	}
+	if scrollOut.DX != -0.35 || scrollOut.DY != 0.25 {
+		t.Fatalf("fractional scroll deltas lost: dx=%v dy=%v", scrollOut.DX, scrollOut.DY)
+	}
+	if scrollOut.DirectionInverted == nil || !*scrollOut.DirectionInverted {
+		t.Fatalf("directionInverted lost: %v", scrollOut.DirectionInverted)
+	}
+	if !scrollOut.Meta {
+		t.Fatalf("meta modifier lost")
+	}
+
+	for _, gesture := range []string{"space_left", "space_right", "mission_control", "app_expose"} {
+		var sysOut desktop.UnifiedInput
+		var sysTarget string
+		var sysCoords [4]float64
+		body := []byte(`{"kind":"gesture","gesture":"` + gesture + `"}`)
+		if !parseDesktopInputRequestFast(body, &sysOut, &sysTarget, &sysCoords) {
+			t.Fatalf("parseDesktopInputRequestFast returned false for gesture=%s", gesture)
+		}
+		if sysOut.Kind != "gesture" || sysOut.Gesture != gesture {
+			t.Fatalf("unexpected system action parsed: %+v (want gesture=%s)", sysOut, gesture)
+		}
+	}
+
+	// 2. End-to-end V2 Control WebSocket delivers fractional trackpad scroll + directionInverted + Space/Mission Control actions.
+	inputCh := make(chan desktop.UnifiedInput, 16)
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "test-mac-host",
+		Hostname: "mac-host.local",
+		DataDir:  t.TempDir(),
+	})
+	defer srv.Close()
+	srv.sendInputFn = func(_ context.Context, ev desktop.UnifiedInput) error {
+		inputCh <- ev
+		return nil
+	}
+	srv.desktopV2 = v2.NewHandler(v2.Options{
+		Target:          "test-mac-host",
+		CanonicalTarget: "test-mac-host",
+		SendInput: func(ctx context.Context, ev desktop.UnifiedInput) error {
+			return srv.dispatchInput(ctx, ev)
+		},
+		Permissions: func(_ context.Context) v2.PermissionsState {
+			return v2.PermissionsState{ScreenRecording: "granted", Accessibility: "granted"}
+		},
+		DisplayMetrics: func(_ context.Context) desktop.DisplayMetrics {
+			return desktop.DisplayMetrics{
+				LogicalWidth:  1920,
+				LogicalHeight: 1080,
+				PixelWidth:    1920,
+				PixelHeight:   1080,
+			}
+		},
+	})
+	srv.mux = http.NewServeMux()
+	srv.registerRoutes()
+
+	ts := httptest.NewServer(hostTestHandler(srv))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/control"
+	conn, resp, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial control ws: %v", err)
+	}
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+
+	wireMsgs := []string{
+		`{"type":"scroll","nx":0.5,"ny":0.5,"dx":-0.25,"dy":0.75,"scrollUnit":"pixel","phase":"may_begin","directionInverted":true,"seq":1}`,
+		`{"type":"scroll","nx":0.5,"ny":0.5,"dx":0,"dy":0.15,"scrollUnit":"pixel","momentumPhase":"changed","directionInverted":false,"seq":2}`,
+		`{"type":"gesture","gesture":"space_left","seq":3}`,
+		`{"type":"gesture","gesture":"space_right","seq":4}`,
+		`{"type":"gesture","gesture":"mission_control","seq":5}`,
+	}
+	for _, msg := range wireMsgs {
+		if err := conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+			t.Fatalf("write control msg %s: %v", msg, err)
+		}
+	}
+
+	got := make([]desktop.UnifiedInput, 0, len(wireMsgs))
+	for len(got) < len(wireMsgs) {
+		select {
+		case ev := <-inputCh:
+			got = append(got, ev)
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for control inputs: got %d/%d (%+v)", len(got), len(wireMsgs), got)
+		}
+	}
+
+	if got[0].Kind != "scroll" || got[0].DX != -0.25 || got[0].DY != 0.75 || got[0].Phase != "may_begin" || got[0].DirectionInverted == nil || !*got[0].DirectionInverted {
+		t.Fatalf("ws precise scroll[0] mismatch: %+v", got[0])
+	}
+	if got[1].Kind != "scroll" || got[1].DY != 0.15 || got[1].MomentumPhase != "changed" || got[1].DirectionInverted == nil || *got[1].DirectionInverted {
+		t.Fatalf("ws momentum scroll[1] mismatch: %+v", got[1])
+	}
+	if got[2].Kind != "gesture" || got[2].Gesture != "space_left" {
+		t.Fatalf("ws space_left[2] mismatch: %+v", got[2])
+	}
+	if got[3].Kind != "gesture" || got[3].Gesture != "space_right" {
+		t.Fatalf("ws space_right[3] mismatch: %+v", got[3])
+	}
+	if got[4].Kind != "gesture" || got[4].Gesture != "mission_control" {
+		t.Fatalf("ws mission_control[4] mismatch: %+v", got[4])
+	}
+}

@@ -708,6 +708,18 @@ func internInputLiteral(b []byte) string {
 		return "gesture"
 	case "pinch":
 		return "pinch"
+	case "space_left":
+		return "space_left"
+	case "space_right":
+		return "space_right"
+	case "mission_control":
+		return "mission_control"
+	case "app_expose":
+		return "app_expose"
+	case "swipe_left":
+		return "swipe_left"
+	case "swipe_right":
+		return "swipe_right"
 	case "none":
 		return "none"
 	case "may_begin":
@@ -807,6 +819,18 @@ func parseFastJSONBool(b []byte, i int) (bool, int, bool) {
 		return false, i + 5, true
 	}
 	return false, i, false
+}
+
+var (
+	inputStaticTrue  = true
+	inputStaticFalse = false
+)
+
+func internInputBoolPtr(v bool) *bool {
+	if v {
+		return &inputStaticTrue
+	}
+	return &inputStaticFalse
 }
 
 // parseDesktopInputRequestFast parses flat JSON desktop input requests without
@@ -990,6 +1014,20 @@ func parseDesktopInputRequestFast(body []byte, out *desktop.UnifiedInput, target
 				return false
 			}
 			out.Scale = v
+			i = end
+		case "rotation":
+			v, end, ok := parseFastJSONFloat(body, i)
+			if !ok {
+				return false
+			}
+			out.Rotation = v
+			i = end
+		case "directionInverted":
+			v, end, ok := parseFastJSONBool(body, i)
+			if !ok {
+				return false
+			}
+			out.DirectionInverted = internInputBoolPtr(v)
 			i = end
 		case "clickCount":
 			v, end, ok := parseFastJSONFloat(body, i)

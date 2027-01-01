@@ -474,6 +474,19 @@ enum DesktopWindowSizingTests {
                     expectTrue(false, "windowed chrome must have \(name) standardWindowButton")
                 }
             }
+
+            // 14. Windowed remote-desktop chrome with keepToolbarVisible:true keeps unified compact toolbar visible with opaque titlebar and traffic lights
+            DesktopWindowSizing.applyWindowedRemoteDesktopChrome(to: chromeWin, keepToolbarVisible: true)
+            expectEqual(chromeWin.toolbar?.isVisible, true, "windowed chrome keeps toolbar visible when session toolbar controls are attached")
+            expectEqual(chromeWin.toolbarStyle, .unifiedCompact, "windowed chrome uses compact unified toolbar style for session topbar controls")
+            expectEqual(chromeWin.titlebarAppearsTransparent, false, "toolbar-enabled windowed chrome keeps titlebar opaque")
+            expectEqual(chromeWin.styleMask.contains(.fullSizeContentView), false, "toolbar-enabled windowed chrome removes fullSizeContentView")
+            for (name, buttonType) in [("close", NSWindow.ButtonType.closeButton), ("miniaturize", .miniaturizeButton), ("zoom", .zoomButton)] {
+                if let btn = chromeWin.standardWindowButton(buttonType) {
+                    expectEqual(btn.isHidden, false, "toolbar-enabled windowed chrome preserves \(name) traffic light")
+                    expectEqual(btn.alphaValue, 1.0, "toolbar-enabled windowed chrome preserves \(name) traffic light alpha")
+                }
+            }
         }
         #endif
 

@@ -2703,6 +2703,41 @@ export function DesktopView({
             </button>
           </div>
 
+          {!viewOnly && (
+            <fieldset className="stage-drawer-section stage-drawer-fieldset">
+              <legend className="stage-drawer-label">{t('desktop_remote_spaces')}</legend>
+              <div className="stage-chip-group" role="group" aria-label={t('desktop_remote_spaces')}>
+                <button
+                  type="button"
+                  className="stage-chip"
+                  title={t('desktop_space_left')}
+                  onClick={() => sendControl({ type: 'gesture', gesture: 'space_left' })}
+                >
+                  {t('desktop_space_left')}
+                </button>
+                <button
+                  type="button"
+                  className="stage-chip"
+                  title={t('desktop_mission_control')}
+                  onClick={() => {
+                    sendControl({ type: 'gesture', gesture: 'mission_control' });
+                    setDrawerOpen(false);
+                  }}
+                >
+                  {t('desktop_mission_control')}
+                </button>
+                <button
+                  type="button"
+                  className="stage-chip"
+                  title={t('desktop_space_right')}
+                  onClick={() => sendControl({ type: 'gesture', gesture: 'space_right' })}
+                >
+                  {t('desktop_space_right')}
+                </button>
+              </div>
+            </fieldset>
+          )}
+
           {displays.length > 1 && (
             <fieldset className="stage-drawer-section stage-drawer-fieldset">
               <legend className="stage-drawer-label">{t('deskDisplay')}</legend>

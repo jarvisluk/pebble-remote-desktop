@@ -393,7 +393,11 @@
     "guest_scan_or_type_hint": "使用相機掃描，或在另一台電腦上輸入協助碼。",
     "guest_join_placeholder": "協助碼或邀請連結",
     "guest_rendezvous_ready": "跨網路就緒",
-    "guest_lan_only_ready": "區域網路可用"
+    "guest_lan_only_ready": "區域網路可用",
+    "desktop_remote_spaces": "遠端桌面",
+    "desktop_space_left": "切換遠端左桌面",
+    "desktop_space_right": "切換遠端右桌面",
+    "desktop_mission_control": "遠端指揮中心"
   },
   "web": {
     "web_open_in_window": "開啟桌面視窗",

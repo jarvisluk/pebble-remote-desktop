@@ -1713,6 +1713,15 @@ class RemoteClient(
         return ws.send(payload)
     }
 
+    fun sendSystemAction(gesture: String): Boolean {
+        val ws = controlWebSocket.get() ?: return false
+        val clean = when (gesture.trim()) {
+            "space_left", "space_right", "mission_control", "app_expose" -> gesture.trim()
+            else -> return false
+        }
+        return ws.send("""{"type":"gesture","gesture":"$clean"}""")
+    }
+
     fun sendKey(
         key: String,
         shift: Boolean = false,

@@ -393,7 +393,11 @@
     "guest_scan_or_type_hint": "카메라로 스캔하거나 다른 컴퓨터에서 코드를 입력하세요.",
     "guest_join_placeholder": "코드 또는 초대 링크",
     "guest_rendezvous_ready": "외부 네트워크 준비됨",
-    "guest_lan_only_ready": "로컬 네트워크"
+    "guest_lan_only_ready": "로컬 네트워크",
+    "desktop_remote_spaces": "원격 데스크톱 공간",
+    "desktop_space_left": "왼쪽 공간으로 전환",
+    "desktop_space_right": "오른쪽 공간으로 전환",
+    "desktop_mission_control": "Mission Control"
   },
   "web": {
     "web_open_in_window": "데스크톱 창 열기",

@@ -393,7 +393,11 @@
     "guest_scan_or_type_hint": "使用系统相机扫码直达，或在另一台电脑输入协助码。",
     "guest_join_placeholder": "输入协助码或粘贴邀请链接",
     "guest_rendezvous_ready": "跨网直连就绪",
-    "guest_lan_only_ready": "局域网可用"
+    "guest_lan_only_ready": "局域网可用",
+    "desktop_remote_spaces": "远端桌面",
+    "desktop_space_left": "切换远端左桌面",
+    "desktop_space_right": "切换远端右桌面",
+    "desktop_mission_control": "远端调度中心"
   },
   "web": {
     "web_open_in_window": "打开桌面窗口",

@@ -80,7 +80,11 @@ enum AppShowcaseFixtures {
         if !hasApplied {
             hasApplied = true
 
-            client.appAppearance = .light
+            if ProcessInfo.processInfo.arguments.contains("--showcase-appearance=dark") {
+                client.appAppearance = .dark
+            } else {
+                client.appAppearance = .light
+            }
 
             #if canImport(UIKit)
             if ProcessInfo.processInfo.arguments.contains("--showcase-landscape") {

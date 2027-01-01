@@ -393,7 +393,11 @@
     "guest_scan_or_type_hint": "カメラでスキャンするか、別のコンピュータでコードを入力してください。",
     "guest_join_placeholder": "コードまたは招待リンク",
     "guest_rendezvous_ready": "クロスネットワーク対応",
-    "guest_lan_only_ready": "ローカルネットワーク"
+    "guest_lan_only_ready": "ローカルネットワーク",
+    "desktop_remote_spaces": "リモート操作スペース",
+    "desktop_space_left": "左の操作スペース",
+    "desktop_space_right": "右の操作スペース",
+    "desktop_mission_control": "Mission Control"
   },
   "web": {
     "web_open_in_window": "デスクトップウィンドウを開く",

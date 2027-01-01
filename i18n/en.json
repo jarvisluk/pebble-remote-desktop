@@ -393,7 +393,11 @@
     "guest_scan_or_type_hint": "Scan with your camera or enter the code on another computer.",
     "guest_join_placeholder": "Code or invite link",
     "guest_rendezvous_ready": "Cross-network ready",
-    "guest_lan_only_ready": "Local network"
+    "guest_lan_only_ready": "Local network",
+    "desktop_remote_spaces": "Remote Spaces",
+    "desktop_space_left": "Previous Space",
+    "desktop_space_right": "Next Space",
+    "desktop_mission_control": "Mission Control"
   },
   "web": {
     "web_open_in_window": "Open Desktop Window",

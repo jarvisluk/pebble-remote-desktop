@@ -393,7 +393,11 @@
     "guest_scan_or_type_hint": "Отсканируйте камерой или введите код на другом компьютере.",
     "guest_join_placeholder": "Код или ссылка-приглашение",
     "guest_rendezvous_ready": "Через интернет",
-    "guest_lan_only_ready": "Локальная сеть"
+    "guest_lan_only_ready": "Локальная сеть",
+    "desktop_remote_spaces": "Удалённые рабочие столы",
+    "desktop_space_left": "Предыдущий рабочий стол",
+    "desktop_space_right": "Следующий рабочий стол",
+    "desktop_mission_control": "Mission Control"
   },
   "web": {
     "web_open_in_window": "Открыть в окне",

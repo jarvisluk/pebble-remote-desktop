@@ -520,6 +520,13 @@ private struct RemoteDesktopStageContent: View {
             }
         }
         .pebbleHideSystemOverlays()
+        .pebbleRemoteDesktopWindowToolbar(
+            isConnected: isConnected,
+            isViewOnly: isViewOnly,
+            onSpaceLeft: { session.switchRemoteSpaceLeft() },
+            onMissionControl: { session.triggerRemoteMissionControl() },
+            onSpaceRight: { session.switchRemoteSpaceRight() }
+        )
         .pebbleDesktopWindowFit(
             hostKey: hostKey,
             videoWidth: stageResolution.width,
@@ -1118,6 +1125,58 @@ private struct StageControlCenterDrawer: View {
                     } label: {
                         Label("Autofill", systemImage: "lock.shield.fill")
                     }
+                }
+
+                Section(PebbleI18n.t("desktop_remote_spaces", fallback: "Remote Spaces")) {
+                    let spaceLeftTitle = PebbleI18n.t("desktop_space_left", fallback: "Previous Space")
+                    let missionControlTitle = PebbleI18n.t("desktop_mission_control", fallback: "Mission Control")
+                    let spaceRightTitle = PebbleI18n.t("desktop_space_right", fallback: "Next Space")
+                    HStack(spacing: 8) {
+                        Button {
+                            pebbleTriggerDesktopHaptic(.selection)
+                            session.switchRemoteSpaceLeft()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.roundedRectangle(radius: 8))
+                        .controlSize(platformControlSize)
+                        .accessibilityLabel(spaceLeftTitle)
+                        .help("\(spaceLeftTitle) (\(DesktopRemoteSystemShortcut.spaceLeftDisplay))")
+                        .disabled(viewOnly)
+
+                        Button {
+                            pebbleTriggerDesktopHaptic(.selection)
+                            session.triggerRemoteMissionControl()
+                            onCloseDrawer()
+                        } label: {
+                            Label(missionControlTitle, systemImage: "rectangle.3.group")
+                                .labelStyle(.iconOnly)
+                                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.roundedRectangle(radius: 8))
+                        .controlSize(platformControlSize)
+                        .accessibilityLabel(missionControlTitle)
+                        .help("\(missionControlTitle) (\(DesktopRemoteSystemShortcut.missionControlDisplay))")
+                        .disabled(viewOnly)
+
+                        Button {
+                            pebbleTriggerDesktopHaptic(.selection)
+                            session.switchRemoteSpaceRight()
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.roundedRectangle(radius: 8))
+                        .controlSize(platformControlSize)
+                        .accessibilityLabel(spaceRightTitle)
+                        .help("\(spaceRightTitle) (\(DesktopRemoteSystemShortcut.spaceRightDisplay))")
+                        .disabled(viewOnly)
+                    }
+                    .padding(.vertical, 2)
                 }
 
                 Section("Display & Quality") {
