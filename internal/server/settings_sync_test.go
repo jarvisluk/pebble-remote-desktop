@@ -280,11 +280,13 @@ func TestMeshSettingsSyncMetricsSuccessFailureAndTimeout(t *testing.T) {
 	srv.pushSettingsEnvelopeAsync(env)
 
 	deadline := time.Now().Add(3 * time.Second)
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
 	for time.Now().Before(deadline) {
 		if srv.SettingsSyncMetrics().PeerPushCount >= 3 {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		<-ticker.C
 	}
 	m := srv.SettingsSyncMetrics()
 	if m.PeerPushCount != 3 {
