@@ -132,7 +132,6 @@ data class PebbleStageChromeColors(
  */
 data class PebbleStageCompactTopPillConfig(
     val fpsText: String? = null,
-    val fpsTextProvider: (() -> String?)? = null,
     val isKeyboardActive: Boolean = false,
     val autoFadeDelayMs: Long = 3_500L,
     val backLabel: String = "Back",
@@ -142,24 +141,6 @@ data class PebbleStageCompactTopPillConfig(
     val onToggleKeyboard: () -> Unit,
     val onOpenMenu: (() -> Unit)? = null,
 )
-
-@Composable
-private fun CompactTopPillFpsText(
-    config: PebbleStageCompactTopPillConfig,
-    colors: PebbleStageChromeColors,
-) {
-    val resolved = config.fpsTextProvider?.invoke() ?: config.fpsText
-    if (!resolved.isNullOrBlank()) {
-        Text(
-            text = resolved,
-            color = colors.ink.copy(alpha = 0.92f),
-            fontSize = 11.sp, // nativecheck:allow
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-    }
-}
 
 /**
  * Fixed baseline height for [PebbleStageDrawerTile] so tiles with and without subtitles stay aligned.
@@ -610,7 +591,16 @@ fun PebbleStageCompactTopPill(
                     .clip(CircleShape)
                     .background(dotColor),
             )
-            CompactTopPillFpsText(config = config, colors = colors)
+            if (!config.fpsText.isNullOrBlank()) {
+                Text(
+                    text = config.fpsText,
+                    color = colors.ink.copy(alpha = 0.92f),
+                    fontSize = 11.sp, // nativecheck:allow
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
         }
 
         Box(

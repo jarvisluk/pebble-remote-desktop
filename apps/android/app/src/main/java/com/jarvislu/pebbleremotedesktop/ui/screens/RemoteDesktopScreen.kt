@@ -1009,12 +1009,10 @@ fun RemoteDesktopScreen(
             edgeSide = edgeSide,
             statusTone = statusTone,
             compactTopPill = com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCompactTopPillConfig(
-                fpsTextProvider = {
-                    resolveCompactTopPillFpsText(
-                        isConnected = state.streamStatus == StreamStatus.Connected,
-                        measuredFps = state.telemetry.measuredFps,
-                    )
-                },
+                fpsText = resolveCompactTopPillFpsText(
+                    isConnected = state.streamStatus == StreamStatus.Connected,
+                    measuredFps = state.telemetry.measuredFps,
+                ),
                 isKeyboardActive = isKeyboardBarVisiblyShown,
                 onBack = {
                     if (handleExit != null) {
