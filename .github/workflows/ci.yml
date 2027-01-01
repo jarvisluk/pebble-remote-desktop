@@ -521,6 +521,7 @@ jobs:
           swift apps/apple/Tests/BackgroundMemoryLifecycleTests.swift
           swift apps/apple/Tests/OwnerAuthReasonTests.swift
           swift apps/apple/Tests/ControlPlaneFailoverIntegrationTests.swift
+          swift apps/apple/Tests/MeshPeersDaemonFallbackTests.swift
           TMPDIR_TEST="$(mktemp -d)"
           trap 'rm -rf "$TMPDIR_TEST"' EXIT
           python3 - <<'PY' > "$TMPDIR_TEST/DesktopWindowSizingSlice.swift"
@@ -562,6 +563,17 @@ jobs:
           PY
           swiftc -parse-as-library "$TMPDIR_TEST/SmoothDesktopSessionGuardSlice.swift" apps/apple/Tests/SmoothDesktopSessionGuardTests.swift -o "$TMPDIR_TEST/smooth_guard_tests"
           "$TMPDIR_TEST/smooth_guard_tests"
+          python3 - <<'PY' > "$TMPDIR_TEST/SmoothDecoderCallbackGateSlice.swift"
+          import pathlib
+          lines = pathlib.Path("apps/apple/PebbleRemoteDesktop/Core/SmoothDesktopSession.swift").read_text().splitlines()
+          start = next(i for i, l in enumerate(lines) if "nonisolated static func shouldAcceptDecoderCallback(" in l)
+          end = next(i for i, l in enumerate(lines[start:], start) if l.strip() == "}") + 1
+          print("enum SmoothDecoderCallbackGate {")
+          print("\n".join(lines[start:end]).replace("nonisolated static func", "static func"))
+          print("}")
+          PY
+          swiftc -parse-as-library "$TMPDIR_TEST/SmoothDecoderCallbackGateSlice.swift" apps/apple/Tests/SmoothDesktopSessionEpochTests.swift -o "$TMPDIR_TEST/smooth_epoch_tests"
+          "$TMPDIR_TEST/smooth_epoch_tests"
           swiftc -parse-as-library \
             ../pebble-kit/sdk/apple/PebbleDesktopKit/Sources/PebbleDesktopKit/PebbleCore.swift \
             apps/apple/PebbleRemoteDesktop/Core/PebbleStageCast.swift \

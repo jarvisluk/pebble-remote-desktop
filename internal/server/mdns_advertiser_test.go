@@ -447,3 +447,61 @@ func TestRefreshLANAdvertiserFailureClearsMeshIDAndRecordsMetric(t *testing.T) {
 		t.Fatal("expected warn diag log entry for mDNS advertiser restart failure")
 	}
 }
+
+// TestRefreshLANAdvertiser_ClearsCachedMeshIDOnRestartFailure guards d92050c8:
+// ensures that when restarting the mDNS advertiser fails after a meshId change,
+// s.lanAdvMeshID is cleared so a subsequent refresh retries instead of getting stuck.
+func TestRefreshLANAdvertiser_ClearsCachedMeshIDOnRestartFailure(t *testing.T) {
+	s := New(Config{
+		Version:    "1.2.62",
+		NodeID:     "node-mdns-fail",
+		Hostname:   "MBP-fail.local",
+		ListenAddr: "[::]:7890",
+	})
+	defer s.Close()
+
+	oldAdv := &LANAdvertiser{}
+	var attempts atomic.Int64
+	s.lanAdvMu.Lock()
+	s.lanAdv = oldAdv
+	s.lanAdvMeshID = "080f13819d0e"
+	s.lanAdvCloseFn = func() error { return nil }
+	s.lanAdvStartFn = func(_ mesh.LANAdvertiserConfig) (*LANAdvertiser, error) {
+		n := attempts.Add(1)
+		if n == 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return &LANAdvertiser{}, nil
+	}
+	s.lanAdvMu.Unlock()
+
+	s.refreshLANAdvertiser()
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempts after failed refresh = %d, want 1", got)
+	}
+	s.lanAdvMu.Lock()
+	cachedAfterFail := s.lanAdvMeshID
+	advAfterFail := s.lanAdv
+	s.lanAdvMu.Unlock()
+	if cachedAfterFail != "" {
+		t.Fatalf("lanAdvMeshID after restart failure = %q, want empty string", cachedAfterFail)
+	}
+	if advAfterFail != oldAdv {
+		t.Fatal("expected oldAdv pointer to remain until restart succeeds")
+	}
+
+	s.refreshLANAdvertiser()
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("attempts after retry refresh = %d, want 2", got)
+	}
+	s.lanAdvMu.Lock()
+	cachedAfterRetry := s.lanAdvMeshID
+	advAfterRetry := s.lanAdv
+	s.lanAdvMu.Unlock()
+	if cachedAfterRetry == "" {
+		t.Fatal("expected lanAdvMeshID to be populated after successful retry")
+	}
+	if advAfterRetry == oldAdv {
+		t.Fatal("expected lanAdv to be replaced after successful retry")
+	}
+}
