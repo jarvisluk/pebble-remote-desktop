@@ -1467,21 +1467,6 @@ export function createDesktopVideoWorkerHandler(
     try {
       payload = parseDesktopV2FrameHot(buf, reusableV2Header);
     } catch (err) {
-      if (buf.byteLength >= 2) {
-        const rawBytes = new Uint8Array(buf);
-        if (rawBytes[0] === 0xff && rawBytes[1] === 0xd8) {
-          const blob = createJpegBlob(rawBytes);
-          createImageBitmap(blob)
-            .then((bmp) => {
-              if (sessionId === activeSessionId) {
-                drawFrameToCanvas(bmp);
-              }
-              bmp.close();
-            })
-            .catch(() => {});
-          return;
-        }
-      }
       post({
         type: 'protocol_error',
         sessionId,
