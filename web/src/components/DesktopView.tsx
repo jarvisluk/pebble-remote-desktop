@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson, buildWsUrl, getSessionToken, isMacOSPlatform } from '../lib/api';
 import { diagLogger } from '../lib/diagnosticsLogger';
+import {
+  DEFAULT_OFFLINE_PROBE_TIMEOUT_MS,
+  DEFAULT_OFFLINE_RECONNECT_INTERVAL_MS,
+  createOfflineReconnectController,
+  type OfflineReconnectDiagnostics,
+} from '../lib/offlineReconnect';
 import { guestText, type GuestRestrictionReason } from '../lib/guestApi';
 import { DesktopHealthDock, type DesktopHealthDockLabels } from './DesktopHealthDock';
 import { appendHealthSample, type DesktopHealthSample } from '../lib/desktopHealthCore';
@@ -259,6 +265,7 @@ export function DesktopView({
   const httpInFlightRef = useRef(false);
   const hasFrameRef = useRef(false);
   const disconnectedRef = useRef(false);
+  const offlineReconnectDiagRef = useRef<OfflineReconnectDiagnostics | null>(null);
   const jpegDecodingRef = useRef(false);
   const pendingJpegRef = useRef<Uint8Array | null>(null);
   const tRef = useRef(t);
@@ -1479,11 +1486,16 @@ export function DesktopView({
   useEffect(() => {
     if (status !== 'error' || errorCode !== 'target_offline' || pausedForHidden) return;
     let cancelled = false;
-    const probeRecovery = async () => {
-      if (cancelled || disconnectedRef.current || document.hidden) return;
-      const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 2500);
-      try {
+    const controller = createOfflineReconnectController({
+      intervalMs: DEFAULT_OFFLINE_RECONNECT_INTERVAL_MS,
+      probeTimeoutMs: DEFAULT_OFFLINE_PROBE_TIMEOUT_MS,
+      isHidden: () => document.hidden,
+      isCancelled: () => cancelled || disconnectedRef.current,
+      setIntervalFn: (cb, ms) => window.setInterval(cb, ms),
+      clearIntervalFn: (handle) => window.clearInterval(handle as number),
+      setTimeoutFn: (cb, ms) => window.setTimeout(cb, ms),
+      clearTimeoutFn: (handle) => window.clearTimeout(handle as number),
+      probe: async (signal) => {
         const params = new URLSearchParams();
         if (target && target !== 'local') params.set('target', target);
         params.set('maxDim', '320');
@@ -1493,23 +1505,27 @@ export function DesktopView({
         const res = await fetch(`/api/desktop/frame?${params.toString()}`, {
           cache: 'no-store',
           headers,
-          signal: ctrl.signal,
+          signal,
         });
-        if (!cancelled && !disconnectedRef.current && res.ok) {
-          setErrorCode('');
-          setErrorText('');
-          setReconnectNonce((n) => n + 1);
-        }
-      } catch {
-        // controlled host still offline; keep polling
-      } finally {
-        window.clearTimeout(timer);
-      }
-    };
-    const interval = window.setInterval(() => void probeRecovery(), 3500);
+        return {
+          ok: res.ok,
+          reason: res.ok ? undefined : `http_${res.status}`,
+        };
+      },
+      onDiagnostics: (diag) => {
+        offlineReconnectDiagRef.current = diag;
+      },
+      onRecovered: (diag) => {
+        offlineReconnectDiagRef.current = diag;
+        setErrorCode('');
+        setErrorText('');
+        setReconnectNonce((n) => n + 1);
+      },
+    });
+    controller.start();
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      controller.stop();
     };
   }, [status, errorCode, target, pausedForHidden]);
 

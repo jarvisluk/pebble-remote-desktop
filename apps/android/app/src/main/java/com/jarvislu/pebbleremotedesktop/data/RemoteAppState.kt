@@ -218,7 +218,12 @@ class RemoteAppState(
     private val decodeLatencySamples = AtomicInteger(0)
     private val latestQueueDepth = AtomicInteger(0)
     private var fpsJob: Job? = null
-    private var offlineRecoveryJob: Job? = null
+    internal var offlineReconnectDiagnostics by mutableStateOf(OfflineReconnectDiagnostics())
+        private set
+    internal val offlineReconnectCoordinator = OfflineReconnectCoordinator(
+        intervalMs = DEFAULT_OFFLINE_RECONNECT_INTERVAL_MS,
+        onDiagnostics = { diag -> offlineReconnectDiagnostics = diag },
+    )
     private var pingJob: Job? = null
     private var steppedDownToJpeg = false
     private var sessionOpenedAtMs: Long = 0L
@@ -367,7 +372,8 @@ class RemoteAppState(
         totpTickerJob = null
         if (isInDesktopSession) {
             pausedForBackground = true
-            disconnectStreamsKeepSessionFlag(releaseDecoder = true)
+            offlineReconnectCoordinator.pauseForBackground()
+            disconnectStreamsKeepSessionFlag(releaseDecoder = true, cancelOfflineRecovery = false)
         }
         previewRefreshJob?.cancel()
         previewRefreshJob = null
@@ -382,6 +388,7 @@ class RemoteAppState(
         }
         if (pausedForBackground && isInDesktopSession && hostUrl.isNotBlank()) {
             pausedForBackground = false
+            offlineReconnectCoordinator.cancel()
             startFpsMonitor()
             startPingLoop()
             connectStream()
@@ -462,11 +469,15 @@ class RemoteAppState(
         disconnectStreamsKeepSessionFlag(releaseDecoder = true)
     }
 
-    private fun disconnectStreamsKeepSessionFlag(releaseDecoder: Boolean = false) {
+    private fun disconnectStreamsKeepSessionFlag(
+        releaseDecoder: Boolean = false,
+        cancelOfflineRecovery: Boolean = true,
+    ) {
         fpsJob?.cancel()
         fpsJob = null
-        offlineRecoveryJob?.cancel()
-        offlineRecoveryJob = null
+        if (cancelOfflineRecovery) {
+            offlineReconnectCoordinator.cancel()
+        }
         pingJob?.cancel()
         pingJob = null
         // Update observable UI state immediately (<0.1ms) before non-blocking IO teardown
@@ -1524,11 +1535,7 @@ class RemoteAppState(
                         }
                         streamStatus = StreamStatus.Error
                         streamError = err
-                        val lower = err.lowercase()
-                        val isOffline = lower.contains("target_offline") ||
-                            lower.contains("offline") ||
-                            lower.contains("unreachable")
-                        if (!authRequired && isOffline) {
+                        if (!authRequired && isOfflineErrorMessage(err)) {
                             scheduleOfflineHostRecovery()
                         }
                     }
@@ -1545,21 +1552,24 @@ class RemoteAppState(
     }
 
     private fun scheduleOfflineHostRecovery() {
-        offlineRecoveryJob?.cancel()
-        offlineRecoveryJob = scope.launch {
-            while (isActive && isInDesktopSession && streamStatus == StreamStatus.Error && !authRequired) {
-                delay(3_500L)
-                if (!isActive || !isInDesktopSession || streamStatus != StreamStatus.Error || authRequired) break
-                val ok = runCatching {
-                    refreshHostInfo()
-                    hostError == null && hostInfo != null
-                }.getOrDefault(false)
-                if (ok && isInDesktopSession && streamStatus == StreamStatus.Error && !authRequired) {
-                    refreshAllAndConnect()
-                    break
+        offlineReconnectCoordinator.start(
+            scope = scope,
+            canContinue = {
+                isInDesktopSession && isAppForeground && streamStatus == StreamStatus.Error && !authRequired
+            },
+            probe = {
+                refreshHostInfo()
+                val err = hostError
+                if (err == null && hostInfo != null) {
+                    OfflineProbeResult.Ready
+                } else {
+                    OfflineProbeResult.Failed(err?.takeIf { it.isNotBlank() } ?: "host_unreachable")
                 }
-            }
-        }
+            },
+            onRecovered = {
+                refreshAllAndConnect()
+            },
+        )
     }
 
     private fun startFpsMonitor() {
