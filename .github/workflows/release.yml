@@ -144,11 +144,42 @@ jobs:
           ref: ${{ needs.prepare.outputs.tag }}
           path: pebble-remote-desktop
 
-      - uses: actions/checkout@v7
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' pebble-remote-desktop/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in pebble-remote-desktop/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from pebble-remote-desktop/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout private pebble-kit
+        uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./pebble-remote-desktop/.github/actions/setup-pebble-kit-ssh
@@ -165,18 +196,6 @@ jobs:
           go-version-file: pebble-remote-desktop/go.mod
           cache: true
           cache-dependency-path: pebble-remote-desktop/go.sum
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: pebble-remote-desktop/web/package-lock.json
-
-      - name: Build Web UI (required before embedding into Wails Windows binary)
-        working-directory: pebble-remote-desktop/web
-        run: |
-          npm ci
-          npm run build
 
       - name: Build Linux and Windows archives
         working-directory: pebble-remote-desktop
@@ -204,11 +223,42 @@ jobs:
           ref: ${{ needs.prepare.outputs.tag }}
           path: pebble-remote-desktop
 
-      - uses: actions/checkout@v7
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' pebble-remote-desktop/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in pebble-remote-desktop/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from pebble-remote-desktop/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout private pebble-kit
+        uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./pebble-remote-desktop/.github/actions/setup-pebble-kit-ssh
@@ -445,11 +495,42 @@ jobs:
           ref: ${{ needs.prepare.outputs.tag }}
           path: pebble-remote-desktop
 
-      - uses: actions/checkout@v7
+      - name: Resolve pinned pebble-kit commit from go.mod
+        id: kit-ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          kit_ver="$(awk '$1 == "github.com/jarvisluk/pebble-kit" {print $2; exit}' pebble-remote-desktop/go.mod)"
+          if [[ -z "$kit_ver" ]]; then
+            echo "ERROR: failed to find github.com/jarvisluk/pebble-kit in pebble-remote-desktop/go.mod" >&2
+            exit 1
+          fi
+          if [[ "$kit_ver" == *-0.*-* ]]; then
+            kit_ref="${kit_ver##*-}"
+          else
+            kit_ref="$kit_ver"
+          fi
+          if [[ ! "$kit_ref" =~ ^([0-9a-f]{12,40}|v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*)$ ]]; then
+            echo "ERROR: invalid pebble-kit ref parsed from pebble-remote-desktop/go.mod: '$kit_ver'" >&2
+            exit 1
+          fi
+          echo "ref=$kit_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout private pebble-kit
+        uses: actions/checkout@v7
         with:
           repository: jarvisluk/pebble-kit
           path: pebble-kit
+          fetch-depth: 0
           ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
+
+      - name: Pin pebble-kit checkout to exact go.mod ref
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          git -C pebble-kit checkout --detach "${{ steps.kit-ref.outputs.ref }}"
 
       - name: Setup ephemeral pebble-kit SSH access
         uses: ./pebble-remote-desktop/.github/actions/setup-pebble-kit-ssh
