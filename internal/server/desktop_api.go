@@ -1245,10 +1245,14 @@ func pebbleDaemonErrorStatus(err error) int {
 }
 
 func writeJPEGFrame(w http.ResponseWriter, imgBytes []byte) {
+	writeJPEGFrameWithLength(w, imgBytes, contentLengthHeader(len(imgBytes)))
+}
+
+func writeJPEGFrameWithLength(w http.ResponseWriter, imgBytes []byte, clHeader []string) {
 	h := w.Header()
 	h["Content-Type"] = jpegContentTypeHeader
 	h["Cache-Control"] = noStoreCacheControlHeader
-	h["Content-Length"] = contentLengthHeader(len(imgBytes))
+	h["Content-Length"] = clHeader
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(imgBytes)
 }
@@ -1267,8 +1271,15 @@ var desktopFrameJSONBufPool = sync.Pool{
 }
 
 func writeDesktopFrameOutput(w http.ResponseWriter, wantsJSON bool, imgBytes []byte) {
+	writeDesktopFrameOutputWithLength(w, wantsJSON, imgBytes, nil)
+}
+
+func writeDesktopFrameOutputWithLength(w http.ResponseWriter, wantsJSON bool, imgBytes []byte, clHeader []string) {
 	if !wantsJSON {
-		writeJPEGFrame(w, imgBytes)
+		if clHeader == nil {
+			clHeader = contentLengthHeader(len(imgBytes))
+		}
+		writeJPEGFrameWithLength(w, imgBytes, clHeader)
 		return
 	}
 	b64Len := base64.StdEncoding.EncodedLen(len(imgBytes))
@@ -1418,6 +1429,7 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	entry := &cachedFrameEntry{
 		key:        key,
 		jpeg:       imgBytes,
+		clHeader:   contentLengthHeader(len(imgBytes)),
 		storedAt:   nowNano,
 		freshUntil: now.Add(frameFreshTTL).UnixNano(),
 		staleUntil: now.Add(frameStaleTTL).UnixNano(),
@@ -1843,7 +1855,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	if activeForTarget && entry != nil && now-entry.storedAt <= activeMaxAgeNano {
 		s.frameCacheMetrics.hits.Add(1)
 		w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledActiveHeader
-		writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
+		writeDesktopFrameOutputWithLength(w, wantsJSON, entry.jpeg, entry.clHeader)
 		return
 	}
 
@@ -1854,13 +1866,13 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		if age <= otherTargetActiveStreamFreshTTL.Nanoseconds() {
 			s.frameCacheMetrics.hits.Add(1)
 			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader
-			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
+			writeDesktopFrameOutputWithLength(w, wantsJSON, entry.jpeg, entry.clHeader)
 			return
 		}
 		if age <= otherTargetActiveStreamStaleTTL.Nanoseconds() {
 			s.frameCacheMetrics.hits.Add(1)
 			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader
-			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
+			writeDesktopFrameOutputWithLength(w, wantsJSON, entry.jpeg, entry.clHeader)
 			s.refreshFrameAsync(entry, key, target, windowID, maxWidth, quality, hasHop)
 			return
 		}
@@ -1869,12 +1881,12 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	if entry != nil {
 		if now < entry.freshUntil {
 			s.frameCacheMetrics.hits.Add(1)
-			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
+			writeDesktopFrameOutputWithLength(w, wantsJSON, entry.jpeg, entry.clHeader)
 			return
 		}
 		if now < entry.staleUntil {
 			s.frameCacheMetrics.hits.Add(1)
-			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
+			writeDesktopFrameOutputWithLength(w, wantsJSON, entry.jpeg, entry.clHeader)
 			s.refreshFrameAsync(entry, key, target, windowID, maxWidth, quality, hasHop)
 			return
 		}
@@ -1950,7 +1962,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 			}
 			if fallback != nil && len(fallback.jpeg) > 0 && now-fallback.storedAt <= frameErrorFallbackMaxAge.Nanoseconds() {
 				w.Header()["X-Pebble-Frame-Stale"] = frameStaleFallbackHeader
-				writeDesktopFrameOutput(w, wantsJSON, fallback.jpeg)
+				writeDesktopFrameOutputWithLength(w, wantsJSON, fallback.jpeg, fallback.clHeader)
 				return
 			}
 		}

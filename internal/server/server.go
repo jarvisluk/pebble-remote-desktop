@@ -260,6 +260,7 @@ func (k frameCacheKey) flightKey() string {
 type cachedFrameEntry struct {
 	key        frameCacheKey
 	jpeg       []byte
+	clHeader   []string
 	storedAt   int64
 	freshUntil int64
 	staleUntil int64

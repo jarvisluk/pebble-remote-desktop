@@ -416,6 +416,7 @@ type PebbleDaemonClient struct {
 	baseURL              string
 	wsBaseURL            string
 	parsedBaseURL        *url.URL
+	desktopInputURL      *url.URL
 	homeDir              string
 	staticToken          bool
 	authState            atomic.Pointer[daemonAuthState]
@@ -517,6 +518,11 @@ func NewPebbleDaemonClient(cfg PebbleDaemonConfig) *PebbleDaemonClient {
 
 	if u, err := url.Parse(base); err == nil && u.Scheme != "" && u.Host != "" {
 		c.parsedBaseURL = u
+		inputURL := *u
+		inputURL.Path = "/api/desktop/input"
+		inputURL.RawPath = ""
+		inputURL.RawQuery = ""
+		c.desktopInputURL = &inputURL
 		wsScheme := "ws"
 		if strings.EqualFold(u.Scheme, "https") || strings.EqualFold(u.Scheme, "wss") {
 			wsScheme = "wss"
@@ -1105,24 +1111,7 @@ func (c *PebbleDaemonClient) newDaemonRequest(ctx context.Context, method, path,
 		u.Path = path
 		u.RawPath = ""
 		u.RawQuery = rawQuery
-		req := (&http.Request{
-			Method:     method,
-			URL:        &u,
-			Proto:      "HTTP/1.1",
-			ProtoMajor: 1,
-			ProtoMinor: 1,
-			Header:     make(http.Header, 4),
-			Host:       u.Host,
-		}).WithContext(ctx)
-		if len(bodyBytes) > 0 {
-			req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-			req.ContentLength = int64(len(bodyBytes))
-			b := bodyBytes
-			req.GetBody = func() (io.ReadCloser, error) {
-				return io.NopCloser(bytes.NewReader(b)), nil
-			}
-		}
-		return req, nil
+		return newDaemonRequestForURL(ctx, method, &u, bodyBytes, 5), nil
 	}
 	targetURL := c.baseURL + path
 	if rawQuery != "" {
@@ -1133,6 +1122,27 @@ func (c *PebbleDaemonClient) newDaemonRequest(ctx context.Context, method, path,
 		reqBody = bytes.NewReader(bodyBytes)
 	}
 	return http.NewRequestWithContext(ctx, method, targetURL, reqBody)
+}
+
+func newDaemonRequestForURL(ctx context.Context, method string, u *url.URL, bodyBytes []byte, headerCap int) *http.Request {
+	req := (&http.Request{
+		Method:     method,
+		URL:        u,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     make(http.Header, headerCap),
+		Host:       u.Host,
+	}).WithContext(ctx)
+	if len(bodyBytes) > 0 {
+		req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		req.ContentLength = int64(len(bodyBytes))
+		b := bodyBytes
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(b)), nil
+		}
+	}
+	return req
 }
 
 func acquireJSONReadBuf() *bytes.Buffer {
@@ -2343,9 +2353,15 @@ func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery str
 		return 0, nil, "", ErrPebbleDaemonUnreachable
 	}
 	resp, err := c.doHTTPWithAuthRetry(func(auth *daemonAuthState) (*http.Request, error) {
-		req, reqErr := c.newDaemonRequest(ctx, http.MethodPost, "/api/desktop/input", rawQuery, bodyBytes)
-		if reqErr != nil {
-			return nil, reqErr
+		var req *http.Request
+		var reqErr error
+		if rawQuery == "" && c.desktopInputURL != nil {
+			req = newDaemonRequestForURL(ctx, http.MethodPost, c.desktopInputURL, bodyBytes, 5)
+		} else {
+			req, reqErr = c.newDaemonRequest(ctx, http.MethodPost, "/api/desktop/input", rawQuery, bodyBytes)
+			if reqErr != nil {
+				return nil, reqErr
+			}
 		}
 		req.Header["Content-Type"] = jsonContentTypeHeader
 		req.Header["Accept"] = jsonAcceptHeader
