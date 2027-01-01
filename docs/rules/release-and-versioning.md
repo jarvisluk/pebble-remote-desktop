@@ -61,7 +61,7 @@ make version-sync
 make version-plan
 python3 scripts/version.py plan --auto-release-threshold 30 --json
 
-# 本地开发单调递增版本号（默认 patch，同步全端 version 文件；可选 BUMP=minor 或 BUMP_ARGS="--raise-compat"）
+# 仅在显式人工发版需要时手动递增版本号（日常本地合入 main 不再执行 make bump）
 make bump
 make bump BUMP=minor BUMP_ARGS="--raise-compat"
 
@@ -69,12 +69,13 @@ make bump BUMP=minor BUMP_ARGS="--raise-compat"
 ./scripts/release/prepare.sh minor --dry-run
 ```
 
-## 4. 自动发版规则与流程（单调本地 Bump + 阈值自动发版 + 滚动 Release PR）
+## 4. 自动发版规则与流程（远端节奏发版 + 滚动 Release PR）
 
-### 4.0 本地开发与 Agent 合入 `main` 的单调版本号递增
+### 4.0 本地合入 `main` 不执行 `make bump` 与全端重装
 
-- 需要递增本地版本时，执行 `make bump`（默认递增 `patch` 与 `build`，也可 `make bump BUMP=minor`）。
-- 后续由 CI 自动发版或人工发版时，`version.py plan` 会检测到 `version.json` 已经高于上一个 `v*` tag，自动返回 `bump: "current"`（`reason: "already_bumped"`），**绝不二次递增版本号**。
+- **发版与版本号跟随远端节奏**：本地合入 `main` 不再执行 `make bump` 或触发全端发版打包/重装，发版与版本号统一交由远端 GitHub Actions（`.github/workflows/release-pr.yml` / `release.yml`）与 Xcode Cloud 节奏完成。
+- **按需单端增量构建**：仅在用户显式要求真机/本机体验某端时才按需增量编该单一端；Apple worktree 验证必须复用预热 `DerivedData`（`--warm-xcode`）并走 `scripts/heavy-slot.sh`，禁止空白 `/tmp/*-dd`。
+- **幂等保护**：仅在显式人工发版提前运行过 `make bump` 时，`version.py plan` 会检测到 `version.json` 已高于上一个 `v*` tag，自动返回 `bump: "current"`（`reason: "already_bumped"`），**绝不二次递增版本号**。
 
 ### 4.1 阈值自动发版与滚动 Release PR 流程
 

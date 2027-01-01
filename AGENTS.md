@@ -27,6 +27,9 @@
 
 ## 改动范围与验证矩阵
 
+- **发版与版本号跟随远端节奏**：本地合入 `main` 不再执行 `make bump` 或触发全端发版打包/重装，发版与版本号统一交由远端 GitHub Actions / Xcode Cloud 节奏完成。
+- **按需单端增量构建**：仅在用户显式要求真机/本机体验某端时才按需增量编该单一端；Apple worktree 验证必须复用预热 `DerivedData`（`--warm-xcode`）并走 `scripts/heavy-slot.sh`，禁止空白 `/tmp/*-dd`。
+
 > 本地 `pre-push`（`scripts/pre-push-check.sh`）已瘦身为 **30–60s 内的 diff-aware 快门禁**：默认仅跑版本/图标/脚本校验、静态守卫（`check-arch`/`i18ncheck`/`nativecheck`/`webcheck`）、消费仓镜像校验与改动 Go 包的 `go vet` + `go test -short`；Go `-race` 全量测试、Windows/Wails 交叉编译、无签名 `xcodebuild`、Android Gradle 单测与 Web 浏览器布局/FPS 审计统一交由 GitHub Actions CI（`ci.yml`）覆盖。如需在本地显式执行全量，运行 `PEBBLE_FULL_PREPUSH=1 git push`（兼容别名 `PRE_PUSH_FULL=1`）。
 
 | 改动范围 | 必做验证 | 明确免除项 |
