@@ -272,12 +272,21 @@ enum ClientUpdatePolicy {
         return host == "apps.apple.com" || host == "itunes.apple.com"
     }
 
+    private static let lookupDecoderLock = NSLock()
+    private static let lookupDecoder = JSONDecoder()
+
+    private static func decodeLookupResponse(from data: Data) -> ITunesLookupResponse? {
+        lookupDecoderLock.lock()
+        defer { lookupDecoderLock.unlock() }
+        return try? lookupDecoder.decode(ITunesLookupResponse.self, from: data)
+    }
+
     static func parseAppStoreLookup(
         data: Data,
         expectedBundleID: String = expectedBundleID,
         fallbackStoreURL: URL = appStoreURL
     ) -> AppStoreLookupSnapshot? {
-        guard let payload = try? JSONDecoder().decode(ITunesLookupResponse.self, from: data),
+        guard let payload = decodeLookupResponse(from: data),
               let results = payload.results,
               !results.isEmpty else {
             return nil

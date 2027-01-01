@@ -120,7 +120,7 @@ extension RemoteClient {
         }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let payload = TerminalCreatePayload(target: target, targetName: targetName, cols: cols, rows: rows)
-        req.httpBody = try Self.sharedJSONEncoder.encode(payload)
+        req.httpBody = try Self.encodeJSON(payload)
         return try await executeAuthenticatedJSONRequest(req)
     }
 

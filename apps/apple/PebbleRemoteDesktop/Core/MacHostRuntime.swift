@@ -44,6 +44,7 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
     private static let proofPrefix = "pebble-owner-auth-v1:"
     private static let maxRequestBytes = 16 * 1024
     private static let sharedJSONDecoderLock = NSLock()
+    private static let sharedJSONEncoderLock = NSLock()
     private static let sharedJSONDecoder = JSONDecoder()
     private static let sharedJSONEncoder = JSONEncoder()
 
@@ -51,6 +52,12 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
         sharedJSONDecoderLock.lock()
         defer { sharedJSONDecoderLock.unlock() }
         return try sharedJSONDecoder.decode(type, from: data)
+    }
+
+    fileprivate static func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
+        sharedJSONEncoderLock.lock()
+        defer { sharedJSONEncoderLock.unlock() }
+        return try sharedJSONEncoder.encode(value)
     }
 
     let bridgeID: String = UUID().uuidString
@@ -306,7 +313,7 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
                     message: msg
                 )
             }
-            let payload = (try? Self.sharedJSONEncoder.encode(resp))
+            let payload = (try? Self.encodeJSON(resp))
                 ?? Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8)
             self.queue.async {
                 self.sendHTTP(conn: conn, statusLine: "200 OK", body: payload)
@@ -846,10 +853,9 @@ enum MacLocalPebbleDetector {
         ]
         var apiToken = MacDaemonManager.discoverLocalPebbleAdminAPIToken(homeDirectory: home) ?? ""
         var configuredNodeName = ""
-        let decoder = RemoteClient.sharedJSONDecoder
         for path in configCandidates {
             guard let data = fm.contents(atPath: path),
-                  let cfg = try? decoder.decode(BotHubConfigPartial.self, from: data) else {
+                  let cfg = try? RemoteClient.decodeJSON(BotHubConfigPartial.self, from: data) else {
                 continue
             }
             if configuredNodeName.isEmpty, let n = cfg.node?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty {
@@ -884,7 +890,7 @@ enum MacLocalPebbleDetector {
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                let http = resp as? HTTPURLResponse,
                (200..<300).contains(http.statusCode),
-               let status = try? decoder.decode(MeshStatusResponse.self, from: data),
+               let status = try? RemoteClient.decodeJSON(MeshStatusResponse.self, from: data),
                status.enabled == true {
                 let peerID = status.peerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let shortID = peerID.isEmpty ? nil : String(peerID.prefix(8))

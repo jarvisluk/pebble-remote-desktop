@@ -52,8 +52,22 @@ enum PeerThumbnailFetchResult: Sendable {
 /// Pure-Swift iOS/iPadOS client for `pebble-remote-desktop` backed by `PebbleDesktopKit` V2 hardware streaming.
 @MainActor
 final class RemoteClient: ObservableObject {
-    static let sharedJSONDecoder = JSONDecoder()
-    static let sharedJSONEncoder = JSONEncoder()
+    private nonisolated static let sharedJSONDecoderLock = NSLock()
+    private nonisolated static let sharedJSONEncoderLock = NSLock()
+    private nonisolated static let sharedJSONDecoder = JSONDecoder()
+    private nonisolated static let sharedJSONEncoder = JSONEncoder()
+
+    nonisolated static func decodeJSON<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        sharedJSONDecoderLock.lock()
+        defer { sharedJSONDecoderLock.unlock() }
+        return try sharedJSONDecoder.decode(type, from: data)
+    }
+
+    nonisolated static func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
+        sharedJSONEncoderLock.lock()
+        defer { sharedJSONEncoderLock.unlock() }
+        return try sharedJSONEncoder.encode(value)
+    }
 
     private static let hostURLDefaultsKey = "pebble.remoteDesktop.hostURL"
     private static let savedHostsDefaultsKey = "pebble.remoteDesktop.savedHosts"
@@ -418,7 +432,7 @@ final class RemoteClient: ObservableObject {
         // Load saved hosts (AuthKeychainStore.shared runs one-time legacy migration in its init)
         var loadedHosts: [SavedHost] = []
         if let data = UserDefaults.standard.data(forKey: Self.savedHostsDefaultsKey),
-           let decoded = try? Self.sharedJSONDecoder.decode([SavedHost].self, from: data) {
+           let decoded = try? Self.decodeJSON([SavedHost].self, from: data) {
             loadedHosts = decoded
         }
 
@@ -436,7 +450,7 @@ final class RemoteClient: ObservableObject {
 
         // Load local cached RemoteSettings
         if let data = UserDefaults.standard.data(forKey: Self.remoteSettingsDefaultsKey),
-           let decoded = try? Self.sharedJSONDecoder.decode(RemoteSettings.self, from: data) {
+           let decoded = try? Self.decodeJSON(RemoteSettings.self, from: data) {
             self.remoteSettings = decoded
         } else {
             self.remoteSettings = RemoteSettings()
@@ -484,7 +498,7 @@ final class RemoteClient: ObservableObject {
         self.dismissedUpdateVersion = UserDefaults.standard.string(forKey: Self.dismissedUpdateVersionDefaultsKey) ?? ""
 
         if let data = UserDefaults.standard.data(forKey: Self.cachedMeshPeersDefaultsKey),
-           let cached = try? Self.sharedJSONDecoder.decode([MeshPeer].self, from: data) {
+           let cached = try? Self.decodeJSON([MeshPeer].self, from: data) {
             self.meshPeers = Self.markPeersOffline(Self.deduplicatedComputerPeers(cached))
         }
 
@@ -507,7 +521,7 @@ final class RemoteClient: ObservableObject {
             queue: .main
         )
         source.setEventHandler { [weak self] in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.trimIdleMemory(aggressive: true)
             }
         }
@@ -579,51 +593,62 @@ final class RemoteClient: ObservableObject {
         desktopSession.targetFPS = targetFPS
     }
 
+    private func runOnMain(_ work: @escaping @MainActor () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(work)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(work)
+            }
+        }
+    }
+
     private func bindDesktopSession() {
         desktopSession.$isConnected
             .removeDuplicates()
-            .receive(on: DispatchQueue.main)
             .sink { [weak self] connected in
-                guard let self else { return }
-                let wasConnected = self.isConnected
-                if self.isConnected != connected {
-                    self.isConnected = connected
-                }
-                if connected {
-                    if self.connectionState != .connected {
-                        self.connectionState = .connected
+                self?.runOnMain { [weak self] in
+                    guard let self else { return }
+                    let wasConnected = self.isConnected
+                    if self.isConnected != connected {
+                        self.isConnected = connected
                     }
-                    if self.connectionError != nil {
-                        self.connectionError = nil
-                    }
-                    if !wasConnected {
-                        if !self.firstFrameRecordedForSession, let started = self.connectStartedAt {
-                            self.firstFrameRecordedForSession = true
-                            let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - started) * 1000))
-                            let level = ms >= 1500 ? "warn" : "info"
-                            ClientDiagnosticsLogger.shared.log(
-                                level,
-                                category: "desktop",
-                                "video_first_frame (\(ms)ms)",
-                                fields: [
-                                    "firstFrameMs": "\(ms)",
-                                    "codec": self.desktopSession.codecLabel,
-                                    "target": self.activeDesktopTarget ?? "local"
-                                ]
-                            )
+                    if connected {
+                        if self.connectionState != .connected {
+                            self.connectionState = .connected
                         }
-                        self.lastNonZeroFrameAt = CFAbsoluteTimeGetCurrent()
-                        if self.remoteSettings.audioEnabled && !self.desktopSession.audioEnabled {
-                            self.setRemoteAudioEnabled(true)
+                        if self.connectionError != nil {
+                            self.connectionError = nil
                         }
-                        if self.remoteSettings.curtainEnabled && !self.desktopSession.curtainEnabled {
-                            self.desktopSession.setCurtainEnabled(true)
+                        if !wasConnected {
+                            if !self.firstFrameRecordedForSession, let started = self.connectStartedAt {
+                                self.firstFrameRecordedForSession = true
+                                let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - started) * 1000))
+                                let level = ms >= 1500 ? "warn" : "info"
+                                ClientDiagnosticsLogger.shared.log(
+                                    level,
+                                    category: "desktop",
+                                    "video_first_frame (\(ms)ms)",
+                                    fields: [
+                                        "firstFrameMs": "\(ms)",
+                                        "codec": self.desktopSession.codecLabel,
+                                        "target": self.activeDesktopTarget ?? "local"
+                                    ]
+                                )
+                            }
+                            self.lastNonZeroFrameAt = CFAbsoluteTimeGetCurrent()
+                            if self.remoteSettings.audioEnabled && !self.desktopSession.audioEnabled {
+                                self.setRemoteAudioEnabled(true)
+                            }
+                            if self.remoteSettings.curtainEnabled && !self.desktopSession.curtainEnabled {
+                                self.desktopSession.setCurtainEnabled(true)
+                            }
                         }
-                    }
-                } else {
-                    let nextState: RemoteConnectionState = self.shouldStayConnected ? .connecting : .disconnected
-                    if self.connectionState != nextState {
-                        self.connectionState = nextState
+                    } else {
+                        let nextState: RemoteConnectionState = self.shouldStayConnected ? .connecting : .disconnected
+                        if self.connectionState != nextState {
+                            self.connectionState = nextState
+                        }
                     }
                 }
             }
@@ -631,66 +656,70 @@ final class RemoteClient: ObservableObject {
 
         desktopSession.$lastFreezeMs
             .removeDuplicates()
-            .receive(on: DispatchQueue.main)
             .sink { [weak self] freezeMs in
-                guard let self, self.isConnected, freezeMs >= 400 else { return }
-                let now = CFAbsoluteTimeGetCurrent()
-                if (now - self.lastDecodeStallLogAt) >= 5.0 {
-                    self.lastDecodeStallLogAt = now
-                    ClientDiagnosticsLogger.shared.log(
-                        "warn",
-                        category: "desktop",
-                        "desktop_decode_stall (gap=\(freezeMs)ms)",
-                        fields: [
-                            "gapMs": "\(freezeMs)",
-                            "fps": String(format: "%.1f", self.desktopSession.fps),
-                            "codec": self.desktopSession.codecLabel
-                        ]
-                    )
+                self?.runOnMain { [weak self] in
+                    guard let self, self.isConnected, freezeMs >= 400 else { return }
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if (now - self.lastDecodeStallLogAt) >= 5.0 {
+                        self.lastDecodeStallLogAt = now
+                        ClientDiagnosticsLogger.shared.log(
+                            "warn",
+                            category: "desktop",
+                            "desktop_decode_stall (gap=\(freezeMs)ms)",
+                            fields: [
+                                "gapMs": "\(freezeMs)",
+                                "fps": String(format: "%.1f", self.desktopSession.fps),
+                                "codec": self.desktopSession.codecLabel
+                            ]
+                        )
+                    }
                 }
             }
             .store(in: &cancellables)
 
         desktopSession.$rttMs
-            .receive(on: DispatchQueue.main)
+            .removeDuplicates()
             .sink { [weak self] rtt in
-                guard let self, let rtt, rtt >= 0, self.isConnected else { return }
-                let now = CFAbsoluteTimeGetCurrent()
-                let isWarmup = (self.sessionOpenedAt.map { (now - $0) < 3.0 }) ?? false
-                let isHigh = rtt >= 150
-                let isWarn = isHigh && !isWarmup
-                let shouldLog = (isWarn && (now - self.lastInputRttLogAt) >= 5.0)
-                    || (self.lastInputRttWasHigh && !isHigh)
-                    || (now - self.lastInputRttLogAt) >= 15.0
-                if shouldLog {
-                    self.lastInputRttLogAt = now
-                    self.lastInputRttWasHigh = isHigh
-                    let ackMs = self.desktopSession.controlClient.lastAckRoundTripMs
-                    var fields: [String: String] = [
-                        "rttMs": "\(rtt)",
-                        "target": self.activeDesktopTarget ?? "local"
-                    ]
-                    if isWarmup {
-                        fields["warmup"] = "true"
+                self?.runOnMain { [weak self] in
+                    guard let self, let rtt, rtt >= 0, self.isConnected else { return }
+                    let now = CFAbsoluteTimeGetCurrent()
+                    let isWarmup = (self.sessionOpenedAt.map { (now - $0) < 3.0 }) ?? false
+                    let isHigh = rtt >= 150
+                    let isWarn = isHigh && !isWarmup
+                    let shouldLog = (isWarn && (now - self.lastInputRttLogAt) >= 5.0)
+                        || (self.lastInputRttWasHigh && !isHigh)
+                        || (now - self.lastInputRttLogAt) >= 15.0
+                    if shouldLog {
+                        self.lastInputRttLogAt = now
+                        self.lastInputRttWasHigh = isHigh
+                        let ackMs = self.desktopSession.controlClient.lastAckRoundTripMs
+                        var fields: [String: String] = [
+                            "rttMs": "\(rtt)",
+                            "target": self.activeDesktopTarget ?? "local"
+                        ]
+                        if isWarmup {
+                            fields["warmup"] = "true"
+                        }
+                        if let ackMs {
+                            fields["inputAckMs"] = "\(ackMs)"
+                        }
+                        ClientDiagnosticsLogger.shared.log(
+                            isWarn ? "warn" : "info",
+                            category: "desktop",
+                            "desktop_input_rtt (\(rtt)ms)",
+                            fields: fields
+                        )
                     }
-                    if let ackMs {
-                        fields["inputAckMs"] = "\(ackMs)"
-                    }
-                    ClientDiagnosticsLogger.shared.log(
-                        isWarn ? "warn" : "info",
-                        category: "desktop",
-                        "desktop_input_rtt (\(rtt)ms)",
-                        fields: fields
-                    )
                 }
             }
             .store(in: &cancellables)
         desktopSession.$errorMessage
             .removeDuplicates()
-            .receive(on: DispatchQueue.main)
             .sink { [weak self] err in
-                if let err, !err.isEmpty, self?.connectionError != err {
-                    self?.connectionError = err
+                self?.runOnMain { [weak self] in
+                    if let err, !err.isEmpty, self?.connectionError != err {
+                        self?.connectionError = err
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -832,7 +861,7 @@ final class RemoteClient: ObservableObject {
     }
 
     private func persistSavedHosts() {
-        if let data = try? Self.sharedJSONEncoder.encode(savedHosts) {
+        if let data = try? Self.encodeJSON(savedHosts) {
             UserDefaults.standard.set(data, forKey: Self.savedHostsDefaultsKey)
         }
     }
@@ -1676,11 +1705,11 @@ final class RemoteClient: ObservableObject {
         guard let data = UserDefaults.standard.data(forKey: Self.appStoreLookupCacheDefaultsKey) else {
             return nil
         }
-        return try? Self.sharedJSONDecoder.decode(CachedAppStoreLookup.self, from: data)
+        return try? Self.decodeJSON(CachedAppStoreLookup.self, from: data)
     }
 
     private func saveCachedAppStoreLookup(_ cached: CachedAppStoreLookup) {
-        if let data = try? Self.sharedJSONEncoder.encode(cached) {
+        if let data = try? Self.encodeJSON(cached) {
             UserDefaults.standard.set(data, forKey: Self.appStoreLookupCacheDefaultsKey)
         }
     }
@@ -1704,7 +1733,7 @@ final class RemoteClient: ObservableObject {
         manifestReq.setValue("application/json", forHTTPHeaderField: "Accept")
         if let (data, response) = try? await session.data(for: manifestReq),
            let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-           let manifest = try? Self.sharedJSONDecoder.decode(UpdateManifestPayload.self, from: data),
+           let manifest = try? Self.decodeJSON(UpdateManifestPayload.self, from: data),
            let release = manifest.resolvedRelease(preferredChannel: preferredChannel) {
             return release
         }
@@ -1715,7 +1744,7 @@ final class RemoteClient: ObservableObject {
         apiReq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         if let (data, response) = try? await session.data(for: apiReq),
            let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-           let payload = try? Self.sharedJSONDecoder.decode(GitHubLatestReleasePayload.self, from: data),
+           let payload = try? Self.decodeJSON(GitHubLatestReleasePayload.self, from: data),
            let release = payload.toReleaseInfo() {
             return release
         }
@@ -1757,7 +1786,7 @@ final class RemoteClient: ObservableObject {
     }
 
     private func persistLocalSettings(_ settings: RemoteSettings) {
-        if let data = try? Self.sharedJSONEncoder.encode(settings) {
+        if let data = try? Self.encodeJSON(settings) {
             UserDefaults.standard.set(data, forKey: Self.remoteSettingsDefaultsKey)
         }
     }
@@ -2109,7 +2138,7 @@ final class RemoteClient: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = try Self.sharedJSONEncoder.encode(payload)
+        req.httpBody = try Self.encodeJSON(payload)
 
         pendingPairingSASCode = nil
         defer { pendingPairingSASCode = nil }
@@ -2253,7 +2282,7 @@ final class RemoteClient: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         // Never attach Authorization header on unauthenticated /api/mesh/join.
-        req.httpBody = try Self.sharedJSONEncoder.encode(payload)
+        req.httpBody = try Self.encodeJSON(payload)
 
         pendingPairingSASCode = nil
         defer { pendingPairingSASCode = nil }
@@ -2393,7 +2422,7 @@ final class RemoteClient: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = try Self.sharedJSONEncoder.encode(payload)
+        req.httpBody = try Self.encodeJSON(payload)
 
         pendingPairingSASCode = nil
         pendingPairingHostName = displayName
@@ -2961,7 +2990,7 @@ final class RemoteClient: ObservableObject {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             applyAuthHeader(to: &req)
-            req.httpBody = try? Self.sharedJSONEncoder.encode(LeaveRequest())
+            req.httpBody = try? Self.encodeJSON(LeaveRequest())
             let urlSession = self.session
             Task.detached(priority: .utility) {
                 _ = try? await urlSession.data(for: req)
@@ -3212,7 +3241,7 @@ final class RemoteClient: ObservableObject {
         let computers = Self.deduplicatedComputerPeers(peers)
         if meshPeers != computers {
             meshPeers = computers
-            if let encoded = try? Self.sharedJSONEncoder.encode(computers) {
+            if let encoded = try? Self.encodeJSON(computers) {
                 UserDefaults.standard.set(encoded, forKey: Self.cachedMeshPeersDefaultsKey)
             }
         }
@@ -3362,7 +3391,7 @@ final class RemoteClient: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         applyAuthHeader(to: &req)
-        req.httpBody = try Self.sharedJSONEncoder.encode(body)
+        req.httpBody = try Self.encodeJSON(body)
         return try await executeRequest(req)
     }
 
@@ -3780,7 +3809,7 @@ final class RemoteClient: ObservableObject {
                 contentType: Self.normalizedMediaType(contentType)
             )
         }
-        return try Self.sharedJSONDecoder.decode(Response.self, from: data)
+        return try Self.decodeJSON(Response.self, from: data)
     }
 
     static func normalizedMediaType(_ raw: String?) -> String {
@@ -3936,7 +3965,7 @@ final class RemoteClient: ObservableObject {
         applyAuthHeader(to: &req)
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try Self.sharedJSONEncoder.encode(body)
+            req.httpBody = try Self.encodeJSON(body)
         }
 
         var (data, response) = try await session.data(for: req)
@@ -3951,7 +3980,7 @@ final class RemoteClient: ObservableObject {
             http = retryHTTP
         }
         guard (200..<300).contains(http.statusCode) else {
-            if let payload = try? Self.sharedJSONDecoder.decode(GuestErrorPayload.self, from: data) {
+            if let payload = try? Self.decodeJSON(GuestErrorPayload.self, from: data) {
                 throw GuestAPIError(
                     statusCode: http.statusCode,
                     code: payload.code,
@@ -3969,7 +3998,7 @@ final class RemoteClient: ObservableObject {
                 isUnavailable: [404, 501, 502, 503].contains(http.statusCode)
             )
         }
-        return try Self.sharedJSONDecoder.decode(GuestSessionResponse.self, from: data)
+        return try Self.decodeJSON(GuestSessionResponse.self, from: data)
     }
 
     // MARK: - URL Construction

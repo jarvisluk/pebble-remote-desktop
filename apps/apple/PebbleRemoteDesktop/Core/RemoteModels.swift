@@ -954,6 +954,15 @@ enum PebbleI18n {
         return resolved
     }
 
+    private static let tableDecoderLock = NSLock()
+    private static let tableDecoder = JSONDecoder()
+
+    private static func decodeStringTable(from data: Data) -> [String: String]? {
+        tableDecoderLock.lock()
+        defer { tableDecoderLock.unlock() }
+        return try? tableDecoder.decode([String: String].self, from: data)
+    }
+
     private static func loadTable(for locale: String) -> [String: String] {
         lock.lock()
         if let cached = cache[locale] {
@@ -966,7 +975,7 @@ enum PebbleI18n {
         var loaded: [String: String] = [:]
         if let url = Bundle.main.url(forResource: resource, withExtension: "json"),
            let data = try? Data(contentsOf: url),
-           let dict = try? JSONDecoder().decode([String: String].self, from: data) {
+           let dict = decodeStringTable(from: data) {
             loaded = dict
         }
 
