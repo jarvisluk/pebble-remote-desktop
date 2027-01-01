@@ -5,13 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node -e \"import('node:child_process').then(async ({spawn}) => { const run = (bin, args) => new Promise((res, rej) => { const p = spawn(bin, args, {stdio:'inherit', shell: process.platform === 'win32'}); p.on('exit', c => c === 0 ? res() : rej(new Error(bin + ' exited ' + c))); }); try { await Promise.all([run('tsc', ['--noEmit']), run('vite', ['build'])]); } catch (e) { console.error(e.message); process.exit(1); } })\"",
+    "build": "node -e \"import('node:child_process').then(async ({spawn}) => { const fs = await import('node:fs'); const path = await import('node:path'); const cacheDir = process.env.NODE_COMPILE_CACHE || path.resolve('node_modules/.cache/node-compile'); fs.mkdirSync(cacheDir, {recursive:true}); const env = {...process.env, NODE_COMPILE_CACHE: cacheDir}; const run = (bin, args) => new Promise((res, rej) => { const p = spawn(bin, args, {stdio:'inherit', env, shell: process.platform === 'win32'}); p.on('exit', c => c === 0 ? res() : rej(new Error(bin + ' exited ' + c))); }); try { await Promise.all([run('tsc', ['--noEmit']), run('vite', ['build'])]); } catch (e) { console.error(e.message); process.exit(1); } })\"",
     "build:fast": "vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "audit:layout": "node ../scripts/web-layout-audit.mjs",
-    "test:unit": "node --test src/lib/*.test.mjs",
-    "test:e2e": "node tests/e2e/desktop-e2e.mjs && node tests/e2e/pairing-e2e.mjs",
+    "test:unit": "node -e \"import('node:child_process').then(async ({spawn}) => { const fs = await import('node:fs'); const path = await import('node:path'); const cacheDir = process.env.NODE_COMPILE_CACHE || path.resolve('node_modules/.cache/node-compile'); fs.mkdirSync(cacheDir, {recursive:true}); const p = spawn(process.execPath, ['--test', 'src/lib/*.test.mjs'], {stdio:'inherit', env: {...process.env, NODE_COMPILE_CACHE: cacheDir}}); p.on('exit', c => process.exit(c ?? 1)); })\"",
+    "test:e2e": "node tests/e2e/run-all.mjs",
     "test": "npm run build && npm run audit:layout"
   },
   "dependencies": {

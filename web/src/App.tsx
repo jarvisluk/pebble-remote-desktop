@@ -9,9 +9,12 @@ import {
   IconTerminal,
   IconVault,
 } from './components/Icons';
-import { PairingApprovalModal } from './components/PairingApprovalModal';
 import type { TerminalLaunchRequest } from './components/TerminalView';
 import { WinWindowControls } from './components/WinWindowControls';
+
+const PairingApprovalModal = lazy(() =>
+  import('./components/PairingApprovalModal').then((m) => ({ default: m.PairingApprovalModal }))
+);
 
 const DesktopView = lazy(() =>
   import('./components/DesktopView').then((m) => ({ default: m.DesktopView }))
@@ -698,17 +701,21 @@ export function App() {
       </nav>
 
       {/* Host Pairing Approval Modal */}
-      <PairingApprovalModal
-        requests={pendingJoins}
-        t={t}
-        onResolved={(requestId, outcome) => {
-          setPendingJoins((prev) => prev.filter((item) => item.requestId !== requestId));
-          if (outcome === 'approved') {
-            loadBootstrap();
-          }
-        }}
-        onToast={pushToast}
-      />
+      {pendingJoins.length > 0 && (
+        <Suspense fallback={null}>
+          <PairingApprovalModal
+            requests={pendingJoins}
+            t={t}
+            onResolved={(requestId, outcome) => {
+              setPendingJoins((prev) => prev.filter((item) => item.requestId !== requestId));
+              if (outcome === 'approved') {
+                loadBootstrap();
+              }
+            }}
+            onToast={pushToast}
+          />
+        </Suspense>
+      )}
 
       {/* Toasts */}
       {toasts.length > 0 && (

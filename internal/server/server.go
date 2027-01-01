@@ -551,7 +551,8 @@ type Server struct {
 
 	diagnosticsCache atomic.Pointer[cachedDiagnosticsPayload]
 
-	healthJSON []byte
+	healthJSON     []byte
+	healthCLHeader []string
 
 	activeStreamsMu        sync.Mutex
 	activeStreams          map[uint64]activeStreamEntry
@@ -678,6 +679,7 @@ func New(cfg Config) *Server {
 		displaysFn:             cfg.DisplaysFn,
 		mux:                    http.NewServeMux(),
 		healthJSON:             healthJSON,
+		healthCLHeader:         contentLengthHeader(len(healthJSON)),
 		closeCtx:               closeCtx,
 		closeCancel:            closeCancel,
 	}
@@ -889,9 +891,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes() {
 	// Health, Host Info, Bootstrap, Diagnostics, Realtime Events & Settings
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		writePreEncodedJSONWithLength(w, http.StatusOK, healthzOKJSON, healthzOKCLHeader)
 	})
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
@@ -1012,7 +1012,7 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writePreEncodedJSON(w, http.StatusOK, s.healthJSON)
+	writePreEncodedJSONWithLength(w, http.StatusOK, s.healthJSON, s.healthCLHeader)
 }
 
 func (s *Server) invalidatePermissionsCache() {
@@ -1667,6 +1667,8 @@ var (
 	jpegContentTypeHeader        = []string{"image/jpeg"}
 	octetStreamContentTypeHeader = []string{"application/octet-stream"}
 	noStoreCacheControlHeader    = []string{"no-store"}
+	healthzOKJSON                = []byte(`{"ok":true}`)
+	healthzOKCLHeader            = []string{"11"}
 	smallContentLengthHeaders    [4096][]string
 )
 

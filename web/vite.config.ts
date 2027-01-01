@@ -29,6 +29,9 @@ export default defineConfig({
           ) {
             return 'vendor-react';
           }
+          if (id.includes('/node_modules/@xterm/')) {
+            return 'vendor-xterm';
+          }
           return undefined;
         },
       },

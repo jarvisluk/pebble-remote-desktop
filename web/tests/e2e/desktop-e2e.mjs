@@ -98,7 +98,6 @@ async function main() {
   const server = await startMockV2Server(DIST_DIR);
   const chromeBin = findChrome();
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pebble-e2e-'));
-  const debugPort = 19222 + Math.floor(Math.random() * 5000);
   const chrome = spawn(
     chromeBin,
     [
@@ -106,7 +105,7 @@ async function main() {
       '--no-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
-      `--remote-debugging-port=${debugPort}`,
+      '--remote-debugging-port=0',
       `--user-data-dir=${userDataDir}`,
       '--window-size=1280,800',
       'about:blank',
@@ -116,6 +115,16 @@ async function main() {
 
   let cdp;
   try {
+    const portFile = path.join(userDataDir, 'DevToolsActivePort');
+    const debugPort = await waitFor(async () => {
+      try {
+        const line = fs.readFileSync(portFile, 'utf8').split(/\r?\n/)[0]?.trim();
+        const port = Number(line);
+        return Number.isInteger(port) && port > 0 ? port : null;
+      } catch {
+        return null;
+      }
+    }, 10000, 'Chrome DevToolsActivePort');
     const target = await waitFor(async () => {
       try {
         const resp = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
