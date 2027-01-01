@@ -12,6 +12,56 @@ import AppKit
 import UIKit
 #endif
 
+// MARK: - Lightweight Guard Diagnostics (Headless Testable)
+
+enum SmoothKeepaliveOutcome: String, Equatable, Sendable {
+    case pong
+    case error
+    case timeout
+    case cancelled
+}
+
+struct SmoothKeepalivePingResult: Equatable, Sendable {
+    let ok: Bool
+    let outcome: SmoothKeepaliveOutcome
+    let latencyMs: Double
+}
+
+struct SmoothSessionDiagnosticCounters: Equatable, Sendable {
+    var keepalivePongCount: Int = 0
+    var keepaliveErrorCount: Int = 0
+    var keepaliveTimeoutCount: Int = 0
+    var keepaliveCancelledCount: Int = 0
+    var keepaliveLastLatencyMs: Double? = nil
+    var staleDecoderCallbackDrops: Int = 0
+    var offlineReconnectProbeAttempts: Int = 0
+    var offlineReconnectRecoveries: Int = 0
+    var offlineReconnectLastRecoveryMs: Double? = nil
+
+    mutating func recordKeepalive(_ result: SmoothKeepalivePingResult) {
+        keepaliveLastLatencyMs = result.latencyMs
+        switch result.outcome {
+        case .pong: keepalivePongCount += 1
+        case .error: keepaliveErrorCount += 1
+        case .timeout: keepaliveTimeoutCount += 1
+        case .cancelled: keepaliveCancelledCount += 1
+        }
+    }
+
+    mutating func recordStaleDecoderCallbackDrop() {
+        staleDecoderCallbackDrops += 1
+    }
+
+    mutating func recordOfflineProbeAttempt() {
+        offlineReconnectProbeAttempts += 1
+    }
+
+    mutating func recordOfflineRecovery(elapsedMs: Double) {
+        offlineReconnectRecoveries += 1
+        offlineReconnectLastRecoveryMs = elapsedMs
+    }
+}
+
 // MARK: - Non-blocking WebSocket Cancel Helper
 
 private func smoothCancelWebSocketAsync(_ ws: URLSessionWebSocketTask?, delegate: PebbleWebSocketTaskDelegate?) {
@@ -174,6 +224,7 @@ final class SmoothDesktopSession: ObservableObject {
     private var connectKeyFrames: Int = 0
     private var connectKeyframeRequests: Int = 0
     private var connectSteps: [PebbleConnectStep] = []
+    private(set) var guardDiagnostics = SmoothSessionDiagnosticCounters()
 
     // JPEG still fallback stats (only used when on v2-jpeg or degraded-polling)
     private var jpegWindowFrames: Int = 0
@@ -1030,32 +1081,34 @@ final class SmoothDesktopSession: ObservableObject {
     /// When the enclosing `Task` is cancelled while waiting on `sendPing`, the timeout
     /// `DispatchWorkItem` is cancelled and the continuation is resumed immediately instead
     /// of leaking for up to `timeoutSeconds`.
-    nonisolated static func awaitKeepalivePing(
+    nonisolated static func awaitKeepalivePingWithDiagnostics(
         timeoutSeconds: TimeInterval = 10.0,
         sendPing: @escaping (@escaping @Sendable ((any Error)?) -> Void) -> Void
-    ) async -> Bool {
+    ) async -> SmoothKeepalivePingResult {
         final class WaitState: @unchecked Sendable {
             private let lock = NSLock()
-            private var continuation: CheckedContinuation<Bool, Never>?
+            private var continuation: CheckedContinuation<SmoothKeepalivePingResult, Never>?
             private var timeoutWork: DispatchWorkItem?
             private var finished = false
-            private var result = false
+            private var result: SmoothKeepalivePingResult?
+            private let startedAt: TimeInterval
 
-            func install(continuation: CheckedContinuation<Bool, Never>, timeoutWork: DispatchWorkItem) -> Bool {
-                let shouldResume: Bool
-                let capturedResult: Bool
+            init(startedAt: TimeInterval) {
+                self.startedAt = startedAt
+            }
+
+            func install(continuation: CheckedContinuation<SmoothKeepalivePingResult, Never>, timeoutWork: DispatchWorkItem) -> Bool {
+                let capturedResult: SmoothKeepalivePingResult?
                 lock.lock()
                 if finished {
-                    shouldResume = true
                     capturedResult = result
                 } else {
                     self.continuation = continuation
                     self.timeoutWork = timeoutWork
-                    shouldResume = false
-                    capturedResult = false
+                    capturedResult = nil
                 }
                 lock.unlock()
-                if shouldResume {
+                if let capturedResult {
                     timeoutWork.cancel()
                     continuation.resume(returning: capturedResult)
                     return false
@@ -1063,31 +1116,34 @@ final class SmoothDesktopSession: ObservableObject {
                 return true
             }
 
-            func finish(_ ok: Bool) {
-                let cont: CheckedContinuation<Bool, Never>?
+            func finish(outcome: SmoothKeepaliveOutcome) {
+                let cont: CheckedContinuation<SmoothKeepalivePingResult, Never>?
                 let work: DispatchWorkItem?
+                let resolved: SmoothKeepalivePingResult
                 lock.lock()
                 if finished {
                     lock.unlock()
                     return
                 }
                 finished = true
-                result = ok
+                let latencyMs = max(0, (ProcessInfo.processInfo.systemUptime - startedAt) * 1000.0)
+                resolved = SmoothKeepalivePingResult(ok: outcome == .pong, outcome: outcome, latencyMs: latencyMs)
+                result = resolved
                 cont = continuation
                 continuation = nil
                 work = timeoutWork
                 timeoutWork = nil
                 lock.unlock()
                 work?.cancel()
-                cont?.resume(returning: ok)
+                cont?.resume(returning: resolved)
             }
         }
 
-        let state = WaitState()
+        let state = WaitState(startedAt: ProcessInfo.processInfo.systemUptime)
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            await withCheckedContinuation { (continuation: CheckedContinuation<SmoothKeepalivePingResult, Never>) in
                 let timeoutWork = DispatchWorkItem {
-                    state.finish(false)
+                    state.finish(outcome: .timeout)
                 }
                 guard state.install(continuation: continuation, timeoutWork: timeoutWork) else {
                     return
@@ -1097,12 +1153,19 @@ final class SmoothDesktopSession: ObservableObject {
                     execute: timeoutWork
                 )
                 sendPing { error in
-                    state.finish(error == nil)
+                    state.finish(outcome: error == nil ? .pong : .error)
                 }
             }
         } onCancel: {
-            state.finish(false)
+            state.finish(outcome: .cancelled)
         }
+    }
+
+    nonisolated static func awaitKeepalivePing(
+        timeoutSeconds: TimeInterval = 10.0,
+        sendPing: @escaping (@escaping @Sendable ((any Error)?) -> Void) -> Void
+    ) async -> Bool {
+        await awaitKeepalivePingWithDiagnostics(timeoutSeconds: timeoutSeconds, sendPing: sendPing).ok
     }
 
     /// Keepalive ping every 6 seconds to detect actually dead sockets WITHOUT ever
@@ -1113,11 +1176,23 @@ final class SmoothDesktopSession: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
                 guard let self, let ws, !Task.isCancelled, self.generation == gen, self.videoTask === ws else { break }
-                let pongReceived = await Self.awaitKeepalivePing(timeoutSeconds: 10.0) { completion in
+                let pingResult = await Self.awaitKeepalivePingWithDiagnostics(timeoutSeconds: 10.0) { completion in
                     ws.sendPing(pongReceiveHandler: completion)
                 }
+                self.guardDiagnostics.recordKeepalive(pingResult)
+                if pingResult.outcome != .pong {
+                    NSLog(
+                        "[SmoothDesktopSession] keepalive outcome=%@ latency_ms=%.1f gen=%d timeouts=%d errors=%d cancelled=%d",
+                        pingResult.outcome.rawValue,
+                        pingResult.latencyMs,
+                        gen,
+                        self.guardDiagnostics.keepaliveTimeoutCount,
+                        self.guardDiagnostics.keepaliveErrorCount,
+                        self.guardDiagnostics.keepaliveCancelledCount
+                    )
+                }
                 guard !Task.isCancelled, self.generation == gen, self.videoTask === ws else { break }
-                if !pongReceived, let cfg = self.config {
+                if !pingResult.ok, let cfg = self.config {
                     self.scheduleVideoReconnect(config: cfg, generation: gen, reason: "Video socket keepalive timeout")
                     break
                 }
@@ -1194,10 +1269,14 @@ final class SmoothDesktopSession: ObservableObject {
             let expectedGen = self.generation
             let fb = self.fallbackConfig
             let tunnel = self.tunnelSourceURL
+            let offlineStartedAt = ProcessInfo.processInfo.systemUptime
             reconnectTask = Task { [weak self] in
+                var probeAttempts = 0
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 3_500_000_000)
                     guard let self, !Task.isCancelled, self.generation == expectedGen, !self.isPausedForBackground else { break }
+                    probeAttempts += 1
+                    self.guardDiagnostics.recordOfflineProbeAttempt()
                     if let url = self.buildHTTPURL(baseURL: cfg.hostURL, path: cfg.stillSnapshotPath, queryItems: self.baseQueryItems(config: cfg)) {
                         var req = URLRequest(url: url)
                         req.timeoutInterval = 3.0
@@ -1208,6 +1287,15 @@ final class SmoothDesktopSession: ObservableObject {
                            let http = resp as? HTTPURLResponse,
                            (200..<300).contains(http.statusCode) {
                             guard !Task.isCancelled, self.generation == expectedGen else { break }
+                            let recoveryMs = max(0, (ProcessInfo.processInfo.systemUptime - offlineStartedAt) * 1000.0)
+                            self.guardDiagnostics.recordOfflineRecovery(elapsedMs: recoveryMs)
+                            NSLog(
+                                "[SmoothDesktopSession] offline_reconnect recovered=true attempts=%d recovery_ms=%.1f gen=%d total_recoveries=%d",
+                                probeAttempts,
+                                recoveryMs,
+                                expectedGen,
+                                self.guardDiagnostics.offlineReconnectRecoveries
+                            )
                             self.connect(config: cfg, fallbackConfig: fb, tunnelSourceURL: tunnel)
                             break
                         }
@@ -1402,6 +1490,22 @@ final class SmoothDesktopSession: ObservableObject {
         expectedGeneration == currentGeneration && expectedStreamEpoch == currentStreamEpoch
     }
 
+    private func recordStaleDecoderDrop(expectedGen: Int, expectedEpoch: UInt64, callback: String) {
+        guardDiagnostics.recordStaleDecoderCallbackDrop()
+        let count = guardDiagnostics.staleDecoderCallbackDrops
+        if count == 1 || count % 50 == 0 {
+            NSLog(
+                "[SmoothDesktopSession] stale_decoder_callback_drop callback=%@ expected_gen=%d current_gen=%d expected_epoch=%llu current_epoch=%llu total_drops=%d",
+                callback,
+                expectedGen,
+                generation,
+                expectedEpoch,
+                activeDecoderStreamEpoch,
+                count
+            )
+        }
+    }
+
     private func unbindDecoderCallbacks(_ worker: SmoothVideoDecoderWorker) {
         worker.onFirstFrameRendered = nil
         worker.onDimensionsChanged = nil
@@ -1412,13 +1516,16 @@ final class SmoothDesktopSession: ObservableObject {
     private func bindDecoderCallbacks(_ worker: SmoothVideoDecoderWorker, generation expectedGen: Int, streamEpoch expectedEpoch: UInt64) {
         worker.onFirstFrameRendered = { [weak self] width, height, codec in
             Task { @MainActor [weak self] in
-                guard let self,
-                      Self.shouldAcceptDecoderCallback(
-                        expectedGeneration: expectedGen,
-                        currentGeneration: self.generation,
-                        expectedStreamEpoch: expectedEpoch,
-                        currentStreamEpoch: self.activeDecoderStreamEpoch
-                      ) else { return }
+                guard let self else { return }
+                guard Self.shouldAcceptDecoderCallback(
+                    expectedGeneration: expectedGen,
+                    currentGeneration: self.generation,
+                    expectedStreamEpoch: expectedEpoch,
+                    currentStreamEpoch: self.activeDecoderStreamEpoch
+                ) else {
+                    self.recordStaleDecoderDrop(expectedGen: expectedGen, expectedEpoch: expectedEpoch, callback: "onFirstFrameRendered")
+                    return
+                }
                 self.firstFrameTimeoutTask?.cancel()
                 self.firstFrameTimeoutTask = nil
                 self.reconnectAttempt = 0
@@ -1446,13 +1553,16 @@ final class SmoothDesktopSession: ObservableObject {
 
         worker.onDimensionsChanged = { [weak self] width, height in
             Task { @MainActor [weak self] in
-                guard let self,
-                      Self.shouldAcceptDecoderCallback(
-                        expectedGeneration: expectedGen,
-                        currentGeneration: self.generation,
-                        expectedStreamEpoch: expectedEpoch,
-                        currentStreamEpoch: self.activeDecoderStreamEpoch
-                      ) else { return }
+                guard let self else { return }
+                guard Self.shouldAcceptDecoderCallback(
+                    expectedGeneration: expectedGen,
+                    currentGeneration: self.generation,
+                    expectedStreamEpoch: expectedEpoch,
+                    currentStreamEpoch: self.activeDecoderStreamEpoch
+                ) else {
+                    self.recordStaleDecoderDrop(expectedGen: expectedGen, expectedEpoch: expectedEpoch, callback: "onDimensionsChanged")
+                    return
+                }
                 if width > 0, height > 0 {
                     if self.videoWidth != width { self.videoWidth = width }
                     if self.videoHeight != height { self.videoHeight = height }
@@ -1462,13 +1572,16 @@ final class SmoothDesktopSession: ObservableObject {
 
         worker.onRequestKeyframe = { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self,
-                      Self.shouldAcceptDecoderCallback(
-                        expectedGeneration: expectedGen,
-                        currentGeneration: self.generation,
-                        expectedStreamEpoch: expectedEpoch,
-                        currentStreamEpoch: self.activeDecoderStreamEpoch
-                      ) else { return }
+                guard let self else { return }
+                guard Self.shouldAcceptDecoderCallback(
+                    expectedGeneration: expectedGen,
+                    currentGeneration: self.generation,
+                    expectedStreamEpoch: expectedEpoch,
+                    currentStreamEpoch: self.activeDecoderStreamEpoch
+                ) else {
+                    self.recordStaleDecoderDrop(expectedGen: expectedGen, expectedEpoch: expectedEpoch, callback: "onRequestKeyframe")
+                    return
+                }
                 self.connectKeyframeRequests += 1
                 self.sendVideoRawString(DesktopQoSMessageEncoder.encodeKeyframeRequest())
             }
@@ -1476,14 +1589,17 @@ final class SmoothDesktopSession: ObservableObject {
 
         worker.onCodecDecodeFailureThreshold = { [weak self] failedCodec, _ in
             Task { @MainActor [weak self] in
-                guard let self,
-                      Self.shouldAcceptDecoderCallback(
-                        expectedGeneration: expectedGen,
-                        currentGeneration: self.generation,
-                        expectedStreamEpoch: expectedEpoch,
-                        currentStreamEpoch: self.activeDecoderStreamEpoch
-                      ),
-                      let config = self.config else { return }
+                guard let self else { return }
+                guard Self.shouldAcceptDecoderCallback(
+                    expectedGeneration: expectedGen,
+                    currentGeneration: self.generation,
+                    expectedStreamEpoch: expectedEpoch,
+                    currentStreamEpoch: self.activeDecoderStreamEpoch
+                ) else {
+                    self.recordStaleDecoderDrop(expectedGen: expectedGen, expectedEpoch: expectedEpoch, callback: "onCodecDecodeFailureThreshold")
+                    return
+                }
+                guard let config = self.config else { return }
                 let fallback: DesktopSessionTier? = {
                     switch failedCodec {
                     case .hevc: return .v2H264

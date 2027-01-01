@@ -43,8 +43,15 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
 
     private static let proofPrefix = "pebble-owner-auth-v1:"
     private static let maxRequestBytes = 16 * 1024
-    fileprivate static let sharedJSONDecoder = JSONDecoder()
+    private static let sharedJSONDecoderLock = NSLock()
+    private static let sharedJSONDecoder = JSONDecoder()
     private static let sharedJSONEncoder = JSONEncoder()
+
+    fileprivate static func decodeJSON<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        sharedJSONDecoderLock.lock()
+        defer { sharedJSONDecoderLock.unlock() }
+        return try sharedJSONDecoder.decode(type, from: data)
+    }
 
     let bridgeID: String = UUID().uuidString
     private let token: String
@@ -249,7 +256,7 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
             sendHTTP(conn: conn, statusLine: "401 Unauthorized", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
             return
         }
-        guard let decoded = try? Self.sharedJSONDecoder.decode(BridgeRequest.self, from: req.body) else {
+        guard let decoded = try? Self.decodeJSON(BridgeRequest.self, from: req.body) else {
             sendHTTP(conn: conn, statusLine: "400 Bad Request", body: Data("{\"verified\":false,\"code\":\"owner_auth_failed\"}".utf8))
             return
         }
@@ -661,7 +668,6 @@ final class MacDaemonManager: ObservableObject {
             return envTok
         }
         let fm = FileManager.default
-        let decoder = MacOwnerAuthBridge.sharedJSONDecoder
 
         struct PartialConfig: Decodable {
             struct HTTPConfig: Decodable { var apiToken: String? }
@@ -670,7 +676,7 @@ final class MacDaemonManager: ObservableObject {
 
         func readConfigToken(_ path: String) -> (token: String, mtime: Date)? {
             guard let data = fm.contents(atPath: path),
-                  let cfg = try? decoder.decode(PartialConfig.self, from: data),
+                  let cfg = try? MacOwnerAuthBridge.decodeJSON(PartialConfig.self, from: data),
                   let raw = cfg.http?.apiToken?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty else {
                 return nil
