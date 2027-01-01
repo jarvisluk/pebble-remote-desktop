@@ -1018,6 +1018,9 @@ fun filterSyncedMeshComputers(
 @Serializable
 data class MeshPeersResponse(
     val peers: List<MeshPeer> = emptyList(),
+    val degraded: Boolean = false,
+    val pebbleDaemonUnreachable: Boolean = false,
+    val syncError: String? = null,
 )
 
 @Serializable

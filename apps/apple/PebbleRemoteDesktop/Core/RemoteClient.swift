@@ -2658,23 +2658,34 @@ final class RemoteClient: ObservableObject {
         guard hasConfiguredHost else { return }
         struct PeersListResponse: Decodable {
             var peers: [MeshPeer]?
+            var degraded: Bool?
+            var pebbleDaemonUnreachable: Bool?
+            var syncError: String?
         }
         var resolvedPeers: [MeshPeer] = []
         var primarySucceeded = false
+        var primaryDegraded = false
+        var primarySyncError: String?
         var lastError: Error?
         do {
             let resp: PeersListResponse = try await requestJSON(method: "GET", path: "/api/mesh/peers")
             resolvedPeers = resp.peers ?? []
             primarySucceeded = true
+            let trimmedError = resp.syncError?.trimmingCharacters(in: .whitespacesAndNewlines)
+            primarySyncError = (trimmedError?.isEmpty == false) ? trimmedError : nil
+            primaryDegraded = (resp.degraded == true)
+                || (resp.pebbleDaemonUnreachable == true)
+                || (primarySyncError != nil)
         } catch {
             lastError = error
             // Fall through to Pebble Bot native mesh endpoints (/api/cluster/status + /api/bootstrap).
         }
 
-        // If /api/mesh/peers failed (e.g. direct connection to Pebble Bot :3789) or returned no computers,
-        // hydrate the full Pebble Mesh peer list from Pebble Bot's native cluster/bootstrap endpoints.
+        // If /api/mesh/peers failed (e.g. 503 when host-daemon is unreachable or direct connection
+        // to Pebble Bot :3789), returned degraded data, or returned no computers, hydrate the
+        // full Pebble Mesh peer list from Pebble Bot's native cluster/bootstrap endpoints.
         var fallbackSucceeded = false
-        if Self.deduplicatedComputerPeers(resolvedPeers).isEmpty {
+        if !primarySucceeded || primaryDegraded || Self.deduplicatedComputerPeers(resolvedPeers).isEmpty {
             let (fallbackPeers, ok) = await fetchPebbleDaemonMeshPeersWithStatus()
             fallbackSucceeded = ok
             if !fallbackPeers.isEmpty {
@@ -2683,8 +2694,10 @@ final class RemoteClient: ObservableObject {
         }
 
         let nextPeersError: String?
-        if primarySucceeded || fallbackSucceeded {
+        if fallbackSucceeded || (primarySucceeded && !primaryDegraded) {
             nextPeersError = nil
+        } else if primaryDegraded {
+            nextPeersError = primarySyncError ?? lastError?.localizedDescription ?? "Unable to sync mesh peers from host."
         } else if let lastError {
             nextPeersError = lastError.localizedDescription
         } else {
@@ -2699,8 +2712,8 @@ final class RemoteClient: ObservableObject {
             Task { [weak self] in
                 await self?.probeMeshComputerReachability()
             }
-        } else if !primarySucceeded && !fallbackSucceeded && !meshPeers.isEmpty {
-            if !isUnauthorized, await attemptUnreachableControlPlaneFailover() {
+        } else if (!primarySucceeded || primaryDegraded) && !fallbackSucceeded && !meshPeers.isEmpty {
+            if !primarySucceeded && !isUnauthorized, await attemptUnreachableControlPlaneFailover() {
                 return
             }
             // Only mark peers offline if control-plane failover did NOT recover and the host is

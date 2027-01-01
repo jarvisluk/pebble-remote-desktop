@@ -959,14 +959,15 @@ class RemoteClient(
 
     suspend fun refreshMeshPeers(baseUrl: String = getSavedHostUrl()): List<MeshPeer> {
         return try {
-            val peers = requestJson<MeshPeersResponse>(baseUrl, "GET", "/api/mesh/peers").peers
-            if (peers.isNotEmpty()) return peers
-            // If empty on desktop daemon, still try Pebble Bot fallback if reachable
+            val resp = requestJson<MeshPeersResponse>(baseUrl, "GET", "/api/mesh/peers")
+            if (resp.peers.isNotEmpty() && !resp.degraded) return resp.peers
+            // If empty or degraded on desktop daemon, still try Pebble Bot fallback if reachable
             val botPeers = fetchPebbleDaemonMeshPeers(baseUrl)
-            botPeers.ifEmpty { peers }
+            botPeers.ifEmpty { resp.peers }
         } catch (err: RemoteApiException) {
-            if (err.statusCode != 404) throw err
-            fetchPebbleDaemonMeshPeers(baseUrl)
+            if (err.statusCode != 404 && err.statusCode != 503) throw err
+            val botPeers = fetchPebbleDaemonMeshPeers(baseUrl)
+            if (botPeers.isNotEmpty()) botPeers else throw err
         }
     }
 
