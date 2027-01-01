@@ -1412,7 +1412,21 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	traceID := v2wire.ResolveTraceID(rawQueryParamBridge(r.URL.RawQuery, "trace_id"), headerFirstValueBridge(r.Header, canonicalHeaderTraceID))
 	transportClass := realClientTransportClass(r)
 	proxyStart := time.Now()
-	proxyStatus := "closed"
+	const (
+		wsProxyStatusClosed int32 = iota
+		wsProxyStatusUpstreamEOF
+		wsProxyStatusUpstreamReadErr
+		wsProxyStatusClientReadErr
+		wsProxyStatusDownWriteErr
+		wsProxyStatusUpWriteErr
+		wsProxyStatusPingErr
+	)
+	var proxyStatusCode atomic.Int32
+	recordProxyStatus := func(code int32) {
+		if code != wsProxyStatusClosed {
+			proxyStatusCode.CompareAndSwap(wsProxyStatusClosed, code)
+		}
+	}
 	telemetryFn := wsProxyTelemetryFromContext(r.Context())
 
 	auth := c.currentAuthState()
@@ -1544,6 +1558,11 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 			for {
 				msgType, raw, err := readWSVideoRaw(sessionCtx, upstreamConn)
 				if err != nil {
+					if errors.Is(err, io.EOF) || websocket.CloseStatus(err) == websocket.StatusNormalClosure {
+						recordProxyStatus(wsProxyStatusUpstreamEOF)
+					} else if sessionCtx.Err() == nil {
+						recordProxyStatus(wsProxyStatusUpstreamReadErr)
+					}
 					return
 				}
 				downQ.EnqueueVideoRaw(msgType, raw)
@@ -1552,6 +1571,11 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		for {
 			msgType, buf, err := readWSMessagePooledForKind(sessionCtx, upstreamConn, kind)
 			if err != nil {
+				if errors.Is(err, io.EOF) || websocket.CloseStatus(err) == websocket.StatusNormalClosure {
+					recordProxyStatus(wsProxyStatusUpstreamEOF)
+				} else if sessionCtx.Err() == nil {
+					recordProxyStatus(wsProxyStatusUpstreamReadErr)
+				}
 				return
 			}
 			downQ.Enqueue(msgType, buf)
@@ -1568,7 +1592,11 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		runWSProxyWriter(sessionCtx, downQ, clientConn, &downDeadline, writeTimeout, &downCounters, shutdown)
+		runWSProxyWriter(sessionCtx, downQ, clientConn, &downDeadline, writeTimeout, &downCounters, shutdown, func() {
+			if sessionCtx.Err() == nil {
+				recordProxyStatus(wsProxyStatusDownWriteErr)
+			}
+		})
 	}()
 
 	// 3. Client reader: immediately forwards HID/control/PLI/ping from client to upQ.
@@ -1579,6 +1607,9 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 		for {
 			msgType, buf, err := readWSMessagePooledForKind(sessionCtx, clientConn, wsProxyKindControl)
 			if err != nil {
+				if !errors.Is(err, io.EOF) && websocket.CloseStatus(err) != websocket.StatusNormalClosure && sessionCtx.Err() == nil {
+					recordProxyStatus(wsProxyStatusClientReadErr)
+				}
 				return
 			}
 			upQ.Enqueue(msgType, buf)
@@ -1589,28 +1620,34 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		runWSProxyWriter(sessionCtx, upQ, upstreamConn, &upDeadline, wsProxyControlWriteTimeout, nil, shutdown)
+		runWSProxyWriter(sessionCtx, upQ, upstreamConn, &upDeadline, wsProxyControlWriteTimeout, nil, shutdown, func() {
+			if sessionCtx.Err() == nil {
+				recordProxyStatus(wsProxyStatusUpWriteErr)
+			}
+		})
 	}()
 
-	// 5. Event-driven keepalive ping loop with concurrent dual-side ping (zero 4Hz polling).
+	// 5. Event-driven keepalive ping loop with reusable channel and 1 spawned goroutine per tick.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		timer := time.NewTimer(wsProxyKeepaliveInterval)
 		defer timer.Stop()
+		errCh := make(chan error, 1)
 		for {
 			select {
 			case <-sessionCtx.Done():
 				return
 			case <-timer.C:
 				pCtx, pCancel := context.WithTimeout(sessionCtx, wsProxyPingTimeout)
-				errCh := make(chan error, 2)
 				go func() { errCh <- upstreamConn.Ping(pCtx) }()
-				go func() { errCh <- clientConn.Ping(pCtx) }()
-				err1 := <-errCh
-				err2 := <-errCh
+				clientErr := clientConn.Ping(pCtx)
+				upErr := <-errCh
 				pCancel()
-				if err1 != nil || err2 != nil {
+				if upErr != nil || clientErr != nil {
+					if sessionCtx.Err() == nil {
+						recordProxyStatus(wsProxyStatusPingErr)
+					}
 					shutdown()
 					return
 				}
@@ -1621,6 +1658,21 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 
 	wg.Wait()
 	if telemetryFn != nil {
+		proxyStatus := "closed"
+		switch proxyStatusCode.Load() {
+		case wsProxyStatusUpstreamEOF:
+			proxyStatus = "upstream_eof"
+		case wsProxyStatusUpstreamReadErr:
+			proxyStatus = "upstream_read_err"
+		case wsProxyStatusClientReadErr:
+			proxyStatus = "client_read_err"
+		case wsProxyStatusDownWriteErr:
+			proxyStatus = "down_write_err"
+		case wsProxyStatusUpWriteErr:
+			proxyStatus = "up_write_err"
+		case wsProxyStatusPingErr:
+			proxyStatus = "ping_err"
+		}
 		stats := downQ.Stats()
 		target := trimASCIIWhitespaceBridge(rawQueryParamBridge(r.URL.RawQuery, "target"))
 		if target == "" {
@@ -1642,12 +1694,12 @@ func (c *PebbleDaemonClient) proxyDesktopWebSocket(w http.ResponseWriter, r *htt
 			PxyPLIs:      stats.PLIsSent,
 		}
 		fields := summary.Fields()
-		telemetryFn("info", "perf", fmt.Sprintf("desktop_session_summary side=proxy route=proxy traceId=%s dur=%sms status=%s", traceID, fields["durationMs"], proxyStatus), fields)
+		telemetryFn("info", "perf", "desktop_session_summary side=proxy route=proxy traceId="+traceID+" dur="+fields["durationMs"]+"ms status="+proxyStatus, fields)
 	}
 	return nil
 }
 
-func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn, dl *wsWriteDeadline, writeTimeout time.Duration, counters *wsProxyTrafficCounters, shutdown func()) {
+func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn, dl *wsWriteDeadline, writeTimeout time.Duration, counters *wsProxyTrafficCounters, shutdown func(), onWriteErr func()) {
 	defer dl.disarm()
 	defer shutdown()
 	var batch [16]wsQueuedFrame
@@ -1698,6 +1750,9 @@ func runWSProxyWriter(ctx context.Context, q *wsProxyQueue, conn *websocket.Conn
 				}
 				releaseWSQueuedFrame(item)
 				if err != nil {
+					if onWriteErr != nil {
+						onWriteErr()
+					}
 					flushCounters()
 					dl.disarm()
 					for j := i + 1; j < n; j++ {

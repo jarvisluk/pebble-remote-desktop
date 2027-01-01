@@ -124,8 +124,7 @@ jobs:
           set -euo pipefail
           (cd web && npm ci && npm run build && npm run test:unit)
           node scripts/web-layout-audit.mjs
-          node web/tests/e2e/desktop-e2e.mjs
-          node web/tests/e2e/pairing-e2e.mjs
+          node web/tests/e2e/run-all.mjs
 
       - name: Setup Go
         uses: actions/setup-go@v7

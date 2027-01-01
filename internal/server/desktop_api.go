@@ -473,20 +473,27 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 	sessionStatus := "closed"
 	sessionErr := ""
 
-	s.logDesktopDiag("info", "desktop", fmt.Sprintf("desktop_session_open mode=%s target=%s transport=%s side=%s route=%s traceId=%s", mode, normTarget, transport, side, route, traceID), map[string]string{
-		"target":    normTarget,
-		"mode":      mode,
-		"transport": transport,
-		"side":      side,
-		"route":     route,
-		"traceId":   traceID,
-		"status":    "open",
-	})
+	if s.getDiagLogs() != nil {
+		s.logDesktopDiag("info", "desktop",
+			"desktop_session_open mode="+mode+" target="+normTarget+" transport="+transport+" side="+side+" route="+route+" traceId="+traceID,
+			map[string]string{
+				"target":    normTarget,
+				"mode":      mode,
+				"transport": transport,
+				"side":      side,
+				"route":     route,
+				"traceId":   traceID,
+				"status":    "open",
+			})
+	}
 
 	defer func() {
 		unreg()
 		s.unregisterActiveStream(streamID)
 		cancel()
+		if s.getDiagLogs() == nil {
+			return
+		}
 		durMs := strconv.FormatInt(time.Since(start).Milliseconds(), 10)
 		fields := map[string]string{
 			"target":     normTarget,
@@ -504,11 +511,17 @@ func (s *Server) serveDesktopV2Stream(w http.ResponseWriter, r *http.Request, up
 			fields["err"] = sessionErr
 			level = "warn"
 		}
-		s.logDesktopDiag(level, "desktop", fmt.Sprintf("desktop_session_close mode=%s target=%s side=%s route=%s traceId=%s dur=%sms status=%s", mode, normTarget, side, route, traceID, durMs, sessionStatus), fields)
+		s.logDesktopDiag(level, "desktop",
+			"desktop_session_close mode="+mode+" target="+normTarget+" side="+side+" route="+route+" traceId="+traceID+" dur="+durMs+"ms status="+sessionStatus,
+			fields)
 	}()
 	ctx = bridge.WithWSProxyTelemetry(ctx, s.logDesktopDiag)
-	r = r.Clone(ctx)
-	r.Header.Set(v2.HeaderTraceID, traceID)
+	if headerFirstFast(r.Header, v2.HeaderTraceID) == traceID {
+		r = r.WithContext(ctx)
+	} else {
+		r = r.Clone(ctx)
+		r.Header.Set(v2.HeaderTraceID, traceID)
+	}
 
 	if proxied {
 		if err := s.pebbleClient.ProxyDesktopRequest(w, r, upstreamPath); err != nil {
@@ -637,18 +650,19 @@ func releaseDesktopBodyBuf(buf *bytes.Buffer) {
 
 func (s *Server) proxyDesktopInputFast(w http.ResponseWriter, r *http.Request, normTarget string, bodyBytes []byte, start time.Time) {
 	status, respBody, contentType, err := s.pebbleClient.ProxyDesktopInput(r.Context(), r.URL.RawQuery, bodyBytes)
-	if dur := time.Since(start); dur >= slowDesktopInputThreshold {
+	if dur := time.Since(start); dur >= slowDesktopInputThreshold && s.getDiagLogs() != nil {
+		durMs := strconv.FormatInt(dur.Milliseconds(), 10)
 		fields := map[string]string{
 			"target":    normTarget,
 			"transport": "proxy",
-			"durMs":     strconv.FormatInt(dur.Milliseconds(), 10),
+			"durMs":     durMs,
 			"status":    "ok",
 		}
 		if err != nil {
 			fields["status"] = "error"
 			fields["err"] = err.Error()
 		}
-		s.logDiag("warn", "desktop", fmt.Sprintf("desktop_input_rtt slow proxied input (%dms)", dur.Milliseconds()), fields)
+		s.logDiag("warn", "desktop", "desktop_input_rtt slow proxied input ("+durMs+"ms)", fields)
 	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

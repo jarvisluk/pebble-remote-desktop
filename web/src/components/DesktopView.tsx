@@ -260,6 +260,7 @@ export function DesktopView({
   const v2HeaderRef = useRef<V2FrameHeader>(createV2FrameHeader());
   const frameCounterRef = useRef({ count: 0, lastTick: performance.now() });
   const httpPollRef = useRef<number | null>(null);
+  const httpPollActiveRef = useRef(false);
   const httpVisListenerRef = useRef<(() => void) | null>(null);
   const httpAbortRef = useRef<AbortController | null>(null);
   const httpInFlightRef = useRef(false);
@@ -612,8 +613,9 @@ export function DesktopView({
   );
 
   const stopHttpFallback = useCallback(() => {
+    httpPollActiveRef.current = false;
     if (httpPollRef.current !== null) {
-      window.clearInterval(httpPollRef.current);
+      window.clearTimeout(httpPollRef.current);
       httpPollRef.current = null;
     }
     if (httpVisListenerRef.current) {
@@ -733,27 +735,48 @@ export function DesktopView({
   }, [detachAndCloseStreams, onDisconnect]);
 
   const startHttpFallback = useCallback(() => {
-    if (disconnectedRef.current || httpPollRef.current !== null) return;
+    if (disconnectedRef.current || httpPollActiveRef.current) return;
+    httpPollActiveRef.current = true;
     activeTransportRef.current = 'http';
     setConnectPhase((cur) => (cur === 'handshake' ? 'decoding' : cur));
     setStatus('http');
     const intervalMs = Math.max(160, Math.round(1000 / Math.min(fps, 8)));
 
+    const baseParams = new URLSearchParams();
+    if (target && target !== 'local') baseParams.set('target', target);
+    if (selectedDisplay) baseParams.set('display', selectedDisplay);
+    const baseQuery = baseParams.toString();
+    const urlPrefix = baseQuery ? `/api/desktop/frame?${baseQuery}&t=` : '/api/desktop/frame?t=';
+    let cachedToken = '';
+    let cachedHeaders: HeadersInit | undefined;
+
+    const scheduleNext = () => {
+      if (disconnectedRef.current || !httpPollActiveRef.current || document.hidden) return;
+      if (httpPollRef.current !== null) {
+        window.clearTimeout(httpPollRef.current);
+      }
+      httpPollRef.current = window.setTimeout(() => {
+        httpPollRef.current = null;
+        void pollOnce();
+      }, intervalMs);
+    };
+
     const pollOnce = async () => {
-      if (disconnectedRef.current || httpInFlightRef.current || document.hidden) return;
+      if (disconnectedRef.current || !httpPollActiveRef.current || httpInFlightRef.current || document.hidden) {
+        return;
+      }
       httpInFlightRef.current = true;
       const controller = new AbortController();
       httpAbortRef.current = controller;
       try {
-        const params = new URLSearchParams();
-        if (target && target !== 'local') params.set('target', target);
-        if (selectedDisplay) params.set('display', selectedDisplay);
-        params.set('t', String(Date.now()));
         const token = getSessionToken();
-        const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
-        const res = await fetch(`/api/desktop/frame?${params.toString()}`, {
+        if (token !== cachedToken) {
+          cachedToken = token;
+          cachedHeaders = token ? { Authorization: `Bearer ${token}` } : undefined;
+        }
+        const res = await fetch(`${urlPrefix}${Date.now()}`, {
           cache: 'no-store',
-          headers,
+          headers: cachedHeaders,
           signal: controller.signal,
         });
         if (disconnectedRef.current) return;
@@ -785,13 +808,17 @@ export function DesktopView({
           httpAbortRef.current = null;
         }
         httpInFlightRef.current = false;
+        scheduleNext();
       }
     };
 
-    pollOnce();
-    httpPollRef.current = window.setInterval(pollOnce, intervalMs);
+    void pollOnce();
     const onVisChange = () => {
-      if (!document.hidden) {
+      if (!document.hidden && httpPollActiveRef.current) {
+        if (httpPollRef.current !== null) {
+          window.clearTimeout(httpPollRef.current);
+          httpPollRef.current = null;
+        }
         void pollOnce();
       }
     };
@@ -1272,13 +1299,8 @@ export function DesktopView({
         if (cancelled || disconnectedRef.current || wsRef.current !== ws || buf.byteLength === 0) return;
         const worker = workerClientRef.current;
         if (worker?.isAttached()) {
-          // Raw JPEG SOI fallback vs PBV2 binary packet (zero-copy transfer to worker)
-          const head = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
-          if (head.byteLength >= 2 && head[0] === 0xff && head[1] === 0xd8) {
-            worker.drawJpeg(buf);
-          } else {
-            worker.feedV2Packet(buf);
-          }
+          // Zero-alloc zero-copy transfer to worker; worker handles raw JPEG SOI fallback.
+          worker.feedV2Packet(buf);
           return;
         }
         const header = v2HeaderRef.current;
