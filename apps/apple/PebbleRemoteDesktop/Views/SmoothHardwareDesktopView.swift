@@ -742,24 +742,112 @@ final class SmoothSampleBufferCanvasNSView: NSView, NSTextInputClient {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else { return }
-        if let delta = scrollAccumulator.accumulate(
-            deltaX: Double(event.scrollingDeltaX),
-            deltaY: Double(event.scrollingDeltaY),
-            hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas
-        ) {
-            let flags = event.modifierFlags
+        guard !viewOnly, let (nx, ny) = normalizedPoint(for: event, clamp: true) else {
+            scrollAccumulator.reset()
+            return
+        }
+        let cgDeltaX = event.cgEvent.map { Int($0.getIntegerValueField(.scrollWheelEventDeltaAxis2)) }
+        let cgDeltaY = event.cgEvent.map { Int($0.getIntegerValueField(.scrollWheelEventDeltaAxis1)) }
+        dispatchScrollWheel(
+            x: nx,
+            y: ny,
+            hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas,
+            scrollingDeltaX: Double(event.scrollingDeltaX),
+            scrollingDeltaY: Double(event.scrollingDeltaY),
+            fallbackDeltaX: Double(event.deltaX),
+            fallbackDeltaY: Double(event.deltaY),
+            cgDeltaX: cgDeltaX,
+            cgDeltaY: cgDeltaY,
+            phase: event.phase,
+            momentumPhase: event.momentumPhase,
+            modifierFlags: event.modifierFlags
+        )
+    }
+
+    internal func dispatchScrollWheel(
+        x nx: Double,
+        y ny: Double,
+        hasPreciseScrollingDeltas: Bool,
+        scrollingDeltaX: Double,
+        scrollingDeltaY: Double,
+        fallbackDeltaX: Double = 0,
+        fallbackDeltaY: Double = 0,
+        cgDeltaX: Int? = nil,
+        cgDeltaY: Int? = nil,
+        phase: NSEvent.Phase = [],
+        momentumPhase: NSEvent.Phase = [],
+        modifierFlags flags: NSEvent.ModifierFlags = []
+    ) {
+        guard !viewOnly else {
+            scrollAccumulator.reset()
+            return
+        }
+
+        if !hasPreciseScrollingDeltas {
+            guard momentumPhase.isEmpty else { return }
+            guard let delta = DesktopMacScrollHelper.normalizeDiscreteWheel(
+                cgDeltaX: cgDeltaX,
+                cgDeltaY: cgDeltaY,
+                fallbackDeltaX: fallbackDeltaX,
+                fallbackDeltaY: fallbackDeltaY
+            ) else { return }
+            let sendShift = flags.contains(.shift)
+                && !DesktopMacScrollHelper.shouldStripShift(scrollUnit: "line", dx: delta.dx, dy: delta.dy)
             session?.sendScroll(
                 x: nx,
                 y: ny,
                 dx: delta.dx,
                 dy: delta.dy,
+                scrollUnit: "line",
                 ctrl: flags.contains(.control),
                 meta: flags.contains(.command),
                 alt: flags.contains(.option),
-                shift: flags.contains(.shift)
+                shift: sendShift
             )
+            return
         }
+
+        let phaseStr = DesktopMacScrollHelper.phaseString(
+            mayBegin: phase.contains(.mayBegin),
+            began: phase.contains(.began),
+            changed: phase.contains(.changed),
+            ended: phase.contains(.ended),
+            cancelled: phase.contains(.cancelled)
+        )
+        let momentumStr = DesktopMacScrollHelper.momentumPhaseString(
+            began: momentumPhase.contains(.began),
+            changed: momentumPhase.contains(.changed),
+            ended: momentumPhase.contains(.ended),
+            cancelled: momentumPhase.contains(.cancelled)
+        )
+        let isTerminalPhase = phase.contains(.ended)
+            || phase.contains(.cancelled)
+            || momentumPhase.contains(.ended)
+            || momentumPhase.contains(.cancelled)
+
+        let delta = scrollAccumulator.accumulate(
+            deltaX: scrollingDeltaX,
+            deltaY: scrollingDeltaY,
+            hasPreciseScrollingDeltas: true
+        )
+        if isTerminalPhase {
+            scrollAccumulator.reset()
+        }
+        guard delta != nil || isTerminalPhase else { return }
+
+        session?.sendScroll(
+            x: nx,
+            y: ny,
+            dx: delta?.dx ?? 0,
+            dy: delta?.dy ?? 0,
+            scrollUnit: "pixel",
+            phase: phaseStr,
+            momentumPhase: momentumStr,
+            ctrl: flags.contains(.control),
+            meta: flags.contains(.command),
+            alt: flags.contains(.option),
+            shift: flags.contains(.shift)
+        )
     }
 
     override func magnify(with event: NSEvent) {
@@ -1144,6 +1232,8 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     private var moveCoalescer = DesktopTouchMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
     private var moveFlushWorkItem: DispatchWorkItem?
     private var twoFingerGesture: DesktopTwoFingerGesture = .undetermined
+    private var twoFingerScrollActive: Bool = false
+    private var lastTwoFingerScrollPoint: (Double, Double) = (0.5, 0.5)
     private var pinchBaseScale: CGFloat = 1.0
     private var lastPanPoint: CGPoint = .zero
     private var lastTrackpadMoveAt: TimeInterval = 0
@@ -1810,9 +1900,21 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             // (matching Pebble); pinch sets twoFingerGesture = .zoomPan when scale actually changes.
             if twoFingerGesture != .zoomPan {
                 twoFingerGesture = .scroll
+                twoFingerScrollActive = false
             }
         case .changed:
             if twoFingerGesture == .zoomPan {
+                if twoFingerScrollActive && !viewOnly {
+                    twoFingerScrollActive = false
+                    session.sendScroll(
+                        x: lastTwoFingerScrollPoint.0,
+                        y: lastTwoFingerScrollPoint.1,
+                        dx: 0,
+                        dy: 0,
+                        scrollUnit: "pixel",
+                        phase: "cancelled"
+                    )
+                }
                 let next = DesktopAnchoredZoomHelper.panned(
                     state: currentViewport,
                     by: CGSize(width: trans.x, height: trans.y),
@@ -1832,10 +1934,25 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
                     let y = pointerMode == .trackpad
                         ? Double(session.virtualCursor.normalizedPosition.y)
                         : (normalizedPoint(in: pt, clamp: true)?.1 ?? 0.5)
-                    session.sendScroll(x: x, y: y, dx: dx, dy: dy)
+                    lastTwoFingerScrollPoint = (x, y)
+                    let phase = twoFingerScrollActive ? "changed" : "began"
+                    twoFingerScrollActive = true
+                    session.sendScroll(x: x, y: y, dx: dx, dy: dy, scrollUnit: "pixel", phase: phase)
                 }
             }
         case .ended, .cancelled, .failed:
+            if twoFingerScrollActive && !viewOnly {
+                twoFingerScrollActive = false
+                let endPhase = (gr.state == .ended) ? "ended" : "cancelled"
+                session.sendScroll(
+                    x: lastTwoFingerScrollPoint.0,
+                    y: lastTwoFingerScrollPoint.1,
+                    dx: 0,
+                    dy: 0,
+                    scrollUnit: "pixel",
+                    phase: endPhase
+                )
+            }
             twoFingerGesture = .undetermined
         default:
             break

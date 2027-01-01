@@ -197,6 +197,39 @@ class DesktopV2WireTest {
         assertEquals(0, dstBad.position())
     }
 
+    @Test
+    fun buildScrollControlJsonSeparatesLineVsPixelAndPassesPhases() {
+        val lineHorizontal = buildScrollControlJson(
+            nx = 0.5,
+            ny = 0.5,
+            dx = 3.0,
+            dy = 0.0,
+            scrollUnit = "line",
+            shift = true,
+            ctrl = true,
+        )
+        assertNotNull(lineHorizontal)
+        assertTrue(lineHorizontal!!.contains(""""scrollUnit":"line""""))
+        assertTrue(lineHorizontal.contains(""""dx":3.0"""))
+        assertTrue(lineHorizontal.contains(""""ctrl":true"""))
+        assertFalse("Horizontal line scroll must strip shift", lineHorizontal.contains(""""shift":true"""))
+        assertFalse("Modern scroll JSON must not emit legacy deltaX", lineHorizontal.contains(""""deltaX":"""))
+
+        val trackpadTerminal = buildScrollControlJson(
+            nx = 0.25,
+            ny = 0.75,
+            dx = 0.0,
+            dy = 0.0,
+            scrollUnit = "pixel",
+            phase = "ended",
+            momentumPhase = "none",
+        )
+        assertNotNull(trackpadTerminal)
+        assertTrue(trackpadTerminal!!.contains(""""scrollUnit":"pixel""""))
+        assertTrue(trackpadTerminal.contains(""""phase":"ended""""))
+        assertTrue(trackpadTerminal.contains(""""momentumPhase":"none""""))
+    }
+
     private fun buildCodecConfigPayload(
         codecStr: String,
         description: ByteArray,

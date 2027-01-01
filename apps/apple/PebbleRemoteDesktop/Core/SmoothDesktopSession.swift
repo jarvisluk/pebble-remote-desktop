@@ -580,13 +580,24 @@ final class SmoothDesktopSession: ObservableObject {
         y: Double,
         dx: Int,
         dy: Int,
+        scrollUnit: String? = nil,
+        phase: String? = nil,
+        momentumPhase: String? = nil,
         ctrl: Bool = false,
         meta: Bool = false,
         alt: Bool = false,
         shift: Bool = false
     ) {
         if !ctrl && !meta && !alt && !shift {
-            controlClient.sendScroll(x: x, y: y, dx: dx, dy: dy)
+            controlClient.sendScroll(
+                x: x,
+                y: y,
+                dx: dx,
+                dy: dy,
+                scrollUnit: scrollUnit,
+                phase: phase,
+                momentumPhase: momentumPhase
+            )
             return
         }
         var payload: [String: Any] = [
@@ -596,6 +607,9 @@ final class SmoothDesktopSession: ObservableObject {
             "dx": dx,
             "dy": dy,
         ]
+        if let scrollUnit, !scrollUnit.isEmpty { payload["scrollUnit"] = scrollUnit }
+        if let phase, !phase.isEmpty { payload["phase"] = phase }
+        if let momentumPhase, !momentumPhase.isEmpty { payload["momentumPhase"] = momentumPhase }
         if ctrl { payload["ctrl"] = true }
         if meta { payload["meta"] = true }
         if alt { payload["alt"] = true }

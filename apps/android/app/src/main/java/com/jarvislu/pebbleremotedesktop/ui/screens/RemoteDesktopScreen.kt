@@ -524,15 +524,29 @@ fun RemoteDesktopScreen(
                         var pendingScrollDy = 0.0
                         var pendingScrollTarget: Pair<Double, Double> = 0.5 to 0.5
                         var lastScrollSentMs = 0L
-                        fun flushPendingScroll(force: Boolean = false) {
-                            if (pendingScrollDx == 0.0 && pendingScrollDy == 0.0) return
+                        var touchScrollActive = false
+                        fun flushPendingScroll(force: Boolean = false, terminalPhase: String? = null) {
+                            val hasDelta = pendingScrollDx != 0.0 || pendingScrollDy != 0.0
+                            if (!hasDelta && !(terminalPhase != null && touchScrollActive)) return
                             val nowMs = System.currentTimeMillis()
-                            if (!force && nowMs - lastScrollSentMs < 8L) return
+                            if (!force && terminalPhase == null && nowMs - lastScrollSentMs < 8L) return
+                            val phase = when {
+                                terminalPhase != null -> terminalPhase
+                                !touchScrollActive -> "began"
+                                else -> "changed"
+                            }
+                            if (terminalPhase != null) {
+                                touchScrollActive = false
+                            } else {
+                                touchScrollActive = true
+                            }
                             state.client.sendScroll(
                                 nx = pendingScrollTarget.first,
                                 ny = pendingScrollTarget.second,
                                 deltaX = pendingScrollDx,
                                 deltaY = pendingScrollDy,
+                                scrollUnit = "pixel",
+                                phase = phase,
                             )
                             pendingScrollDx = 0.0
                             pendingScrollDy = 0.0
@@ -620,7 +634,7 @@ fun RemoteDesktopScreen(
                                 continue
                             }
 
-                            flushPendingScroll(force = true)
+                            flushPendingScroll(force = true, terminalPhase = "ended")
 
                             if (pressedCount == 0) {
                                 if (maxPointersInGesture == 3 && !threeFingerMoved) {

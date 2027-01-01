@@ -693,6 +693,10 @@ func internInputLiteral(b []byte) string {
 		return "gesture"
 	case "pinch":
 		return "pinch"
+	case "none":
+		return "none"
+	case "may_begin":
+		return "may_begin"
 	case "began":
 		return "began"
 	case "changed":
@@ -862,6 +866,13 @@ func parseDesktopInputRequestFast(body []byte, out *desktop.UnifiedInput, target
 				return false
 			}
 			out.Phase = internInputLiteral(val)
+			i = end
+		case "momentumPhase":
+			val, end, ok := parsePlainJSONString(body, i)
+			if !ok {
+				return false
+			}
+			out.MomentumPhase = internInputLiteral(val)
 			i = end
 		case "key":
 			val, end, ok := parsePlainJSONString(body, i)

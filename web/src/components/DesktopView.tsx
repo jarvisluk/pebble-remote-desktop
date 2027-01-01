@@ -30,11 +30,13 @@ import {
   type V2FrameHeader,
 } from '../lib/desktopV2';
 import {
+  classifyAndNormalizeWheel,
   classifyDesktopWheelEvent,
   createDesktopInputCoalescer,
   createDesktopPinchController,
   type DesktopInputCoalescer,
   type DesktopPinchController,
+  type WheelEventLike,
 } from '../lib/desktopInputCoalescer';
 import {
   isImeComposingKeyEvent,
@@ -1853,7 +1855,7 @@ export function DesktopView({
     if (ws && ws.readyState === WebSocket.OPEN) {
       inputSeqRef.current += 1;
       const seqId = inputSeqRef.current;
-      let payload = encodeMouseWheelControl(seqId, coords?.x, coords?.y, dx, dy);
+      let payload = encodeMouseWheelControl(seqId, coords?.x, coords?.y, dx, dy, 'pixel');
       if (w.ctrl || w.alt || w.meta || w.shift) {
         let modSuffix = '';
         if (w.ctrl) modSuffix += ',"ctrl":true';
@@ -1923,29 +1925,61 @@ export function DesktopView({
         return;
       }
       pinchControllerRef.current?.end('ended');
-      const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-      const dx = e.deltaX * scale;
-      const dy = e.deltaY * scale;
+      const normalized = classifyAndNormalizeWheel(e as WheelEvent & WheelEventLike);
+      if (!normalized) return;
+      if (normalized.immediate) {
+        if (wheelRafRef.current) {
+          cancelAnimationFrame(wheelRafRef.current);
+          wheelRafRef.current = 0;
+        }
+        if (pendingWheelRef.current.active) {
+          flushPendingWheel();
+        }
+        const coords = fillNormCoords(e.clientX, e.clientY);
+        const ws = controlWsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          inputSeqRef.current += 1;
+          const seqId = inputSeqRef.current;
+          let payload = encodeMouseWheelControl(
+            seqId,
+            coords?.x,
+            coords?.y,
+            normalized.dx,
+            normalized.dy,
+            normalized.scrollUnit
+          );
+          if (normalized.ctrl || normalized.alt || normalized.meta || normalized.shift) {
+            let modSuffix = '';
+            if (normalized.ctrl) modSuffix += ',"ctrl":true';
+            if (normalized.alt) modSuffix += ',"alt":true';
+            if (normalized.meta) modSuffix += ',"meta":true';
+            if (normalized.shift) modSuffix += ',"shift":true';
+            payload = `${payload.slice(0, -1)}${modSuffix}}`;
+          }
+          sendControlRaw('mouse_wheel', payload, seqId);
+        }
+        return;
+      }
       const cur = pendingWheelRef.current;
       if (cur.active) {
         cur.clientX = e.clientX;
         cur.clientY = e.clientY;
-        cur.deltaX += dx;
-        cur.deltaY += dy;
-        cur.ctrl = e.ctrlKey;
-        cur.alt = e.altKey;
-        cur.meta = e.metaKey;
-        cur.shift = e.shiftKey;
+        cur.deltaX += normalized.dx;
+        cur.deltaY += normalized.dy;
+        cur.ctrl = normalized.ctrl;
+        cur.alt = normalized.alt;
+        cur.meta = normalized.meta;
+        cur.shift = normalized.shift;
       } else {
         cur.active = true;
         cur.clientX = e.clientX;
         cur.clientY = e.clientY;
-        cur.deltaX = dx;
-        cur.deltaY = dy;
-        cur.ctrl = e.ctrlKey;
-        cur.alt = e.altKey;
-        cur.meta = e.metaKey;
-        cur.shift = e.shiftKey;
+        cur.deltaX = normalized.dx;
+        cur.deltaY = normalized.dy;
+        cur.ctrl = normalized.ctrl;
+        cur.alt = normalized.alt;
+        cur.meta = normalized.meta;
+        cur.shift = normalized.shift;
       }
       if (!wheelRafRef.current) {
         wheelRafRef.current = requestAnimationFrame(flushPendingWheel);

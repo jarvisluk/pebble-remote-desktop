@@ -1682,14 +1682,34 @@ class RemoteClient(
         )
     }
 
-    fun sendScroll(nx: Double, ny: Double, deltaX: Double, deltaY: Double): Boolean {
+    fun sendScroll(
+        nx: Double,
+        ny: Double,
+        deltaX: Double,
+        deltaY: Double,
+        scrollUnit: String = "pixel",
+        phase: String? = null,
+        momentumPhase: String? = null,
+        shift: Boolean = false,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        meta: Boolean = false,
+    ): Boolean {
         val ws = controlWebSocket.get() ?: return false
-        if (!nx.isFinite() || !ny.isFinite() || !deltaX.isFinite() || !deltaY.isFinite()) return false
-        val sx = nx.toString()
-        val sy = ny.toString()
-        val sdx = deltaX.toString()
-        val sdy = deltaY.toString()
-        return ws.send("""{"type":"scroll","x":$sx,"y":$sy,"nx":$sx,"ny":$sy,"dx":$sdx,"dy":$sdy,"deltaX":$sdx,"deltaY":$sdy}""")
+        val payload = buildScrollControlJson(
+            nx = nx,
+            ny = ny,
+            dx = deltaX,
+            dy = deltaY,
+            scrollUnit = scrollUnit,
+            phase = phase,
+            momentumPhase = momentumPhase,
+            shift = shift,
+            ctrl = ctrl,
+            alt = alt,
+            meta = meta,
+        ) ?: return false
+        return ws.send(payload)
     }
 
     fun sendKey(
@@ -1941,4 +1961,54 @@ internal fun dispatchV2VideoSocketClosed(
         return
     }
     callbacks.onClosed()
+}
+
+internal fun buildScrollControlJson(
+    nx: Double,
+    ny: Double,
+    dx: Double,
+    dy: Double,
+    scrollUnit: String = "pixel",
+    phase: String? = null,
+    momentumPhase: String? = null,
+    shift: Boolean = false,
+    ctrl: Boolean = false,
+    alt: Boolean = false,
+    meta: Boolean = false,
+): String? {
+    if (!nx.isFinite() || !ny.isFinite() || !dx.isFinite() || !dy.isFinite()) return null
+    val unit = if (scrollUnit.equals("line", ignoreCase = true)) "line" else "pixel"
+    val effectiveShift = shift && !(unit == "line" && dx != 0.0 && dy == 0.0)
+    return buildString(128) {
+        append("""{"type":"scroll","x":""")
+        append(nx)
+        append(""","y":""")
+        append(ny)
+        append(""","nx":""")
+        append(nx)
+        append(""","ny":""")
+        append(ny)
+        append(""","dx":""")
+        append(dx)
+        append(""","dy":""")
+        append(dy)
+        append(""","scrollUnit":"""")
+        append(unit)
+        append('"')
+        if (!phase.isNullOrEmpty()) {
+            append(""","phase":"""")
+            DesktopControlJsonCore.appendEscaped(this, phase)
+            append('"')
+        }
+        if (!momentumPhase.isNullOrEmpty()) {
+            append(""","momentumPhase":"""")
+            DesktopControlJsonCore.appendEscaped(this, momentumPhase)
+            append('"')
+        }
+        if (effectiveShift) append(""","shift":true""")
+        if (ctrl) append(""","ctrl":true""")
+        if (alt) append(""","alt":true""")
+        if (meta) append(""","meta":true""")
+        append('}')
+    }
 }

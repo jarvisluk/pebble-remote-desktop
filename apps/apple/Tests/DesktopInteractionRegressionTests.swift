@@ -109,6 +109,20 @@ expect(TouchLongPressReleaseAction.classify(readOnly: false, didMove: false), .r
 expect(TouchLongPressReleaseAction.classify(readOnly: false, didMove: true), .endDrag, "moved long-press ends drag")
 expect(TouchLongPressReleaseAction.classify(readOnly: true, didMove: false), .ignore, "viewOnly ignores long-press")
 
+// 6. Source contract: SmoothHardwareDesktopView & SmoothDesktopSession wire discrete line vs pixel + phase/momentumPhase
+let testsDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let appleDir = testsDir.deletingLastPathComponent()
+let viewSrc = (try? String(contentsOf: appleDir.appendingPathComponent("PebbleRemoteDesktop/Views/SmoothHardwareDesktopView.swift"), encoding: .utf8)) ?? ""
+let sessionSrc = (try? String(contentsOf: appleDir.appendingPathComponent("PebbleRemoteDesktop/Core/SmoothDesktopSession.swift"), encoding: .utf8)) ?? ""
+expect(viewSrc.contains("DesktopMacScrollHelper.normalizeDiscreteWheel("), true, "SmoothHardwareDesktopView uses DesktopMacScrollHelper.normalizeDiscreteWheel")
+expect(viewSrc.contains("DesktopMacScrollHelper.shouldStripShift("), true, "SmoothHardwareDesktopView strips shift on horizontal line wheel")
+expect(viewSrc.contains("DesktopMacScrollHelper.phaseString("), true, "SmoothHardwareDesktopView forwards scroll phase")
+expect(viewSrc.contains("DesktopMacScrollHelper.momentumPhaseString("), true, "SmoothHardwareDesktopView forwards momentumPhase")
+expect(viewSrc.contains("scrollUnit: \"line\""), true, "SmoothHardwareDesktopView emits discrete line scrollUnit")
+expect(viewSrc.contains("scrollUnit: \"pixel\""), true, "SmoothHardwareDesktopView emits continuous pixel scrollUnit")
+expect(sessionSrc.contains("momentumPhase: String? = nil"), true, "SmoothDesktopSession.sendScroll accepts momentumPhase")
+expect(sessionSrc.contains("payload[\"scrollUnit\"] = scrollUnit"), true, "SmoothDesktopSession forwards scrollUnit with modifiers")
+
 if failed > 0 {
     fputs("DesktopInteractionRegressionTests: \(passed) passed, \(failed) failed\n", stderr)
     exit(1)

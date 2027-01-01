@@ -4,10 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  classifyAndNormalizeWheel,
   classifyDesktopWheelEvent,
   createDesktopPinchController,
 } from './desktopInputCoalescer.ts';
-import { encodePinchGestureControl } from './desktopVideoWorkerCore.ts';
+import {
+  encodeMouseWheelControl,
+  encodePinchGestureControl,
+} from './desktopVideoWorkerCore.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -94,4 +98,46 @@ test('DesktopView uses non-passive wheel and Safari gesture listeners without pa
     true,
     'DesktopView must encode remote pinch gestures via pebble-kit Web SDK'
   );
+  assert.equal(
+    src.includes('classifyAndNormalizeWheel('),
+    true,
+    'DesktopView must classify discrete line vs continuous pixel wheel events'
+  );
+});
+
+test('discrete line vs continuous pixel wheel classification and encoder parity', () => {
+  const lineV = classifyAndNormalizeWheel({ deltaX: 0, deltaY: 3, deltaMode: 1 });
+  assert.deepEqual(lineV, {
+    dx: 0,
+    dy: 3,
+    scrollUnit: 'line',
+    immediate: true,
+    shift: false,
+    ctrl: false,
+    alt: false,
+    meta: false,
+  });
+
+  const lineHShift = classifyAndNormalizeWheel({ deltaX: 120, deltaY: 0, deltaMode: 0, shiftKey: true });
+  assert.deepEqual(lineHShift, {
+    dx: 3,
+    dy: 0,
+    scrollUnit: 'line',
+    immediate: true,
+    shift: false,
+    ctrl: false,
+    alt: false,
+    meta: false,
+  });
+
+  const wireLine = JSON.parse(encodeMouseWheelControl(88, 0.5, 0.5, 3, 0, 'line'));
+  assert.deepEqual(wireLine, {
+    id: 88,
+    type: 'mouse_wheel',
+    nx: 0.5,
+    ny: 0.5,
+    dx: 3,
+    dy: 0,
+    scrollUnit: 'line',
+  });
 });

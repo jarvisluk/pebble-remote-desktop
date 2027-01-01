@@ -281,7 +281,8 @@ async function main() {
       3000,
       'DOM_DELTA_LINE wheel'
     );
-    assert.equal(lineWheel.parsed.dy, 48, `DOM_DELTA_LINE 3 should normalize to 48px, got ${lineWheel.parsed.dy}`);
+    assert.equal(lineWheel.parsed.dy, 3, `DOM_DELTA_LINE 3 should forward 3 lines, got ${lineWheel.parsed.dy}`);
+    assert.equal(lineWheel.parsed.scrollUnit, 'line', `DOM_DELTA_LINE should use scrollUnit=line, got ${lineWheel.parsed.scrollUnit}`);
 
     server.resetEvents();
     await cdp.eval(`(() => {
@@ -296,7 +297,8 @@ async function main() {
       3000,
       'DOM_DELTA_PAGE wheel'
     );
-    assert.equal(pageWheel.parsed.dy, 400, `DOM_DELTA_PAGE 1 should normalize to 400px, got ${pageWheel.parsed.dy}`);
+    assert.equal(pageWheel.parsed.dy, 24, `DOM_DELTA_PAGE 1 should normalize to 24 lines, got ${pageWheel.parsed.dy}`);
+    assert.equal(pageWheel.parsed.scrollUnit, 'line', `DOM_DELTA_PAGE should use scrollUnit=line, got ${pageWheel.parsed.scrollUnit}`);
 
     // Fractional residual reset on mouseleave
     server.resetEvents();
@@ -312,7 +314,7 @@ async function main() {
     await sleep(60);
     const leakedWheels = server.getEvents().filter((e) => e.parsed?.type === 'mouse_wheel');
     assert.equal(leakedWheels.length, 0, `Expected 0 wheel events after mouseleave reset, got ${leakedWheels.length}`);
-    console.log('PASS [4/5] Wheel deltaMode (line=16x, page=400x) & mouseleave fractional reset');
+    console.log('PASS [4/5] Wheel deltaMode (line=discrete, page=24 lines) & mouseleave fractional reset');
 
     // ------------------------------------------------------------------
     // Case 5: Burst Coalescer Efficiency, Latency & Blur release_all
