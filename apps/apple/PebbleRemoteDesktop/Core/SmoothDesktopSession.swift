@@ -142,6 +142,7 @@ final class SmoothDesktopSession: ObservableObject {
     private var tunnelSourceURL: String? = nil
     private var activeCacheKey: String = ""
     private var generation: Int = 0
+    private var activeDecoderStreamEpoch: UInt64 = 0
 
     // Background auto-pause state (preserves connection config & audio preference across background/lock)
     @Published private(set) var isPausedForBackground: Bool = false
@@ -201,7 +202,6 @@ final class SmoothDesktopSession: ObservableObject {
         let layer = AVSampleBufferDisplayLayer()
         layer.videoGravity = .resizeAspect
         let worker = SmoothVideoDecoderWorker(displayLayer: layer)
-        bindDecoderCallbacks(worker)
         self.displayLayer = layer
         self.decoderWorker = worker
         return worker
@@ -405,6 +405,10 @@ final class SmoothDesktopSession: ObservableObject {
 
     private func disconnectInternal(resetState: Bool) {
         generation &+= 1
+        activeDecoderStreamEpoch &+= 1
+        if let worker = decoderWorker {
+            unbindDecoderCallbacks(worker)
+        }
         videoReceiveLoop?.cancel()
         videoReceiveLoop = nil
         videoPingLoop?.cancel()
@@ -733,6 +737,9 @@ final class SmoothDesktopSession: ObservableObject {
         }
 
         let worker = ensureMediaPipeline()
+        activeDecoderStreamEpoch &+= 1
+        let streamEpoch = activeDecoderStreamEpoch
+        bindDecoderCallbacks(worker, generation: gen, streamEpoch: streamEpoch)
         worker.reset(removeImage: false)
         stillCoalescer.reset()
 
@@ -1073,6 +1080,10 @@ final class SmoothDesktopSession: ObservableObject {
     private func failSession(message: String, generation gen: Int) {
         guard self.generation == gen else { return }
         generation &+= 1
+        activeDecoderStreamEpoch &+= 1
+        if let worker = decoderWorker {
+            unbindDecoderCallbacks(worker)
+        }
         videoReceiveLoop?.cancel()
         videoReceiveLoop = nil
         videoPingLoop?.cancel()
@@ -1320,10 +1331,32 @@ final class SmoothDesktopSession: ObservableObject {
 
     // MARK: - Internal Bindings
 
-    private func bindDecoderCallbacks(_ worker: SmoothVideoDecoderWorker) {
+    nonisolated static func shouldAcceptDecoderCallback(
+        expectedGeneration: Int,
+        currentGeneration: Int,
+        expectedStreamEpoch: UInt64,
+        currentStreamEpoch: UInt64
+    ) -> Bool {
+        expectedGeneration == currentGeneration && expectedStreamEpoch == currentStreamEpoch
+    }
+
+    private func unbindDecoderCallbacks(_ worker: SmoothVideoDecoderWorker) {
+        worker.onFirstFrameRendered = nil
+        worker.onDimensionsChanged = nil
+        worker.onRequestKeyframe = nil
+        worker.onCodecDecodeFailureThreshold = nil
+    }
+
+    private func bindDecoderCallbacks(_ worker: SmoothVideoDecoderWorker, generation expectedGen: Int, streamEpoch expectedEpoch: UInt64) {
         worker.onFirstFrameRendered = { [weak self] width, height, codec in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self,
+                      Self.shouldAcceptDecoderCallback(
+                        expectedGeneration: expectedGen,
+                        currentGeneration: self.generation,
+                        expectedStreamEpoch: expectedEpoch,
+                        currentStreamEpoch: self.activeDecoderStreamEpoch
+                      ) else { return }
                 self.firstFrameTimeoutTask?.cancel()
                 self.firstFrameTimeoutTask = nil
                 self.reconnectAttempt = 0
@@ -1351,7 +1384,13 @@ final class SmoothDesktopSession: ObservableObject {
 
         worker.onDimensionsChanged = { [weak self] width, height in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self,
+                      Self.shouldAcceptDecoderCallback(
+                        expectedGeneration: expectedGen,
+                        currentGeneration: self.generation,
+                        expectedStreamEpoch: expectedEpoch,
+                        currentStreamEpoch: self.activeDecoderStreamEpoch
+                      ) else { return }
                 if width > 0, height > 0 {
                     if self.videoWidth != width { self.videoWidth = width }
                     if self.videoHeight != height { self.videoHeight = height }
@@ -1361,7 +1400,13 @@ final class SmoothDesktopSession: ObservableObject {
 
         worker.onRequestKeyframe = { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self,
+                      Self.shouldAcceptDecoderCallback(
+                        expectedGeneration: expectedGen,
+                        currentGeneration: self.generation,
+                        expectedStreamEpoch: expectedEpoch,
+                        currentStreamEpoch: self.activeDecoderStreamEpoch
+                      ) else { return }
                 self.connectKeyframeRequests += 1
                 self.sendVideoRawString(DesktopQoSMessageEncoder.encodeKeyframeRequest())
             }
@@ -1369,8 +1414,14 @@ final class SmoothDesktopSession: ObservableObject {
 
         worker.onCodecDecodeFailureThreshold = { [weak self] failedCodec, _ in
             Task { @MainActor [weak self] in
-                guard let self, let config = self.config else { return }
-                let gen = self.generation
+                guard let self,
+                      Self.shouldAcceptDecoderCallback(
+                        expectedGeneration: expectedGen,
+                        currentGeneration: self.generation,
+                        expectedStreamEpoch: expectedEpoch,
+                        currentStreamEpoch: self.activeDecoderStreamEpoch
+                      ),
+                      let config = self.config else { return }
                 let fallback: DesktopSessionTier? = {
                     switch failedCodec {
                     case .hevc: return .v2H264
@@ -1379,7 +1430,7 @@ final class SmoothDesktopSession: ObservableObject {
                     }
                 }()
                 if let fallback {
-                    self.openVideoTier(fallback, config: config, generation: gen)
+                    self.openVideoTier(fallback, config: config, generation: expectedGen)
                 }
             }
         }
