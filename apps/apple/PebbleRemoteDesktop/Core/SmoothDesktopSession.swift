@@ -676,8 +676,35 @@ final class SmoothDesktopSession: ObservableObject {
         controlClient.sendPinch(x: x, y: y, scale: scale, phase: phase)
     }
 
+    nonisolated static func mergeKeyModifiers(_ modifiers: [String], sticky: [String]) -> [String] {
+        if sticky.isEmpty {
+            return modifiers
+        }
+        if modifiers.isEmpty {
+            return sticky
+        }
+        let totalCount = modifiers.count + sticky.count
+        var seen = Set<String>(minimumCapacity: totalCount)
+        var result: [String] = []
+        result.reserveCapacity(totalCount)
+        for mod in modifiers where seen.insert(mod).inserted {
+            result.append(mod)
+        }
+        for mod in sticky where seen.insert(mod).inserted {
+            result.append(mod)
+        }
+        return result
+    }
+
     func sendKey(key: String, modifiers: [String] = []) {
-        let combined = Array(Set(modifiers + stickyModifiers.activeList))
+        let hasSticky = !stickyModifiers.isEmpty
+        if modifiers.isEmpty && !hasSticky {
+            controlClient.sendInput(["type": "key", "key": key])
+            return
+        }
+        let combined = hasSticky
+            ? Self.mergeKeyModifiers(modifiers, sticky: stickyModifiers.activeList)
+            : modifiers
         var payload: [String: Any] = ["type": "key", "key": key]
         if !combined.isEmpty { payload["modifiers"] = combined }
         #if os(macOS)
@@ -687,7 +714,7 @@ final class SmoothDesktopSession: ObservableObject {
         #endif
         let translated = DesktopShortcutMapper.translate(payload, clientIsMac: isMacClient, remotePlatform: remotePlatform, mode: keyRemapMode)
         controlClient.sendInput(translated)
-        if !stickyModifiers.isEmpty {
+        if hasSticky {
             stickyModifiers.consumeSticky()
         }
     }

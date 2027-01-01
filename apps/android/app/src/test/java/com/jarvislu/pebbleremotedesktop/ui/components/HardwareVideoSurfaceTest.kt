@@ -242,4 +242,57 @@ class HardwareVideoSurfaceTest {
         assertEquals("old", deque.pollLast())
         assertNull(deque.pollLast())
     }
+
+    @Test
+    fun frameStallDetector_usesInjectableMonotonicClockAndIgnoresRollback() {
+        var nowMs = 1_000L
+        val detector = FrameStallDetector(
+            stallThresholdMs = 250L,
+            reportCooldownMs = 5_000L,
+            clockMs = { nowMs },
+        )
+
+        // First frame only initializes baseline.
+        assertNull(detector.onFrameRendered(isIdleHeartbeat = false))
+
+        // Normal cadence (16ms) does not trigger stall.
+        nowMs += 16L
+        assertNull(detector.onFrameRendered(isIdleHeartbeat = false))
+
+        // Simulated backward clock step (e.g. NTP adjustment on a non-monotonic clock) must not
+        // produce a negative gapMs or a false stall warning.
+        nowMs = 500L
+        assertNull(detector.onFrameRendered(isIdleHeartbeat = false))
+
+        // Real stall (>= 250ms) reports immediately even before cooldown elapsed from boot.
+        nowMs = 800L
+        assertEquals(300L, detector.onFrameRendered(isIdleHeartbeat = false))
+
+        // Cooldown suppresses repeated stall alerts within 5s.
+        nowMs = 1_200L
+        assertNull(detector.onFrameRendered(isIdleHeartbeat = false))
+
+        // After cooldown expires (>= 5s since lastReport=800L), stall reports again.
+        nowMs = 6_000L
+        assertEquals(4_800L, detector.onFrameRendered(isIdleHeartbeat = false))
+
+        // Idle heartbeats never report stalls, and reset() clears prior timestamps.
+        nowMs = 12_000L
+        assertNull(detector.onFrameRendered(isIdleHeartbeat = true))
+        detector.reset()
+        nowMs = 20_000L
+        assertNull(detector.onFrameRendered(isIdleHeartbeat = false))
+    }
+
+    @Test
+    fun shouldAttachSurfaceOnWindowAttach_reusesSameSurfaceTextureAndAttachesNew() {
+        val stA = Any()
+        val stB = Any()
+
+        assertFalse("null candidate must never attach", shouldAttachSurfaceOnWindowAttach(null, null))
+        assertFalse("null candidate must never attach even if attached exists", shouldAttachSurfaceOnWindowAttach(stA, null))
+        assertTrue("first non-null candidate must attach", shouldAttachSurfaceOnWindowAttach(null, stA))
+        assertFalse("same SurfaceTexture must be reused without reallocating Surface", shouldAttachSurfaceOnWindowAttach(stA, stA))
+        assertTrue("different SurfaceTexture must attach", shouldAttachSurfaceOnWindowAttach(stA, stB))
+    }
 }

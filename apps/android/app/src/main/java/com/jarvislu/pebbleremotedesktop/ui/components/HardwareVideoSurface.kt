@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.PointerIcon
 import android.view.Surface
 import android.view.TextureView
@@ -89,6 +90,63 @@ internal class StillJpegEpochGuard<T : Any> {
     fun shouldApplyDecoded(genBeforeDecode: Long, detached: Boolean): Boolean =
         !detached && gen.get() == genBeforeDecode
 }
+
+/**
+ * Monotonic-clock frame stall detector.
+ * Uses [clockMs] (defaults to [SystemClock.elapsedRealtime]) so NTP/wall-clock jumps
+ * never trigger false stall alerts or emit negative `gapMs`.
+ */
+internal class FrameStallDetector(
+    private val stallThresholdMs: Long = STALL_THRESHOLD_MS,
+    private val reportCooldownMs: Long = REPORT_COOLDOWN_MS,
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
+) {
+    @Volatile
+    private var lastRenderedFrameMs: Long = UNSET_MS
+
+    @Volatile
+    private var lastStallReportedMs: Long = UNSET_MS
+
+    /**
+     * Records a rendered frame and returns the stall gap in milliseconds if a stall should
+     * be reported, or `null` otherwise.
+     */
+    fun onFrameRendered(isIdleHeartbeat: Boolean): Long? {
+        val nowMs = clockMs()
+        val prevMs = lastRenderedFrameMs
+        var reportedGap: Long? = null
+        if (!isIdleHeartbeat && prevMs != UNSET_MS) {
+            val gapMs = nowMs - prevMs
+            if (gapMs >= stallThresholdMs) {
+                val lastReport = lastStallReportedMs
+                if (lastReport == UNSET_MS || (nowMs - lastReport) >= reportCooldownMs) {
+                    lastStallReportedMs = nowMs
+                    reportedGap = gapMs
+                }
+            }
+        }
+        lastRenderedFrameMs = nowMs
+        return reportedGap
+    }
+
+    fun reset() {
+        lastRenderedFrameMs = UNSET_MS
+        lastStallReportedMs = UNSET_MS
+    }
+
+    companion object {
+        const val STALL_THRESHOLD_MS = 250L
+        const val REPORT_COOLDOWN_MS = 5_000L
+        private const val UNSET_MS = -1L
+    }
+}
+
+/**
+ * Returns `true` only when [candidate] is non-null and differs from the currently attached
+ * surface texture reference, avoiding redundant `Surface(st)` JNI allocations on re-attach.
+ */
+internal fun shouldAttachSurfaceOnWindowAttach(attached: Any?, candidate: Any?): Boolean =
+    candidate != null && attached !== candidate
 
 /**
  * Hardware MediaCodec (HEVC/H.264) + V2 StillJPEG surface controller.
@@ -262,10 +320,9 @@ internal class HardwareDesktopNativeView(
     @Volatile
     private var decodeShowingTexture: Boolean = true
     private val transformMatrix = Matrix()
+    private val stallDetector = FrameStallDetector()
     @Volatile
-    private var lastRenderedFrameMs: Long = 0L
-    @Volatile
-    private var lastStallReportedMs: Long = 0L
+    private var attachedSurfaceTexture: SurfaceTexture? = null
 
     @Volatile
     private var isDetached: Boolean = false
@@ -341,15 +398,10 @@ internal class HardwareDesktopNativeView(
     )
 
     private fun checkFrameStall(codecLabel: String, isIdleHeartbeat: Boolean) {
-        val nowMs = System.currentTimeMillis()
-        if (!isIdleHeartbeat && lastRenderedFrameMs > 0L) {
-            val gapMs = nowMs - lastRenderedFrameMs
-            if (gapMs >= 250L && (nowMs - lastStallReportedMs) >= 5_000L) {
-                lastStallReportedMs = nowMs
-                controller.onDecodeStall?.invoke(gapMs, codecLabel)
-            }
+        val gapMs = stallDetector.onFrameRendered(isIdleHeartbeat)
+        if (gapMs != null) {
+            controller.onDecodeStall?.invoke(gapMs, codecLabel)
         }
-        lastRenderedFrameMs = nowMs
     }
 
     init {
@@ -366,7 +418,10 @@ internal class HardwareDesktopNativeView(
         decoder.ensureDecodeHandler()
         if (textureView.isAvailable) {
             textureView.surfaceTexture?.let { st ->
-                decoder.attachSurface(Surface(st), onlyIfMissing = true)
+                if (shouldAttachSurfaceOnWindowAttach(attachedSurfaceTexture, st)) {
+                    attachedSurfaceTexture = st
+                    decoder.attachSurface(Surface(st), onlyIfMissing = true)
+                }
             }
         }
         controller.attach(this)
@@ -374,6 +429,7 @@ internal class HardwareDesktopNativeView(
 
     override fun onDetachedFromWindow() {
         isDetached = true
+        attachedSurfaceTexture = null
         shutdownStillJpegExecutor()
         controller.detach(this)
         decoder.shutdown()
@@ -386,6 +442,7 @@ internal class HardwareDesktopNativeView(
     }
 
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+        attachedSurfaceTexture = st
         decoder.attachSurface(Surface(st))
         updateAspectFitTransform()
     }
@@ -395,6 +452,9 @@ internal class HardwareDesktopNativeView(
     }
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+        if (attachedSurfaceTexture === st) {
+            attachedSurfaceTexture = null
+        }
         return decoder.detachSurface(st)
     }
 
@@ -405,8 +465,7 @@ internal class HardwareDesktopNativeView(
         val nextSession = sessionSeq.incrementAndGet()
         decoder.beginSession(nextSession)
         decoder.postOnDecodeThreadIfAlive {
-            lastRenderedFrameMs = 0L
-            lastStallReportedMs = 0L
+            stallDetector.reset()
         }
         if (clearFrame && !isDetached) {
             mainHandler.post {
@@ -423,8 +482,7 @@ internal class HardwareDesktopNativeView(
         decoder.beginSession(nextSession)
         decoder.reset()
         decoder.postOnDecodeThreadIfAlive {
-            lastRenderedFrameMs = 0L
-            lastStallReportedMs = 0L
+            stallDetector.reset()
         }
         if (!isDetached) {
             mainHandler.post {

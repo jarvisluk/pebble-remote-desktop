@@ -1246,6 +1246,12 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     private var heldHardwareKeys: [String: [String]] = [:]
     private var lastDirectDragNorm: (Double, Double)?
     private var resignActiveObserver: NSObjectProtocol?
+    private var lastSyncedBoundsSize: CGSize = CGSize(width: -1, height: -1)
+    private var lastSyncedDisplayLayerID: ObjectIdentifier? = nil
+    private var lastAppliedTransformScale: CGFloat = 1.0
+    private var lastAppliedTransformOffset: CGSize = .zero
+    private var pendingViewportSessionSync: DesktopViewportState? = nil
+    private var viewportSessionSyncScheduled: Bool = false
 
     override var canBecomeFirstResponder: Bool { true }
 
@@ -1344,6 +1350,7 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         guard displayLayer !== next else { return }
         displayLayer?.removeFromSuperlayer()
         displayLayer = next
+        lastSyncedDisplayLayerID = nil
         if let next {
             next.videoGravity = .resizeAspect
             next.frame = containerView.bounds
@@ -1352,6 +1359,13 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
     }
 
     private func syncContainerGeometry() {
+        let currentLayerID = displayLayer.map(ObjectIdentifier.init)
+        if bounds.size == lastSyncedBoundsSize && currentLayerID == lastSyncedDisplayLayerID {
+            return
+        }
+        lastSyncedBoundsSize = bounds.size
+        lastSyncedDisplayLayerID = currentLayerID
+
         let targetBounds = CGRect(origin: .zero, size: bounds.size)
         let targetCenter = CGPoint(x: bounds.midX, y: bounds.midY)
         if containerView.bounds != targetBounds {
@@ -1381,11 +1395,19 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
         guard vp != currentViewport else { return }
         currentViewport = vp
         syncContainerGeometry()
-        if !vp.isZoomed && vp.offset == .zero {
+        let isIdentity = !vp.isZoomed && vp.offset == .zero
+        let targetScale: CGFloat = isIdentity ? 1.0 : vp.scale
+        let targetOffset: CGSize = isIdentity ? .zero : vp.offset
+        guard targetScale != lastAppliedTransformScale || targetOffset != lastAppliedTransformOffset else {
+            return
+        }
+        lastAppliedTransformScale = targetScale
+        lastAppliedTransformOffset = targetOffset
+        if isIdentity {
             containerView.transform = .identity
         } else {
-            containerView.transform = CGAffineTransform(translationX: vp.offset.width, y: vp.offset.height)
-                .scaledBy(x: vp.scale, y: vp.scale)
+            containerView.transform = CGAffineTransform(translationX: targetOffset.width, y: targetOffset.height)
+                .scaledBy(x: targetScale, y: targetScale)
         }
     }
 
@@ -1403,14 +1425,21 @@ final class SmoothSampleBufferCanvasUIView: UIView, UIGestureRecognizerDelegate 
             next.offset = clamped
             applyViewport(next)
             if deferSessionUpdate {
-                let expected = next
-                DispatchQueue.main.async { [weak self] in
-                    guard let self,
-                          self.currentViewport == expected,
-                          self.session?.viewport != expected else { return }
-                    self.session?.viewport = expected
+                pendingViewportSessionSync = next
+                if !viewportSessionSyncScheduled {
+                    viewportSessionSyncScheduled = true
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.viewportSessionSyncScheduled = false
+                        guard let expected = self.pendingViewportSessionSync else { return }
+                        self.pendingViewportSessionSync = nil
+                        guard self.currentViewport == expected,
+                              self.session?.viewport != expected else { return }
+                        self.session?.viewport = expected
+                    }
                 }
             } else {
+                pendingViewportSessionSync = nil
                 session?.viewport = next
             }
         }
