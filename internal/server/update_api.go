@@ -31,31 +31,7 @@ func (s *Server) UpdateManager() *update.Manager {
 		ManifestURL:    s.updateManifestURL,
 		PeerProvider:   s.collectTrustedPeerUpdateInfo,
 		OnRestart:      s.onRestart,
-		Drain: &update.DrainHooks{
-			Snapshot: s.activeSessionDrainStatus,
-			BeginDrain: func(_ string) update.DrainStatus {
-				return s.activeSessionDrainStatus()
-			},
-			EndDrain: func() {},
-			WaitDrained: func(ctx context.Context, onChange func(update.DrainStatus)) error {
-				ticker := time.NewTicker(250 * time.Millisecond)
-				defer ticker.Stop()
-				for {
-					st := s.activeSessionDrainStatus()
-					if onChange != nil {
-						onChange(st)
-					}
-					if st.ActiveViewers == 0 && st.ActiveControllers == 0 && st.ActiveTurns == 0 {
-						return nil
-					}
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case <-ticker.C:
-					}
-				}
-			},
-		},
+		Drain:          s.drainHooks(),
 	}
 	if strings.TrimSpace(s.updatePublicKey) != "" {
 		if pub, err := update.DecodeEd25519PublicKey(s.updatePublicKey); err == nil {
@@ -65,6 +41,41 @@ func (s *Server) UpdateManager() *update.Manager {
 	}
 	s.updater = update.NewManager(opts)
 	return s.updater
+}
+
+func (s *Server) drainHooks() *update.DrainHooks {
+	return &update.DrainHooks{
+		Snapshot: s.activeSessionDrainStatus,
+		BeginDrain: func(_ string) update.DrainStatus {
+			return s.activeSessionDrainStatus()
+		},
+		EndDrain: func() {},
+		WaitDrained: func(ctx context.Context, onChange func(update.DrainStatus)) error {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			var last update.DrainStatus
+			hasLast := false
+			for {
+				st := s.activeSessionDrainStatus()
+				if onChange != nil && (!hasLast ||
+					st.ActiveViewers != last.ActiveViewers ||
+					st.ActiveControllers != last.ActiveControllers ||
+					st.ActiveTurns != last.ActiveTurns) {
+					onChange(st)
+				}
+				last = st
+				hasLast = true
+				if st.ActiveViewers == 0 && st.ActiveControllers == 0 && st.ActiveTurns == 0 {
+					return nil
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-ticker.C:
+				}
+			}
+		},
+	}
 }
 
 func (s *Server) activeSessionDrainStatus() update.DrainStatus {

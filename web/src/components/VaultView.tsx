@@ -174,7 +174,7 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
       return;
     }
     const timer = window.setInterval(() => {
-      if (document.hidden) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       setTotp((cur) => {
         if (!cur || cur.itemId !== selectedItem.id || cur.otpType === 'hotp') return cur;
         if (cur.remainingSec <= 1) {
@@ -185,7 +185,7 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
       });
     }, 1000);
     const onVisChange = () => {
-      if (!document.hidden) {
+      if (typeof document !== 'undefined' && !document.hidden) {
         fetchTotp(selectedItem.id);
       }
     };

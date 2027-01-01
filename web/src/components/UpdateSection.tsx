@@ -29,10 +29,32 @@ export function UpdateSection({ t, onToast }: UpdateSectionProps) {
 
   useEffect(() => {
     if (!status || !APPLYING_STATES.has(status.state)) return;
+    let cancelled = false;
+    let inFlight = false;
+    const poll = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      inFlight = true;
+      try {
+        await loadStatus();
+      } finally {
+        inFlight = false;
+      }
+    };
+    const onVisChange = () => {
+      if (!document.hidden) {
+        void poll();
+      }
+    };
     const id = window.setInterval(() => {
-      loadStatus();
+      void poll();
     }, 1000);
-    return () => window.clearInterval(id);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
   }, [status, loadStatus]);
 
   const handleCheck = async () => {

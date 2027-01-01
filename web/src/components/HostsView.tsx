@@ -184,15 +184,20 @@ export function HostsView({
       return;
     }
     let cancelled = false;
+    let inFlight = false;
     const poll = async () => {
+      if (cancelled || inFlight) return;
       if (typeof document !== 'undefined' && document.hidden) {
         return;
       }
+      inFlight = true;
       try {
         const next = await getGuestSession();
         if (!cancelled) setGuestSession(next);
       } catch {
         // Errors are surfaced explicitly inside GuestAssistModal on user actions.
+      } finally {
+        inFlight = false;
       }
     };
     const onVisChange = () => {
