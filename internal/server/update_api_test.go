@@ -168,7 +168,7 @@ func TestWaitDrainedDeduplicatesUnchangedStatus(t *testing.T) {
 	}()
 
 	// Hold unchanged for ~600ms (at least 2 extra polls) — must NOT re-emit.
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond) // sleep:allow hold >2x 250ms ticks to verify unchanged state does not re-emit
 
 	mu.Lock()
 	if len(events) != 1 {
@@ -186,7 +186,7 @@ func TestWaitDrainedDeduplicatesUnchangedStatus(t *testing.T) {
 	delete(srv.activeStreams, 1)
 	srv.activeStreamsMu.Unlock()
 
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond) // sleep:allow hold >2x 250ms ticks to verify unchanged state does not re-emit
 
 	mu.Lock()
 	if len(events) != 2 {
