@@ -47,11 +47,19 @@ kit_git() {
 }
 
 KIT_DIR="$(resolve_pebble_kit_dir || true)"
+kit_local_link=0
+if [[ -f "$ROOT/go.work" ]] || grep -Eq '^[[:space:]]*replace[[:space:]]+.*github\.com/jarvisluk/pebble-kit' "$ROOT/go.mod"; then
+  kit_local_link=1
+fi
 if [[ -n "$KIT_DIR" ]]; then
   kit_ahead="$(kit_git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
   if [[ "$kit_ahead" -gt 0 ]]; then
-    echo "[pre-push] ERROR: $KIT_DIR is $kit_ahead commit(s) ahead of origin/main. Push pebble-kit first so CI sees the same code!" >&2
-    exit 1
+    if [[ "$kit_local_link" -eq 1 ]]; then
+      echo "[pre-push] ERROR: $KIT_DIR is $kit_ahead commit(s) ahead of origin/main and local replace/go.work is active. Push pebble-kit first so CI sees the same code!" >&2
+      exit 1
+    else
+      echo "[pre-push] WARNING: $KIT_DIR is $kit_ahead commit(s) ahead of origin/main, but go.mod does not enable local replace or go.work; continuing push." >&2
+    fi
   fi
   if ! kit_git diff --quiet 2>/dev/null; then
     echo "[pre-push] WARNING: $KIT_DIR has uncommitted local edits; make sure this push does not depend on them." >&2
