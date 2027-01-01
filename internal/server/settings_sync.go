@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +27,75 @@ const (
 	settingsSyncPeerTimeout     = 3 * time.Second
 	settingsSyncMaxConcurrency  = 4
 )
+
+type settingsSyncMetrics struct {
+	peerPushSuccess         atomic.Int64
+	peerPushFailure         atomic.Int64
+	peerPushTimeout         atomic.Int64
+	peerPushNon2xx          atomic.Int64
+	peerPushCount           atomic.Int64
+	peerPushTotalDurationNs atomic.Int64
+	pebblePushSuccess       atomic.Int64
+	pebblePushFailure       atomic.Int64
+	pebblePushTimeout       atomic.Int64
+	mergeApplied            atomic.Int64
+	mergeSkipped            atomic.Int64
+	mergeErrors             atomic.Int64
+}
+
+// SettingsSyncMetricsSnapshot is a read-only point-in-time snapshot of settings
+// synchronization counters and latency aggregates.
+type SettingsSyncMetricsSnapshot struct {
+	PeerPushSuccess         int64 `json:"peerPushSuccess"`
+	PeerPushFailure         int64 `json:"peerPushFailure"`
+	PeerPushTimeout         int64 `json:"peerPushTimeout"`
+	PeerPushNon2xx          int64 `json:"peerPushNon2xx"`
+	PeerPushCount           int64 `json:"peerPushCount"`
+	PeerPushTotalDurationNs int64 `json:"peerPushTotalDurationNs"`
+	PebblePushSuccess       int64 `json:"pebblePushSuccess"`
+	PebblePushFailure       int64 `json:"pebblePushFailure"`
+	PebblePushTimeout       int64 `json:"pebblePushTimeout"`
+	MergeApplied            int64 `json:"mergeApplied"`
+	MergeSkipped            int64 `json:"mergeSkipped"`
+	MergeErrors             int64 `json:"mergeErrors"`
+}
+
+// SettingsSyncMetrics returns a read-only snapshot of settings sync counters.
+func (s *Server) SettingsSyncMetrics() SettingsSyncMetricsSnapshot {
+	if s == nil {
+		return SettingsSyncMetricsSnapshot{}
+	}
+	m := &s.settingsSyncMetrics
+	return SettingsSyncMetricsSnapshot{
+		PeerPushSuccess:         m.peerPushSuccess.Load(),
+		PeerPushFailure:         m.peerPushFailure.Load(),
+		PeerPushTimeout:         m.peerPushTimeout.Load(),
+		PeerPushNon2xx:          m.peerPushNon2xx.Load(),
+		PeerPushCount:           m.peerPushCount.Load(),
+		PeerPushTotalDurationNs: m.peerPushTotalDurationNs.Load(),
+		PebblePushSuccess:       m.pebblePushSuccess.Load(),
+		PebblePushFailure:       m.pebblePushFailure.Load(),
+		PebblePushTimeout:       m.pebblePushTimeout.Load(),
+		MergeApplied:            m.mergeApplied.Load(),
+		MergeSkipped:            m.mergeSkipped.Load(),
+		MergeErrors:             m.mergeErrors.Load(),
+	}
+}
+
+func (s *Server) peerSyncTimeout() time.Duration {
+	if s != nil && s.settingsSyncTimeout > 0 {
+		return s.settingsSyncTimeout
+	}
+	return settingsSyncPeerTimeout
+}
+
+func isSyncTimeoutErr(ctx context.Context, err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
 
 // SharedRemoteDesktopSettings holds the non-secret remote-desktop preferences
 // that sync across paired pebble-remote-desktop peers over the Mesh.
@@ -337,10 +408,12 @@ func (s *Server) handleSyncSettingsPost(w http.ResponseWriter, r *http.Request) 
 	}
 	env, applied, err := s.settings.MergeSyncEnvelope(incoming)
 	if err != nil {
+		s.settingsSyncMetrics.mergeErrors.Add(1)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if applied {
+		s.settingsSyncMetrics.mergeApplied.Add(1)
 		s.bootstrapCache.Store(nil)
 		rawJSON := s.settings.JSON()
 		eventJSON := rawJSON
@@ -348,6 +421,8 @@ func (s *Server) handleSyncSettingsPost(w http.ResponseWriter, r *http.Request) 
 			eventJSON = eventJSON[:len(eventJSON)-1]
 		}
 		s.broadcastRawEvent("settings_changed", eventJSON)
+	} else {
+		s.settingsSyncMetrics.mergeSkipped.Add(1)
 	}
 	writeJSON(w, http.StatusOK, syncSettingsPostReply{
 		OK:       true,
@@ -509,20 +584,57 @@ func (s *Server) pushSettingsEnvelopeAsync(env MeshSettingsEnvelope) {
 			payload = buf.Bytes()
 		}
 
+		peerTimeout := s.peerSyncTimeout()
 		postPeer := func(base string) {
 			if parentCtx.Err() != nil {
 				return
 			}
-			ctx, cancel := context.WithTimeout(parentCtx, settingsSyncPeerTimeout)
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(parentCtx, peerTimeout)
 			defer cancel()
 			req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/sync/settings", bytes.NewReader(payload))
 			if rErr != nil {
+				dur := time.Since(start)
+				s.settingsSyncMetrics.peerPushCount.Add(1)
+				s.settingsSyncMetrics.peerPushTotalDurationNs.Add(dur.Nanoseconds())
+				s.settingsSyncMetrics.peerPushFailure.Add(1)
+				s.logDiag("warn", "settings_sync", fmt.Sprintf("settings_sync peer request build failed peer=%s: %v", base, rErr), map[string]string{
+					"peer":  base,
+					"durMs": strconv.FormatInt(dur.Milliseconds(), 10),
+					"err":   rErr.Error(),
+				})
 				return
 			}
 			req.Header.Set("Content-Type", "application/json")
-			if resp, dErr := sharedSettingsSyncClient.Do(req); dErr == nil {
-				drainAndCloseBody(resp.Body, 4096)
+			resp, dErr := sharedSettingsSyncClient.Do(req)
+			dur := time.Since(start)
+			s.settingsSyncMetrics.peerPushCount.Add(1)
+			s.settingsSyncMetrics.peerPushTotalDurationNs.Add(dur.Nanoseconds())
+			if dErr != nil {
+				s.settingsSyncMetrics.peerPushFailure.Add(1)
+				if isSyncTimeoutErr(ctx, dErr) {
+					s.settingsSyncMetrics.peerPushTimeout.Add(1)
+				}
+				s.logDiag("warn", "settings_sync", fmt.Sprintf("settings_sync peer push failed peer=%s durMs=%d: %v", base, dur.Milliseconds(), dErr), map[string]string{
+					"peer":  base,
+					"durMs": strconv.FormatInt(dur.Milliseconds(), 10),
+					"err":   dErr.Error(),
+				})
+				return
 			}
+			drainAndCloseBody(resp.Body, 4096)
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+				s.settingsSyncMetrics.peerPushFailure.Add(1)
+				s.settingsSyncMetrics.peerPushNon2xx.Add(1)
+				statusStr := strconv.Itoa(resp.StatusCode)
+				s.logDiag("warn", "settings_sync", fmt.Sprintf("settings_sync peer returned non-2xx peer=%s status=%s durMs=%d", base, statusStr, dur.Milliseconds()), map[string]string{
+					"peer":   base,
+					"status": statusStr,
+					"durMs":  strconv.FormatInt(dur.Milliseconds(), 10),
+				})
+				return
+			}
+			s.settingsSyncMetrics.peerPushSuccess.Add(1)
 		}
 
 		if len(targets) == 1 && !hasPebble {
@@ -553,9 +665,22 @@ func (s *Server) pushSettingsEnvelopeAsync(env MeshSettingsEnvelope) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					ctx, cancel := context.WithTimeout(parentCtx, settingsSyncPeerTimeout)
+					start := time.Now()
+					ctx, cancel := context.WithTimeout(parentCtx, peerTimeout)
 					defer cancel()
-					_ = s.pebbleClient.PushVaultSecurity(ctx, env.VaultSecurity, env.UpdatedBy)
+					if err := s.pebbleClient.PushVaultSecurity(ctx, env.VaultSecurity, env.UpdatedBy); err != nil {
+						dur := time.Since(start)
+						s.settingsSyncMetrics.pebblePushFailure.Add(1)
+						if isSyncTimeoutErr(ctx, err) {
+							s.settingsSyncMetrics.pebblePushTimeout.Add(1)
+						}
+						s.logDiag("warn", "settings_sync", fmt.Sprintf("settings_sync pebble daemon push failed durMs=%d: %v", dur.Milliseconds(), err), map[string]string{
+							"durMs": strconv.FormatInt(dur.Milliseconds(), 10),
+							"err":   err.Error(),
+						})
+						return
+					}
+					s.settingsSyncMetrics.pebblePushSuccess.Add(1)
 				}()
 			}
 			wg.Wait()

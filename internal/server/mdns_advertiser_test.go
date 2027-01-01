@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jarvisluk/pebble-kit/diaglog"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
@@ -396,5 +398,52 @@ func TestLinkedPebbleMeshIDConvergenceRefreshesLANAdvertiser(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected linked Pebble daemon mesh_id convergence to refresh LAN advertiser")
+	}
+}
+
+func TestRefreshLANAdvertiserFailureClearsMeshIDAndRecordsMetric(t *testing.T) {
+	s := New(Config{
+		Version:    "0.2.0",
+		NodeID:     "30c02bfeee01",
+		Hostname:   "Junrongs-Mac-mini.local",
+		ListenAddr: "[::]:7890",
+		DataDir:    t.TempDir(),
+	})
+	defer s.Close()
+
+	fakeAdv := &LANAdvertiser{}
+	s.lanAdvMu.Lock()
+	s.lanAdv = fakeAdv
+	s.lanAdvMeshID = "old-mesh-id"
+	s.lanAdvStartFn = func(_ mesh.LANAdvertiserConfig) (*LANAdvertiser, error) {
+		return nil, errors.New("simulated bonjour bind failure")
+	}
+	s.lanAdvCloseFn = func() error { return nil }
+	s.lanAdvMu.Unlock()
+
+	s.meshProfileMu.Lock()
+	s.activeMeshID = "new-mesh-id"
+	s.meshProfileMu.Unlock()
+
+	s.refreshLANAdvertiser()
+
+	s.lanAdvMu.Lock()
+	gotMeshID := s.lanAdvMeshID
+	gotAdv := s.lanAdv
+	s.lanAdvMu.Unlock()
+
+	if gotMeshID != "" {
+		t.Fatalf("expected lanAdvMeshID to be cleared after restart failure, got %q", gotMeshID)
+	}
+	if gotAdv != fakeAdv {
+		t.Fatalf("expected lanAdv pointer to remain unchanged on failed restart")
+	}
+	if gotFails := s.LANAdvertiserRestartFailures(); gotFails != 1 {
+		t.Fatalf("expected LANAdvertiserRestartFailures() = 1, got %d", gotFails)
+	}
+
+	res := s.getDiagLogs().Query(diaglog.QueryFilter{Category: "mdns", Level: "warn", Limit: 10})
+	if len(res.Entries) == 0 {
+		t.Fatal("expected warn diag log entry for mDNS advertiser restart failure")
 	}
 }

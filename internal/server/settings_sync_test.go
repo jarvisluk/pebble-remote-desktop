@@ -2,12 +2,16 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/jarvisluk/pebble-kit/diaglog"
 )
 
 func TestMeshSettingsSyncAuthRequired(t *testing.T) {
@@ -229,5 +233,179 @@ func TestMeshSettingsPeerPropagation(t *testing.T) {
 		got.VaultSecurity.VaultLockOnSleep == nil || *got.VaultSecurity.VaultLockOnSleep ||
 		got.UpdatedBy != "node-a" || got.UpdatedAt == "" {
 		t.Fatalf("unexpected propagated envelope: %+v", got)
+	}
+}
+
+func TestMeshSettingsSyncMetricsSuccessFailureAndTimeout(t *testing.T) {
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"applied":true}`))
+	}))
+	defer okSrv.Close()
+
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"overloaded"}`))
+	}))
+	defer failSrv.Close()
+
+	releaseTimeout := make(chan struct{})
+	timeoutSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-releaseTimeout:
+		case <-r.Context().Done():
+		}
+	}))
+	defer func() {
+		close(releaseTimeout)
+		timeoutSrv.Close()
+	}()
+
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "node-metrics",
+		Hostname: "node-metrics.local",
+		DataDir:  t.TempDir(),
+	})
+	defer srv.Close()
+	srv.settingsSyncTimeout = 80 * time.Millisecond
+
+	srv.meshPairing.mu.Lock()
+	srv.meshPairing.putPeerLocked(&MeshPeer{ID: "peer-ok", PeerID: "peer-ok", HostURL: okSrv.URL})
+	srv.meshPairing.putPeerLocked(&MeshPeer{ID: "peer-fail", PeerID: "peer-fail", HostURL: failSrv.URL})
+	srv.meshPairing.putPeerLocked(&MeshPeer{ID: "peer-timeout", PeerID: "peer-timeout", HostURL: timeoutSrv.URL})
+	srv.meshPairing.mu.Unlock()
+
+	env := srv.settings.StampSyncMeta("node-metrics")
+	srv.pushSettingsEnvelopeAsync(env)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.SettingsSyncMetrics().PeerPushCount >= 3 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	m := srv.SettingsSyncMetrics()
+	if m.PeerPushCount != 3 {
+		t.Fatalf("PeerPushCount = %d, want 3 (metrics=%+v)", m.PeerPushCount, m)
+	}
+	if m.PeerPushSuccess != 1 {
+		t.Fatalf("PeerPushSuccess = %d, want 1 (metrics=%+v)", m.PeerPushSuccess, m)
+	}
+	if m.PeerPushFailure != 2 {
+		t.Fatalf("PeerPushFailure = %d, want 2 (metrics=%+v)", m.PeerPushFailure, m)
+	}
+	if m.PeerPushNon2xx != 1 {
+		t.Fatalf("PeerPushNon2xx = %d, want 1 (metrics=%+v)", m.PeerPushNon2xx, m)
+	}
+	if m.PeerPushTimeout != 1 {
+		t.Fatalf("PeerPushTimeout = %d, want 1 (metrics=%+v)", m.PeerPushTimeout, m)
+	}
+	if m.PeerPushTotalDurationNs <= 0 {
+		t.Fatalf("expected PeerPushTotalDurationNs > 0, got %d", m.PeerPushTotalDurationNs)
+	}
+
+	res := srv.getDiagLogs().Query(diaglog.QueryFilter{Category: "settings_sync", Level: "warn", Limit: 20})
+	if len(res.Entries) < 2 {
+		t.Fatalf("expected at least 2 settings_sync warn diag logs (non-2xx + timeout), got %d", len(res.Entries))
+	}
+
+	// Verify merge counters via POST /api/sync/settings.
+	h := hostTestHandler(srv)
+	future := env
+	future.UpdatedAt = "2099-01-01T00:00:00.000000000Z"
+	future.UpdatedBy = "remote-z"
+	if rec := doJSON(t, h, http.MethodPost, "/api/sync/settings", future); rec.Code != http.StatusOK {
+		t.Fatalf("POST future status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(t, h, http.MethodPost, "/api/sync/settings", env); rec.Code != http.StatusOK {
+		t.Fatalf("POST stale status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	bad := future
+	bad.Version = 999
+	if rec := doJSON(t, h, http.MethodPost, "/api/sync/settings", bad); rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST bad version status = %d, want 400", rec.Code)
+	}
+	m2 := srv.SettingsSyncMetrics()
+	if m2.MergeApplied != 1 || m2.MergeSkipped != 1 || m2.MergeErrors != 1 {
+		t.Fatalf("unexpected merge metrics: %+v", m2)
+	}
+}
+
+func TestFrameCacheMetricsSnapshot(t *testing.T) {
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "node-cache",
+		Hostname: "node-cache.local",
+		DataDir:  t.TempDir(),
+	})
+	defer srv.Close()
+
+	var fetchCalls atomic.Int32
+	srv.frameFn = func(_ context.Context, _ string, _, _ int) (string, error) {
+		fetchCalls.Add(1)
+		return "ZmFrZS1qcGVn", nil // base64("fake-jpeg")
+	}
+	h := hostTestHandler(srv)
+
+	// 1. First request misses cache and populates it.
+	if rec := doJSON(t, h, http.MethodGet, "/api/desktop/frame?maxWidth=640&quality=60", nil); rec.Code != http.StatusOK {
+		t.Fatalf("first frame status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	// 2. Immediate second request hits fresh cache.
+	if rec := doJSON(t, h, http.MethodGet, "/api/desktop/frame?maxWidth=640&quality=60", nil); rec.Code != http.StatusOK {
+		t.Fatalf("second frame status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	m := srv.FrameCacheMetrics()
+	if m.Misses != 1 || m.Hits != 1 || m.Stores != 1 {
+		t.Fatalf("unexpected frame cache metrics after miss+hit: %+v", m)
+	}
+
+	// 3. Fill cache with active-stream-protected stale entries and one expired non-active entry,
+	// then insert one more to trigger single-pass eviction.
+	srv.activeStreamsMu.Lock()
+	srv.activeStreamTargets = map[string]int{"active-target": 1}
+	srv.activeVideoStreams.Store(1)
+	srv.rebuildActiveVideoTargetsLocked()
+	srv.activeStreamsMu.Unlock()
+
+	expiredNano := time.Now().Add(-time.Minute).UnixNano()
+	srv.frameCacheMu.Lock()
+	srv.frameCache = make(map[frameCacheKey]*cachedFrameEntry, maxFrameCacheItems)
+	srv.frameCache[frameCacheKey{target: "active-target", maxWidth: 100, quality: 50}] = &cachedFrameEntry{
+		key:        frameCacheKey{target: "active-target", maxWidth: 100, quality: 50},
+		jpeg:       []byte("a"),
+		storedAt:   expiredNano,
+		freshUntil: expiredNano,
+		staleUntil: expiredNano,
+	}
+	srv.frameCache[frameCacheKey{target: "idle-expired", maxWidth: 100, quality: 50}] = &cachedFrameEntry{
+		key:        frameCacheKey{target: "idle-expired", maxWidth: 100, quality: 50},
+		jpeg:       []byte("b"),
+		storedAt:   expiredNano,
+		freshUntil: expiredNano,
+		staleUntil: expiredNano,
+	}
+	for i := 2; i < maxFrameCacheItems; i++ {
+		k := frameCacheKey{target: "idle-fresh", maxWidth: 200 + i, quality: 50}
+		srv.frameCache[k] = &cachedFrameEntry{
+			key:        k,
+			jpeg:       []byte("c"),
+			storedAt:   time.Now().UnixNano(),
+			freshUntil: time.Now().Add(time.Minute).UnixNano(),
+			staleUntil: time.Now().Add(2 * time.Minute).UnixNano(),
+		}
+	}
+	srv.frameCacheMu.Unlock()
+
+	srv.storeFrameCache(frameCacheKey{target: "new-entry", maxWidth: 640, quality: 80}, []byte("d"))
+
+	m2 := srv.FrameCacheMetrics()
+	if m2.ExpiredEvictions != 1 {
+		t.Fatalf("expected ExpiredEvictions = 1, got %+v", m2)
+	}
+	if m2.ActiveStreamProtected != 1 {
+		t.Fatalf("expected ActiveStreamProtected = 1, got %+v", m2)
 	}
 }

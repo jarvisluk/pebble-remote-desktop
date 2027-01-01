@@ -483,6 +483,9 @@ type Server struct {
 	lanAdv                 *LANAdvertiser
 	lanAdvMeshID           string
 	lanAdvRefreshFn        func(meshID string)
+	lanAdvStartFn          func(mesh.LANAdvertiserConfig) (*LANAdvertiser, error)
+	lanAdvCloseFn          func() error
+	lanAdvRestartFailures  atomic.Int64
 	meshUpgradeOnce        sync.Once
 	meshMigrator           *upgrade.Migrator
 	peerCardStore          *upgrade.PeerCardStore
@@ -557,10 +560,14 @@ type Server struct {
 	activeVideoStreams     atomic.Int64
 	nextStreamID           uint64
 
-	frameCacheMu sync.RWMutex
-	frameCache   map[frameCacheKey]*cachedFrameEntry
-	lastFrame    atomic.Pointer[cachedFrameEntry]
-	frameFlight  flightGroup[[]byte]
+	frameCacheMu      sync.RWMutex
+	frameCache        map[frameCacheKey]*cachedFrameEntry
+	lastFrame         atomic.Pointer[cachedFrameEntry]
+	frameFlight       flightGroup[[]byte]
+	frameCacheMetrics frameCacheMetrics
+
+	settingsSyncMetrics settingsSyncMetrics
+	settingsSyncTimeout time.Duration
 
 	localTokenPublished    atomic.Bool
 	lastPebblePermErrLogNs atomic.Int64
@@ -856,9 +863,12 @@ func (s *Server) Close() {
 	s.closeMeshFallbacks()
 	s.lanAdvMu.Lock()
 	lanAdv := s.lanAdv
+	lanAdvCloseFn := s.lanAdvCloseFn
 	s.lanAdv = nil
 	s.lanAdvMu.Unlock()
-	if lanAdv != nil {
+	if lanAdvCloseFn != nil {
+		_ = lanAdvCloseFn()
+	} else if lanAdv != nil {
 		_ = lanAdv.Close()
 	}
 	s.bgWG.Wait()

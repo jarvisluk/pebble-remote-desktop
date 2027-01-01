@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
@@ -150,6 +151,14 @@ func (s *Server) StartLANAdvertiser() (*LANAdvertiser, error) {
 	return adv, nil
 }
 
+// LANAdvertiserRestartFailures returns the number of failed mDNS advertiser restarts.
+func (s *Server) LANAdvertiserRestartFailures() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.lanAdvRestartFailures.Load()
+}
+
 // refreshLANAdvertiser immediately updates the live mDNS/Bonjour advertisement
 // when the server's active meshId changes (e.g., after mesh join or profile switch),
 // avoiding the 30s polling delay in native Bonjour mode.
@@ -170,6 +179,8 @@ func (s *Server) refreshLANAdvertiser() {
 	s.lanAdvMeshID = info.MeshID
 	oldAdv := s.lanAdv
 	refreshFn := s.lanAdvRefreshFn
+	startFn := s.lanAdvStartFn
+	closeFn := s.lanAdvCloseFn
 	s.lanAdvMu.Unlock()
 
 	if refreshFn != nil {
@@ -181,12 +192,24 @@ func (s *Server) refreshLANAdvertiser() {
 
 	// Close the previous advertiser so macOS dns-sd immediately stops broadcasting
 	// the stale mesh= TXT record, then re-register with the refreshed info.
-	_ = oldAdv.Close()
-	newAdv, err := mesh.StartLANDiscoveryAdvertiserWithConfig(mesh.LANAdvertiserConfig{
+	if closeFn != nil {
+		_ = closeFn()
+	} else {
+		_ = oldAdv.Close()
+	}
+	if startFn == nil {
+		startFn = mesh.StartLANDiscoveryAdvertiserWithConfig
+	}
+	newAdv, err := startFn(mesh.LANAdvertiserConfig{
 		InfoProvider:            s.buildLANServiceInfo,
 		PreferNativeBonjourOnly: runtime.GOOS == "darwin",
 	})
 	if err != nil {
+		s.lanAdvRestartFailures.Add(1)
+		s.logDiag("warn", "mdns", fmt.Sprintf("mDNS advertiser restart failed for mesh=%s: %v", info.MeshID, err), map[string]string{
+			"meshId": info.MeshID,
+			"err":    err.Error(),
+		})
 		s.lanAdvMu.Lock()
 		if s.lanAdv == oldAdv {
 			s.lanAdvMeshID = ""

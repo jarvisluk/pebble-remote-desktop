@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -1374,7 +1375,44 @@ func (s *Server) requestLocalPermission(ctx context.Context, opts desktop.Permis
 	return desktop.RequestSystemPermissionWithOptions(ctx, opts)
 }
 
+type frameCacheMetrics struct {
+	hits                  atomic.Int64
+	misses                atomic.Int64
+	expiredEvictions      atomic.Int64
+	activeStreamProtected atomic.Int64
+	oldestEvictions       atomic.Int64
+	stores                atomic.Int64
+}
+
+// FrameCacheMetricsSnapshot is a read-only point-in-time snapshot of desktop
+// frame cache hit/miss, eviction, and active-stream protection counters.
+type FrameCacheMetricsSnapshot struct {
+	Hits                  int64 `json:"hits"`
+	Misses                int64 `json:"misses"`
+	ExpiredEvictions      int64 `json:"expiredEvictions"`
+	ActiveStreamProtected int64 `json:"activeStreamProtected"`
+	OldestEvictions       int64 `json:"oldestEvictions"`
+	Stores                int64 `json:"stores"`
+}
+
+// FrameCacheMetrics returns a read-only snapshot of desktop frame cache counters.
+func (s *Server) FrameCacheMetrics() FrameCacheMetricsSnapshot {
+	if s == nil {
+		return FrameCacheMetricsSnapshot{}
+	}
+	m := &s.frameCacheMetrics
+	return FrameCacheMetricsSnapshot{
+		Hits:                  m.hits.Load(),
+		Misses:                m.misses.Load(),
+		ExpiredEvictions:      m.expiredEvictions.Load(),
+		ActiveStreamProtected: m.activeStreamProtected.Load(),
+		OldestEvictions:       m.oldestEvictions.Load(),
+		Stores:                m.stores.Load(),
+	}
+}
+
 func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
+	s.frameCacheMetrics.stores.Add(1)
 	now := time.Now()
 	nowNano := now.UnixNano()
 	entry := &cachedFrameEntry{
@@ -1429,7 +1467,11 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 		}
 		if v == nil || (nowNano >= v.staleUntil && !isActive) {
 			delete(s.frameCache, k)
+			s.frameCacheMetrics.expiredEvictions.Add(1)
 			continue
+		}
+		if nowNano >= v.staleUntil && isActive {
+			s.frameCacheMetrics.activeStreamProtected.Add(1)
 		}
 		ts := v.storedAt
 		if !foundAny || ts < oldestAnyAt {
@@ -1449,8 +1491,10 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 	if len(s.frameCache) >= maxFrameCacheItems {
 		if foundNonActive {
 			delete(s.frameCache, oldestNonActiveKey)
+			s.frameCacheMetrics.oldestEvictions.Add(1)
 		} else if foundAny {
 			delete(s.frameCache, oldestAnyKey)
+			s.frameCacheMetrics.oldestEvictions.Add(1)
 		}
 	}
 	s.frameCache[key] = entry
@@ -1797,6 +1841,7 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	// Pause background /api/desktop/frame polling for any target with an active live V2 video
 	// stream so thumbnail captures never contend with the live hardware encoder or QUIC stream.
 	if activeForTarget && entry != nil && now-entry.storedAt <= activeMaxAgeNano {
+		s.frameCacheMetrics.hits.Add(1)
 		w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledActiveHeader
 		writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 		return
@@ -1807,11 +1852,13 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	if !activeForTarget && anyActiveVideo && isRemote && entry != nil {
 		age := now - entry.storedAt
 		if age <= otherTargetActiveStreamFreshTTL.Nanoseconds() {
+			s.frameCacheMetrics.hits.Add(1)
 			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader
 			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 			return
 		}
 		if age <= otherTargetActiveStreamStaleTTL.Nanoseconds() {
+			s.frameCacheMetrics.hits.Add(1)
 			w.Header()["X-Pebble-Frame-Throttled"] = frameThrottledOtherHeader
 			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 			s.refreshFrameAsync(entry, key, target, windowID, maxWidth, quality, hasHop)
@@ -1821,10 +1868,12 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 
 	if entry != nil {
 		if now < entry.freshUntil {
+			s.frameCacheMetrics.hits.Add(1)
 			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 			return
 		}
 		if now < entry.staleUntil {
+			s.frameCacheMetrics.hits.Add(1)
 			writeDesktopFrameOutput(w, wantsJSON, entry.jpeg)
 			s.refreshFrameAsync(entry, key, target, windowID, maxWidth, quality, hasHop)
 			return
@@ -1836,10 +1885,12 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		checkNow := time.Now().UnixNano()
 		if last := s.lastFrame.Load(); last != nil {
 			if last.key == key && checkNow < last.freshUntil {
+				s.frameCacheMetrics.hits.Add(1)
 				return last.jpeg, nil
 			}
 			if activeForTarget && last.key.target == normTarget && last.key.frameFnPtr == key.frameFnPtr &&
 				checkNow-last.storedAt <= activeMaxAgeNano {
+				s.frameCacheMetrics.hits.Add(1)
 				return last.jpeg, nil
 			}
 		}
@@ -1850,9 +1901,11 @@ func (s *Server) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 		}
 		s.frameCacheMu.RUnlock()
 		if cur != nil && len(cur.jpeg) > 0 && (checkNow < cur.freshUntil || (activeForTarget && checkNow-cur.storedAt <= activeMaxAgeNano)) {
+			s.frameCacheMetrics.hits.Add(1)
 			return cur.jpeg, nil
 		}
 
+		s.frameCacheMetrics.misses.Add(1)
 		start := time.Now()
 		parentCtx := s.closeCtx
 		if parentCtx == nil {
