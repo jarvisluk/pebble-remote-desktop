@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +22,8 @@ const (
 	settingsSyncMetaFilename    = "settings-sync-meta.json"
 	meshSettingsSchemaVersion   = 1
 	settingsFixedWidthUTCFormat = "2006-01-02T15:04:05.000000000Z"
+	settingsSyncPeerTimeout     = 3 * time.Second
+	settingsSyncMaxConcurrency  = 4
 )
 
 // SharedRemoteDesktopSettings holds the non-secret remote-desktop preferences
@@ -383,6 +387,78 @@ func drainAndCloseBody(body io.ReadCloser, maxBytes int64) {
 	_ = body.Close()
 }
 
+var settingsSyncPayloadPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
+}
+
+// appendMeshSettingsEnvelopeJSON encodes MeshSettingsEnvelope in the exact
+// wire shape of json.Marshal without reflection allocations on the ASCII path.
+func appendMeshSettingsEnvelopeJSON(b []byte, env MeshSettingsEnvelope) []byte {
+	b = append(b, `{"version":`...)
+	b = strconv.AppendInt(b, int64(env.Version), 10)
+	if env.UpdatedAt != "" {
+		b = append(b, `,"updatedAt":`...)
+		b = appendCanonicalJSONString(b, env.UpdatedAt)
+	}
+	if env.UpdatedBy != "" {
+		b = append(b, `,"updatedBy":`...)
+		b = appendCanonicalJSONString(b, env.UpdatedBy)
+	}
+	b = append(b, `,"settings":{"defaultPreset":`...)
+	b = appendCanonicalJSONString(b, env.Settings.DefaultPreset)
+	b = append(b, `,"defaultFps":`...)
+	b = strconv.AppendInt(b, int64(env.Settings.DefaultFPS), 10)
+	if env.Settings.AudioEnabled {
+		b = append(b, `,"audioEnabled":true`...)
+	} else {
+		b = append(b, `,"audioEnabled":false`...)
+	}
+	if env.Settings.CurtainEnabled {
+		b = append(b, `,"curtainEnabled":true`...)
+	} else {
+		b = append(b, `,"curtainEnabled":false`...)
+	}
+	if env.Settings.AllowPeerView {
+		b = append(b, `,"allowPeerView":true`...)
+	} else {
+		b = append(b, `,"allowPeerView":false`...)
+	}
+	if env.Settings.AllowPeerControl {
+		b = append(b, `,"allowPeerControl":true`...)
+	} else {
+		b = append(b, `,"allowPeerControl":false`...)
+	}
+	b = append(b, `},"vaultSecurity":{"vaultAutoLockSeconds":`...)
+	b = strconv.AppendInt(b, int64(env.VaultSecurity.VaultAutoLockSeconds), 10)
+	if env.VaultSecurity.VaultLockOnSleep != nil {
+		if *env.VaultSecurity.VaultLockOnSleep {
+			b = append(b, `,"vaultLockOnSleep":true`...)
+		} else {
+			b = append(b, `,"vaultLockOnSleep":false`...)
+		}
+	}
+	b = append(b, `,"clipboardClearSeconds":`...)
+	b = strconv.AppendInt(b, int64(env.VaultSecurity.ClipboardClearSeconds), 10)
+	if env.VaultSecurity.RequireBiometricAutofill != nil {
+		if *env.VaultSecurity.RequireBiometricAutofill {
+			b = append(b, `,"requireBiometricAutofill":true`...)
+		} else {
+			b = append(b, `,"requireBiometricAutofill":false`...)
+		}
+	}
+	if env.VaultSecurity.UpdatedAt != "" {
+		b = append(b, `,"updatedAt":`...)
+		b = appendCanonicalJSONString(b, env.VaultSecurity.UpdatedAt)
+	}
+	if env.VaultSecurity.UpdatedBy != "" {
+		b = append(b, `,"updatedBy":`...)
+		b = appendCanonicalJSONString(b, env.VaultSecurity.UpdatedBy)
+	}
+	return append(b, `}}`...)
+}
+
 func (s *Server) pushSettingsEnvelopeAsync(env MeshSettingsEnvelope) {
 	if s == nil {
 		return
@@ -391,7 +467,21 @@ func (s *Server) pushSettingsEnvelopeAsync(env MeshSettingsEnvelope) {
 	peers := s.meshPairing.snapshotPeersLocked()
 	s.meshPairing.mu.RUnlock()
 
-	hasPeers := len(peers) > 0
+	var targets []string
+	if len(peers) > 0 {
+		targets = make([]string, 0, len(peers))
+		for _, p := range peers {
+			if p.IsSelf {
+				continue
+			}
+			base := strings.TrimRight(strings.TrimSpace(p.HostURL), "/")
+			if base == "" {
+				continue
+			}
+			targets = append(targets, base)
+		}
+	}
+	hasPeers := len(targets) > 0
 	hasPebble := s.pebbleClient != nil
 	if !hasPeers && !hasPebble {
 		return
@@ -405,31 +495,77 @@ func (s *Server) pushSettingsEnvelopeAsync(env MeshSettingsEnvelope) {
 		if parentCtx == nil {
 			parentCtx = context.Background()
 		}
-		payload, err := json.Marshal(env)
-		if err != nil {
+		if parentCtx.Err() != nil {
 			return
 		}
-		for _, p := range peers {
+
+		var buf *bytes.Buffer
+		var payload []byte
+		if hasPeers {
+			buf = settingsSyncPayloadPool.Get().(*bytes.Buffer)
+			buf.Reset()
+			encoded := appendMeshSettingsEnvelopeJSON(buf.AvailableBuffer(), env)
+			_, _ = buf.Write(encoded)
+			payload = buf.Bytes()
+		}
+
+		postPeer := func(base string) {
 			if parentCtx.Err() != nil {
 				return
 			}
-			base := strings.TrimRight(strings.TrimSpace(p.HostURL), "/")
-			if base == "" || p.IsSelf {
-				continue
-			}
-			req, rErr := http.NewRequestWithContext(parentCtx, http.MethodPost, base+"/api/sync/settings", bytes.NewReader(payload))
+			ctx, cancel := context.WithTimeout(parentCtx, settingsSyncPeerTimeout)
+			defer cancel()
+			req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/sync/settings", bytes.NewReader(payload))
 			if rErr != nil {
-				continue
+				return
 			}
 			req.Header.Set("Content-Type", "application/json")
 			if resp, dErr := sharedSettingsSyncClient.Do(req); dErr == nil {
 				drainAndCloseBody(resp.Body, 4096)
 			}
 		}
-		if s.pebbleClient != nil && parentCtx.Err() == nil {
-			ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
-			defer cancel()
-			_ = s.pebbleClient.PushVaultSecurity(ctx, env.VaultSecurity, env.UpdatedBy)
+
+		if len(targets) == 1 && !hasPebble {
+			postPeer(targets[0])
+		} else {
+			var wg sync.WaitGroup
+			if hasPeers {
+				workers := len(targets)
+				if workers > settingsSyncMaxConcurrency {
+					workers = settingsSyncMaxConcurrency
+				}
+				var nextIdx atomic.Int64
+				for w := 0; w < workers; w++ {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						for {
+							i := int(nextIdx.Add(1) - 1)
+							if i >= len(targets) || parentCtx.Err() != nil {
+								return
+							}
+							postPeer(targets[i])
+						}
+					}()
+				}
+			}
+			if hasPebble && parentCtx.Err() == nil {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					ctx, cancel := context.WithTimeout(parentCtx, settingsSyncPeerTimeout)
+					defer cancel()
+					_ = s.pebbleClient.PushVaultSecurity(ctx, env.VaultSecurity, env.UpdatedBy)
+				}()
+			}
+			wg.Wait()
+		}
+
+		if buf != nil {
+			if buf.Cap() <= 16*1024 {
+				buf.Reset()
+				settingsSyncPayloadPool.Put(buf)
+			}
 		}
 	}()
 }

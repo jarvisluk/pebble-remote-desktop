@@ -1398,65 +1398,59 @@ func (s *Server) storeFrameCache(key frameCacheKey, imgBytes []byte) {
 		s.lastFrame.Store(entry)
 		return
 	}
-	s.frameCacheMu.Unlock()
 
-	// Eviction path only: snapshot active video targets outside frameCacheMu
-	// to preserve strict lock ordering and avoid allocating on cache hits/inserts.
+	// Single-pass eviction: snapshotActiveVideoTargets is a lock-free atomic
+	// load returning an immutable map (zero alloc, safe under frameCacheMu).
+	// Delete expired non-active entries while tracking the oldest non-active
+	// and overall candidates in the same scan so we never traverse twice.
 	activeTargets := s.snapshotActiveVideoTargets()
-	isTargetActive := func(target string) bool {
-		if len(activeTargets) == 0 {
-			return false
+	hasActive := len(activeTargets) > 0
+	var (
+		oldestNonActiveKey frameCacheKey
+		oldestNonActiveAt  int64 = math.MaxInt64
+		foundNonActive     bool
+		oldestAnyKey       frameCacheKey
+		oldestAnyAt        int64 = math.MaxInt64
+		foundAny           bool
+	)
+	for k, v := range s.frameCache {
+		var isActive bool
+		if hasActive {
+			norm := k.target
+			if norm == "" {
+				norm = "local"
+			} else if norm[0] <= ' ' || norm[len(norm)-1] <= ' ' {
+				norm = trimASCIIWhitespace(norm)
+				if norm == "" {
+					norm = "local"
+				}
+			}
+			isActive = activeTargets[norm]
 		}
-		norm := trimASCIIWhitespace(target)
-		if norm == "" {
-			norm = "local"
+		if v == nil || (nowNano >= v.staleUntil && !isActive) {
+			delete(s.frameCache, k)
+			continue
 		}
-		return activeTargets[norm]
+		ts := v.storedAt
+		if !foundAny || ts < oldestAnyAt {
+			oldestAnyAt = ts
+			oldestAnyKey = k
+			foundAny = true
+		}
+		if !isActive && (!foundNonActive || ts < oldestNonActiveAt) {
+			oldestNonActiveAt = ts
+			oldestNonActiveKey = k
+			foundNonActive = true
+		}
 	}
-
-	s.frameCacheMu.Lock()
-	if s.frameCache == nil {
-		s.frameCache = make(map[frameCacheKey]*cachedFrameEntry, 8)
-	} else if _, exists := s.frameCache[key]; !exists && len(s.frameCache) >= maxFrameCacheItems {
-		for k, v := range s.frameCache {
-			if nowNano >= v.staleUntil && !isTargetActive(k.target) {
-				delete(s.frameCache, k)
-			}
-		}
-		// Never clear(s.frameCache) while active streams exist: evict only the oldest
-		// non-active entry (or oldest entry overall if every entry is active).
-		if len(s.frameCache) >= maxFrameCacheItems {
-			var (
-				oldestNonActiveKey frameCacheKey
-				oldestNonActiveAt  int64 = math.MaxInt64
-				foundNonActive     bool
-				oldestAnyKey       frameCacheKey
-				oldestAnyAt        int64 = math.MaxInt64
-				foundAny           bool
-			)
-			for k, v := range s.frameCache {
-				ts := int64(0)
-				if v != nil {
-					ts = v.storedAt
-				}
-				if !foundAny || ts < oldestAnyAt {
-					oldestAnyAt = ts
-					oldestAnyKey = k
-					foundAny = true
-				}
-				if !isTargetActive(k.target) {
-					if !foundNonActive || ts < oldestNonActiveAt {
-						oldestNonActiveAt = ts
-						oldestNonActiveKey = k
-						foundNonActive = true
-					}
-				}
-			}
-			if foundNonActive {
-				delete(s.frameCache, oldestNonActiveKey)
-			} else if foundAny {
-				delete(s.frameCache, oldestAnyKey)
-			}
+	// Never clear(s.frameCache) while active streams exist: if no expired
+	// non-active entry was removed, evict only the oldest non-active entry
+	// (or oldest entry overall if every entry is active).
+	if len(s.frameCache) >= maxFrameCacheItems {
+		if foundNonActive {
+			delete(s.frameCache, oldestNonActiveKey)
+		} else if foundAny {
+			delete(s.frameCache, oldestAnyKey)
 		}
 	}
 	s.frameCache[key] = entry

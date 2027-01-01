@@ -2398,7 +2398,17 @@ func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery str
 		if readErr != nil {
 			return 0, nil, "", fmt.Errorf("bridge: read desktop input response: %w", readErr)
 		}
-		// Body >= 256 bytes (filled stack without EOF); drain remainder into pooled buffer.
+		// Body >= 256 bytes (filled stack without EOF): when Content-Length is known
+		// and within bounds, read directly into the caller-owned slice to avoid an
+		// intermediate pooled buffer copy.
+		if resp.ContentLength > int64(n) && resp.ContentLength <= 64*1024 {
+			out := make([]byte, int(resp.ContentLength))
+			copy(out, stack[:n])
+			if _, err := io.ReadFull(resp.Body, out[n:]); err != nil {
+				return 0, nil, "", fmt.Errorf("bridge: read desktop input response: %w", err)
+			}
+			return resp.StatusCode, out, headerFirstValueBridge(resp.Header, "Content-Type"), nil
+		}
 		buf := acquireJSONReadBuf()
 		defer releaseJSONReadBuf(buf)
 		_, _ = buf.Write(stack[:n])
@@ -2410,6 +2420,13 @@ func (c *PebbleDaemonClient) ProxyDesktopInput(ctx context.Context, rawQuery str
 		return resp.StatusCode, out, headerFirstValueBridge(resp.Header, "Content-Type"), nil
 	}
 
+	if resp.ContentLength > 0 && resp.ContentLength <= 64*1024 {
+		out := make([]byte, int(resp.ContentLength))
+		if _, err := io.ReadFull(resp.Body, out); err != nil {
+			return 0, nil, "", fmt.Errorf("bridge: read desktop input response: %w", err)
+		}
+		return resp.StatusCode, out, headerFirstValueBridge(resp.Header, "Content-Type"), nil
+	}
 	buf := acquireJSONReadBuf()
 	defer releaseJSONReadBuf(buf)
 	if _, err := readFromBounded(buf, resp.Body, 64*1024); err != nil {
