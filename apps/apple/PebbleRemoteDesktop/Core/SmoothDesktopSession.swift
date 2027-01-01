@@ -604,13 +604,12 @@ final class SmoothDesktopSession: ObservableObject {
             )
             return
         }
-        var payload: [String: Any] = [
-            "type": "scroll",
-            "nx": x,
-            "ny": y,
-            "dx": dx,
-            "dy": dy,
-        ]
+        var payload = Dictionary<String, Any>(minimumCapacity: 12)
+        payload["type"] = "scroll"
+        payload["nx"] = x
+        payload["ny"] = y
+        payload["dx"] = dx
+        payload["dy"] = dy
         if let scrollUnit, !scrollUnit.isEmpty { payload["scrollUnit"] = scrollUnit }
         if let phase, !phase.isEmpty { payload["phase"] = phase }
         if let momentumPhase, !momentumPhase.isEmpty { payload["momentumPhase"] = momentumPhase }
@@ -1027,6 +1026,85 @@ final class SmoothDesktopSession: ObservableObject {
         }
     }
 
+    /// Sends a keepalive ping with a timeout and immediate task-cancellation cleanup.
+    /// When the enclosing `Task` is cancelled while waiting on `sendPing`, the timeout
+    /// `DispatchWorkItem` is cancelled and the continuation is resumed immediately instead
+    /// of leaking for up to `timeoutSeconds`.
+    nonisolated static func awaitKeepalivePing(
+        timeoutSeconds: TimeInterval = 10.0,
+        sendPing: @escaping (@escaping @Sendable ((any Error)?) -> Void) -> Void
+    ) async -> Bool {
+        final class WaitState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Bool, Never>?
+            private var timeoutWork: DispatchWorkItem?
+            private var finished = false
+            private var result = false
+
+            func install(continuation: CheckedContinuation<Bool, Never>, timeoutWork: DispatchWorkItem) -> Bool {
+                let shouldResume: Bool
+                let capturedResult: Bool
+                lock.lock()
+                if finished {
+                    shouldResume = true
+                    capturedResult = result
+                } else {
+                    self.continuation = continuation
+                    self.timeoutWork = timeoutWork
+                    shouldResume = false
+                    capturedResult = false
+                }
+                lock.unlock()
+                if shouldResume {
+                    timeoutWork.cancel()
+                    continuation.resume(returning: capturedResult)
+                    return false
+                }
+                return true
+            }
+
+            func finish(_ ok: Bool) {
+                let cont: CheckedContinuation<Bool, Never>?
+                let work: DispatchWorkItem?
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    return
+                }
+                finished = true
+                result = ok
+                cont = continuation
+                continuation = nil
+                work = timeoutWork
+                timeoutWork = nil
+                lock.unlock()
+                work?.cancel()
+                cont?.resume(returning: ok)
+            }
+        }
+
+        let state = WaitState()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let timeoutWork = DispatchWorkItem {
+                    state.finish(false)
+                }
+                guard state.install(continuation: continuation, timeoutWork: timeoutWork) else {
+                    return
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(
+                    deadline: .now() + timeoutSeconds,
+                    execute: timeoutWork
+                )
+                sendPing { error in
+                    state.finish(error == nil)
+                }
+            }
+        } onCancel: {
+            state.finish(false)
+        }
+    }
+
     /// Keepalive ping every 6 seconds to detect actually dead sockets WITHOUT ever
     /// misclassifying a static macOS desktop (0 FPS during idle) as a decode stall!
     private func startVideoKeepalivePing(ws: URLSessionWebSocketTask, generation gen: Int) {
@@ -1035,24 +1113,8 @@ final class SmoothDesktopSession: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
                 guard let self, let ws, !Task.isCancelled, self.generation == gen, self.videoTask === ws else { break }
-                let pongReceived = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                    var resumed = false
-                    let lock = NSLock()
-                    func finish(_ ok: Bool) {
-                        lock.lock()
-                        defer { lock.unlock() }
-                        guard !resumed else { return }
-                        resumed = true
-                        continuation.resume(returning: ok)
-                    }
-                    let timeoutWork = DispatchWorkItem {
-                        finish(false)
-                    }
-                    ws.sendPing { error in
-                        timeoutWork.cancel()
-                        finish(error == nil)
-                    }
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10.0, execute: timeoutWork)
+                let pongReceived = await Self.awaitKeepalivePing(timeoutSeconds: 10.0) { completion in
+                    ws.sendPing(pongReceiveHandler: completion)
                 }
                 guard !Task.isCancelled, self.generation == gen, self.videoTask === ws else { break }
                 if !pongReceived, let cfg = self.config {

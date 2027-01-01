@@ -43,7 +43,7 @@ final class MacOwnerAuthBridge: @unchecked Sendable {
 
     private static let proofPrefix = "pebble-owner-auth-v1:"
     private static let maxRequestBytes = 16 * 1024
-    private static let sharedJSONDecoder = JSONDecoder()
+    fileprivate static let sharedJSONDecoder = JSONDecoder()
     private static let sharedJSONEncoder = JSONEncoder()
 
     let bridgeID: String = UUID().uuidString
@@ -661,7 +661,7 @@ final class MacDaemonManager: ObservableObject {
             return envTok
         }
         let fm = FileManager.default
-        let decoder = JSONDecoder()
+        let decoder = MacOwnerAuthBridge.sharedJSONDecoder
 
         struct PartialConfig: Decodable {
             struct HTTPConfig: Decodable { var apiToken: String? }
