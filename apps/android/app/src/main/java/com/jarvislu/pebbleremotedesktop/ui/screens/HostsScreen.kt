@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -350,27 +351,22 @@ fun HostsScreen(
 
     val primaryPreview = state.previewFrames["primary"]
     val primaryPreviewStatus = state.previewStatus["primary"]
-    val offlineCardIds = remember(
-        state.hostUrl,
-        state.streamStatus,
-        primaryPreview,
-        primaryPreviewStatus,
-        syncedMeshComputers,
-        secondarySavedHosts,
-        state.previewFrames.keys.toSet(),
-        state.previewStatus.keys.toSet(),
-    ) {
-        buildList {
-            if (state.hostUrl.isNotBlank() && primaryPreview == null && primaryPreviewStatus == null && state.streamStatus != StreamStatus.Connected) {
-                add("primary")
-            }
-            syncedMeshComputers.forEach { peer ->
-                val cardId = "mesh-${peer.canonicalId.ifBlank { peer.normalizedHostUrl }}"
-                if (!peer.online || (state.previewFrames[cardId] == null && state.previewStatus[cardId] == null)) {
-                    add(cardId)
+    val offlineCardIds by remember(state, secondarySavedHosts) {
+        derivedStateOf {
+            buildList {
+                val pPreview = state.previewFrames["primary"]
+                val pStatus = state.previewStatus["primary"]
+                if (state.hostUrl.isNotBlank() && pPreview == null && pStatus == null && state.streamStatus != StreamStatus.Connected) {
+                    add("primary")
                 }
+                state.syncedMeshComputers.forEach { peer ->
+                    val cardId = "mesh-${peer.canonicalId.ifBlank { peer.normalizedHostUrl }}"
+                    if (!peer.online || (state.previewFrames[cardId] == null && state.previewStatus[cardId] == null)) {
+                        add(cardId)
+                    }
+                }
+                secondarySavedHosts.forEach { add("saved-${it.id}") }
             }
-            secondarySavedHosts.forEach { add("saved-${it.id}") }
         }
     }
     val probingCardIds = remember(state.streamStatus, state.connectingPeerId, syncedMeshComputers) {

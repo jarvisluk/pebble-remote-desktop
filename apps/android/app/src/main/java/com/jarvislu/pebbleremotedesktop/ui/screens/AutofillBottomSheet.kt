@@ -463,10 +463,12 @@ private fun ChallengeConfirmationStep(
     val p = LocalPalette.current
     val context = LocalContext.current
     val item = candidate.resolvedItem
-    val progress = (state.challengeRemainingMs.toFloat() / state.challengeTotalMs.coerceAtLeast(1L).toFloat())
+    val remainingMs = state.challengeTimer.remainingMs
+    val totalMs = state.challengeTimer.totalMs
+    val progress = (remainingMs.toFloat() / totalMs.coerceAtLeast(1L).toFloat())
         .coerceIn(0f, 1f)
-    val expired = state.challengeRemainingMs <= 0L
-    val lowTtl = state.challengeRemainingMs in 1L..7_000L
+    val expired = remainingMs <= 0L
+    val lowTtl = remainingMs in 1L..7_000L
 
     Column(
         modifier = Modifier
@@ -537,7 +539,7 @@ private fun ChallengeConfirmationStep(
             ) {
                 Text(PebbleI18n.t("autofill_challenge_ttl", "Challenge TTL"), color = p.mute, fontSize = 11.sp)
                 Text(
-                    text = if (expired) PebbleI18n.t("autofill_expired", "Expired") else String.format(Locale.US, "%.1fs", state.challengeRemainingMs / 1000.0),
+                    text = if (expired) PebbleI18n.t("autofill_expired", "Expired") else String.format(Locale.US, "%.1fs", remainingMs / 1000.0),
                     color = when {
                         expired -> p.danger
                         lowTtl -> p.busy

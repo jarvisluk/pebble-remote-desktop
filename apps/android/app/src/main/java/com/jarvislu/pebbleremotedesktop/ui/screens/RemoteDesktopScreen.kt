@@ -1009,10 +1009,12 @@ fun RemoteDesktopScreen(
             edgeSide = edgeSide,
             statusTone = statusTone,
             compactTopPill = com.jarvislu.pebbleremotedesktop.ui.components.PebbleStageCompactTopPillConfig(
-                fpsText = resolveCompactTopPillFpsText(
-                    isConnected = state.streamStatus == StreamStatus.Connected,
-                    measuredFps = state.measuredFps,
-                ),
+                fpsTextProvider = {
+                    resolveCompactTopPillFpsText(
+                        isConnected = state.streamStatus == StreamStatus.Connected,
+                        measuredFps = state.telemetry.measuredFps,
+                    )
+                },
                 isKeyboardActive = isKeyboardBarVisiblyShown,
                 onBack = {
                     if (handleExit != null) {
@@ -1099,43 +1101,7 @@ fun RemoteDesktopScreen(
 
                 // Inline collapsible read-only stream diagnostics (0 separate modal sheets)
                 if (showInlineDiagnostics) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.s1)
-                            .border(0.75.dp, p.s2, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        val bitrateLabel = if (state.bitrateKbps >= 1000) {
-                            String.format(Locale.US, "%.1fM", state.bitrateKbps / 1000f)
-                        } else {
-                            "${state.bitrateKbps}k"
-                        }
-                        val rttLabel = if (state.rttMs >= 0) "${state.rttMs}ms" else "--"
-                        listOf(
-                            "Codec" to state.activeCodec.ifBlank { "Auto" },
-                            "FPS" to "${state.measuredFps}",
-                            "RTT" to rttLabel,
-                            "Bitrate" to bitrateLabel,
-                        ).forEach { (k, v) ->
-                            Column {
-                                Text(
-                                    text = k,
-                                    color = p.mute,
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                                Text(
-                                    text = v,
-                                    color = p.text,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontFamily = MonoFont,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
+                    InlineStreamDiagnostics(telemetry = state.telemetry)
                 }
 
                 // L2 Core 4 Action Tiles (2x2)
@@ -1545,6 +1511,52 @@ private fun TrackpadCursorOverlay(
 }
 
 @Composable
+private fun InlineStreamDiagnostics(
+    telemetry: com.jarvislu.pebbleremotedesktop.data.DesktopTelemetryState,
+) {
+    val p = LocalPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(p.s1)
+            .border(0.75.dp, p.s2, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        val bitrateKbps = telemetry.bitrateKbps
+        val bitrateLabel = if (bitrateKbps >= 1000) {
+            String.format(Locale.US, "%.1fM", bitrateKbps / 1000f)
+        } else {
+            "${bitrateKbps}k"
+        }
+        val rttMs = telemetry.rttMs
+        val rttLabel = if (rttMs >= 0) "${rttMs}ms" else "--"
+        listOf(
+            "Codec" to telemetry.activeCodec.ifBlank { "Auto" },
+            "FPS" to "${telemetry.measuredFps}",
+            "RTT" to rttLabel,
+            "Bitrate" to bitrateLabel,
+        ).forEach { (k, v) ->
+            Column {
+                Text(
+                    text = k,
+                    color = p.mute,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Text(
+                    text = v,
+                    color = p.text,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = MonoFont,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun DesktopStatusPill(
     state: RemoteAppState,
     chromeColors: PebbleStageChromeColors,
@@ -1583,9 +1595,10 @@ private fun DesktopStatusPill(
             }
             val telemetryText = when (state.streamStatus) {
                 StreamStatus.Connected -> {
-                    val rttPart = if (state.rttMs >= 0) " · ${state.rttMs}ms" else ""
+                    val telemetry = state.telemetry
+                    val rttPart = if (telemetry.rttMs >= 0) " · ${telemetry.rttMs}ms" else ""
                     val roPart = if (state.isReadOnly) " · RO" else ""
-                    "${state.activeCodec} · ${state.measuredFps}fps$rttPart$roPart"
+                    "${telemetry.activeCodec} · ${telemetry.measuredFps}fps$rttPart$roPart"
                 }
                 StreamStatus.Connecting -> "V2 Connecting…"
                 StreamStatus.PermissionDenied -> "Screen Denied"

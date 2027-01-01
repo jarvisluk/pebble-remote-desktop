@@ -1,10 +1,10 @@
 package com.jarvislu.pebbleremotedesktop.data
 
 import android.graphics.BitmapFactory
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -193,24 +193,19 @@ class RemoteAppState(
         private set
     var streamError by mutableStateOf<String?>(null)
         private set
-    var connectStage by mutableStateOf("")
-        private set
+    val telemetry = DesktopTelemetryState()
+    val challengeTimer = ChallengeTimerState()
+
+    val connectStage: String get() = telemetry.connectStage
     var hasRenderedFrame by mutableStateOf(false)
         private set
-    var frameWidth by mutableIntStateOf(0)
-        private set
-    var frameHeight by mutableIntStateOf(0)
-        private set
-    var measuredFps by mutableIntStateOf(0)
-        private set
-    var activeCodec by mutableStateOf("AUTO")
-        private set
-    var rttMs by mutableIntStateOf(-1)
-        private set
-    var bitrateKbps by mutableIntStateOf(0)
-        private set
-    var remoteCursorShape by mutableStateOf("default")
-        private set
+    val frameWidth: Int get() = telemetry.frameWidth
+    val frameHeight: Int get() = telemetry.frameHeight
+    val measuredFps: Int get() = telemetry.measuredFps
+    val activeCodec: String get() = telemetry.activeCodec
+    val rttMs: Int get() = telemetry.rttMs
+    val bitrateKbps: Int get() = telemetry.bitrateKbps
+    val remoteCursorShape: String get() = telemetry.remoteCursorShape
 
     private val frameCounter = AtomicInteger(0)
     private val droppedFramesCounter = AtomicInteger(0)
@@ -263,10 +258,8 @@ class RemoteAppState(
         private set
     var isExecutingChallenge by mutableStateOf(false)
         private set
-    var challengeRemainingMs by mutableLongStateOf(0L)
-        private set
-    var challengeTotalMs by mutableLongStateOf(30_000L)
-        private set
+    val challengeRemainingMs: Long get() = challengeTimer.remainingMs
+    val challengeTotalMs: Long get() = challengeTimer.totalMs
     private var challengeTimerJob: Job? = null
 
     // Vault & TOTP & Audit
@@ -321,13 +314,14 @@ class RemoteAppState(
     val localPeerId: String
         get() = client.getOrCreateLocalPeerId()
 
-    val syncedMeshComputers: List<MeshPeer>
-        get() = filterSyncedMeshComputers(
+    val syncedMeshComputers: List<MeshPeer> by derivedStateOf {
+        filterSyncedMeshComputers(
             peers = meshPeers,
             activeHostUrl = hostUrl,
             activeNodeId = hostInfo?.nodeId.orEmpty(),
             localPeerId = localPeerId,
         )
+    }
 
     // Snackbar / Receipt feedback
     var snackbarMessage by mutableStateOf<String?>(null)
@@ -484,9 +478,7 @@ class RemoteAppState(
         streamStatus = StreamStatus.Disconnected
         streamError = null
         hasRenderedFrame = false
-        measuredFps = 0
-        rttMs = -1
-        remoteCursorShape = "default"
+        telemetry.resetOnDisconnect()
         frameCounter.set(0)
         droppedFramesCounter.set(0)
         decodeLatencySumMicros.set(0L)
@@ -532,13 +524,12 @@ class RemoteAppState(
                     scope.launch(Dispatchers.Main.immediate) {
                         if (!isInDesktopSession) return@launch
                         hasRenderedFrame = true
-                        if (w > 0) frameWidth = w
-                        if (h > 0) frameHeight = h
-                        if (codecLabel.isNotBlank()) activeCodec = codecLabel
+                        telemetry.updateFrameSize(w, h)
+                        if (codecLabel.isNotBlank()) telemetry.updateActiveCodec(codecLabel)
                         if (streamStatus != StreamStatus.Connected) {
                             streamStatus = StreamStatus.Connected
                         }
-                        if (connectStage.isNotEmpty()) connectStage = ""
+                        if (telemetry.connectStage.isNotEmpty()) telemetry.updateConnectStage("")
                         streamError = null
                     }
                 }
@@ -579,7 +570,7 @@ class RemoteAppState(
             scope.launch(Dispatchers.Main.immediate) {
                 if (isInDesktopSession && !steppedDownToJpeg && codecPreference != "jpeg") {
                     steppedDownToJpeg = true
-                    activeCodec = "JPEG"
+                    telemetry.updateActiveCodec("JPEG")
                     showToast("Hardware decoder fallback -> V2 JPEG ($reason)")
                     connectStream(overrideCodec = "jpeg")
                 }
@@ -1398,13 +1389,10 @@ class RemoteAppState(
         }
         streamStatus = StreamStatus.Connecting
         streamError = null
-        connectStage = ""
         isReadOnly = false
         controlTakenOver = false
-        activeCodec = ""
         hasRenderedFrame = false
-        rttMs = -1
-        remoteCursorShape = "default"
+        telemetry.resetForConnect()
         frameCounter.set(0)
         droppedFramesCounter.set(0)
         decodeLatencySumMicros.set(0L)
@@ -1446,9 +1434,8 @@ class RemoteAppState(
                     videoController.onCodecConfig(header, config)
                     scope.launch(Dispatchers.Main) {
                         if (!isInDesktopSession) return@launch
-                        activeCodec = header.codecName
-                        if (header.width > 0) frameWidth = header.width
-                        if (header.height > 0) frameHeight = header.height
+                        telemetry.updateActiveCodec(header.codecName)
+                        telemetry.updateFrameSize(header.width, header.height)
                     }
                 },
                 onVideoFrame = { header, raw, offset, length ->
@@ -1467,17 +1454,14 @@ class RemoteAppState(
                     if (!isInDesktopSession) return@V2StreamCallbacks
                     scope.launch(Dispatchers.Main) {
                         if (!isInDesktopSession) return@launch
-                        if (!codec.isNullOrBlank()) activeCodec = codec
-                        if (bitrate != null && bitrate > 0) bitrateKbps = bitrate
-                        if (w != null && w > 0) frameWidth = w
-                        if (h != null && h > 0) frameHeight = h
+                        telemetry.updateStreamTelemetry(codec, bitrate, w, h)
                     }
                 },
                 onRttMs = { rtt ->
                     if (!isInDesktopSession) return@V2StreamCallbacks
                     scope.launch(Dispatchers.Main) {
                         if (!isInDesktopSession) return@launch
-                        rttMs = rtt
+                        telemetry.updateRttMs(rtt)
                     }
                 },
                 onCursorShape = { shape ->
@@ -1485,16 +1469,14 @@ class RemoteAppState(
                     videoController.setCursorShape(shape)
                     scope.launch(Dispatchers.Main.immediate) {
                         if (!isInDesktopSession) return@launch
-                        if (remoteCursorShape != shape) {
-                            remoteCursorShape = shape
-                        }
+                        telemetry.updateCursorShape(shape)
                     }
                 },
                 onConnectStage = { stage ->
                     if (!isInDesktopSession) return@V2StreamCallbacks
                     scope.launch(Dispatchers.Main) {
                         if (!isInDesktopSession || hasRenderedFrame) return@launch
-                        connectStage = stage.lowercase()
+                        telemetry.updateConnectStage(stage.lowercase())
                     }
                 },
                 onPermissionDenied = { msg ->
@@ -1578,7 +1560,7 @@ class RemoteAppState(
             while (isActive) {
                 delay(1000)
                 val fps = frameCounter.getAndSet(0)
-                measuredFps = fps
+                telemetry.updateMeasuredFps(fps)
                 if (isInDesktopSession && streamStatus == StreamStatus.Connected && hasRenderedFrame) {
                     val dropped = droppedFramesCounter.getAndSet(0)
                     val sumUs = decodeLatencySumMicros.getAndSet(0L)
@@ -1692,12 +1674,11 @@ class RemoteAppState(
         val expiresMs = runCatching { Instant.parse(challenge.expiresAt).toEpochMilli() }
             .getOrElse { System.currentTimeMillis() + 30_000L }
         val total = (expiresMs - System.currentTimeMillis()).coerceAtLeast(1_000L)
-        challengeTotalMs = total
-        challengeRemainingMs = total
+        challengeTimer.start(total)
         challengeTimerJob = scope.launch {
             while (isActive) {
                 val rem = (expiresMs - System.currentTimeMillis()).coerceAtLeast(0L)
-                challengeRemainingMs = rem
+                challengeTimer.updateRemaining(rem)
                 if (rem <= 0L) break
                 delay(100)
             }
@@ -1708,7 +1689,7 @@ class RemoteAppState(
         challengeTimerJob?.cancel()
         activeChallenge = null
         activeCandidate = null
-        challengeRemainingMs = 0L
+        challengeTimer.clear()
         isExecutingChallenge = false
     }
 
