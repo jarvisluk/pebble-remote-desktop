@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.2.63] - 2027-01-01
+
+### Features
+- **server**: add sync/cache/mDNS telemetry and live E2E smoke script (`0f0859b`)
+- **desktop**: integrate discrete line scroll and trackpad phase mapping across Go, Web, Apple, and Android (`f4294f3`)
+- **desktop**: auto-reconnect Web/Apple/Android when offline host recovers (`92cf5dd`)
+- **desktop**: recover macOS privacy curtain brightness after abnormal exit (`ddd2100`)
+
+### Bug Fixes
+- **android**: revert generated PebbleStageChromeLayout mirror edit to satisfy sync guard (`afa40e1`)
+- **ci**: pin pebble-kit checkout to go.mod SHA and drop redundant web build (`f6bd11d`)
+- **mesh**: preserve cached peers or return 503 when pebble host-daemon is unreachable (`180188c`)
+- **apple**: guard decoder callbacks by generation and stream epoch (`6a22f48`)
+- **deps**: sync pebble-kit to 0cfdcd9 (lock-screen fail-fast, LAN routing, ABR) (`ffed83f`)
+- **desktop**: pause background streams/thumbnails and sync pebble-kit 3aead7b (`bc96ac9`)
+- **desktop**: bump pebble-kit to 511472d to stop passive display wake loops (`42c8cf5`)
+- **server**: clear cached lanAdvMeshID when mDNS advertiser restart fails (`d92050c`)
+- **bridge**: avoid double drain/close of 401 WS proxy response body (`b37cc24`)
+- **deps**: bump pebble-kit to 0614a3b (AVX2 cross-lane permute fix) (`4a5689e`)
+- **deps**: bump pebble-kit to c40c1d5 (`d5aad63`)
+- **daemon**: add exclusive dataDir lock, reload vault on profile switch, and harden update CLI/state (`9bf326c`)
+- **site**: publish .well-known files and auto-sync static versions to latest public release (`7927cfa`)
+- **server**: stop and flush mesh peer persist timer on Server.Close (`49a64bc`)
+
+### Performance
+- **android**: isolate high-frequency Compose state and enable R8 + profileinstaller (`3ba801b`)
+- **web**: split xterm chunk, lazy modal, parallel E2E, and precomputed health headers (`3bff829`)
+- **apple**: make shared JSON codecs thread-safe and cut redundant main-thread hops (`21f2a6b`)
+- **server**: precompute frame Content-Length and reuse daemon input URL (`8e58109`)
+- **apple**: cancel keepalive ping timeout immediately and reuse shared JSONDecoder (`3532724`)
+- **internal**: single-pass frame cache eviction, fast concurrent settings sync, direct-read input proxy (`bf1d937`)
+- **server**: eliminate envelopeDigestHex reflection allocs and add SSE nil fast path (`6b927d6`)
+- **bridge**: move small video copy/release outside mutex and optimize frame/vault decode (`cb9ae23`)
+- **server**: eliminate lastFrame wrapper alloc, reuse input JSON header, and fix truncated proxy read (`844a3d3`)
+- **server**: consolidate frame target checks and batch ws proxy counters (`baa41b9`)
+- **server**: make active video stream target lookups lock-free via atomic snapshot (`17d1438`)
+- **server**: snapshot active video targets only on frame cache eviction (`062f799`)
+- **deps**: bump pebble-kit to 67b85cd (C++20 SIMD color conversion & RAII audio DSP) (`3826b5b`)
+- **server**: pool JSON desktop frame buffers and drain peer offer bodies (`9a10178`)
+
+### Documentation
+- add first-principles testing rules and AGENTS routing (`a382d45`)
+- **seo**: align source-available wording and Pebble disambiguation (`5086619`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 0.14.7 (2b7e4dc) (`702c7c9`)
+- land P0/P1/P2 first-principles tests across Apple, Android, and Go (`4560aef`)
+- **server**: use ticker instead of time.Sleep in settings sync poll (`c363358`)
+- **desktop**: extract offline reconnect state machine with diagnostics and unit tests (Web/Android) (`e64d93b`)
+- **apple**: add guard unit tests, diagnostics, thread-safe decoder lock, and wire CI (`72dbc98`)
+- **chaos**: add host-daemon disconnect and recovery test for mesh peers (`9353099`)
+- **deps**: bump pebble-kit to e8f5706c74d9 (0.14.5) (`2812173`)
+- **deps**: bump pebble-kit to cd2f36d33f3c (0.14.3) (`1b8f782`)
+- **deps**: bump pebble-kit to 59493f6b485e (0.14.2) (`e6a0b43`)
+- **e2e**: align mouse_wheel deltaMode assertions with dy wire field (`8611436`)
+- **web**: align mouse_wheel encoder expectations with dx/dy wire fields (`8d3b896`)
+- **sync**: sync generated pebble-kit mirrors (b108bc4) (`b4888a7`)
+- **deps**: bump pebble-kit to b108bc442feb (0.14.1) (`c80775e`)
+- **deps**: bump pebble-kit to 2363461 (`252f53e`)
+- **deps**: bump pebble-kit to 646d7ce (`4950158`)
+- **deps**: bump pebble-kit to 50def04 (`d025566`)
+- **deps**: bump pebble-kit to 8c835b9 (relayserver/pathmgr/mediaqueue perf) (`c414c2a`)
+- **deps**: bump pebble-kit to 3dfbb18 (mesh/desktop perf + AVX2 fix) (`ea5be17`)
+- **deps**: bump pebble-kit to 2b9ddc2 (`df3e263`)
+- **deps**: sync pebble-kit@49f0794389f0 and enable Vault RequireRuntimeLock (`6ada488`)
+
 ## [v1.2.46] - 2026-12-29
 
 ### Features
