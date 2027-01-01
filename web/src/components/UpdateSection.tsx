@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson } from '../lib/api';
+import {
+  UPDATE_POLL_INTERVAL_MS,
+  isApplyingUpdateState,
+  shouldPollUpdateStatus,
+} from '../lib/updatePolling';
 import type { UpdateConfig, UpdateStatus } from '../types/api';
 
 interface UpdateSectionProps {
   t: (k: MessageKey) => string;
   onToast: (title: string, body?: string, variant?: 'ok' | 'error' | 'info') => void;
 }
-
-const APPLYING_STATES = new Set(['downloading', 'staging', 'ready_to_install', 'applying']);
 
 export function UpdateSection({ t, onToast }: UpdateSectionProps) {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
@@ -27,8 +30,10 @@ export function UpdateSection({ t, onToast }: UpdateSectionProps) {
     loadStatus();
   }, [loadStatus]);
 
+  const shouldPoll = shouldPollUpdateStatus(status);
+
   useEffect(() => {
-    if (!status || !APPLYING_STATES.has(status.state)) return;
+    if (!shouldPoll) return;
     let cancelled = false;
     let inFlight = false;
     const poll = async () => {
@@ -48,14 +53,14 @@ export function UpdateSection({ t, onToast }: UpdateSectionProps) {
     };
     const id = window.setInterval(() => {
       void poll();
-    }, 1000);
+    }, UPDATE_POLL_INTERVAL_MS);
     document.addEventListener('visibilitychange', onVisChange);
     return () => {
       cancelled = true;
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVisChange);
     };
-  }, [status, loadStatus]);
+  }, [shouldPoll, loadStatus]);
 
   const handleCheck = async () => {
     setBusy(true);
@@ -119,7 +124,7 @@ export function UpdateSection({ t, onToast }: UpdateSectionProps) {
 
   if (!status) return null;
 
-  const isApplying = APPLYING_STATES.has(status.state);
+  const isApplying = isApplyingUpdateState(status.state);
   const progress = Math.max(0, Math.min(100, status.progress ?? 0));
 
   let stateLabel = t('updateUpToDate');

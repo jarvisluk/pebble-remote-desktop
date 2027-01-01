@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2225,4 +2226,196 @@ func TestDesktopPreciseScrollAndRemoteSystemActionsPassthrough(t *testing.T) {
 	if got[4].Kind != "gesture" || got[4].Gesture != "mission_control" {
 		t.Fatalf("ws mission_control[4] mismatch: %+v", got[4])
 	}
+}
+
+func TestParseDesktopInputRequestFastBoundaryAndFallback(t *testing.T) {
+	t.Parallel()
+
+	validCases := []string{
+		`{}`,
+		" \t\r\n{\"kind\":\"gesture\",\"gesture\":\"space_left\"}\n ",
+		`{"kind":"gesture","gesture":"space_right"}`,
+		`{"kind":"gesture","gesture":"mission_control"}`,
+		`{"kind":"gesture","gesture":"app_expose"}`,
+		`{"kind":"gesture","gesture":"pinch","nx":0.42,"ny":0.58,"scale":1.25,"rotation":-0.375,"phase":"may_begin","momentumPhase":"none"}`,
+		`{"kind":"gesture","gesture":"pinch","scale":0.8,"rotation":1.5e-2,"phase":"changed","momentumPhase":"began"}`,
+		`{"kind":"gesture","gesture":"pinch","scale":1.0,"rotation":0,"phase":"cancelled","momentumPhase":"ended"}`,
+		`{"kind":"scroll","nx":0.5,"ny":0.5,"dx":-0.35,"dy":0.25,"scrollUnit":"pixel","phase":"ended","momentumPhase":"cancelled","directionInverted":true,"meta":true}`,
+		`{"kind":"scroll","dx":0,"dy":-3,"scrollUnit":"line","momentumPhase":"changed","directionInverted":false}`,
+		`{"kind":"scroll","dx":1,"dy":2,"scrollUnit":"pixel"}`,
+		`{"kind":"click","x":100,"y":200,"button":"right","clickCount":2,"buttons":255,"buttonsSet":true,"relative":false}`,
+		`{"kind":"click","x":0,"y":0,"button":"middle","clickCount":1,"buttons":0,"buttonsSet":false}`,
+		`{"kind":"key_down","key":"a","code":"KeyA","shift":true,"ctrl":true,"alt":true,"meta":false}`,
+		`{"kind":"text","text":"hello world","target":"local","windowId":"w-1","app":"Finder"}`,
+	}
+
+	for _, raw := range validCases {
+		var want struct {
+			desktop.UnifiedInput
+			Target string `json:"target"`
+		}
+		if err := json.Unmarshal([]byte(raw), &want); err != nil {
+			t.Fatalf("json.Unmarshal(%s) failed: %v", raw, err)
+		}
+		var got desktop.UnifiedInput
+		var gotTarget string
+		var coords [4]float64
+		if !parseDesktopInputRequestFast([]byte(raw), &got, &gotTarget, &coords) {
+			t.Fatalf("parseDesktopInputRequestFast(%s) returned false, want true", raw)
+		}
+		if !reflect.DeepEqual(got, want.UnifiedInput) {
+			t.Fatalf("UnifiedInput mismatch for %s:\ngot:  %+v\nwant: %+v", raw, got, want.UnifiedInput)
+		}
+		if gotTarget != want.Target {
+			t.Fatalf("Target mismatch for %s: got %q want %q", raw, gotTarget, want.Target)
+		}
+	}
+
+	fallbackCases := []string{
+		``,
+		`[]`,
+		`123`,
+		`null`,
+		`"gesture"`,
+		`{"kind":"scroll"`,
+		`{"kind":`,
+		`{"kind":"click",}`,
+		`{"kind" "click"}`,
+		`{"kind":"click"} trailing`,
+		`{"kind":"gesture","gesturePhase":"began"}`,
+		`{"kind":"key","modifiers":["meta"]}`,
+		`{"kind":"text","text":"line1\nline2"}`,
+		`{"kind":"text","text":"quote\"here"}`,
+		`{"kind":"click","x":"10"}`,
+		`{"kind":"scroll","directionInverted":"true"}`,
+		`{"kind":"scroll","directionInverted":null}`,
+		`{"kind":"gesture","rotation":true}`,
+		`{"kind":123}`,
+		`{"kind":"click","clickCount":1.0}`,
+		`{"kind":"click","clickCount":1.5}`,
+		`{"kind":"click","buttons":-1}`,
+		`{"kind":"click","buttons":256}`,
+		`{"kind":"click","buttons":1.2}`,
+		`{"kind":"scroll","dx":1e309}`,
+		`{"kind":"scroll","dy":NaN}`,
+		`{"kind":"key_down","meta":true1}`,
+		`{"kind":"key_down","shift":falsex}`,
+	}
+
+	for _, raw := range fallbackCases {
+		var got desktop.UnifiedInput
+		var gotTarget string
+		var coords [4]float64
+		if parseDesktopInputRequestFast([]byte(raw), &got, &gotTarget, &coords) {
+			t.Fatalf("parseDesktopInputRequestFast(%q) returned true, want false (fallback)", raw)
+		}
+	}
+}
+
+func TestHandleDesktopInputFastParseTelemetry(t *testing.T) {
+	srv := New(Config{
+		Version:  "0.1.0",
+		NodeID:   "test-input-telemetry",
+		Hostname: "mac-host.local",
+		DataDir:  t.TempDir(),
+	})
+	defer srv.Close()
+	srv.sendInputFn = func(_ context.Context, _ desktop.UnifiedInput) error {
+		return nil
+	}
+	h := hostTestHandler(srv)
+
+	hitsBefore := desktopInputFastParseHits.Load()
+	fallbacksBefore := desktopInputFastParseFallbacks.Load()
+
+	// 1. Fast-path request (space_left gesture).
+	recFast := httptest.NewRecorder()
+	reqFast := httptest.NewRequest(http.MethodPost, "/api/desktop/input", strings.NewReader(`{"kind":"gesture","gesture":"space_left"}`))
+	reqFast.RemoteAddr = "127.0.0.1:12345"
+	reqFast.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(recFast, reqFast)
+	if recFast.Code != http.StatusOK {
+		t.Fatalf("fast input status=%d want 200; body=%s", recFast.Code, recFast.Body.String())
+	}
+	if got := desktopInputFastParseHits.Load() - hitsBefore; got != 1 {
+		t.Fatalf("fast parse hits delta=%d, want 1", got)
+	}
+	if got := desktopInputFastParseFallbacks.Load() - fallbacksBefore; got != 0 {
+		t.Fatalf("fast parse fallbacks delta=%d, want 0", got)
+	}
+
+	// 2. Fallback request (escaped newline forces json.Unmarshal).
+	recFallback := httptest.NewRecorder()
+	reqFallback := httptest.NewRequest(http.MethodPost, "/api/desktop/input", strings.NewReader(`{"kind":"text","text":"hello\nworld"}`))
+	reqFallback.RemoteAddr = "127.0.0.1:12345"
+	reqFallback.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(recFallback, reqFallback)
+	if recFallback.Code != http.StatusOK {
+		t.Fatalf("fallback input status=%d want 200; body=%s", recFallback.Code, recFallback.Body.String())
+	}
+	if got := desktopInputFastParseHits.Load() - hitsBefore; got != 1 {
+		t.Fatalf("fast parse hits delta after fallback=%d, want 1", got)
+	}
+	if got := desktopInputFastParseFallbacks.Load() - fallbacksBefore; got != 1 {
+		t.Fatalf("fast parse fallbacks delta=%d, want 1", got)
+	}
+}
+
+var (
+	benchScrollPayload       = []byte(`{"kind":"scroll","nx":0.42,"ny":0.63,"dx":-0.35,"dy":0.25,"scrollUnit":"pixel","phase":"changed","momentumPhase":"none","directionInverted":true,"meta":true}`)
+	benchGestureSpacePayload = []byte(`{"kind":"gesture","gesture":"mission_control"}`)
+	benchPinchPayload        = []byte(`{"kind":"gesture","gesture":"pinch","nx":0.5,"ny":0.5,"scale":1.12,"rotation":-0.25,"phase":"changed","momentumPhase":"none"}`)
+)
+
+func benchParseFast(b *testing.B, payload []byte) {
+	b.ReportAllocs()
+	var out desktop.UnifiedInput
+	var target string
+	var coords [4]float64
+	for i := 0; i < b.N; i++ {
+		out = desktop.UnifiedInput{}
+		target = ""
+		if !parseDesktopInputRequestFast(payload, &out, &target, &coords) {
+			b.Fatal("expected fast path hit")
+		}
+	}
+}
+
+func benchUnmarshalJSON(b *testing.B, payload []byte) {
+	b.ReportAllocs()
+	var req struct {
+		desktop.UnifiedInput
+		Target string `json:"target"`
+	}
+	for i := 0; i < b.N; i++ {
+		req.UnifiedInput = desktop.UnifiedInput{}
+		req.Target = ""
+		if err := json.Unmarshal(payload, &req); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParseDesktopInputFast_Scroll(b *testing.B) {
+	benchParseFast(b, benchScrollPayload)
+}
+
+func BenchmarkUnmarshalDesktopInput_Scroll(b *testing.B) {
+	benchUnmarshalJSON(b, benchScrollPayload)
+}
+
+func BenchmarkParseDesktopInputFast_GestureSpace(b *testing.B) {
+	benchParseFast(b, benchGestureSpacePayload)
+}
+
+func BenchmarkUnmarshalDesktopInput_GestureSpace(b *testing.B) {
+	benchUnmarshalJSON(b, benchGestureSpacePayload)
+}
+
+func BenchmarkParseDesktopInputFast_PinchRotation(b *testing.B) {
+	benchParseFast(b, benchPinchPayload)
+}
+
+func BenchmarkUnmarshalDesktopInput_PinchRotation(b *testing.B) {
+	benchUnmarshalJSON(b, benchPinchPayload)
 }

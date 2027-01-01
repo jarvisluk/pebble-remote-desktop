@@ -1030,15 +1030,17 @@ func parseDesktopInputRequestFast(body []byte, out *desktop.UnifiedInput, target
 			out.DirectionInverted = internInputBoolPtr(v)
 			i = end
 		case "clickCount":
+			numStart := i
 			v, end, ok := parseFastJSONFloat(body, i)
-			if !ok || v != math.Trunc(v) {
+			if !ok || v != math.Trunc(v) || bytes.IndexAny(body[numStart:end], ".eE") >= 0 {
 				return false
 			}
 			out.ClickCount = int(v)
 			i = end
 		case "buttons":
+			numStart := i
 			v, end, ok := parseFastJSONFloat(body, i)
-			if !ok || v < 0 || v > 255 || v != math.Trunc(v) {
+			if !ok || v < 0 || v > 255 || v != math.Trunc(v) || bytes.IndexAny(body[numStart:end], ".eE") >= 0 {
 				return false
 			}
 			out.Buttons = uint8(v)
@@ -1110,6 +1112,13 @@ var desktopInputBodyBufPool = sync.Pool{
 	},
 }
 
+// desktopInputFastParseHits / desktopInputFastParseFallbacks count HTTP
+// desktop input requests handled by parseDesktopInputRequestFast vs json.Unmarshal.
+var (
+	desktopInputFastParseHits      atomic.Int64
+	desktopInputFastParseFallbacks atomic.Int64
+)
+
 func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerControlPolicy(w, r) {
 		return
@@ -1155,7 +1164,10 @@ func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	var coordBuf [4]float64
 	var unmarshalErr error
 	if len(bodyBytes) > 0 {
-		if !parseDesktopInputRequestFast(bodyBytes, &inputReq.UnifiedInput, &inputReq.Target, &coordBuf) {
+		if parseDesktopInputRequestFast(bodyBytes, &inputReq.UnifiedInput, &inputReq.Target, &coordBuf) {
+			desktopInputFastParseHits.Add(1)
+		} else {
+			desktopInputFastParseFallbacks.Add(1)
 			var fallbackReq struct {
 				desktop.UnifiedInput
 				Target string `json:"target"`
