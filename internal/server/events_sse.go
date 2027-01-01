@@ -21,6 +21,7 @@ var (
 	sseConnectedBytes       = []byte(": connected\n\n")
 	sseKeepaliveBytes       = []byte(": keepalive\n\n")
 	sseEmptyJSONBytes       = []byte("{}")
+	sseNullJSONBytes        = []byte("null")
 	sseResyncGapBytes       = ssebroker.EncodeFrame("", "resync_required", []byte(`{"reason":"history_gap"}`))
 	sseResyncSlowBytes      = ssebroker.EncodeFrame("", "resync_required", []byte(`{"reason":"slow_consumer"}`))
 	sseContentTypeHeader    = []string{"text/event-stream"}
@@ -94,8 +95,18 @@ func (b *eventBroker) publishInternal(eventType string, payload any, disconnect 
 	}
 	count := b.broker.SubscriberCount()
 
+	// Replay ring must still receive frames when count == 0 so clients
+	// reconnecting with Last-Event-Id / ?since= observe events published during
+	// a brief disconnect.
+	if payload == nil {
+		frame := b.broker.Publish(eventType, sseNullJSONBytes)
+		if disconnect && frame != nil {
+			b.disconnectSeq.Store(frame.Seq)
+		}
+		return count
+	}
+
 	p := jsonEncPool.Get().(*pooledJSONEncoder)
-	p.buf.Reset()
 	if err := p.enc.Encode(payload); err != nil {
 		p.buf.Reset()
 		p.buf.WriteString("{}\n")

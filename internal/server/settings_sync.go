@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -160,21 +161,75 @@ func parseSyncTimestamp(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func appendCanonicalJSONString(b []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' || c >= 0x80 {
+			encoded, err := json.Marshal(s)
+			if err != nil {
+				return append(b, `""`...)
+			}
+			return append(b, encoded...)
+		}
+	}
+	b = append(b, '"')
+	b = append(b, s...)
+	b = append(b, '"')
+	return b
+}
+
+// envelopeDigestHex computes the deterministic SHA-256 prefix digest over the
+// canonical JSON encoding of the LWW-comparable settings fields without
+// anonymous struct or reflection json.Marshal allocations on the ASCII fast path.
 func envelopeDigestHex(env MeshSettingsEnvelope) string {
-	b, _ := json.Marshal(struct {
-		Settings      SharedRemoteDesktopSettings `json:"settings"`
-		VaultSecurity VaultSecuritySyncPayload    `json:"vaultSecurity"`
-	}{
-		Settings: env.Settings,
-		VaultSecurity: VaultSecuritySyncPayload{
-			VaultAutoLockSeconds:     env.VaultSecurity.VaultAutoLockSeconds,
-			VaultLockOnSleep:         env.VaultSecurity.VaultLockOnSleep,
-			ClipboardClearSeconds:    env.VaultSecurity.ClipboardClearSeconds,
-			RequireBiometricAutofill: env.VaultSecurity.RequireBiometricAutofill,
-		},
-	})
+	var stackBuf [512]byte
+	b := append(stackBuf[:0], `{"settings":{"defaultPreset":`...)
+	b = appendCanonicalJSONString(b, env.Settings.DefaultPreset)
+	b = append(b, `,"defaultFps":`...)
+	b = strconv.AppendInt(b, int64(env.Settings.DefaultFPS), 10)
+	if env.Settings.AudioEnabled {
+		b = append(b, `,"audioEnabled":true`...)
+	} else {
+		b = append(b, `,"audioEnabled":false`...)
+	}
+	if env.Settings.CurtainEnabled {
+		b = append(b, `,"curtainEnabled":true`...)
+	} else {
+		b = append(b, `,"curtainEnabled":false`...)
+	}
+	if env.Settings.AllowPeerView {
+		b = append(b, `,"allowPeerView":true`...)
+	} else {
+		b = append(b, `,"allowPeerView":false`...)
+	}
+	if env.Settings.AllowPeerControl {
+		b = append(b, `,"allowPeerControl":true`...)
+	} else {
+		b = append(b, `,"allowPeerControl":false`...)
+	}
+	b = append(b, `},"vaultSecurity":{"vaultAutoLockSeconds":`...)
+	b = strconv.AppendInt(b, int64(env.VaultSecurity.VaultAutoLockSeconds), 10)
+	if env.VaultSecurity.VaultLockOnSleep != nil {
+		if *env.VaultSecurity.VaultLockOnSleep {
+			b = append(b, `,"vaultLockOnSleep":true`...)
+		} else {
+			b = append(b, `,"vaultLockOnSleep":false`...)
+		}
+	}
+	b = append(b, `,"clipboardClearSeconds":`...)
+	b = strconv.AppendInt(b, int64(env.VaultSecurity.ClipboardClearSeconds), 10)
+	if env.VaultSecurity.RequireBiometricAutofill != nil {
+		if *env.VaultSecurity.RequireBiometricAutofill {
+			b = append(b, `,"requireBiometricAutofill":true`...)
+		} else {
+			b = append(b, `,"requireBiometricAutofill":false`...)
+		}
+	}
+	b = append(b, `}}`...)
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:8])
+	var hexBuf [16]byte
+	hex.Encode(hexBuf[:], sum[:8])
+	return string(hexBuf[:])
 }
 
 func isRemoteSettingsEnvelopeNewer(remote, local MeshSettingsEnvelope) bool {
