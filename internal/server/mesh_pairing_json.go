@@ -102,6 +102,26 @@ func appendPeersResponseJSON(b []byte, peers []MeshPeer) []byte {
 	return b
 }
 
+func appendDegradedPeersResponseJSON(b []byte, peers []MeshPeer, pebbleDaemonUnreachable bool, syncError string) []byte {
+	b = append(b, `{"peers":[`...)
+	for i := range peers {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = appendMeshPeerJSONMode(b, &peers[i], false)
+	}
+	b = append(b, `],"degraded":true`...)
+	if pebbleDaemonUnreachable {
+		b = append(b, `,"pebbleDaemonUnreachable":true`...)
+	}
+	if syncError != "" {
+		b = append(b, `,"syncError":`...)
+		b = appendJSONString(b, syncError)
+	}
+	b = append(b, "}\n"...)
+	return b
+}
+
 func appendMeshInviteJSON(b []byte, inv *MeshInvite) []byte {
 	b = append(b, `{"id":`...)
 	b = appendJSONString(b, inv.ID)

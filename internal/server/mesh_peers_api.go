@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,7 +13,43 @@ import (
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/pairing"
+	"github.com/jarvisluk/pebble-remote-desktop/internal/bridge"
 )
+
+type meshPeersMergeResult struct {
+	peers                   []MeshPeer
+	degraded                bool
+	pebbleDaemonUnreachable bool
+	syncError               string
+}
+
+func isRemoteComputerPeer(p MeshPeer) bool {
+	if p.IsSelf {
+		return false
+	}
+	osName := strings.ToLower(strings.TrimSpace(p.OS))
+	switch osName {
+	case "ios", "ipados", "android", "watchos", "tvos", "visionos":
+		return false
+	}
+	if osName == "darwin" || osName == "macos" || osName == "mac" ||
+		osName == "windows" || osName == "win32" || osName == "win" ||
+		osName == "linux" || strings.HasPrefix(osName, "windows") ||
+		strings.HasPrefix(osName, "linux") || strings.HasPrefix(osName, "darwin") ||
+		strings.HasPrefix(osName, "mac") {
+		return true
+	}
+	return strings.TrimSpace(p.HostURL) != "" || strings.TrimSpace(p.DesktopTarget) != ""
+}
+
+func hasRemoteComputerPeer(peers []MeshPeer) bool {
+	for _, p := range peers {
+		if isRemoteComputerPeer(p) {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
 	peersVer := s.meshPairing.peersVersion.Load()
@@ -33,6 +70,16 @@ func (s *Server) handleMeshPeersList(w http.ResponseWriter, r *http.Request) {
 
 	raw, err := s.buildMeshPeersResponse(r, hostPort, lanFnPtr, pebbleLinked)
 	if err != nil {
+		if errors.Is(err, bridge.ErrPebbleDaemonUnreachable) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error":                   err.Error(),
+				"code":                    "pebble_daemon_unreachable",
+				"degraded":                true,
+				"pebbleDaemonUnreachable": true,
+				"syncError":               err.Error(),
+			})
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -57,8 +104,28 @@ func (s *Server) buildMeshPeersResponse(r *http.Request, hostPort string, lanFnP
 		ver := s.meshPairing.peersVersion.Load()
 		s.meshPairing.mu.RUnlock()
 
-		peers := s.mergePebbleMeshPeers(ctx, r, localPeers)
-		encoded := appendPeersResponseJSON(make([]byte, 0, 16+len(peers)*384), peers)
+		res := s.mergePebbleMeshPeersWithStatus(ctx, r, localPeers)
+		if res.degraded {
+			if len(res.peers) == 0 || !hasRemoteComputerPeer(res.peers) {
+				if res.syncError != "" {
+					if res.pebbleDaemonUnreachable {
+						return nil, fmt.Errorf("%w: %s", bridge.ErrPebbleDaemonUnreachable, res.syncError)
+					}
+					return nil, errors.New(res.syncError)
+				}
+				return nil, bridge.ErrPebbleDaemonUnreachable
+			}
+			encoded := appendDegradedPeersResponseJSON(
+				make([]byte, 0, 128+len(res.peers)*384),
+				res.peers,
+				res.pebbleDaemonUnreachable,
+				res.syncError,
+			)
+			// Do not cache degraded responses so recovery is immediate when host-daemon reconnects.
+			return encoded, nil
+		}
+
+		encoded := appendPeersResponseJSON(make([]byte, 0, 16+len(res.peers)*384), res.peers)
 		s.peersRespCache.Store(&cachedPeersRespPayload{
 			jsonBytes:    encoded,
 			expiresAt:    time.Now().Add(peersRespCacheTTL).UnixNano(),
@@ -72,12 +139,37 @@ func (s *Server) buildMeshPeersResponse(r *http.Request, hostPort string, lanFnP
 }
 
 func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, localPeers []MeshPeer) []MeshPeer {
+	return s.mergePebbleMeshPeersWithStatus(ctx, r, localPeers).peers
+}
+
+func (s *Server) mergePebbleMeshPeersWithStatus(ctx context.Context, r *http.Request, localPeers []MeshPeer) meshPeersMergeResult {
 	if s.pebbleClient == nil {
-		return localPeers
+		return meshPeersMergeResult{peers: localPeers}
 	}
 	pebblePeers, err := s.pebbleClient.FetchMeshPeers(ctx)
-	if err != nil || len(pebblePeers) == 0 {
-		return localPeers
+	degraded := false
+	pebbleDaemonUnreachable := false
+	syncError := ""
+	if err != nil {
+		degraded = true
+		pebbleDaemonUnreachable = errors.Is(err, bridge.ErrPebbleDaemonUnreachable)
+		syncError = err.Error()
+		cached := s.pebbleClient.CachedMeshPeers()
+		if len(cached) == 0 {
+			return meshPeersMergeResult{
+				peers:                   localPeers,
+				degraded:                true,
+				pebbleDaemonUnreachable: pebbleDaemonUnreachable,
+				syncError:               syncError,
+			}
+		}
+		for i := range cached {
+			cached[i].Online = false
+		}
+		pebblePeers = cached
+	}
+	if len(pebblePeers) == 0 {
+		return meshPeersMergeResult{peers: localPeers}
 	}
 
 	var (
@@ -192,7 +284,12 @@ func (s *Server) mergePebbleMeshPeers(ctx context.Context, r *http.Request, loca
 		}
 	}
 
-	return merged
+	return meshPeersMergeResult{
+		peers:                   merged,
+		degraded:                degraded,
+		pebbleDaemonUnreachable: pebbleDaemonUnreachable,
+		syncError:               syncError,
+	}
 }
 
 func (s *Server) handleMeshPeerDelete(w http.ResponseWriter, r *http.Request) {
