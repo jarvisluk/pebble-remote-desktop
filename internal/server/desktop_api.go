@@ -1119,6 +1119,12 @@ var (
 	desktopInputFastParseFallbacks atomic.Int64
 )
 
+// DesktopInputFastParseStats returns cumulative read-only counters for HTTP
+// desktop input requests handled by parseDesktopInputRequestFast vs json.Unmarshal.
+func DesktopInputFastParseStats() (hits int64, fallbacks int64) {
+	return desktopInputFastParseHits.Load(), desktopInputFastParseFallbacks.Load()
+}
+
 func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePeerControlPolicy(w, r) {
 		return

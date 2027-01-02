@@ -50,18 +50,44 @@ export function PairingApprovalModal({
 
   // Countdown timer and automatic expiration dismissal.
   useEffect(() => {
-    if (!active) return;
+    const requestId = active?.requestId;
+    const expiresAt = active?.expiresAt;
+    if (!requestId || !expiresAt) return;
+    let timer: number | null = null;
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
     const tick = () => {
-      const rem = computeRemainingSeconds(active.expiresAt);
+      const rem = computeRemainingSeconds(expiresAt);
       setRemainingSec(rem);
       if (rem <= 0) {
-        onResolved(active.requestId, 'expired');
+        stopTimer();
+        onResolved(requestId, 'expired');
+      }
+    };
+    const startTimer = () => {
+      if (timer !== null || document.hidden) return;
+      timer = window.setInterval(tick, 1000);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        tick();
+        startTimer();
       }
     };
     tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [active, onResolved]);
+    startTimer();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stopTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [active?.requestId, active?.expiresAt, onResolved]);
 
   if (!active) return null;
 

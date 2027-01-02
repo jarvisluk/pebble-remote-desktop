@@ -84,12 +84,36 @@ export function GuestAssistModal({
       setRemainingSec(0);
       return;
     }
+    const expiresAt = session.expiresAt;
+    let timer: number | null = null;
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
     const tick = () => {
-      setRemainingSec(computeGuestRemainingSeconds(session.expiresAt));
+      setRemainingSec(computeGuestRemainingSeconds(expiresAt));
+    };
+    const startTimer = () => {
+      if (timer !== null || document.hidden) return;
+      timer = window.setInterval(tick, 1000);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        tick();
+        startTimer();
+      }
     };
     tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
+    startTimer();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stopTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [open, session?.expiresAt]);
 
   useEffect(() => {

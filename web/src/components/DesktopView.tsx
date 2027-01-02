@@ -2007,14 +2007,19 @@ export function DesktopView({
     wheelRafRef.current = 0;
     const w = pendingWheelRef.current;
     if (!w.active) return;
-    const dx = Math.trunc(w.deltaX);
-    const dy = Math.trunc(w.deltaY);
-    if (dx === 0 && dy === 0) {
+    const dxRaw = Math.round(w.deltaX * 100) / 100;
+    const dyRaw = Math.round(w.deltaY * 100) / 100;
+    const dx = dxRaw === 0 ? 0 : dxRaw;
+    const dy = dyRaw === 0 ? 0 : dyRaw;
+    if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) {
+      w.active = false;
+      w.deltaX = 0;
+      w.deltaY = 0;
       return;
     }
     w.deltaX -= dx;
     w.deltaY -= dy;
-    w.active = Math.abs(w.deltaX) > 0.001 || Math.abs(w.deltaY) > 0.001;
+    w.active = Math.abs(w.deltaX) > 1e-4 || Math.abs(w.deltaY) > 1e-4;
     const coords = fillNormCoords(w.clientX, w.clientY);
     const ws = controlWsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {

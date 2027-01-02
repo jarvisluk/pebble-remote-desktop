@@ -2325,8 +2325,7 @@ func TestHandleDesktopInputFastParseTelemetry(t *testing.T) {
 	}
 	h := hostTestHandler(srv)
 
-	hitsBefore := desktopInputFastParseHits.Load()
-	fallbacksBefore := desktopInputFastParseFallbacks.Load()
+	hitsBefore, fallbacksBefore := DesktopInputFastParseStats()
 
 	// 1. Fast-path request (space_left gesture).
 	recFast := httptest.NewRecorder()
