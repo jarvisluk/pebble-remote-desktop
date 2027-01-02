@@ -142,9 +142,9 @@ expect(sessionSrc.contains("func triggerRemoteMissionControl()"), true, "SmoothD
 expect(remoteViewSrc.contains(".pebbleRemoteDesktopWindowToolbar("), true, "RemoteDesktopView attaches native macOS window topbar Space/Mission Control toolbar")
 expect(remoteViewSrc.contains("desktop_remote_spaces"), true, "RemoteDesktopView drawer includes localized Remote Spaces actions")
 expect(platformSrc.contains("ToolbarItem(placement: .principal)"), true, "Platform.swift implements native SwiftUI ToolbarItem for remote Spaces")
-expect(platformSrc.contains(".keyboardShortcut(.leftArrow, modifiers: [.control, .option, .command])"), true, "Platform.swift wires non-conflicting Ctrl+Opt+Cmd+Left shortcut")
-expect(platformSrc.contains(".keyboardShortcut(.upArrow, modifiers: [.control, .option, .command])"), true, "Platform.swift wires non-conflicting Ctrl+Opt+Cmd+Up shortcut")
-expect(platformSrc.contains(".keyboardShortcut(.rightArrow, modifiers: [.control, .option, .command])"), true, "Platform.swift wires non-conflicting Ctrl+Opt+Cmd+Right shortcut")
+expect(platformSrc.contains("PebbleRemoteSpaceToolbarItems("), true, "Platform.swift delegates remote Space toolbar controls to shared PebbleRemoteSpaceToolbarItems")
+expect(platformSrc.contains("includeKeyboardShortcuts: true"), true, "Platform.swift enables non-conflicting Ctrl+Opt+Cmd+Arrow shortcuts on PebbleRemoteSpaceToolbarItems")
+expect(platformSrc.contains("case .spaceLeft: onSpaceLeft()") && platformSrc.contains("case .missionControl: onMissionControl()") && platformSrc.contains("case .spaceRight: onSpaceRight()"), true, "Platform.swift wires spaceLeft, missionControl, and spaceRight actions")
 
 // 7. Remote system shortcut matcher unit tests (Ctrl+Opt+Cmd+Arrow only; never conflicts with local Ctrl+Arrow or Cmd/Opt editing)
 enum RemoteSystemActionContract: Equatable {
