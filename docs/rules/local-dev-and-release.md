@@ -23,6 +23,7 @@
 - 核心桌面采集、V2 视频流、输入控制、Mesh 与 Vault 协议统一来自上游 `../pebble-kit`；修改共享协议后执行 `../pebble-kit/scripts/sync-consumers.sh --test` 确认无漂移。
 - `go.work` / `go.work.sum` 已列入 `.gitignore`，本地联调可按需使用但禁止提交。
 - **Android Gradle 仓库安全基线与正确性互斥锁**：[`apps/android/gradle.properties`](../../apps/android/gradle.properties) 保留低配机安全基线（`org.gradle.daemon=false`、`kotlin.compiler.execution.strategy=in-process`、`-Xmx4096m -XX:MaxMetaspaceSize=1024m`、`org.gradle.workers.max=2`、`kotlin.parallel.tasks.in.project=false`）；所有 Android 构建与单测统一通过 [`scripts/android-gradle.sh`](../../scripts/android-gradle.sh) 走同项目 Gradle 写锁 `/tmp/pebble-android-gradle.lock`（Linux `flock`，无 `flock` 的 macOS 自动降级 `mkdir` 原子锁，且带重入保护避免双锁嵌套），默认不包 `nice`（`PEBBLE_GRADLE_NICE=0`）。遵循三层原生配置优先级：**命令行/临时 env**（如 `PEBBLE_GRADLE_DAEMON=1`、`PEBBLE_KOTLIN_EXECUTION_STRATEGY=daemon`、`PEBBLE_GRADLE_WORKERS=6`、`PEBBLE_GRADLE_NICE=10`） > **本机 `~/.gradle/gradle.properties` + `~/.zshenv`** > **仓库安全基线**（`apps/android/gradle.properties`），高配开发机（MBP 48GB）不设全局算力槽位锁。
+- **构建与 `pre-push` 遥测（fail-open）**：[`scripts/pre-push-check.sh`](../../scripts/pre-push-check.sh) 遵循并发 v2.0 与无槽位锁策略，优先调用 `pebble-build-stats`（或 `~/.local/bin/pebble-build-stats`），缺失时回退至 `../pebble-kit/scripts/build_metrics.py`；遥测写入失败不阻断正常推送（fail-open）。
 
 ## 3. 版本号单一事实源与 Apple `Version.xcconfig`
 

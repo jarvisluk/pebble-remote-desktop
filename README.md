@@ -48,6 +48,7 @@
 - **`pebble-kit/vault`** — Post-quantum hybrid encrypted credential storage (`website_login`, `system_key` with `os_password`/`api_env`, `ssh_key`) and RFC 6238 TOTP generation.
 - **`pebble-kit/autofill`** — Challenge-bound, focus-verified, fail-closed, zero-clipboard autofill engine.
 - **`pebble-kit/mesh`** — Persistent post-quantum node identity plus multi-protocol mesh transport (`QUIC/UDP`, `Tailcat`, `T2 TCP/TLS 443 + Yamux`, `T3 WSS + Yamux`, `T4 HTTP/2 & L7` streaming fallback, 5-stage Happy Eyeballs racing, and dual-lane `LaneBulk`/`LaneMedia` diagnostics).
+- **Shared Native SDKs (`pebble-kit/sdk/`)** — Android (`apps/android/settings.gradle.kts`) consumes `pebble-kit`'s zero-compose `pebble-desktop-kit` core module (`PEBBLE_KIT_DIR` overrideable) with duplicated local core files removed (`96aa16b`); Apple (`apps/apple/`) reuses `PebbleRemoteSpaceControls` (`PebbleRemoteSpaceToolbarItems`, `PebbleRemoteSpaceDrawerButtons`, `PebbleRemoteSpaceLabels`) from `PebbleDesktopKit` (`d84e141`).
 
 ### Repository Layout
 

@@ -48,6 +48,7 @@
 - **`pebble-kit/vault`** — 后量子混合加密凭据存储（`website_login`、`system_key` 含 `os_password`/`api_env`、`ssh_key`）与 RFC 6238 TOTP 生成。
 - **`pebble-kit/autofill`** — 挑战绑定、焦点校验、失败即拒（Fail-Closed）的零剪贴板自动填充引擎。
 - **`pebble-kit/mesh`** — 持久化后量子节点身份与多协议网格传输（`QUIC/UDP`、`Tailcat`、`T2 TCP/TLS 443 + Yamux`、`T3 WSS + Yamux`、`T4 HTTP/2 & L7` 流式回落、5 阶段 Happy Eyeballs 竞速与双通道 `LaneBulk`/`LaneMedia` 诊断）。
+- **原生共享 SDK（`pebble-kit/sdk/`）** — Android 端（`apps/android/settings.gradle.kts`）已切换消费 `pebble-kit` 的 zero-compose `pebble-desktop-kit` 核心模块（支持 `PEBBLE_KIT_DIR` 覆盖）并移除重复本地核心文件（`96aa16b`）；Apple 端（`apps/apple/`）已复用 `PebbleDesktopKit` 的 `PebbleRemoteSpaceControls`（`PebbleRemoteSpaceToolbarItems`、`PebbleRemoteSpaceDrawerButtons`、`PebbleRemoteSpaceLabels`，`d84e141`）。
 
 ### 目录结构
 
