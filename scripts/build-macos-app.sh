@@ -27,8 +27,9 @@ Environment variables:
   CODESIGN_IDENTITY       Explicit codesign identity (auto-detected if empty)
   PEBBLE_SPM_CACHE_DIR    Shared SwiftPM package cache (default: ~/.cache/pebble-remote-desktop-spm)
   PEBBLE_DERIVED_DATA_DIR DerivedData path (default: dist/macos-derived)
-  PEBBLE_GO_JOBS          Go build parallelism (default: 6)
-  PEBBLE_XCODE_JOBS       xcodebuild -jobs value (default: 6)
+  PEBBLE_GO_JOBS          Optional Go build -p override (default: unset -> Go native)
+  PEBBLE_XCODE_JOBS       Optional xcodebuild -jobs override (default: unset -> Xcode native)
+  PEBBLE_BUILD_NICE       nice increment for build steps, 0 to disable (default: 0)
 EOF
     exit 0
     ;;
@@ -53,8 +54,9 @@ REBUILD_SIDECAR="${REBUILD_SIDECAR:-0}"
 FORCE_REBUILD="${FORCE_REBUILD:-0}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
 CODESIGN_RUNTIME="${CODESIGN_RUNTIME:-0}"
-PEBBLE_GO_JOBS="${PEBBLE_GO_JOBS:-6}"
-PEBBLE_XCODE_JOBS="${PEBBLE_XCODE_JOBS:-6}"
+PEBBLE_GO_JOBS="${PEBBLE_GO_JOBS:-}"
+PEBBLE_XCODE_JOBS="${PEBBLE_XCODE_JOBS:-}"
+PEBBLE_BUILD_NICE="${PEBBLE_BUILD_NICE:-0}"
 PEBBLE_CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"
 PEBBLE_SPM_CACHE_DIR="${PEBBLE_SPM_CACHE_DIR:-$HOME/.cache/pebble-remote-desktop-spm}"
 DERIVED_DATA="${PEBBLE_DERIVED_DATA_DIR:-$ROOT/dist/macos-derived}"
@@ -149,7 +151,16 @@ fi
 
 build_sidecar() {
   echo "Building Go sidecar (pebble-remote-desktop v${VERSION})..."
-  nice -n 10 go build -p "$PEBBLE_GO_JOBS" -trimpath -ldflags "$GO_LDFLAGS" -o "$SIDECAR_OUT" ./cmd/pebble-remote-desktop
+  local -a go_cmd=(go build)
+  if [ -n "$PEBBLE_GO_JOBS" ]; then
+    go_cmd+=(-p "$PEBBLE_GO_JOBS")
+  fi
+  go_cmd+=(-trimpath -ldflags "$GO_LDFLAGS" -o "$SIDECAR_OUT" ./cmd/pebble-remote-desktop)
+  if [ "$PEBBLE_BUILD_NICE" != "0" ] && command -v nice >/dev/null 2>&1; then
+    nice -n "$PEBBLE_BUILD_NICE" "${go_cmd[@]}"
+  else
+    "${go_cmd[@]}"
+  fi
 }
 
 build_xcode() {
@@ -177,7 +188,11 @@ build_xcode() {
       ;;
   esac
   echo "Building native macOS PebbleRemoteDesktop.app (${BUNDLE_ID}, config=${APP_CONFIG}, arch=${ARCH})..."
-  nice -n 10 xcodebuild -jobs "$PEBBLE_XCODE_JOBS" \
+  local -a xcode_cmd=(xcodebuild)
+  if [ -n "$PEBBLE_XCODE_JOBS" ]; then
+    xcode_cmd+=(-jobs "$PEBBLE_XCODE_JOBS")
+  fi
+  xcode_cmd+=(
     -project "$ROOT/apps/apple/PebbleRemoteDesktop.xcodeproj" \
     -scheme PebbleRemoteDesktop-macOS \
     -configuration "$APP_CONFIG" \
@@ -200,6 +215,12 @@ build_xcode() {
     CODE_SIGN_IDENTITY="" \
     DEVELOPMENT_TEAM="" \
     build
+  )
+  if [ "$PEBBLE_BUILD_NICE" != "0" ] && command -v nice >/dev/null 2>&1; then
+    nice -n "$PEBBLE_BUILD_NICE" "${xcode_cmd[@]}"
+  else
+    "${xcode_cmd[@]}"
+  fi
 }
 
 # Overlap Go sidecar build and xcodebuild concurrently.

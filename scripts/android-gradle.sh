@@ -26,7 +26,7 @@ Local standalone override environment variables (also readable from apps/android
   PEBBLE_KOTLIN_EXECUTION_STRATEGY   in-process | daemon (prop: pebble.kotlin.execution.strategy)
   PEBBLE_GRADLE_WORKERS              Max Gradle workers (prop: pebble.gradle.workers.max)
   PEBBLE_GRADLE_JVMARGS              Override org.gradle.jvmargs (prop: pebble.gradle.jvmargs)
-  PEBBLE_GRADLE_NICE                 nice increment, 0 to disable (default: 10)
+  PEBBLE_GRADLE_NICE                 nice increment, 0 to disable (default: 0)
 EOF
 }
 
@@ -372,7 +372,7 @@ if [ -n "$OPT_JVMARGS" ]; then
   OVERRIDE_ARGS+=("-Dorg.gradle.jvmargs=$OPT_JVMARGS")
 fi
 
-GRADLE_NICE="${PEBBLE_GRADLE_NICE:-10}"
+GRADLE_NICE="${PEBBLE_GRADLE_NICE:-0}"
 cd "$ANDROID_DIR"
 if [ "$GRADLE_NICE" != "0" ] && command -v nice >/dev/null 2>&1; then
   if [ "$LOCK_MODE" = "flock" ]; then

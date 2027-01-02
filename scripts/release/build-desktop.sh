@@ -39,7 +39,11 @@ if [ -z "${GOCACHE:-}" ]; then
   export GOCACHE
 fi
 
-GO_JOBS="${PEBBLE_GO_JOBS:-4}"
+GO_JOBS="${PEBBLE_GO_JOBS:-}"
+GO_JOBS_ARGS=()
+if [ -n "$GO_JOBS" ]; then
+  GO_JOBS_ARGS=(-p "$GO_JOBS")
+fi
 MAX_JOBS="${PEBBLE_RELEASE_JOBS:-4}"
 HAVE_PIGZ=0
 if command -v pigz >/dev/null 2>&1; then
@@ -66,13 +70,13 @@ build_target() {
   if [ "$goos" = "windows" ]; then
     # Build CLI and Wails GUI concurrently within the target worker (sharing GOCACHE).
     CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$goos" GOARCH="$goarch" \
-      go build -p "$GO_JOBS" -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+      go build ${GO_JOBS_ARGS[@]+"${GO_JOBS_ARGS[@]}"} -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
       -o "$stage/pebble-remote-desktop${ext}" ./cmd/pebble-remote-desktop &
     local cli_pid=$!
 
     echo "Building ${goos}/${goarch} Wails GUI..."
     CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$goos" GOARCH="$goarch" \
-      go build -p "$GO_JOBS" -trimpath -tags wails -ldflags "-s -w -H=windowsgui -X main.version=${VERSION}" \
+      go build ${GO_JOBS_ARGS[@]+"${GO_JOBS_ARGS[@]}"} -trimpath -tags wails -ldflags "-s -w -H=windowsgui -X main.version=${VERSION}" \
       -o "$stage/PebbleRemoteDesktop.exe" ./cmd/pebble-remote-desktop-wails &
     local gui_pid=$!
 
@@ -80,7 +84,7 @@ build_target() {
     wait "$gui_pid"
   else
     CGO_ENABLED="${CGO_ENABLED:-0}" GOOS="$goos" GOARCH="$goarch" \
-      go build -p "$GO_JOBS" -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+      go build ${GO_JOBS_ARGS[@]+"${GO_JOBS_ARGS[@]}"} -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
       -o "$stage/pebble-remote-desktop${ext}" ./cmd/pebble-remote-desktop
   fi
 

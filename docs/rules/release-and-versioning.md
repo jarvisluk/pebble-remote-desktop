@@ -74,7 +74,7 @@ make bump BUMP=minor BUMP_ARGS="--raise-compat"
 ### 4.0 本地合入 `main` 不执行 `make bump` 与全端重装
 
 - **发版与版本号跟随远端节奏**：本地合入 `main` 不再执行 `make bump` 或触发全端发版打包/重装，发版与版本号统一交由远端 GitHub Actions（`.github/workflows/release-pr.yml` / `release.yml`）与 Xcode Cloud 节奏完成。
-- **按需单端增量构建**：仅在用户显式要求真机/本机体验某端时才按需增量编该单一端；Apple worktree 验证必须复用预热 `DerivedData`（`--warm-xcode`）并走 `scripts/heavy-slot.sh`，禁止空白 `/tmp/*-dd`。
+- **按需单端增量构建**：仅在用户显式要求真机/本机体验某端时才按需增量编该单一端；Apple worktree 验证必须复用预热 `DerivedData`（`--warm-xcode`），禁止空白 `/tmp/*-dd`；遵循构建并发 v2.0 规范（**三层原生配置** + **4 把层 A 正确性互斥锁**，高配开发机 MBP 48GB 不设全局算力槽位锁）。
 - **幂等保护**：仅在显式人工发版提前运行过 `make bump` 时，`version.py plan` 会检测到 `version.json` 已高于上一个 `v*` tag，自动返回 `bump: "current"`（`reason: "already_bumped"`），**绝不二次递增版本号**。
 
 ### 4.1 阈值自动发版与滚动 Release PR 流程

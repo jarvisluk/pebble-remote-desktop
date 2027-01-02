@@ -37,14 +37,26 @@ trap 'rm -rf "$WORK"' EXIT
 CLANG="$(xcrun --find clang)"
 mkdir -p "$WORK/device/headers" "$WORK/sim-arm64" "$WORK/sim-amd64" "$WORK/sim/headers" "$OUT_BASE"
 
-SLICE_JOBS="${PEBBLE_GO_JOBS:-4}"
+GO_JOBS="${PEBBLE_GO_JOBS:-}"
+BUILD_NICE="${PEBBLE_BUILD_NICE:-0}"
 build_slice() {
   local goarch="$1" sdk="$2" target="$3" dir="$4"
-  CGO_ENABLED=1 GOOS=ios GOARCH="$goarch" CC="$CLANG" \
-    CGO_CFLAGS="-isysroot $sdk -target $target" \
-    CGO_LDFLAGS="-isysroot $sdk -target $target" \
-    nice -n 10 go build -p "$SLICE_JOBS" -trimpath -ldflags="-s -w" -buildmode=c-archive \
-    -o "$dir/libpebbletunnel.a" "$ROOT/cmd/libpebbletunnel"
+  local -a go_cmd=(go build)
+  if [ -n "$GO_JOBS" ]; then
+    go_cmd+=(-p "$GO_JOBS")
+  fi
+  go_cmd+=(-trimpath -ldflags="-s -w" -buildmode=c-archive -o "$dir/libpebbletunnel.a" "$ROOT/cmd/libpebbletunnel")
+  if [ "$BUILD_NICE" != "0" ] && command -v nice >/dev/null 2>&1; then
+    CGO_ENABLED=1 GOOS=ios GOARCH="$goarch" CC="$CLANG" \
+      CGO_CFLAGS="-isysroot $sdk -target $target" \
+      CGO_LDFLAGS="-isysroot $sdk -target $target" \
+      nice -n "$BUILD_NICE" "${go_cmd[@]}"
+  else
+    CGO_ENABLED=1 GOOS=ios GOARCH="$goarch" CC="$CLANG" \
+      CGO_CFLAGS="-isysroot $sdk -target $target" \
+      CGO_LDFLAGS="-isysroot $sdk -target $target" \
+      "${go_cmd[@]}"
+  fi
 }
 
 write_modulemap() {
