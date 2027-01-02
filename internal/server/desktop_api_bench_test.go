@@ -232,3 +232,51 @@ func BenchmarkHandleDesktopInputFallbackProxy(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkDesktopInputFastScroll(b *testing.B) {
+	payload := []byte(`{"kind":"scroll","nx":0.42,"ny":0.63,"dx":-0.35,"dy":0.25,"scrollUnit":"pixel","phase":"changed","momentumPhase":"none","directionInverted":true,"meta":true}`)
+	var out desktop.UnifiedInput
+	var target string
+	var coords [4]float64
+
+	if !parseDesktopInputRequestFast(payload, &out, &target, &coords) {
+		b.Fatal("parseDesktopInputRequestFast returned false for fractional scroll payload")
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out = desktop.UnifiedInput{}
+		target = ""
+		coords = [4]float64{}
+		if !parseDesktopInputRequestFast(payload, &out, &target, &coords) {
+			b.Fatal("parseDesktopInputRequestFast returned false")
+		}
+	}
+}
+
+func BenchmarkDesktopInputFastSpaceGestures(b *testing.B) {
+	gestures := []string{"space_left", "space_right", "mission_control", "app_expose"}
+	for _, g := range gestures {
+		payload := []byte(`{"kind":"gesture","gesture":"` + g + `"}`)
+		b.Run(g, func(b *testing.B) {
+			var out desktop.UnifiedInput
+			var target string
+			var coords [4]float64
+			if !parseDesktopInputRequestFast(payload, &out, &target, &coords) {
+				b.Fatalf("parseDesktopInputRequestFast returned false for gesture=%s", g)
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				out = desktop.UnifiedInput{}
+				target = ""
+				coords = [4]float64{}
+				if !parseDesktopInputRequestFast(payload, &out, &target, &coords) {
+					b.Fatalf("parseDesktopInputRequestFast returned false for gesture=%s", g)
+				}
+			}
+		})
+	}
+}

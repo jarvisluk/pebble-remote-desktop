@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { MessageKey } from '../i18n/messages';
 import { apiJson } from '../lib/api';
+import { shouldApplyTotpResponse, stepTotpCountdown, type TotpState } from '../lib/totpPolling';
 import type { TOTPResponse, VaultItemDTO, VaultRevealedResponse } from '../types/api';
 import {
   IconCheck,
@@ -55,7 +56,10 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
   const [kindFilter, setKindFilter] = useState('');
   const [selectedId, setSelectedId] = useState<string>('');
   const [revealed, setRevealed] = useState<{ itemId: string; password?: string; note?: string; recoveryCodes?: string[] } | null>(null);
-  const [totp, setTotp] = useState<{ itemId: string; code: string; remainingSec: number; period: number; otpType: string } | null>(null);
+  const [totp, setTotp] = useState<TotpState | null>(null);
+  const totpRef = useRef<TotpState | null>(null);
+  const totpReqGenRef = useRef(0);
+  const selectedItemIdRef = useRef('');
   const [openMenu, setOpenMenu] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<VaultItemDTO | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -100,13 +104,20 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
   }, []);
 
   const selectedItem = items.find((it) => it.id === selectedId) || null;
+  selectedItemIdRef.current = selectedItem?.id || '';
+
+  const applyTotp = useCallback((next: TotpState | null) => {
+    totpRef.current = next;
+    setTotp(next);
+  }, []);
 
   // Reset revealed state when selection changes
   useEffect(() => {
     setRevealed(null);
-    setTotp(null);
+    totpReqGenRef.current += 1;
+    applyTotp(null);
     setCopiedKey(null);
-  }, [selectedId]);
+  }, [applyTotp, selectedId]);
 
   useEffect(() => {
     let active = true;
@@ -130,6 +141,7 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
 
   // Fetch & tick OTP (TOTP / HOTP / Steam) for selected item
   const fetchTotp = useCallback(async (itemId: string, advanceCounter = false) => {
+    const reqGen = ++totpReqGenRef.current;
     try {
       const res = await apiJson<TOTPResponse>('/api/vault/otp', {
         method: 'POST',
@@ -138,7 +150,10 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
       if (typeof res?.code !== 'string' || !res.code) {
         throw new Error('missing otp code');
       }
-      setTotp({
+      if (!shouldApplyTotpResponse(reqGen, totpReqGenRef.current, itemId, selectedItemIdRef.current)) {
+        return;
+      }
+      applyTotp({
         itemId,
         code: res.code,
         remainingSec: res.remainingSec ?? 0,
@@ -146,12 +161,18 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
         otpType: (res.otpType || 'totp').toLowerCase(),
       });
     } catch {
+      if (!shouldApplyTotpResponse(reqGen, totpReqGenRef.current, itemId, selectedItemIdRef.current)) {
+        return;
+      }
       try {
         const res = await apiJson<TOTPResponse>(`/api/vault/items/${encodeURIComponent(itemId)}/totp`);
         if (typeof res?.code !== 'string' || !res.code) {
           throw new Error('missing totp code');
         }
-        setTotp({
+        if (!shouldApplyTotpResponse(reqGen, totpReqGenRef.current, itemId, selectedItemIdRef.current)) {
+          return;
+        }
+        applyTotp({
           itemId,
           code: res.code,
           remainingSec: res.remainingSec,
@@ -159,42 +180,53 @@ export function VaultView({ t, refreshSignal, onToast }: VaultViewProps) {
           otpType: 'totp',
         });
       } catch {
-        setTotp(null);
+        if (shouldApplyTotpResponse(reqGen, totpReqGenRef.current, itemId, selectedItemIdRef.current)) {
+          applyTotp(null);
+        }
       }
     }
-  }, []);
+  }, [applyTotp]);
 
   useEffect(() => {
-    if (!selectedItem?.hasTotp) {
-      setTotp(null);
+    const itemId = selectedItem?.id;
+    if (!selectedItem?.hasTotp || !itemId) {
+      totpReqGenRef.current += 1;
+      applyTotp(null);
       return;
     }
-    fetchTotp(selectedItem.id);
+    let cancelled = false;
+    if (!(typeof document !== 'undefined' && document.hidden)) {
+      void fetchTotp(itemId);
+    }
     if ((selectedItem.otpType || '').toLowerCase() === 'hotp') {
-      return;
+      return () => {
+        cancelled = true;
+        totpReqGenRef.current += 1;
+      };
     }
     const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      setTotp((cur) => {
-        if (!cur || cur.itemId !== selectedItem.id || cur.otpType === 'hotp') return cur;
-        if (cur.remainingSec <= 1) {
-          fetchTotp(selectedItem.id);
-          return { ...cur, remainingSec: cur.period };
-        }
-        return { ...cur, remainingSec: cur.remainingSec - 1 };
-      });
+      if (cancelled || (typeof document !== 'undefined' && document.hidden)) return;
+      const step = stepTotpCountdown(totpRef.current, itemId);
+      if (step.next !== totpRef.current) {
+        applyTotp(step.next);
+      }
+      if (step.shouldRefetch) {
+        void fetchTotp(itemId);
+      }
     }, 1000);
     const onVisChange = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        fetchTotp(selectedItem.id);
+      if (!cancelled && typeof document !== 'undefined' && !document.hidden) {
+        void fetchTotp(itemId);
       }
     };
     document.addEventListener('visibilitychange', onVisChange);
     return () => {
+      cancelled = true;
+      totpReqGenRef.current += 1;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisChange);
     };
-  }, [fetchTotp, selectedItem?.hasTotp, selectedItem?.id, selectedItem?.otpType]);
+  }, [applyTotp, fetchTotp, selectedItem?.hasTotp, selectedItem?.id, selectedItem?.otpType]);
 
   const handleReveal = async (item: VaultItemDTO) => {
     if (revealed?.itemId === item.id) {
