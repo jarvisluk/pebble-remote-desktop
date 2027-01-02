@@ -10,7 +10,11 @@ import {
 } from '../lib/offlineReconnect';
 import { guestText, type GuestRestrictionReason } from '../lib/guestApi';
 import { DesktopHealthDock, type DesktopHealthDockLabels } from './DesktopHealthDock';
-import { appendHealthSample, type DesktopHealthSample } from '../lib/desktopHealthCore';
+import {
+  appendHealthSample,
+  evaluateDesktopHealth,
+  type DesktopHealthSample,
+} from '../lib/desktopHealthCore';
 import { useSoftKeyboard } from '../hooks/useSoftKeyboard';
 import { shouldShowTouchAccessoryBar } from '../lib/softKeyboard';
 import {
@@ -294,6 +298,8 @@ export function DesktopView({
   const [activeCodec, setActiveCodec] = useState<PreferredCodec>('h264');
   const [forcedJpeg, setForcedJpeg] = useState(false);
   const [healthSamples, setHealthSamples] = useState<DesktopHealthSample[]>([]);
+  const healthSamplesRef = useRef<DesktopHealthSample[]>([]);
+  const healthDiagOpenRef = useRef(false);
   const [healthSnap, setHealthSnap] = useState<{
     fps: number;
     rttMs: number | null;
@@ -307,7 +313,22 @@ export function DesktopView({
     stallGapMs: 0,
     resolution: '',
   });
+  const healthSnapRef = useRef<{
+    fps: number;
+    rttMs: number | null;
+    deltaDrops: number;
+    stallGapMs: number;
+    resolution: string;
+  }>({
+    fps: 0,
+    rttMs: null,
+    deltaDrops: 0,
+    stallGapMs: 0,
+    resolution: '',
+  });
   const [status, setStatus] = useState<StreamStatus>('connecting');
+  const statusRef = useRef<StreamStatus>('connecting');
+  statusRef.current = status;
   const [connectPhase, setConnectPhase] = useState<ConnectPhase>('handshake');
   const [serverStage, setServerStage] = useState<string>('');
   const [frameRevealed, setFrameRevealed] = useState(false);
@@ -400,7 +421,61 @@ export function DesktopView({
   );
   const [showAutofill, setShowAutofill] = useState(false);
   const [showInlineDiag, setShowInlineDiag] = useState(false);
+  const drawerOpenRef = useRef(drawerOpen);
+  drawerOpenRef.current = drawerOpen;
+  const showInlineDiagRef = useRef(showInlineDiag);
+  showInlineDiagRef.current = showInlineDiag;
   const [disconnectArmed, setDisconnectArmed] = useState(false);
+
+  // Sync latest health snapshot when the inline diagnostics section opens.
+  useEffect(() => {
+    if (!drawerOpen || !showInlineDiag) return;
+    const latest = healthSnapRef.current;
+    setHealthSnap((prev) =>
+      prev.fps === latest.fps &&
+      prev.rttMs === latest.rttMs &&
+      prev.deltaDrops === latest.deltaDrops &&
+      prev.stallGapMs === latest.stallGapMs &&
+      prev.resolution === latest.resolution
+        ? prev
+        : latest
+    );
+  }, [drawerOpen, showInlineDiag]);
+
+  // Observe DesktopHealthDock's diagnostics popover (.phd-diag-pop) without
+  // modifying the generated DesktopHealthDock component: only push 1Hz history
+  // updates into React state while the popover is open, and immediately sync
+  // the buffered history + latest snapshot when it opens.
+  useEffect(() => {
+    const root = stageRef.current;
+    if (!root || typeof MutationObserver === 'undefined') return;
+    const syncDiagOpen = () => {
+      const open = root.querySelector('.phd-diag-pop') !== null;
+      if (open && !healthDiagOpenRef.current) {
+        healthDiagOpenRef.current = true;
+        setHealthSamples(healthSamplesRef.current);
+        const latest = healthSnapRef.current;
+        setHealthSnap((prev) =>
+          prev.fps === latest.fps &&
+          prev.rttMs === latest.rttMs &&
+          prev.deltaDrops === latest.deltaDrops &&
+          prev.stallGapMs === latest.stallGapMs &&
+          prev.resolution === latest.resolution
+            ? prev
+            : latest
+        );
+      } else if (!open && healthDiagOpenRef.current) {
+        healthDiagOpenRef.current = false;
+      }
+    };
+    syncDiagOpen();
+    const observer = new MutationObserver(syncDiagOpen);
+    observer.observe(root, { childList: true });
+    return () => {
+      observer.disconnect();
+      healthDiagOpenRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!disconnectArmed) return;
@@ -889,7 +964,8 @@ export function DesktopView({
     videoPingTrackerRef.current.reset();
     lastVideoRttMsRef.current = null;
     lastInputRttMsRef.current = null;
-    setHealthSnap((prev) => ({ ...prev, rttMs: null }));
+    healthSnapRef.current = { ...healthSnapRef.current, rttMs: null };
+    setHealthSnap((prev) => (prev.rttMs === null ? prev : { ...prev, rttMs: null }));
     lastMeasuredFpsRef.current = 0;
     lastRenderedResRef.current = { w: 0, h: 0 };
     const traceId = generateDesktopTraceId();
@@ -1214,30 +1290,81 @@ export function DesktopView({
         const res = lastRenderedResRef.current;
         if (!document.hidden) {
           const nextResolution = res.w > 0 && res.h > 0 ? `${res.w}×${res.h}` : '';
-          setHealthSnap((prev) =>
-            prev.fps === liveFps &&
-            prev.rttMs === liveRtt &&
-            prev.deltaDrops === deltaDrops &&
-            prev.stallGapMs === measuredStallGap &&
-            prev.resolution === nextResolution
-              ? prev
-              : {
-                  fps: liveFps,
-                  rttMs: liveRtt,
-                  deltaDrops,
-                  stallGapMs: measuredStallGap,
-                  resolution: nextResolution,
+          const nextSnap = {
+            fps: liveFps,
+            rttMs: liveRtt,
+            deltaDrops,
+            stallGapMs: measuredStallGap,
+            resolution: nextResolution,
+          };
+          healthSnapRef.current = nextSnap;
+          const nextSamples = appendHealthSample(healthSamplesRef.current, {
+            ts: Date.now(),
+            fps: liveFps,
+            rttMs: liveRtt ?? 0,
+            droppedFrames: deltaDrops,
+            bitrateKbps: 0,
+          });
+          healthSamplesRef.current = nextSamples;
+
+          const diagPopoverOpen = healthDiagOpenRef.current;
+          const inlineDiagVisible = drawerOpenRef.current && showInlineDiagRef.current;
+          if (diagPopoverOpen) {
+            setHealthSamples(nextSamples);
+            setHealthSnap((prev) =>
+              prev.fps === nextSnap.fps &&
+              prev.rttMs === nextSnap.rttMs &&
+              prev.deltaDrops === nextSnap.deltaDrops &&
+              prev.stallGapMs === nextSnap.stallGapMs &&
+              prev.resolution === nextSnap.resolution
+                ? prev
+                : nextSnap
+            );
+          } else {
+            const connState = statusRef.current;
+            setHealthSnap((prev) => {
+              if (inlineDiagVisible) {
+                return prev.fps === nextSnap.fps && prev.rttMs === nextSnap.rttMs
+                  ? prev
+                  : nextSnap;
+              }
+              const prevRttDisplay =
+                prev.rttMs != null && Number.isFinite(prev.rttMs) && prev.rttMs > 0
+                  ? prev.rttMs
+                  : null;
+              const nextRttDisplay =
+                nextSnap.rttMs != null && Number.isFinite(nextSnap.rttMs) && nextSnap.rttMs > 0
+                  ? nextSnap.rttMs
+                  : null;
+              if (prev.fps === nextSnap.fps && prevRttDisplay === nextRttDisplay) {
+                const prevEval = evaluateDesktopHealth({
+                  connectionState: connState,
+                  fps: prev.fps,
+                  rttMs: prev.rttMs,
+                  deltaDrops: prev.deltaDrops,
+                  stallGapMs: prev.stallGapMs,
+                });
+                const nextEval = evaluateDesktopHealth({
+                  connectionState: connState,
+                  fps: nextSnap.fps,
+                  rttMs: nextSnap.rttMs,
+                  deltaDrops: nextSnap.deltaDrops,
+                  stallGapMs: nextSnap.stallGapMs,
+                });
+                if (
+                  prevEval.tier === nextEval.tier &&
+                  prevEval.bars === nextEval.bars &&
+                  prevEval.mood === nextEval.mood &&
+                  prevEval.outline === nextEval.outline &&
+                  prevEval.waitDot === nextEval.waitDot &&
+                  prevEval.autoPop === nextEval.autoPop
+                ) {
+                  return prev;
                 }
-          );
-          setHealthSamples((prev) =>
-            appendHealthSample(prev, {
-              ts: Date.now(),
-              fps: liveFps,
-              rttMs: liveRtt ?? 0,
-              droppedFrames: deltaDrops,
-              bitrateKbps: 0,
-            })
-          );
+              }
+              return nextSnap;
+            });
+          }
         }
         try {
           curWs.send(
