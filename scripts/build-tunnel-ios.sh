@@ -13,11 +13,18 @@ elif [ -f "$ROOT/../pebble-kit/scripts/build_metrics.py" ]; then
   METRICS_CMD=(python3 "$ROOT/../pebble-kit/scripts/build_metrics.py")
 fi
 metrics_ms_now() {
-  python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || echo $(( $(date +%s) * 1000 ))
+  echo $(( $(date +%s) * 1000 ))
 }
 metrics_load1() {
-  if [ "${#METRICS_CMD[@]}" -gt 0 ]; then
-    "${METRICS_CMD[@]}" load1 2>/dev/null || true
+  local raw
+  if [ -r /proc/loadavg ]; then
+    read -r raw _ < /proc/loadavg
+    printf '%s\n' "$raw"
+  elif command -v sysctl >/dev/null 2>&1; then
+    raw="$(sysctl -n vm.loadavg 2>/dev/null || true)"
+    raw="${raw#\{ }"
+    raw="${raw%% *}"
+    [ -n "$raw" ] && printf '%s\n' "$raw"
   fi
 }
 METRICS_EMITTED=0
@@ -48,13 +55,12 @@ cleanup_and_emit() {
   "${METRICS_CMD[@]}" emit --type step --run-id "$BUILD_RUN_ID" \
     --repo pebble-remote-desktop --pipeline build --step build-tunnel-ios \
     --status "$status" --exit-code "$rc" --wall-ms "$wall_ms" \
-    ${extra[@]+"${extra[@]}"} >/dev/null 2>&1 || true
+    ${extra[@]+"${extra[@]}"} >/dev/null 2>&1 &
 }
 BUILD_RUN_ID="${PEBBLE_RUN_ID:-}"
-if [ -z "$BUILD_RUN_ID" ] && [ "${#METRICS_CMD[@]}" -gt 0 ]; then
-  BUILD_RUN_ID="$("${METRICS_CMD[@]}" run-id 2>/dev/null || true)"
+if [ -z "$BUILD_RUN_ID" ]; then
+  BUILD_RUN_ID="prd-$(date -u +%Y%m%dT%H%M%SZ)-$$-$(od -An -tx1 -N2 /dev/urandom 2>/dev/null | tr -d ' \n')"
 fi
-BUILD_RUN_ID="${BUILD_RUN_ID:-prd-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 BUILD_START_MS="$(metrics_ms_now)"
 BUILD_LOAD1_START="$(metrics_load1)"
 trap 'cleanup_and_emit $?' EXIT

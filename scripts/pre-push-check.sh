@@ -32,12 +32,19 @@ elif [[ -f "$ROOT/../pebble-kit/scripts/build_metrics.py" ]]; then
 fi
 
 metrics_ms_now() {
-  python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || echo $(( $(date +%s) * 1000 ))
+  echo $(( $(date +%s) * 1000 ))
 }
 
 metrics_load1() {
-  if (( ${#METRICS_CMD[@]} > 0 )); then
-    "${METRICS_CMD[@]}" load1 2>/dev/null || true
+  local raw
+  if [[ -r /proc/loadavg ]]; then
+    read -r raw _ < /proc/loadavg
+    printf '%s\n' "$raw"
+  elif command -v sysctl >/dev/null 2>&1; then
+    raw="$(sysctl -n vm.loadavg 2>/dev/null || true)"
+    raw="${raw#\{ }"
+    raw="${raw%% *}"
+    [[ -n "$raw" ]] && printf '%s\n' "$raw"
   fi
 }
 
@@ -53,14 +60,11 @@ metrics_status() {
 
 metrics_emit() {
   (( ${#METRICS_CMD[@]} > 0 )) || return 0
-  "${METRICS_CMD[@]}" emit "$@" >/dev/null 2>&1 || true
+  "${METRICS_CMD[@]}" emit "$@" >/dev/null 2>&1 &
 }
 
 if [[ -z "${PEBBLE_RUN_ID:-}" ]]; then
-  if (( ${#METRICS_CMD[@]} > 0 )); then
-    PEBBLE_RUN_ID="$("${METRICS_CMD[@]}" run-id 2>/dev/null || true)"
-  fi
-  PEBBLE_RUN_ID="${PEBBLE_RUN_ID:-prd-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+  PEBBLE_RUN_ID="prd-$(date -u +%Y%m%dT%H%M%SZ)-$$-$(od -An -tx1 -N2 /dev/urandom 2>/dev/null | tr -d ' \n')"
 fi
 export PEBBLE_RUN_ID
 
@@ -253,7 +257,7 @@ has_match() {
 
 resolve_pil_python() {
   local cand
-  for cand in python3 /usr/bin/python3 /opt/homebrew/bin/python3; do
+  for cand in /usr/bin/python3 python3 /opt/homebrew/bin/python3; do
     if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import PIL" >/dev/null 2>&1; then
       printf '%s\n' "$cand"
       return 0
@@ -264,11 +268,16 @@ resolve_pil_python() {
 
 echo "[pre-push] pebble-remote-desktop: verifying changed paths..."
 
-if has_match '^(version\.json|CHANGELOG\.md|scripts/|icons/|Makefile$|apps/apple/Config/Version\.xcconfig$|apps/android/version\.properties$|cmd/pebble-remote-desktop-wails/assets/|web/public/favicon\.ico$|\.github/workflows/ci\.yml$)'; then
-  add_trigger version-icons-scripts
-  echo "[pre-push] -> version, syso, icons & script tests"
-  run_version_icons_scripts() {
-    python3 scripts/version.py check
+if has_match '^(version\.json|CHANGELOG\.md|scripts/version\.py$|Makefile$|apps/apple/Config/Version\.xcconfig$|apps/android/version\.properties$|\.github/workflows/ci\.yml$)'; then
+  add_trigger version
+  echo "[pre-push] -> version check"
+  run_step version-check 0 python3 scripts/version.py check
+fi
+
+if has_match '(^|/)(app_icon\.(png|ico)|favicon\.ico)$|^icons/|^scripts/(generate-win-syso|sync_icons)\.py$|\.(icns|syso)$'; then
+  add_trigger icons
+  echo "[pre-push] -> syso & icons check"
+  run_icons_check() {
     pil_py="$(resolve_pil_python || true)"
     if [[ -n "$pil_py" ]]; then
       "$pil_py" scripts/generate-win-syso.py --check
@@ -277,9 +286,50 @@ if has_match '^(version\.json|CHANGELOG\.md|scripts/|icons/|Makefile$|apps/apple
     fi
     cmp -s cmd/pebble-remote-desktop-wails/assets/app_icon.ico web/public/favicon.ico
     python3 scripts/sync_icons.py --check
-    python3 -m unittest discover -s scripts -p 'test_*.py'
   }
-  run_step version-icons-scripts 0 run_version_icons_scripts
+  run_step icons-check 0 run_icons_check
+fi
+
+if [[ "$FULL_PREPUSH" == "1" ]]; then
+  if has_match '^(version\.json|CHANGELOG\.md|scripts/|Makefile$|apps/apple/Config/Version\.xcconfig$|apps/android/(version\.properties|gradle\.properties)$|\.github/workflows/ci\.yml$)'; then
+    add_trigger script-tests
+    echo "[pre-push] -> full script unit tests"
+    run_step script-tests 0 python3 -m unittest discover -s scripts -p 'test_*.py'
+  fi
+else
+  script_tests=()
+  add_script_test() {
+    local t="$1" existing
+    [[ -f "$t" ]] || return 0
+    for existing in ${script_tests[@]+"${script_tests[@]}"}; do
+      [[ "$existing" == "$t" ]] && return 0
+    done
+    script_tests+=("$t")
+  }
+  while IFS= read -r f; do
+    case "$f" in
+      scripts/test_*.py)
+        add_script_test "$f"
+        ;;
+      scripts/*.py|scripts/*.sh|scripts/release/*.py|scripts/release/*.sh)
+        base="$(basename "$f")"
+        stem="${base%.*}"
+        norm="${stem//-/_}"
+        add_script_test "scripts/test_${norm}.py"
+        ;;
+      version.json|CHANGELOG.md)
+        add_script_test "scripts/test_version.py"
+        ;;
+      apps/android/gradle.properties)
+        add_script_test "scripts/test_android_gradle.py"
+        ;;
+    esac
+  done <<< "$changed_files"
+  if (( ${#script_tests[@]} > 0 )); then
+    add_trigger script-tests
+    echo "[pre-push] -> scoped script unit tests (${script_tests[*]})"
+    run_step script-tests 0 python3 -m unittest "${script_tests[@]}"
+  fi
 fi
 
 guard_pkgs=()
