@@ -44,7 +44,6 @@ SYNC_SCRIPTS=(
   sync-diaglog.sh
   sync-stage-chrome.sh
   sync-android-net.sh
-  sync-android-desktop.sh
   sync-web-desktop.sh
   sync-tooling.sh
 )
