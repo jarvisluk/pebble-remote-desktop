@@ -4,6 +4,61 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_BASE="$ROOT/build/mobile/ios"
 IOS_UNIVERSAL_SIM="${IOS_UNIVERSAL_SIM:-1}"
 
+METRICS_CMD=()
+if command -v pebble-build-stats >/dev/null 2>&1; then
+  METRICS_CMD=(pebble-build-stats)
+elif [ -x "$HOME/.local/bin/pebble-build-stats" ]; then
+  METRICS_CMD=("$HOME/.local/bin/pebble-build-stats")
+elif [ -f "$ROOT/../pebble-kit/scripts/build_metrics.py" ]; then
+  METRICS_CMD=(python3 "$ROOT/../pebble-kit/scripts/build_metrics.py")
+fi
+metrics_ms_now() {
+  python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || echo $(( $(date +%s) * 1000 ))
+}
+metrics_load1() {
+  if [ "${#METRICS_CMD[@]}" -gt 0 ]; then
+    "${METRICS_CMD[@]}" load1 2>/dev/null || true
+  fi
+}
+METRICS_EMITTED=0
+WORK=""
+cleanup_and_emit() {
+  local rc="$1" forced_status="${2:-}"
+  if [ -n "$WORK" ]; then rm -rf "$WORK"; fi
+  [ "$METRICS_EMITTED" -eq 1 ] && return 0
+  METRICS_EMITTED=1
+  [ "${#METRICS_CMD[@]}" -gt 0 ] || return 0
+  local end_ms wall_ms status="$forced_status" load_end
+  end_ms="$(metrics_ms_now)"
+  wall_ms=$(( end_ms - BUILD_START_MS ))
+  [ "$wall_ms" -lt 0 ] && wall_ms=0
+  if [ -z "$status" ]; then
+    case "$rc" in
+      0) status="pass" ;;
+      124) status="timeout" ;;
+      137|143) status="killed" ;;
+      *) status="fail" ;;
+    esac
+  fi
+  load_end="$(metrics_load1)"
+  local -a extra=()
+  [ -n "$BUILD_LOAD1_START" ] && extra+=(--load1-start "$BUILD_LOAD1_START")
+  [ -n "$load_end" ] && extra+=(--load1-end "$load_end")
+  [ -n "${PEBBLE_LOCK_STAT_FILE:-}" ] && extra+=(--lock-stat-file "$PEBBLE_LOCK_STAT_FILE")
+  "${METRICS_CMD[@]}" emit --type step --run-id "$BUILD_RUN_ID" \
+    --repo pebble-remote-desktop --pipeline build --step build-tunnel-ios \
+    --status "$status" --exit-code "$rc" --wall-ms "$wall_ms" \
+    ${extra[@]+"${extra[@]}"} >/dev/null 2>&1 || true
+}
+BUILD_RUN_ID="${PEBBLE_RUN_ID:-}"
+if [ -z "$BUILD_RUN_ID" ] && [ "${#METRICS_CMD[@]}" -gt 0 ]; then
+  BUILD_RUN_ID="$("${METRICS_CMD[@]}" run-id 2>/dev/null || true)"
+fi
+BUILD_RUN_ID="${BUILD_RUN_ID:-prd-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+BUILD_START_MS="$(metrics_ms_now)"
+BUILD_LOAD1_START="$(metrics_load1)"
+trap 'cleanup_and_emit $?' EXIT
+
 if command -v shasum >/dev/null 2>&1; then
   SHA256_CMD=(shasum -a 256)
 else
@@ -29,11 +84,11 @@ BUILD_HASH="$(compute_hash)"
 if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$HASH_FILE" ] && [ "$(cat "$HASH_FILE")" = "$BUILD_HASH" ] \
   && [ -f "$OUT_BASE/PebbleTunnel.xcframework/Info.plist" ]; then
   echo "iOS tunnel up-to-date (hash ${BUILD_HASH:0:12}), skipped rebuild."
+  cleanup_and_emit 0 skipped
   exit 0
 fi
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 CLANG="$(xcrun --find clang)"
 mkdir -p "$WORK/device/headers" "$WORK/sim-arm64" "$WORK/sim-amd64" "$WORK/sim/headers" "$OUT_BASE"
 

@@ -22,6 +22,139 @@ cd "$ROOT"
 # nested git commands (sibling repo checks and temp-repo unit tests).
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 
+METRICS_CMD=()
+if command -v pebble-build-stats >/dev/null 2>&1; then
+  METRICS_CMD=(pebble-build-stats)
+elif [[ -x "$HOME/.local/bin/pebble-build-stats" ]]; then
+  METRICS_CMD=("$HOME/.local/bin/pebble-build-stats")
+elif [[ -f "$ROOT/../pebble-kit/scripts/build_metrics.py" ]]; then
+  METRICS_CMD=(python3 "$ROOT/../pebble-kit/scripts/build_metrics.py")
+fi
+
+metrics_ms_now() {
+  python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || echo $(( $(date +%s) * 1000 ))
+}
+
+metrics_load1() {
+  if (( ${#METRICS_CMD[@]} > 0 )); then
+    "${METRICS_CMD[@]}" load1 2>/dev/null || true
+  fi
+}
+
+metrics_status() {
+  local rc="$1"
+  case "$rc" in
+    0) echo "pass" ;;
+    124) echo "timeout" ;;
+    137|143) echo "killed" ;;
+    *) echo "fail" ;;
+  esac
+}
+
+metrics_emit() {
+  (( ${#METRICS_CMD[@]} > 0 )) || return 0
+  "${METRICS_CMD[@]}" emit "$@" >/dev/null 2>&1 || true
+}
+
+if [[ -z "${PEBBLE_RUN_ID:-}" ]]; then
+  if (( ${#METRICS_CMD[@]} > 0 )); then
+    PEBBLE_RUN_ID="$("${METRICS_CMD[@]}" run-id 2>/dev/null || true)"
+  fi
+  PEBBLE_RUN_ID="${PEBBLE_RUN_ID:-prd-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+fi
+export PEBBLE_RUN_ID
+
+RUN_START_MS="$(metrics_ms_now)"
+RUN_LOAD1_START="$(metrics_load1)"
+RUN_TRIGGERS=()
+RUN_SUMMARY_EMITTED=0
+
+add_trigger() {
+  local t="$1"
+  local existing
+  for existing in ${RUN_TRIGGERS[@]+"${RUN_TRIGGERS[@]}"}; do
+    [[ "$existing" == "$t" ]] && return 0
+  done
+  RUN_TRIGGERS+=("$t")
+}
+
+emit_run_summary() {
+  local rc="${1:-$?}"
+  if [[ "$RUN_SUMMARY_EMITTED" -eq 1 ]]; then
+    return 0
+  fi
+  RUN_SUMMARY_EMITTED=1
+  local end_ms wall_ms load1_end status triggers_csv=""
+  end_ms="$(metrics_ms_now)"
+  wall_ms=$(( end_ms - RUN_START_MS ))
+  (( wall_ms < 0 )) && wall_ms=0
+  load1_end="$(metrics_load1)"
+  status="$(metrics_status "$rc")"
+  if (( ${#RUN_TRIGGERS[@]} > 0 )); then
+    local IFS=','
+    triggers_csv="${RUN_TRIGGERS[*]}"
+  fi
+  local -a extra=()
+  [[ -n "${PEBBLE_LOCK_STAT_FILE:-}" ]] && extra+=(--lock-stat-file "$PEBBLE_LOCK_STAT_FILE")
+  [[ -n "$RUN_LOAD1_START" ]] && extra+=(--load1-start "$RUN_LOAD1_START")
+  [[ -n "$load1_end" ]] && extra+=(--load1-end "$load1_end")
+  [[ -n "$triggers_csv" ]] && extra+=(--triggers "$triggers_csv")
+  metrics_emit --type run --run-id "$PEBBLE_RUN_ID" --repo pebble-remote-desktop \
+    --pipeline pre-push --step total --status "$status" --exit-code "$rc" \
+    --wall-ms "$wall_ms" ${extra[@]+"${extra[@]}"}
+}
+trap 'emit_run_summary $?' EXIT
+
+run_step() {
+  local step_name="$1"
+  local parse_go_test="$2"
+  shift 2
+  local s_ms e_ms w_ms w_s rc=0 status cache_hits="" cache_misses=""
+  local l_start l_end
+  s_ms="$(metrics_ms_now)"
+  l_start="$(metrics_load1)"
+  if [[ "$parse_go_test" == "1" ]] && (( ${#METRICS_CMD[@]} > 0 )); then
+    local log_file
+    log_file="$(mktemp "${TMPDIR:-/tmp}/pebble-prepush-go.XXXXXX")"
+    set +e
+    "$@" 2>&1 | tee "$log_file"
+    rc="${PIPESTATUS[0]}"
+    set -e
+    cache_hits="$(grep -cE '^ok[[:space:]].*\(cached\)' "$log_file" 2>/dev/null || true)"
+    cache_misses="$(grep -cE '^ok[[:space:]]' "$log_file" 2>/dev/null || true)"
+    cache_hits="${cache_hits:-0}"
+    cache_misses=$(( ${cache_misses:-0} - cache_hits ))
+    (( cache_misses < 0 )) && cache_misses=0
+    rm -f "$log_file"
+  else
+    set +e
+    "$@"
+    rc=$?
+    set -e
+  fi
+  e_ms="$(metrics_ms_now)"
+  w_ms=$(( e_ms - s_ms ))
+  (( w_ms < 0 )) && w_ms=0
+  w_s=$(( (w_ms + 500) / 1000 ))
+  l_end="$(metrics_load1)"
+  status="$(metrics_status "$rc")"
+  if [[ "$rc" -eq 0 ]]; then
+    echo "[pre-push] PASS ${step_name} (${w_s}s)"
+  else
+    echo "[pre-push] FAIL ${step_name} (${w_s}s, exit=${rc})" >&2
+  fi
+  local -a extra=()
+  [[ -n "${PEBBLE_LOCK_STAT_FILE:-}" ]] && extra+=(--lock-stat-file "$PEBBLE_LOCK_STAT_FILE")
+  [[ -n "$cache_hits" ]] && extra+=(--cache-hits "$cache_hits")
+  [[ -n "$cache_misses" ]] && extra+=(--cache-misses "$cache_misses")
+  [[ -n "$l_start" ]] && extra+=(--load1-start "$l_start")
+  [[ -n "$l_end" ]] && extra+=(--load1-end "$l_end")
+  metrics_emit --type step --run-id "$PEBBLE_RUN_ID" --repo pebble-remote-desktop \
+    --pipeline pre-push --step "$step_name" --status "$status" --exit-code "$rc" \
+    --wall-ms "$w_ms" ${extra[@]+"${extra[@]}"}
+  return "$rc"
+}
+
 resolve_pebble_kit_dir() {
   if [[ -e "$ROOT/../pebble-kit/.git" ]]; then
     printf '%s\n' "$ROOT/../pebble-kit"
@@ -132,17 +265,21 @@ resolve_pil_python() {
 echo "[pre-push] pebble-remote-desktop: verifying changed paths..."
 
 if has_match '^(version\.json|CHANGELOG\.md|scripts/|icons/|Makefile$|apps/apple/Config/Version\.xcconfig$|apps/android/version\.properties$|cmd/pebble-remote-desktop-wails/assets/|web/public/favicon\.ico$|\.github/workflows/ci\.yml$)'; then
+  add_trigger version-icons-scripts
   echo "[pre-push] -> version, syso, icons & script tests"
-  python3 scripts/version.py check
-  pil_py="$(resolve_pil_python || true)"
-  if [[ -n "$pil_py" ]]; then
-    "$pil_py" scripts/generate-win-syso.py --check
-  else
-    echo "[pre-push] -> skipping generate-win-syso.py --check (Pillow/PIL not installed)"
-  fi
-  cmp -s cmd/pebble-remote-desktop-wails/assets/app_icon.ico web/public/favicon.ico
-  python3 scripts/sync_icons.py --check
-  python3 -m unittest discover -s scripts -p 'test_*.py'
+  run_version_icons_scripts() {
+    python3 scripts/version.py check
+    pil_py="$(resolve_pil_python || true)"
+    if [[ -n "$pil_py" ]]; then
+      "$pil_py" scripts/generate-win-syso.py --check
+    else
+      echo "[pre-push] -> skipping generate-win-syso.py --check (Pillow/PIL not installed)"
+    fi
+    cmp -s cmd/pebble-remote-desktop-wails/assets/app_icon.ico web/public/favicon.ico
+    python3 scripts/sync_icons.py --check
+    python3 -m unittest discover -s scripts -p 'test_*.py'
+  }
+  run_step version-icons-scripts 0 run_version_icons_scripts
 fi
 
 guard_pkgs=()
@@ -156,14 +293,16 @@ if has_match '^(web/|internal/webcheck/|Makefile$|\.github/workflows/ci\.yml$)';
   guard_pkgs+=("./internal/webcheck")
 fi
 if (( ${#guard_pkgs[@]} > 0 )); then
+  add_trigger static-guards
   echo "[pre-push] -> static guards (${guard_pkgs[*]})"
-  go test "${guard_pkgs[@]}"
+  run_step static-guards 1 go test "${guard_pkgs[@]}"
 fi
 
 ui_race_ran=0
 if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
+  add_trigger go
   echo "[pre-push] -> arch check + go vet + changed package tests"
-  make check-arch
+  run_step check-arch 0 make check-arch
   go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-120s}"
   go_count_flag=()
   if [[ "${PRE_PUSH_NO_CACHE:-0}" == "1" ]]; then
@@ -171,33 +310,36 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
   fi
   if [[ "$FULL_PREPUSH" == "1" ]]; then
     go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-180s}"
-    go vet ./...
-    go test -race ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" ./...
+    run_step go-vet 0 go vet ./...
+    run_step go-test 1 go test -race ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" ./...
     ui_race_ran=1
   elif has_match '(^go\.mod$|^go\.sum$|^internal/archcheck/)'; then
-    go vet ./...
-    go test -short ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" ./...
+    run_step go-vet 0 go vet ./...
+    run_step go-test 1 go test -short ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" ./...
   else
     go_pkgs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -n1 dirname 2>/dev/null | sort -u | awk '{print "./"$0}' || true)"
     if [[ -n "$go_pkgs" ]]; then
       # shellcheck disable=SC2086
-      go vet $go_pkgs
+      run_step go-vet 0 go vet $go_pkgs
       # Fast diff-aware -short tests locally (-race runs in CI verify-go; set PEBBLE_FULL_PREPUSH=1 for local -race ./...).
       # shellcheck disable=SC2086
-      go test -short ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" $go_pkgs
+      run_step go-test 1 go test -short ${go_count_flag[@]+"${go_count_flag[@]}"} -timeout="$go_test_timeout" $go_pkgs
     fi
   fi
 
   # Windows/Wails cross-compile is covered by CI verify-go.
   if [[ "$FULL_PREPUSH" == "1" ]]; then
     echo "[pre-push] -> Windows/Wails cross-compile (parallel)"
-    (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails) &
-    P_VET=$!
-    (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails) &
-    P_WAILS=$!
-    (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/pebble-remote-desktop) &
-    P_DESK=$!
-    wait "$P_VET" && wait "$P_WAILS" && wait "$P_DESK"
+    run_win_cross_compile() {
+      (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags wails ./cmd/pebble-remote-desktop-wails) &
+      P_VET=$!
+      (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags wails -o /dev/null ./cmd/pebble-remote-desktop-wails) &
+      P_WAILS=$!
+      (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/pebble-remote-desktop) &
+      P_DESK=$!
+      wait "$P_VET" && wait "$P_WAILS" && wait "$P_DESK"
+    }
+    run_step windows-cross-compile 0 run_win_cross_compile
   else
     echo "[pre-push] -> skipping Windows/Wails cross-compile (covered by CI verify-go; set PEBBLE_FULL_PREPUSH=1 to run locally)"
   fi
@@ -211,6 +353,7 @@ if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|tx
   elif ! command -v xcodebuild >/dev/null 2>&1; then
     echo "[pre-push] -> skipping Xcode build (xcodebuild not installed)"
   else
+    add_trigger apple
     xcode_cache_args=(ONLY_ACTIVE_ARCH=YES)
     # Reuse a persistent per-repo DerivedData & SPM clone dir across worktrees when
     # serialized by the local build queue (compile.lock) so worktrees build incrementally.
@@ -222,11 +365,11 @@ if printf '%s\n' "$changed_files" | grep -E '^apps/apple/' | grep -vqE '\.(md|tx
     apple_platforms="${PRE_PUSH_APPLE_PLATFORMS:-all}"
     echo "[pre-push] -> unsigned Xcode build (${apple_platforms}, incremental cache)"
     if [[ "$apple_platforms" == "all" || "$apple_platforms" == "macos" ]]; then
-      xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-macOS \
+      run_step xcodebuild-macos 0 xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-macOS \
         -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO "${xcode_cache_args[@]}" build -quiet
     fi
     if [[ "$apple_platforms" == "all" || "$apple_platforms" == "ios" ]]; then
-      xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-iOS \
+      run_step xcodebuild-ios 0 xcodebuild -project apps/apple/PebbleRemoteDesktop.xcodeproj -scheme PebbleRemoteDesktop-iOS \
         -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO "${xcode_cache_args[@]}" build -quiet
     fi
   fi
@@ -234,15 +377,16 @@ fi
 
 if has_match '^(web/|ui/|scripts/web-layout-audit\.mjs$)'; then
   if [[ "$FULL_PREPUSH" == "1" ]]; then
+    add_trigger web
     echo "[pre-push] -> web build, layout audit & embedded UI tests"
     if [[ -d web/node_modules ]] && command -v npm >/dev/null 2>&1; then
-      npm --prefix web run build
+      run_step web-build 0 npm --prefix web run build
     fi
     if [[ -f scripts/web-layout-audit.mjs ]] && command -v node >/dev/null 2>&1; then
-      node scripts/web-layout-audit.mjs
+      run_step web-layout-audit 0 node scripts/web-layout-audit.mjs
     fi
     if [[ "$ui_race_ran" != "1" ]]; then
-      PEBBLE_REQUIRE_WEB_DIST=1 go test -race ./ui
+      run_step ui-race-test 1 env PEBBLE_REQUIRE_WEB_DIST=1 go test -race ./ui
     else
       echo "[pre-push] -> skipping duplicate ./ui -race test (already ran in go-test phase)"
     fi
@@ -253,16 +397,18 @@ fi
 
 if has_match '^apps/android/' && [[ -x apps/android/gradlew ]]; then
   if [[ "$FULL_PREPUSH" == "1" ]]; then
+    add_trigger android
     echo "[pre-push] -> Android unit tests"
-    ./scripts/android-gradle.sh :app:testDebugUnitTest --quiet
+    run_step android-test 0 ./scripts/android-gradle.sh :app:testDebugUnitTest --quiet
   else
     echo "[pre-push] -> skipping Android unit tests (covered by CI android-test; set PEBBLE_FULL_PREPUSH=1 to run locally)"
   fi
 fi
 
 if [[ -x scripts/check-generated-sync.sh ]] && has_match '^(apps/apple/|apps/android/|web/|site/|scripts/version\.py$|scripts/sync_i18n\.py$|scripts/release/|scripts/check-generated-sync\.sh$)'; then
+  add_trigger generated-sync
   echo "[pre-push] -> generated pebble-kit mirror sync guard"
-  ./scripts/check-generated-sync.sh --push
+  run_step generated-sync 0 ./scripts/check-generated-sync.sh --push
 fi
 
 echo "[pre-push] pebble-remote-desktop: all checks passed."

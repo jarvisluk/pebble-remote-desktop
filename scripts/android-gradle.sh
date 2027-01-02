@@ -115,6 +115,55 @@ fi
 LOCK_MODE="none"
 LOCK_HOLDER_FILE=""
 LOCK_MKDIR_PATH=""
+LOCK_WAIT_MS=0
+
+METRICS_CMD=()
+if command -v pebble-build-stats >/dev/null 2>&1; then
+  METRICS_CMD=(pebble-build-stats)
+elif [ -x "$HOME/.local/bin/pebble-build-stats" ]; then
+  METRICS_CMD=("$HOME/.local/bin/pebble-build-stats")
+elif [ -f "$ROOT/../pebble-kit/scripts/build_metrics.py" ]; then
+  METRICS_CMD=(python3 "$ROOT/../pebble-kit/scripts/build_metrics.py")
+fi
+
+metrics_ms_now() {
+  python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || echo $(( $(date +%s) * 1000 ))
+}
+
+metrics_load1() {
+  if [ "${#METRICS_CMD[@]}" -gt 0 ]; then
+    "${METRICS_CMD[@]}" load1 2>/dev/null || true
+  fi
+}
+
+metrics_emit_step() {
+  [ "${#METRICS_CMD[@]}" -gt 0 ] || return 0
+  local rc="$1" wall_ms="$2" load_end="$3" cache_hits="${4:-}" cache_misses="${5:-}"
+  local status="fail"
+  case "$rc" in
+    0) status="pass" ;;
+    124) status="timeout" ;;
+    137|143) status="killed" ;;
+  esac
+  local -a extra=(--lock gradle-write --lock-wait-ms "$LOCK_WAIT_MS")
+  [ -n "$RUN_LOAD1_START" ] && extra+=(--load1-start "$RUN_LOAD1_START")
+  [ -n "$load_end" ] && extra+=(--load1-end "$load_end")
+  [ -n "$cache_hits" ] && extra+=(--cache-hits "$cache_hits")
+  [ -n "$cache_misses" ] && extra+=(--cache-misses "$cache_misses")
+  [ -n "${PEBBLE_LOCK_STAT_FILE:-}" ] && extra+=(--lock-stat-file "$PEBBLE_LOCK_STAT_FILE")
+  "${METRICS_CMD[@]}" emit --type step --run-id "$GRADLE_RUN_ID" \
+    --repo pebble-remote-desktop --pipeline build --step android-gradle \
+    --status "$status" --exit-code "$rc" --wall-ms "$wall_ms" \
+    "${extra[@]}" >/dev/null 2>&1 || true
+}
+
+GRADLE_RUN_ID="${PEBBLE_RUN_ID:-}"
+if [ -z "$GRADLE_RUN_ID" ] && [ "${#METRICS_CMD[@]}" -gt 0 ]; then
+  GRADLE_RUN_ID="$("${METRICS_CMD[@]}" run-id 2>/dev/null || true)"
+fi
+GRADLE_RUN_ID="${GRADLE_RUN_ID:-prd-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+RUN_START_MS="$(metrics_ms_now)"
+RUN_LOAD1_START="$(metrics_load1)"
 
 cleanup_lock() {
   if [ -n "$LOCK_HOLDER_FILE" ] && [ -f "$LOCK_HOLDER_FILE" ]; then
@@ -272,11 +321,15 @@ acquire_mkdir_lock() {
 }
 
 if [ "${PEBBLE_NO_GRADLE_LOCK:-0}" != "1" ] && [ "${PEBBLE_ANDROID_LOCK_HELD_PATH:-}" != "$LOCK_FILE" ]; then
+  lock_t0="$(metrics_ms_now)"
   if [ -n "$FLOCK_BIN" ] && [ "$LOCK_BACKEND" != "mkdir" ]; then
     acquire_flock_lock "$@"
   else
     acquire_mkdir_lock "$@"
   fi
+  lock_t1="$(metrics_ms_now)"
+  LOCK_WAIT_MS=$(( lock_t1 - lock_t0 ))
+  [ "$LOCK_WAIT_MS" -lt 0 ] && LOCK_WAIT_MS=0
   export PEBBLE_ANDROID_LOCK_HELD_PATH="$LOCK_FILE"
 fi
 
@@ -374,16 +427,48 @@ fi
 
 GRADLE_NICE="${PEBBLE_GRADLE_NICE:-0}"
 cd "$ANDROID_DIR"
+gradle_cmd=(./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@")
 if [ "$GRADLE_NICE" != "0" ] && command -v nice >/dev/null 2>&1; then
-  if [ "$LOCK_MODE" = "flock" ]; then
-    nice -n "$GRADLE_NICE" ./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@" 9>&-
-  else
-    nice -n "$GRADLE_NICE" ./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@"
-  fi
-else
-  if [ "$LOCK_MODE" = "flock" ]; then
-    ./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@" 9>&-
-  else
-    ./gradlew ${OVERRIDE_ARGS[@]+"${OVERRIDE_ARGS[@]}"} "$@"
-  fi
+  gradle_cmd=(nice -n "$GRADLE_NICE" "${gradle_cmd[@]}")
 fi
+
+gradle_rc=0
+cache_hits=""
+cache_misses=""
+if [ "${#METRICS_CMD[@]}" -gt 0 ]; then
+  gradle_log="$(mktemp "${TMPDIR:-/tmp}/pebble-gradle.XXXXXX")"
+  set +e
+  if [ "$LOCK_MODE" = "flock" ]; then
+    "${gradle_cmd[@]}" 9>&- 2>&1 | tee "$gradle_log"
+  else
+    "${gradle_cmd[@]}" 2>&1 | tee "$gradle_log"
+  fi
+  gradle_rc="${PIPESTATUS[0]}"
+  set -e
+  cache_hits="$(grep -cE '^> Task .* (FROM-CACHE|UP-TO-DATE)$' "$gradle_log" 2>/dev/null || true)"
+  task_total="$(grep -cE '^> Task ' "$gradle_log" 2>/dev/null || true)"
+  cache_hits="${cache_hits:-0}"
+  task_total="${task_total:-0}"
+  if [ "$task_total" -gt 0 ]; then
+    cache_misses=$(( task_total - cache_hits ))
+    [ "$cache_misses" -lt 0 ] && cache_misses=0
+  else
+    cache_hits=""
+    cache_misses=""
+  fi
+  rm -f "$gradle_log"
+else
+  set +e
+  if [ "$LOCK_MODE" = "flock" ]; then
+    "${gradle_cmd[@]}" 9>&-
+  else
+    "${gradle_cmd[@]}"
+  fi
+  gradle_rc=$?
+  set -e
+fi
+end_ms="$(metrics_ms_now)"
+wall_ms=$(( end_ms - RUN_START_MS ))
+[ "$wall_ms" -lt 0 ] && wall_ms=0
+metrics_emit_step "$gradle_rc" "$wall_ms" "$(metrics_load1)" "$cache_hits" "$cache_misses"
+exit "$gradle_rc"
