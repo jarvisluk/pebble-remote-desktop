@@ -16,6 +16,8 @@ github.com/jarvisluk/pebble-kit v0.14.9-0.20270102112223-4e2c3fe68016 h1:bWWD4o2
 github.com/jarvisluk/pebble-kit v0.14.9-0.20270102112223-4e2c3fe68016/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
 github.com/jarvisluk/pebble-kit v0.14.9-0.20270102134459-a3d269f15588 h1:DhTMkDWG5d0pv2xwlq+8TJ1pODq+/qwrErL63Cx1R+g=
 github.com/jarvisluk/pebble-kit v0.14.9-0.20270102134459-a3d269f15588/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
+github.com/jarvisluk/pebble-kit v0.14.9-0.20270102152144-db62b9f8a516 h1:as/yiZ1KB4Ei++jG6hKY9HEvmifMWZLovIbs+bAJoZ8=
+github.com/jarvisluk/pebble-kit v0.14.9-0.20270102152144-db62b9f8a516/go.mod h1:soaritSSw3dxdBfTegEG2fQTxNuMxk6YPVYZNZgaMxM=
 github.com/kr/fs v0.1.0 h1:Jskdu9ieNAYnjxsi0LbQp1ulIKZV1LAFgK1tWhpZgl8=
 github.com/kr/fs v0.1.0/go.mod h1:FFnZGqtBN9Gxj7eW1uZ42v5BccTP0vu6NEaFoC2HwRg=
 github.com/pkg/sftp v1.13.11 h1:0N92SLTB8JqASJB14ZLHHzFnBV8mG9zw4K7jghEFWuE=
