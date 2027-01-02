@@ -309,7 +309,7 @@ async function main() {
     assert.equal(pageWheel.parsed.dy, 24, `DOM_DELTA_PAGE 1 should normalize to 24 lines, got ${pageWheel.parsed.dy}`);
     assert.equal(pageWheel.parsed.scrollUnit, 'line', `DOM_DELTA_PAGE should use scrollUnit=line, got ${pageWheel.parsed.scrollUnit}`);
 
-    // Fractional residual reset on mouseleave
+    // Pending wheel reset on mouseleave + sub-pixel preservation
     server.resetEvents();
     await cdp.eval(`(() => {
       const c = document.querySelector('canvas.desktop-canvas');
@@ -320,10 +320,25 @@ async function main() {
       c.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
       c.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaMode: 0, deltaY: 0.7, clientX: cx, clientY: cy }));
     })()`);
+    const postLeaveWheel = await waitFor(
+      () => server.getEvents().find((e) => e.parsed?.type === 'mouse_wheel'),
+      3000,
+      'post-mouseleave sub-pixel wheel'
+    );
     await sleep(60);
-    const leakedWheels = server.getEvents().filter((e) => e.parsed?.type === 'mouse_wheel');
-    assert.equal(leakedWheels.length, 0, `Expected 0 wheel events after mouseleave reset, got ${leakedWheels.length}`);
-    console.log('PASS [4/5] Wheel deltaMode (line=discrete, page=24 lines) & mouseleave fractional reset');
+    const postLeaveWheels = server.getEvents().filter((e) => e.parsed?.type === 'mouse_wheel');
+    assert.equal(postLeaveWheels.length, 1, `Expected 1 wheel event after mouseleave reset, got ${postLeaveWheels.length}`);
+    assert.equal(
+      postLeaveWheel.parsed.dy,
+      0.7,
+      `Expected mouseleave to discard 0.4 and forward only 0.7, got ${postLeaveWheel.parsed.dy}`
+    );
+    assert.equal(
+      postLeaveWheel.parsed.scrollUnit,
+      'pixel',
+      `DOM_DELTA_PIXEL should use scrollUnit=pixel, got ${postLeaveWheel.parsed.scrollUnit}`
+    );
+    console.log('PASS [4/5] Wheel deltaMode (line=discrete, page=24 lines) & mouseleave pending reset');
 
     // ------------------------------------------------------------------
     // Case 5: Burst Coalescer Efficiency, Latency & Blur release_all
