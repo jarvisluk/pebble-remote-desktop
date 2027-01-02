@@ -1,4 +1,7 @@
 package com.jarvislu.pebbleremotedesktop.ui.components
+import ai.pebble.desktop.PebbleDesktopAudioCallbacks
+import ai.pebble.desktop.PebbleDesktopAudioClient
+import ai.pebble.desktop.PebbleDesktopAudioProtocol
 
 import android.media.AudioAttributes
 import com.jarvislu.pebbleremotedesktop.data.ClientDiagnosticsLogger

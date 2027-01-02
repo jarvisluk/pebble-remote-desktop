@@ -1,4 +1,6 @@
 package com.jarvislu.pebbleremotedesktop.ui.components
+import ai.pebble.desktop.PebbleAsyncVideoDecoder
+import ai.pebble.desktop.PebbleMediaCodecTuning
 
 import android.content.Context
 import android.graphics.Bitmap

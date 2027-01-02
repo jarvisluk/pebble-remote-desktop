@@ -1,9 +1,12 @@
 package com.jarvislu.pebbleremotedesktop.data
+import ai.pebble.desktop.DesktopAdaptiveMoveCoalescer
+import ai.pebble.desktop.DesktopControlJsonCore
+import ai.pebble.desktop.DesktopPingRttTracker
+import ai.pebble.desktop.DesktopPointerMoveSample
+import ai.pebble.desktop.DesktopV2WireCore
 
 import android.content.Context
 import android.os.Build
-import com.jarvislu.pebbleremotedesktop.ui.components.DesktopAdaptiveMoveCoalescer
-import com.jarvislu.pebbleremotedesktop.ui.components.DesktopPointerMoveSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll

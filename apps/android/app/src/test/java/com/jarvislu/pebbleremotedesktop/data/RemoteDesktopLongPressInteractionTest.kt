@@ -1,7 +1,7 @@
 package com.jarvislu.pebbleremotedesktop.data
+import ai.pebble.desktop.DesktopAdaptiveMoveCoalescer
+import ai.pebble.desktop.DesktopPointerMoveSample
 
-import com.jarvislu.pebbleremotedesktop.ui.components.DesktopAdaptiveMoveCoalescer
-import com.jarvislu.pebbleremotedesktop.ui.components.DesktopPointerMoveSample
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

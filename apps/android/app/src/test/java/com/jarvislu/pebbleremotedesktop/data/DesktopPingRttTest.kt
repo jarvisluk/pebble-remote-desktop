@@ -1,4 +1,5 @@
 package com.jarvislu.pebbleremotedesktop.data
+import ai.pebble.desktop.DesktopPingRttTracker
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

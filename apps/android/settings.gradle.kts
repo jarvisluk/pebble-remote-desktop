@@ -34,5 +34,16 @@ buildCache {
     }
 }
 
+val pebbleKitDir = providers.environmentVariable("PEBBLE_KIT_DIR").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let { file(it) }
+    ?: rootDir.parentFile.parentFile.parentFile.resolve("pebble-kit")
+val pebbleDesktopKitDir = pebbleKitDir.resolve("sdk/android/pebble-desktop-kit")
+check(pebbleDesktopKitDir.isDirectory) {
+    "Missing pebble-desktop-kit at $pebbleDesktopKitDir. Set PEBBLE_KIT_DIR to your pebble-kit checkout."
+}
+
 rootProject.name = "PebbleRemoteDesktop"
 include(":app")
+include(":pebble-desktop-kit")
+project(":pebble-desktop-kit").projectDir = pebbleDesktopKitDir

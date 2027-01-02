@@ -1,4 +1,6 @@
 package com.jarvislu.pebbleremotedesktop.ui.components
+import ai.pebble.desktop.PebbleAsyncVideoDecoder
+import ai.pebble.desktop.PebbleMediaCodecTuning
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

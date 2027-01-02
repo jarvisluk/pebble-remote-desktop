@@ -103,6 +103,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":pebble-desktop-kit"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

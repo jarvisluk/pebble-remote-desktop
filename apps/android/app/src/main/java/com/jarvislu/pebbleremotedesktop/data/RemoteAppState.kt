@@ -1,4 +1,5 @@
 package com.jarvislu.pebbleremotedesktop.data
+import ai.pebble.desktop.DesktopV2WireCore
 
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.derivedStateOf
