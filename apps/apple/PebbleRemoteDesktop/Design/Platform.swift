@@ -736,36 +736,26 @@ extension View {
     ) -> some View {
         #if os(macOS)
         let disabled = !isConnected || isViewOnly
-        let spaceLeftLabel = PebbleI18n.t("desktop_space_left", fallback: "Previous Space")
-        let missionControlLabel = PebbleI18n.t("desktop_mission_control", fallback: "Mission Control")
-        let spaceRightLabel = PebbleI18n.t("desktop_space_right", fallback: "Next Space")
+        let labels = PebbleRemoteSpaceLabels(
+            spaceLeft: PebbleI18n.t("desktop_space_left", fallback: "Previous Space"),
+            missionControl: PebbleI18n.t("desktop_mission_control", fallback: "Mission Control"),
+            spaceRight: PebbleI18n.t("desktop_space_right", fallback: "Next Space")
+        )
         self.toolbar {
             ToolbarItem(placement: .principal) {
-                ControlGroup {
-                    Button(action: onSpaceLeft) {
-                        Image(systemName: "chevron.left")
+                PebbleRemoteSpaceToolbarItems(
+                    labels: labels,
+                    disabled: disabled,
+                    includeKeyboardShortcuts: true,
+                    onAction: { action in
+                        switch action {
+                        case .spaceLeft: onSpaceLeft()
+                        case .missionControl: onMissionControl()
+                        case .spaceRight: onSpaceRight()
+                        case .appExpose: break
+                        }
                     }
-                    .accessibilityLabel(spaceLeftLabel)
-                    .help("\(spaceLeftLabel) (\(DesktopRemoteSystemShortcut.spaceLeftDisplay))")
-                    .keyboardShortcut(.leftArrow, modifiers: [.control, .option, .command])
-                    .disabled(disabled)
-
-                    Button(action: onMissionControl) {
-                        Image(systemName: "rectangle.3.group")
-                    }
-                    .accessibilityLabel(missionControlLabel)
-                    .help("\(missionControlLabel) (\(DesktopRemoteSystemShortcut.missionControlDisplay))")
-                    .keyboardShortcut(.upArrow, modifiers: [.control, .option, .command])
-                    .disabled(disabled)
-
-                    Button(action: onSpaceRight) {
-                        Image(systemName: "chevron.right")
-                    }
-                    .accessibilityLabel(spaceRightLabel)
-                    .help("\(spaceRightLabel) (\(DesktopRemoteSystemShortcut.spaceRightDisplay))")
-                    .keyboardShortcut(.rightArrow, modifiers: [.control, .option, .command])
-                    .disabled(disabled)
-                }
+                )
             }
         }
         #else

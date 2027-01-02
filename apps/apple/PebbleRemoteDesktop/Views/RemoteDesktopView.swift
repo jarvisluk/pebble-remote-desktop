@@ -1128,55 +1128,30 @@ private struct StageControlCenterDrawer: View {
                 }
 
                 Section(PebbleI18n.t("desktop_remote_spaces", fallback: "Remote Spaces")) {
-                    let spaceLeftTitle = PebbleI18n.t("desktop_space_left", fallback: "Previous Space")
-                    let missionControlTitle = PebbleI18n.t("desktop_mission_control", fallback: "Mission Control")
-                    let spaceRightTitle = PebbleI18n.t("desktop_space_right", fallback: "Next Space")
-                    HStack(spacing: 8) {
-                        Button {
+                    PebbleRemoteSpaceDrawerButtons(
+                        labels: PebbleRemoteSpaceLabels(
+                            spaceLeft: PebbleI18n.t("desktop_space_left", fallback: "Previous Space"),
+                            missionControl: PebbleI18n.t("desktop_mission_control", fallback: "Mission Control"),
+                            spaceRight: PebbleI18n.t("desktop_space_right", fallback: "Next Space")
+                        ),
+                        disabled: viewOnly,
+                        minHeight: platformIsTouch ? 24 : 0,
+                        onAction: { action in
                             pebbleTriggerDesktopHaptic(.selection)
-                            session.switchRemoteSpaceLeft()
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
+                            switch action {
+                            case .spaceLeft:
+                                session.switchRemoteSpaceLeft()
+                            case .missionControl:
+                                session.triggerRemoteMissionControl()
+                                onCloseDrawer()
+                            case .spaceRight:
+                                session.switchRemoteSpaceRight()
+                            case .appExpose:
+                                session.triggerRemoteAppExpose()
+                            }
                         }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.roundedRectangle(radius: 8))
-                        .controlSize(platformControlSize)
-                        .accessibilityLabel(spaceLeftTitle)
-                        .help("\(spaceLeftTitle) (\(DesktopRemoteSystemShortcut.spaceLeftDisplay))")
-                        .disabled(viewOnly)
-
-                        Button {
-                            pebbleTriggerDesktopHaptic(.selection)
-                            session.triggerRemoteMissionControl()
-                            onCloseDrawer()
-                        } label: {
-                            Label(missionControlTitle, systemImage: "rectangle.3.group")
-                                .labelStyle(.iconOnly)
-                                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.roundedRectangle(radius: 8))
-                        .controlSize(platformControlSize)
-                        .accessibilityLabel(missionControlTitle)
-                        .help("\(missionControlTitle) (\(DesktopRemoteSystemShortcut.missionControlDisplay))")
-                        .disabled(viewOnly)
-
-                        Button {
-                            pebbleTriggerDesktopHaptic(.selection)
-                            session.switchRemoteSpaceRight()
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.roundedRectangle(radius: 8))
-                        .controlSize(platformControlSize)
-                        .accessibilityLabel(spaceRightTitle)
-                        .help("\(spaceRightTitle) (\(DesktopRemoteSystemShortcut.spaceRightDisplay))")
-                        .disabled(viewOnly)
-                    }
-                    .padding(.vertical, 2)
+                    )
+                    .controlSize(platformControlSize)
                 }
 
                 Section("Display & Quality") {

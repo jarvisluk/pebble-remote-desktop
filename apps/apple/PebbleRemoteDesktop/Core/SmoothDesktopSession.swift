@@ -12,34 +12,6 @@ import AppKit
 import UIKit
 #endif
 
-/// Non-conflicting macOS remote desktop keyboard shortcuts for one-shot remote Space switching
-/// and Mission Control triggers. Only active while the remote desktop window/canvas is focused
-/// and never intercepts local macOS 3/4-finger trackpad gestures or Ctrl+Arrow local Spaces.
-enum DesktopRemoteSystemShortcut {
-    static let spaceLeftDisplay = "⌃⌥⌘←"
-    static let spaceRightDisplay = "⌃⌥⌘→"
-    static let missionControlDisplay = "⌃⌥⌘↑"
-
-    static func match(key: String, modifiers: [String]) -> DesktopRemoteSystemAction? {
-        guard modifiers.count == 3,
-              modifiers.contains("Control"),
-              modifiers.contains("Alt"),
-              modifiers.contains("Meta") else {
-            return nil
-        }
-        switch key {
-        case "ArrowLeft":
-            return .spaceLeft
-        case "ArrowRight":
-            return .spaceRight
-        case "ArrowUp":
-            return .missionControl
-        default:
-            return nil
-        }
-    }
-}
-
 // MARK: - Lightweight Guard Diagnostics (Headless Testable)
 
 enum SmoothKeepaliveOutcome: String, Equatable, Sendable {
