@@ -1,4 +1,5 @@
 import AVFoundation
+import PebbleDesktopKit
 #if os(iOS)
 import StoreKit
 #endif
